@@ -8,11 +8,20 @@ import {
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
-  MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
+  MINIMUM_HOST_VERSION,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+import {
+  getHostRepairVersion,
+  hostAppUpdateWarning,
+  isPersonalComputer,
+} from "@/lib/host/host-repair-version";
+import { isWebApp } from "@/lib/mobile-app";
 import { HOST_DESIRED_VERSION_LATEST } from "@traycer/protocol/host/version";
 import type {
   ApplyStagedOk,
@@ -46,6 +55,8 @@ export interface OlderHostUpdate {
   readonly remotePending: boolean;
   readonly remoteRequired: boolean;
   readonly remoteRequested: boolean;
+  /** When set, replaces the web update button for a computer below the floor. */
+  readonly repairNotice: "manual" | "offline" | "check-in" | null;
   readonly localStatus: string | null;
   readonly failure: {
     readonly message: string;
@@ -79,22 +90,27 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
       code: null,
     };
   }
-  const remoteState =
+  // The registry can acknowledge a request for the newest version before
+  // the host resolves a target. Its directory row may never say "pending".
+  const remoteRequested = !local && remoteWritable && remoteUpdate.isSuccess;
+  const { desiredVersion, appWarning, ...remoteStatus } = remoteUpdateDetails(
     !local && entry !== null && isRemoteHostDirectoryEntry(entry)
-      ? entry.remoteStatus.updateState
-      : null;
+      ? entry
+      : null,
+    remoteRequested ? remoteUpdate.variables.desiredVersion : undefined,
+  );
   return {
     update: () => {
       if (local) {
         localUpdate.run(false);
       } else {
-        // A 1.x host compares "latest" as zero and ignores the request.
+        if (
+          appWarning !== null &&
+          !window.confirm(`Update this computer now?\n\n${appWarning}`)
+        )
+          return;
         remoteUpdate.mutate({
-          desiredVersion:
-            entry !== null &&
-            hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
-              ? MINIMUM_HOST_VERSION
-              : HOST_DESIRED_VERSION_LATEST,
+          desiredVersion,
           updatePolicy: undefined,
           force: undefined,
         });
@@ -103,13 +119,60 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
     stopWork: localUpdate.stopWork,
     pending: local ? localUpdate.pending : remoteUpdate.isPending,
     writable: local || remoteWritable,
-    remotePending: remoteState === "pending",
-    remoteRequired: remoteState === "required",
-    // The registry can acknowledge a request before the host acts on it.
-    // Its directory row may never say "pending".
-    remoteRequested: !local && remoteWritable && remoteUpdate.isSuccess,
+    ...remoteStatus,
+    remoteRequested,
     localStatus: localUpdate.localStatus,
     failure,
+  };
+}
+
+function remoteUpdateDetails(
+  entry: RemoteHostDirectoryEntry | null,
+  requestedVersion: string | null | undefined,
+) {
+  const state = entry?.remoteStatus.updateState;
+  const remotePending = state === "pending";
+  const remoteRequired = state === "required";
+  const belowFloor =
+    entry !== null &&
+    hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION);
+  let desiredVersion: string = belowFloor
+    ? MINIMUM_HOST_VERSION
+    : HOST_DESIRED_VERSION_LATEST;
+  let repairNotice: OlderHostUpdate["repairNotice"] = null;
+  let appWarning: string | null = null;
+  // Older releases compare "latest" as zero. Only a published number can
+  // ask them to cross the compatibility floor.
+  if (
+    isWebApp() &&
+    entry !== null &&
+    isPersonalComputer(entry.sandbox !== null, entry.owner?.kind) &&
+    belowFloor
+  ) {
+    const version = getHostRepairVersion();
+    if (version !== null) {
+      desiredVersion = version;
+      appWarning = hostAppUpdateWarning([
+        {
+          displayLabel: "this computer",
+          currentVersion: entry.remoteStatus.appVersion,
+          targetVersion: version,
+        },
+      ]);
+    }
+    if (remotePending || (version !== null && requestedVersion === version)) {
+      repairNotice =
+        entry.remoteStatus.connectivity === "offline" ? "offline" : "check-in";
+    } else if (version === null) {
+      repairNotice = "manual";
+    }
+  }
+  return {
+    desiredVersion,
+    appWarning,
+    remotePending,
+    remoteRequired,
+    repairNotice,
   };
 }
 

@@ -7,6 +7,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import {
   cleanup,
   fireEvent,
@@ -685,6 +686,18 @@ describe("ComposerShell browser keyboard", () => {
     expect(slotOf()).toBeNull();
     expect(clientHeightReads).not.toHaveBeenCalled();
     expect(listen).not.toHaveBeenCalled();
+  });
+
+  it("leaves the slot to the shell on the website, which already subtracts the keyboard", () => {
+    viewportMock.phone = true;
+    installKeyboardOverBrowser();
+    setWebApp(true);
+    try {
+      renderShellWithEditor(makeExpansion(true), FITTING_EDITOR);
+      expect(slotOf()?.style.bottom).toBe("");
+    } finally {
+      setWebApp(false);
+    }
   });
 
   it("lifts the open sheet's slot by the cover a browser keyboard measures", () => {

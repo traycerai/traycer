@@ -1,3 +1,4 @@
+/// <reference types="vitest/jsdom" />
 import "../../../../../__tests__/test-browser-apis";
 import { useRef, useSyncExternalStore } from "react";
 
@@ -424,7 +425,7 @@ vi.mock("@/providers/use-runner-host", () => ({
   }),
   // The Notifications row's count follows this device's counted severities,
   // which a shell with no push permission leaves to the settings store.
-  useRunnerHostOrNull: () => null,
+  useRunnerHostOrNull: () => rowMenuActionSpies.host,
 }));
 
 const rowSpies = vi.hoisted(() => ({
@@ -435,6 +436,7 @@ const rowSpies = vi.hoisted(() => ({
 }));
 
 const rowMenuActionSpies = vi.hoisted(() => ({
+  host: null as { webAppBaseUrl: string } | null,
   rename: vi.fn(
     (input: {
       readonly epicDelta: { readonly id: string; readonly title?: string };
@@ -578,7 +580,16 @@ import {
 } from "@testing-library/react";
 import { domMax, LazyMotion } from "motion/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
+import * as platform from "@/lib/keybindings/platform";
 import { TestRouterProvider } from "../../../../__tests__/with-test-router";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -596,7 +607,7 @@ import {
 } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -944,6 +955,8 @@ describe("MobileNavDrawer", () => {
     });
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     setMobileApp(false);
+    setWebApp(false);
+    vi.unstubAllGlobals();
     setPhoneLayoutOnly(false);
     useDesktopDialogStore.getState().close();
   });
@@ -1010,6 +1023,71 @@ describe("MobileNavDrawer", () => {
       expect(rowSpies.activateTabIntent).not.toHaveBeenCalled();
       expect(useMobileNavStore.getState().open).toBe(false);
     });
+
+    // A text box given focus back calls up the keyboard; a button never does.
+    // An iPad with a trackpad has touch points and a fine pointer.
+    it.each([
+      {
+        closing: "a text box in a phone's browser",
+        opener: "textarea",
+        coarse: true,
+        touchPoints: 5,
+        returns: false,
+      },
+      {
+        closing: "the menu button in a phone's browser",
+        opener: "button",
+        coarse: true,
+        touchPoints: 5,
+        returns: true,
+      },
+      {
+        closing: "a text box on an iPad with a trackpad",
+        opener: "textarea",
+        coarse: false,
+        touchPoints: 5,
+        returns: true,
+      },
+      {
+        closing: "a text box in a narrow window with a mouse",
+        opener: "textarea",
+        coarse: false,
+        touchPoints: 0,
+        returns: true,
+      },
+    ])(
+      "gives focus back to $closing: $returns",
+      async ({ opener, coarse, touchPoints, returns }) => {
+        const real = window.matchMedia.bind(window);
+        vi.stubGlobal("matchMedia", (query: string) =>
+          query === "(pointer: coarse)"
+            ? { ...real(query), matches: coarse }
+            : real(query),
+        );
+        const mac = vi.spyOn(platform, "isMac").mockReturnValue(true);
+        Object.defineProperty(navigator, "maxTouchPoints", {
+          configurable: true,
+          value: touchPoints,
+        });
+        onTestFinished(() => {
+          Reflect.deleteProperty(navigator, "maxTouchPoints");
+          mac.mockRestore();
+        });
+        setWebApp(true);
+        const opening = document.body.appendChild(
+          document.createElement(opener),
+        );
+        opening.focus();
+        renderDrawer();
+
+        fireEvent.click(await screen.findByTestId("mobile-nav-close"));
+        // Radix hands focus back on a timer once the panel has unmounted.
+        await act(() => vi.runOnlyPendingTimersAsync());
+
+        expect(document.activeElement === opening).toBe(returns);
+        opening.remove();
+      },
+    );
 
     it("closes from the button that stands where the menu button does", async () => {
       renderDrawer();
@@ -1600,6 +1678,8 @@ describe("MobileNavDrawer", () => {
         await screen.findByTestId("mobile-nav-manage-subscription"),
       ).not.toBeNull();
       expect(screen.queryByTestId("mobile-nav-sign-out")).not.toBeNull();
+      // Off the web app's own address there is no website to go back to.
+      expect(screen.queryByTestId("mobile-nav-website")).toBeNull();
       // Settings stays pinned in the footer rather than joining the identity
       // row's icon pair.
       expect(screen.queryByTestId("mobile-nav-settings")).not.toBeNull();
@@ -1642,6 +1722,25 @@ describe("MobileNavDrawer", () => {
         { source: "direct_ui" },
       );
       expect(useMobileNavStore.getState().open).toBe(false);
+    });
+
+    it("opens the website from the web app's own address", async () => {
+      const before = window.location.href;
+      jsdom.reconfigure({ url: "https://app.dev.traycer.ai/" });
+      onTestFinished(() => jsdom.reconfigure({ url: before }));
+      renderDrawer();
+      const row = await screen.findByRole("button", {
+        name: "Traycer website",
+      });
+      // Said on screen, not only to a screen reader.
+      expect(row.textContent).toBe("Traycer website");
+      fireEvent.click(row);
+
+      expect(openLink).toHaveBeenCalledExactlyOnceWith(
+        "https://dev.traycer.ai/?from=app",
+        "app",
+        null,
+      );
     });
 
     it("opens the selected team's Billing page", async () => {
@@ -2885,6 +2984,29 @@ describe("MobileNavDrawer", () => {
       expect(lastDivider.previousElementSibling?.getAttribute("role")).not.toBe(
         "separator",
       );
+    });
+
+    it("copies the task address from the task list dropdown", async () => {
+      rowMenuActionSpies.host = { webAppBaseUrl: "https://app.test" };
+      const writeText = vi.fn(() => Promise.resolve());
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      try {
+        prepareTaskMenuFixture(
+          [ownedTask("copy-task", "To share", false)],
+          new Map(),
+        );
+        renderDrawer();
+        const menu = await openTaskMenu("copy-task");
+        fireEvent.click(
+          within(menu).getByRole("menuitem", { name: "Copy link" }),
+        );
+        expect(writeText).toHaveBeenCalledExactlyOnceWith(
+          "https://app.test/task/copy-task",
+        );
+      } finally {
+        rowMenuActionSpies.host = null;
+        vi.unstubAllGlobals();
+      }
     });
 
     it("renames from the row menu and returns focus after Save and Cancel", async () => {

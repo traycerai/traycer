@@ -91,7 +91,8 @@ export function useDictationAvailability(
   // there would stream phone microphone audio off the device and break that
   // promise. Hence the gate is on the BUILD (`isMobileApp()`) and not on
   // viewport width: a phone-width desktop browser can still be talking to an
-  // honest localhost host, and keeps its mic.
+  // honest localhost host, and keeps its mic. The website takes the host path
+  // too, and its Settings sentence says the audio goes to that computer.
   const hostAvailability = useHostDictationAvailability(
     enabled && deviceDictation === null && !isMobileApp(),
   );

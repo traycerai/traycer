@@ -13,7 +13,7 @@
  * `validateAuthTokenIdentity*` helpers do a single identity lookup with NO
  * refresh-on-401, so they can never spend a refresh token. Every *spend* runs
  * inside the credentials file lock via the mutation store's `rotate`, which
- * injects the single-attempt `refreshOnceAbortable` below as its `RefreshFn`.
+ * injects the single-attempt `refreshOnceAbortable` as its `RefreshFn`.
  *
  * ## Which identity route, and why there are two
  *
@@ -40,26 +40,28 @@ import {
   type SchemaVersion,
 } from "@traycer/protocol/framework/index";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
-import type {
-  AuthTokenRefreshResult,
-  StoredCredentials,
-} from "../platform/runner-host";
+import type { StoredCredentials } from "../platform/runner-host";
 import type {
   AuthIdentityValidationResult,
   AuthServerTimeObservation,
 } from "./auth-validation-types";
 import {
-  abortCauseOf,
-  composeRequestAbort,
-  untilAborted,
-} from "./request-abort";
+  AUTH_FETCH_TIMEOUT_MS,
+  authnApiUrl,
+  readRotatedTokens,
+} from "./refresh-request";
+import { abortCauseOf, composeRequestAbort } from "./request-abort";
 
 export type {
   AuthIdentityValidationResult,
   AuthIdentityValidResult,
   AuthServerTimeObservation,
 } from "./auth-validation-types";
-export type { AuthTokenRefreshResult } from "../platform/runner-host";
+export type {
+  AuthTokenRefreshResult,
+  RotatedTokensOutcome,
+} from "./refresh-request";
+export { readRotatedTokens, refreshOnceAbortable } from "./refresh-request";
 
 /**
  * The negotiated identity route and the two headers it is negotiated with.
@@ -182,7 +184,6 @@ function resolveServedRecordVersion(
  * exponential backoff capped at `AUTH_FETCH_RETRY_MAX_DELAY_MS`.
  */
 export const AUTH_FETCH_MAX_ATTEMPTS = 3;
-const AUTH_FETCH_TIMEOUT_MS = 10_000;
 const AUTH_FETCH_RETRY_BASE_DELAY_MS = 500;
 const AUTH_FETCH_RETRY_MAX_DELAY_MS = 4_000;
 
@@ -628,254 +629,6 @@ async function fetchUserRouteOnce(
   return { kind: "ok", body, recordVersion, serverTime };
 }
 
-/**
- * Single-attempt, ~10s, abort-aware refresh — the exact shape the credentials
- * mutation store injects as its `RefreshFn` (tech plan §2/§3). It makes ONE
- * bounded attempt so it fits the "at most one refresh per lock hold" budget: the
- * locked rotate holds the credentials lock across this call, so a multi-attempt
- * helper would blow the lock hold time and starve a competing sign-out. The
- * caller's `signal` (the rotate/migration `AbortSignal`) is combined with a fresh
- * ~10s timeout, so either the caller aborting or the deadline firing collapses to
- * `network-error` (nothing spent — the retry re-enters under a fresh lock).
- */
-export async function refreshOnceAbortable(args: {
-  readonly authnBaseUrl: string;
-  readonly token: string;
-  readonly refreshToken: string;
-  readonly rotationCode: string | null;
-  readonly clientKind: "cli" | "desktop" | null;
-  readonly signal: AbortSignal | null;
-}): Promise<AuthTokenRefreshResult> {
-  const abort = composeRequestAbort(args.signal, AUTH_FETCH_TIMEOUT_MS);
-  try {
-    return await refreshAuthTokenOnceViaHttp(
-      args.authnBaseUrl,
-      args.token,
-      args.refreshToken,
-      args.clientKind,
-      args.rotationCode,
-      abort.signal,
-    );
-  } finally {
-    abort.clear();
-  }
-}
-
-/**
- * Narrowing guard for an unknown JSON body. A type predicate rather than the
- * `body as Record<string, unknown>` cast this file uses further down: the
- * predicate is checkable at every call site and needs no assertion at all.
- */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-/**
- * Whether a 403/404 refresh answer is authn's own refusal of THIS request, as
- * opposed to a 403/404 minted by whatever else answered on authn's URL.
- *
- * authn serializes every refusal through one error handler
- * (`authn-v3/src/plugins/error-handler.ts`) as `{ statusCode, error }`: a
- * deleted user's refresh is a 404 whose body is
- * `{ "statusCode": 404, "error": "User not found" }`. Nothing else that can
- * answer a 404 on that URL produces that shape:
- *
- * - a gateway, a reverse proxy, a wrong base URL or another process holding
- *   authn's port answers with an empty, HTML or unrelated body. A dev stack
- *   whose authn port was held by a WebSocket capture proxy answered exactly
- *   this - `Content-Length: 0` - and every renderer on it concluded the account
- *   had been deleted, latched, and sent the person to sign in with "a different
- *   account" on a stack that had no sign-in service either;
- * - Fastify's own route-not-found, a deployment that lacks the route, answers
- *   `{ message, error: "Not Found", statusCode }`. authn's handler never emits
- *   `message`, and a missing route is a statement about the deployment, not the
- *   account.
- *
- * `statusCode` is checked against the status actually answered so a cached or
- * replayed envelope for some other status cannot pass as this one.
- */
-async function isAuthnRefusal(
-  response: Response,
-  signal: AbortSignal,
-): Promise<boolean> {
-  let payload: unknown;
-  try {
-    payload = await untilAborted(response.json(), signal);
-  } catch {
-    return false;
-  }
-  return (
-    isRecord(payload) &&
-    payload.statusCode === response.status &&
-    typeof payload.error === "string" &&
-    !("message" in payload)
-  );
-}
-
-/**
- * Only Sign-in's explicit needs_reauth verdict survives a restart. A bare
- * 401 still ends this attempt but could come from a proxy.
- *
- * Sign-in stamps `revocation_scope` only on the per-user epoch gate — the routine "sign out
- * everywhere" tokenVersion bump — and deliberately omits it on the
- * fork-suspicious rejects (burned replay past grace, family kill), so ABSENCE
- * is itself the signal that something unusual happened.
- *
- * DIRECTION OF THE UNKNOWN CASE, and it is copied rather than re-derived. The
- * host already settled this at `traycer-host/src/coordination/coordination-api.ts`
- * (`readRevocationScope`): an exact match on `"user_epoch"`, and `null` for
- * absent, malformed OR unrecognised values — so an unknown scope falls in with
- * the fork-suspicious ones and fails toward paging. Writing this as
- * `scope === "user_epoch" ? routine : ...` and letting everything else read as
- * routine inverts that: a scope value added to authn tomorrow would silently
- * downgrade an unfamiliar rejection to the benign branch on every older client.
- * Two readers of one wire field disagreeing about the unknown case is the same
- * defect class as two surfaces disagreeing about entitlement.
- *
- * Unreadable bodies also give a null scope. A rejection is already terminal for
- * this credential; being unable to parse its body must not upgrade the
- * classification, and it must never throw into the refresh path.
- */
-async function readRefreshRejection(
-  response: Response,
-  signal: AbortSignal,
-): Promise<AuthTokenRefreshResult> {
-  let payload: unknown;
-  try {
-    payload = await untilAborted(response.json(), signal);
-  } catch {
-    payload = null;
-  }
-  const body = isRecord(payload) ? payload : null;
-  const revoked =
-    body?.revocation_scope === "user_epoch" ||
-    (isRecord(body?.error) && body.error.revocation_scope === "user_epoch");
-  const needsReauth =
-    response.status === 401 &&
-    body?.statusCode === 401 &&
-    typeof body.error === "string" &&
-    body.reason === "needs_reauth";
-  return {
-    kind: "rejected",
-    rejection: {
-      kind: "credential",
-      revocation: revoked ? "user-epoch" : null,
-    },
-    ...(needsReauth ? { needsReauth: true } : {}),
-  };
-}
-
-async function refreshAuthTokenOnceViaHttp(
-  authnBaseUrl: string,
-  token: string,
-  refreshToken: string,
-  clientKind: "cli" | "desktop" | null,
-  rotationCode: string | null,
-  signal: AbortSignal,
-): Promise<AuthTokenRefreshResult> {
-  let response: Response;
-  try {
-    response = await untilAborted(
-      fetch(authnApiUrl(authnBaseUrl, "api/v3/auth/refresh"), {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          refreshToken,
-          ...(clientKind === null ? {} : { clientKind }),
-          ...(rotationCode === null ? {} : { rotationCode }),
-        }),
-        // Never follow a redirect: the body carries the refresh token.
-        redirect: "manual",
-        signal,
-      }),
-      signal,
-    );
-  } catch {
-    return { kind: "network-error" };
-  }
-
-  // A redirect is not authn's answer: nothing is refused and the credential stays.
-  if (
-    response.type === "opaqueredirect" ||
-    (response.status >= 300 && response.status < 400)
-  ) {
-    return { kind: "network-error" };
-  }
-
-  // A 409 means the authn refresh grace window is mid-rotation: a concurrent
-  // refresher won the race and is minting the new pair. This is transient and
-  // retriable, NOT a dead credential, so map it to `network-error` (a retry
-  // re-drives and lands on the winner's replayed pair) rather than `rejected`,
-  // which would sign the GUI out.
-  if (response.status === 409) {
-    return { kind: "network-error" };
-  }
-
-  // These four used to collapse into one `rejected`, and the collapse was the
-  // defect: three layers up, the renderer has to decide whether to keep serving
-  // this machine's own epics from disk, and by then the status is gone. What
-  // the rejection is ABOUT is only knowable here.
-  //
-  //   401/400 -> CREDENTIAL. A dead or malformed token. The person at the
-  //     keyboard is still whoever the stored identity names, so the local plane
-  //     is held (`unverified`) and only the cloud session ends.
-  //   403/404 -> ACCOUNT. Forbidden, or the user row is gone (authn's
-  //     `UserNotFoundError` is a 404). There is no longer an identity on disk to
-  //     hold a plane FOR, so it clears.
-  //
-  // Ambiguity resolves toward HOLDING, deliberately: wrongly clearing a
-  // legitimate user's offline access is the severe error this ticket exists to
-  // fix, while retaining read access to already-on-disk data slightly past a
-  // termination is mild. 409 is handled above (mid-rotation, retriable) and
-  // every other non-2xx falls through to `network-error`, which also holds.
-  //
-  // The account verdict is TERMINAL three layers up (the renderer latches it,
-  // stops recovering, and tells the person their account is gone), so the
-  // status alone is not enough evidence for it: a 404 is also what answers
-  // when nothing at the URL is authn at all. The body decides - see
-  // `isAuthnRefusal`. Without authn's own answer behind it a 403/404 is an
-  // outage, which holds and keeps recovering like every other one.
-  if (response.status === 403 || response.status === 404) {
-    return (await isAuthnRefusal(response, signal))
-      ? { kind: "rejected", rejection: { kind: "account" } }
-      : { kind: "network-error" };
-  }
-
-  if (response.status === 400 || response.status === 401) {
-    return readRefreshRejection(response, signal);
-  }
-
-  if (response.status < 200 || response.status >= 300) {
-    return { kind: "network-error" };
-  }
-
-  const rotated = await readRotatedTokens(response, signal);
-  if (rotated.kind === "transient") {
-    return { kind: "network-error" };
-  }
-  if (rotated.kind === "invalid") {
-    // A 2xx whose body is unusable. It stays `rejected` (a settled earlier
-    // decision - the pair cannot be adopted, so this credential is finished),
-    // and it classifies as CREDENTIAL: the server said nothing whatsoever about
-    // the account, so the only honest reading is "this token got us nowhere".
-    // Clearing local data on a response we could not even parse is precisely
-    // the over-reaction the credential/account line exists to prevent.
-    return {
-      kind: "rejected",
-      rejection: { kind: "credential", revocation: null },
-    };
-  }
-  return {
-    kind: "refreshed",
-    token: rotated.token,
-    refreshToken: rotated.refreshToken,
-  };
-}
-
 export type AuthCodeExchangeResult =
   | {
       readonly kind: "exchanged";
@@ -968,91 +721,4 @@ async function exchangeCodeForTokensWithSignal(
     token: tokens.token,
     refreshToken: tokens.refreshToken,
   };
-}
-
-/**
- * Outcome of reading the rotated `{ token, refreshToken }` pair from a 2xx
- * token-mint body:
- *   - `ok`        - a valid non-empty pair;
- *   - `invalid`   - the body is malformed or missing a field (terminal);
- *   - `transient` - the body read was aborted/timed out after headers arrived
- *                   (retriable; must NOT be treated as a bad body).
- */
-export type RotatedTokensOutcome =
-  | {
-      readonly takeoverIntentId?: string;
-      readonly kind: "ok";
-      readonly token: string;
-      readonly refreshToken: string;
-    }
-  | {
-      readonly kind: "invalid";
-      /**
-       * Boxed when the body READ threw something other than a parse failure:
-       * the connection ended or stalled mid-body (undici's `terminated` with
-       * `cause.code = UND_ERR_SOCKET`, `UND_ERR_BODY_TIMEOUT`), so no complete
-       * body ever arrived. `null` for a body that arrived and is not a token
-       * pair. The outcome is `invalid` either way, as it always was; the box
-       * only lets a caller that logs say WHY.
-       */
-      readonly readFailure: { readonly error: unknown } | null;
-    }
-  | { readonly kind: "transient" };
-
-/**
- * Parses the rotated `{ token, refreshToken }` pair from a 2xx token-mint
- * response body. Exported so the device-flow client (`device-auth.ts`) can
- * reuse the exact same 200-body shape that `exchange-code` / `refresh` use,
- * without duplicating the field validation. A body-read abort/timeout is
- * reported as `transient` so callers keep it retriable instead of collapsing it
- * into a terminal bad-body outcome; a malformed/missing-field body is `invalid`.
- */
-export async function readRotatedTokens(
-  response: Response,
-  signal: AbortSignal,
-): Promise<RotatedTokensOutcome> {
-  let body: unknown;
-  try {
-    body = await untilAborted(response.json(), signal);
-  } catch (error) {
-    if (abortCauseOf(error) !== null) return { kind: "transient" };
-    return {
-      kind: "invalid",
-      readFailure: error instanceof SyntaxError ? null : { error },
-    };
-  }
-
-  if (body === null || typeof body !== "object") {
-    return { kind: "invalid", readFailure: null };
-  }
-
-  const record = body as Record<string, unknown>;
-  const token = record.token;
-  const refreshToken = record.refreshToken;
-  if (
-    typeof token !== "string" ||
-    token.length === 0 ||
-    typeof refreshToken !== "string" ||
-    refreshToken.length === 0
-  ) {
-    return { kind: "invalid", readFailure: null };
-  }
-
-  return {
-    kind: "ok",
-    token,
-    refreshToken,
-    ...(typeof record.takeoverIntentId === "string" &&
-      record.takeoverIntentId.length > 0 &&
-      record.takeoverIntentId.length <= 256 && {
-        takeoverIntentId: record.takeoverIntentId,
-      }),
-  };
-}
-
-function authnApiUrl(authnBaseUrl: string, path: string): string {
-  return new URL(
-    path,
-    authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
-  ).toString();
 }

@@ -7,6 +7,7 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { PoolDraft } from "./pool-drafts";
 
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -25,6 +26,7 @@ import {
   landingRowIsForeign,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import { isLeftDraftCopy } from "./covered-drafts";
 
 /**
  * A row's text is clamped to a few wrapped lines; past this many characters
@@ -76,7 +78,11 @@ export type DraftInventoryRow =
       readonly chatId: string;
       readonly chatTitle: string;
     })
-  | (ChatDraftRowFields & { readonly kind: "new-chat" });
+  | (Omit<ChatDraftRowFields, "ownerHostId"> & {
+      readonly kind: "new-chat";
+      /** `null` while no computer has it, only its cloud copy. */
+      readonly ownerHostId: string | null;
+    });
 
 /**
  * Which composer is asking. The scope's OWN draft is the live buffer being
@@ -106,6 +112,8 @@ export interface DraftInventoryInput {
   readonly poolDrafts?: ReadonlyArray<DraftDocument>;
   readonly poolServes?: boolean;
   readonly poolScopeId?: string | null;
+  /** The drafts of this browser that have a cloud copy. */
+  readonly cloudCopyDraftIds?: ReadonlySet<string>;
 }
 
 /**
@@ -128,6 +136,7 @@ export function listDraftInventory(
       // A serving computer can open and send even a foreign landing tab.
       if (draft.kind === "landing" && !input.poolServes) continue;
       if (input.liveSessionHostIds.has(draft.ownerHostId)) continue;
+      if (isLeftDraftCopy(draft)) continue;
       const index = listed.get(draft.draftId);
       // In the picker the pool only supplies the route for an existing
       // landing mirror. It never adds another row.
@@ -346,9 +355,14 @@ function newChatRows(
     if (patch === undefined) continue;
     const { draftId, content } = patch;
     if (draftId === null || content === null) continue;
-    const ownerHostId = newChatOwnerHostId(epicId, patch);
-    if (ownerHostId === null) continue;
-    if (!input.liveSessionHostIds.has(ownerHostId)) continue;
+    const host = newChatOwnerHostId(epicId, patch);
+    const ownerHostId = host === POOL_HOST_ID ? null : host;
+    if (
+      ownerHostId === null
+        ? input.cloudCopyDraftIds?.has(draftId) !== true
+        : !input.liveSessionHostIds.has(ownerHostId)
+    )
+      continue;
     if (isEmptyLandingDraftContent(content)) continue;
     rows.push({
       kind: "new-chat",

@@ -425,7 +425,7 @@ function renderRoute(queryClient: QueryClient | undefined) {
   const router = createRouter({
     routeTree,
     history: createMemoryHistory({
-      initialEntries: [`/epics/${EPIC_ID}/${TAB_ID}`],
+      initialEntries: [`/task/${EPIC_ID}/${TAB_ID}`],
     }),
     context: {
       queryClient: client,
@@ -445,13 +445,13 @@ async function renderBareEpicRoute(queryClient: QueryClient) {
   const rootRoute = createRootRoute({ component: () => <Outlet /> });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: EpicRoute,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([epicRoute]),
     history: createMemoryHistory({
-      initialEntries: [`/epics/${EPIC_ID}/${TAB_ID}`],
+      initialEntries: [`/task/${EPIC_ID}/${TAB_ID}`],
     }),
     context: {},
   });
@@ -1114,7 +1114,7 @@ describe("EpicRouteTabSync recency bounded wait (7d521991d)", () => {
       openTabOrder: [...state.openTabOrder, freshTabId],
     }));
     await act(async () => {
-      router.history.push(`/epics/${EPIC_ID}/${freshTabId}`);
+      router.history.push(`/task/${EPIC_ID}/${freshTabId}`);
       await router.load();
     });
     await waitFor(() => expect(messenger.calls).toHaveLength(2));

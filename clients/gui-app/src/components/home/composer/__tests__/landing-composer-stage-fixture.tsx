@@ -730,6 +730,16 @@ vi.mock(
     }),
   }),
 );
+vi.mock(
+  "@/components/settings/hosts/tabs/host-provider-standing",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useHostProviderExistingAuth: () => ({
+      fetchingFor: () => false,
+      hasExistingAuth: () => false,
+    }),
+  }),
+);
 vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/sandboxes/use-sandbox-defaults")

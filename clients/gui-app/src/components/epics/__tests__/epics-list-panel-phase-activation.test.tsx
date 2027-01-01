@@ -225,7 +225,7 @@ function renderPanel() {
   });
   const tabEpicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-tab-route" />,
   });
   const router = createRouter({

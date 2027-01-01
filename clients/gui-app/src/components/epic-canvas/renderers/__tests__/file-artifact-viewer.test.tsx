@@ -1171,6 +1171,7 @@ function mediaBridge(holdRegistration: boolean): MediaBridge {
   if (!holdRegistration) gate.resolve();
   return {
     policySource: "traycer-sandbox:",
+    workerServing: null,
     artifactOrigin: ({ artifactId }) =>
       `traycer-sandbox://artifact-${artifactId}`,
     registered,
@@ -1875,6 +1876,30 @@ describe("<FileArtifactViewer /> media in a browser", () => {
     });
     expect(spans).toEqual([]);
     expect(mocks.createdUrls).toEqual([]);
+  });
+
+  it("plays a published video from the cloud where a worker serves the artifacts", () => {
+    const bridge = mediaBridge(false);
+    mocks.runnerHost = nativeHostWith({
+      ...bridge,
+      workerServing: {
+        onInterrupted: () => ({ dispose: () => undefined }),
+      },
+    });
+    mocks.hostQuery = {
+      data: { kind: "url", url: SIGNED, expiresAt: Date.now() + 60_000 },
+      isPending: false,
+      refetch: vi.fn<(...args: unknown[]) => unknown>(),
+    };
+
+    const { container } = renderViewer(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      recordedMediaSpans().readSpan,
+    );
+
+    expect(container.querySelector("video")?.getAttribute("src")).toBe(SIGNED);
+    expect(bridge.registered).toEqual([]);
   });
 
   it("does not render account A's signed URL while account B's URL is being minted", async () => {

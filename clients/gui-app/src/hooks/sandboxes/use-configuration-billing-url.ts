@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { resolvePlatformBillingUrl } from "@/lib/auth/platform-base-url";
+import { sandboxAddCreditsUrl } from "@/lib/sandboxes/sandbox-row-lines";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -27,21 +27,15 @@ export function useBillingUrlOf(): (
   return useCallback(
     (configuration: StageConfiguration): string => {
       if (configuration.kind === "personal") {
-        return resolvePlatformBillingUrl(
-          runnerHost.signInUrl,
-          { type: "PERSONAL" },
-          teams,
-        );
+        return sandboxAddCreditsUrl(runnerHost.signInUrl, configuration);
       }
-      const known = teams.some(
-        (team) => team.teamId === configuration.teamId && team.slug.length > 0,
+      const team = teams.find(
+        (entry) =>
+          entry.teamId === configuration.teamId && entry.slug.length > 0,
       );
-      return resolvePlatformBillingUrl(
+      return sandboxAddCreditsUrl(
         runnerHost.signInUrl,
-        { type: "TEAM", teamId: configuration.teamId },
-        known
-          ? teams
-          : [{ teamId: configuration.teamId, slug: configuration.teamName }],
+        team ? { ...configuration, teamName: team.slug } : configuration,
       );
     },
     [runnerHost.signInUrl, teams],

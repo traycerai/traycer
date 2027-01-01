@@ -1,12 +1,14 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clampScreencastDpr,
   screencastProfile,
 } from "@/lib/browser-view/sessions/screencast-profile";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 
 afterEach(() => {
   setMobileApp(false);
+  setWebApp(false);
+  vi.restoreAllMocks();
 });
 
 describe("screencastProfile", () => {
@@ -23,6 +25,25 @@ describe("screencastProfile", () => {
     const profile = screencastProfile();
     expect(clampScreencastDpr(profile, 3)).toBe(1.5);
   });
+
+  it.each([
+    { web: true, maxDpr: 1.5 },
+    { web: false, maxDpr: null },
+  ])(
+    "with a finger, asks for a phone's picture on the website only (web: $web)",
+    ({ web, maxDpr }) => {
+      const real = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        Object.defineProperty(real(query), "matches", {
+          configurable: true,
+          value: query === "(pointer: coarse)",
+        }),
+      );
+      setWebApp(web);
+
+      expect(screencastProfile().maxDpr).toBe(maxDpr);
+    },
+  );
 
   it("never raises a ratio the device reports below the ceiling", () => {
     setMobileApp(true);

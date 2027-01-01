@@ -190,6 +190,8 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
   readonly onExplicitPick?:
     | ((values: Partial<ChatRunSettings>) => void)
     | undefined;
+  /** The agent or model a person picked, once its model is known. */
+  readonly onModelPick?: ((settings: ChatRunSettings) => void) | undefined;
   readonly onUserSettingsChange?: (settings: ChatRunSettings) => void;
   readonly seedKey: string;
   /** Destination for the carried account validation and whether it awaits a list. */

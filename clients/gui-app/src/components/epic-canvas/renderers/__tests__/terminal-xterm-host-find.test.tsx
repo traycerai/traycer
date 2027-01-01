@@ -3,7 +3,17 @@ import {
   resetTerminalKeyBarLatchForTests,
 } from "@/lib/terminals/terminal-key-bar-latch";
 import { act, StrictMode, useState } from "react";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+  onTestFinished,
+} from "vitest";
+import { toast } from "sonner";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import {
   cleanup,
   fireEvent,
@@ -333,6 +343,28 @@ function getSearchAddon(index: number): MockSearchAddonInstance {
     throw new Error(`Expected search addon at index ${index}`);
   }
   return addon;
+}
+
+function renderPlainHost(shouldFocusOnActivePane: boolean): void {
+  render(
+    <TerminalXtermHost
+      sessionId="test-session"
+      hostId="host-1"
+      tileKind="terminal"
+      instanceId="test-instance"
+      effectiveCols={80}
+      effectiveRows={24}
+      onUserInput={vi.fn()}
+      onContainerResize={vi.fn()}
+      onWriterReady={vi.fn()}
+      shouldFocusOnActivePane={shouldFocusOnActivePane}
+      registerImperativeFocus
+      findTargetId={null}
+      keepAlive={false}
+      chrome="padded"
+      onTerminalReady={null}
+    />,
+  );
 }
 
 describe("<TerminalXtermHost /> terminal find", () => {
@@ -1709,6 +1741,130 @@ describe("<TerminalXtermHost /> terminal find", () => {
         );
       });
       expect(xtermMocks.terminals[0].focus).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      shell: "the desktop app",
+      phone: false,
+      web: false,
+      touch: false,
+      focusCalls: 1,
+    },
+    {
+      shell: "the phone app",
+      phone: true,
+      web: false,
+      touch: false,
+      focusCalls: 0,
+    },
+    {
+      shell: "a phone's browser",
+      phone: false,
+      web: true,
+      touch: true,
+      focusCalls: 0,
+    },
+    {
+      shell: "the website with a mouse",
+      phone: false,
+      web: true,
+      touch: false,
+      focusCalls: 1,
+    },
+    {
+      shell: "a touch-screen desktop",
+      phone: false,
+      web: false,
+      touch: true,
+      focusCalls: 1,
+    },
+  ])(
+    "takes focus on pane activation in $shell unless a tap is needed",
+    ({ phone, web, touch, focusCalls }) => {
+      vi.useFakeTimers();
+      const real = window.matchMedia.bind(window);
+      vi.stubGlobal("matchMedia", (query: string) =>
+        query === "(pointer: coarse)"
+          ? { ...real(query), matches: touch }
+          : real(query),
+      );
+      setMobileApp(phone);
+      setWebApp(web);
+      onTestFinished(() => {
+        setMobileApp(false);
+        setWebApp(false);
+        vi.unstubAllGlobals();
+      });
+      renderPlainHost(true);
+
+      act(() => {
+        vi.runAllTimers();
+      });
+
+      expect(xtermMocks.terminals[0]?.focus).toHaveBeenCalledTimes(focusCalls);
+    },
+  );
+
+  it("says so on the website when a dropped file has no path", async () => {
+    setWebApp(true);
+    const error = vi.spyOn(toast, "error");
+    try {
+      renderPlainHost(false);
+      const dropTarget = screen.getByTestId(
+        "terminal-xterm-host",
+      ).parentElement;
+      if (dropTarget === null) {
+        throw new Error("Terminal drop target was not mounted");
+      }
+
+      fireEvent.drop(dropTarget, {
+        dataTransfer: {
+          types: ["Files"],
+          files: [new File(["notes"], "notes.md")],
+          items: [],
+          dropEffect: "copy",
+        },
+      });
+
+      await waitFor(() => {
+        expect(error).toHaveBeenCalledWith(
+          "Files can't be dropped into a terminal here. Attach them in the chat.",
+        );
+      });
+      expect(xtermMocks.terminals[0].paste).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      setWebApp(false);
+    }
+  });
+
+  it.each([
+    { web: true, leftToTheShell: true },
+    { web: false, leftToTheShell: false },
+  ])(
+    "lets a paste holding text and a file through on the website only (web: $web)",
+    ({ web, leftToTheShell }) => {
+      setWebApp(web);
+      try {
+        renderPlainHost(false);
+        const notPrevented = fireEvent.paste(
+          screen.getByTestId("terminal-xterm-host"),
+          {
+            clipboardData: {
+              types: ["Files", "text/plain"],
+              files: [new File(["notes"], "notes.md")],
+              items: [],
+              getData: (type: string) => (type === "text/plain" ? "hi" : ""),
+            },
+          },
+        );
+
+        expect(notPrevented).toBe(leftToTheShell);
+      } finally {
+        setWebApp(false);
+      }
     },
   );
 

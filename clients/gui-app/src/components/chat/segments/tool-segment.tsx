@@ -1,7 +1,10 @@
 import type { AgentMessagePeerOrigin } from "@traycer/protocol/host/agent/message-peer";
 import { CourierPersonReactionLines } from "@/components/courier/courier-reaction-marks";
 import { useCourierSendReactions } from "@/components/courier/courier-reactions-context";
-import { isSendToPerson } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import {
+  isSendToPerson,
+  personMessageOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { Globe2, Wrench } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import type { ReactNode } from "react";
@@ -1124,7 +1127,11 @@ function isMessageToPersonText(
 function PersonMessageSegment(
   props: ToolSegmentProps & { readonly send: AgentMessageSend },
 ): ReactNode {
-  const { id, error, isStreaming, endState, send } = props;
+  const { id, error, isStreaming, endState, send, status } = props;
+  const message =
+    status === undefined
+      ? null
+      : personMessageOf({ status, error, agentMessageSend: send });
   const hasError = error !== null && error.length > 0;
   const refusal = a2aSendRefusalSentence(error);
   const showsFault = hasError && refusal === null;
@@ -1154,6 +1161,7 @@ function PersonMessageSegment(
     <PersonMessageText
       imageContext={props.assistantImageContext ?? null}
       message={send.message}
+      reached={message?.reached === true}
       bodyFindUnitId={chatFindA2ASendBodyUnitId(id)}
       isStreaming={isStreaming}
       awaitsReply={sendAwaitsReply(send, refusal !== null, destructive)}
@@ -1226,6 +1234,7 @@ function externalReplyBadge(
 function PersonMessageText(props: {
   readonly imageContext: AssistantMarkdownImageContext | null;
   readonly message: string;
+  readonly reached: boolean;
   readonly bodyFindUnitId: string;
   readonly isStreaming: boolean;
   readonly awaitsReply: boolean;
@@ -1253,7 +1262,7 @@ function PersonMessageText(props: {
       <span className="sr-only">{props.srLabel}</span>
       <div
         data-chat-find-unit={props.bodyFindUnitId}
-        {...{ [SPOKEN_TEXT_ATTR]: "" }}
+        {...{ [SPOKEN_TEXT_ATTR]: props.reached ? "" : undefined }}
         className="text-ui leading-7 text-foreground"
       >
         <AssistantMarkdownImageProvider context={props.imageContext}>

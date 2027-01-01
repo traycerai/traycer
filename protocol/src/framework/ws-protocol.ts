@@ -314,6 +314,8 @@ export type FatalErrorDetails = {
    * can actually invoke a rebind never has to parse a human error string.
    */
   readonly localStoreRemedy?: string;
+  /** A retryable chat open failed because the host ran out of storage. */
+  readonly storageFull?: true;
   /**
    * Present exactly when this connection is being closed by a host that is
    * deliberately restarting - see {@link HostRestartIntent} and
@@ -639,6 +641,7 @@ export const fatalErrorDetailsSchema = z.object({
   upgradeGuidance: incompatibilityUpgradeGuidanceSchema.nullable(),
   retryable: z.boolean().optional(),
   localStoreRemedy: z.string().min(1).optional(),
+  storageFull: z.literal(true).optional(),
   restartIntent: hostRestartIntentSchema.optional(),
   finalStop: z
     .object({ hostInstanceId: hostInstanceIdSchema })

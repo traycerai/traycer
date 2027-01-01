@@ -1,8 +1,21 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { TerminalStreamClient } from "@traycer-clients/shared/host-transport/terminal-stream-client";
+import {
+  isWindowOnScreen,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useHostClient } from "@/lib/host";
 import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
+import { isWebApp } from "@/lib/mobile-app";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostStreamTransportKeyFor } from "@/hooks/host/use-host-stream-client-for";
 import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
@@ -106,11 +119,22 @@ export function useTerminalSessionHandle(
   // with a closed socket. Dispose closes it instead.
   const openTransport = useDurableStreamTransportFactory("replaced");
   const queryClient = useQueryClient();
+  // A terminal stays mounted behind the tile, the task or the page in front of
+  // it. Several browser tabs often hold the same one, so on the website only
+  // those that show it size it.
+  const bodyVisible = useTileBodyVisible();
+  const readViewer = (): TerminalSubscribeViewer =>
+    isWebApp() && !(bodyVisible && isWindowOnScreen()) ? "cache" : args.viewer;
+  const viewer = useSyncExternalStore(
+    subscribeDocumentVisibility,
+    readViewer,
+    readViewer,
+  );
   const creationConfigRef = useRef({
     cols: args.cols,
     rows: args.rows,
     reattachMode: args.reattachMode,
-    viewer: args.viewer,
+    viewer,
   });
 
   // Production requires an authenticated user and dialable endpoint.
@@ -154,9 +178,9 @@ export function useTerminalSessionHandle(
       cols: args.cols,
       rows: args.rows,
       reattachMode: args.reattachMode,
-      viewer: args.viewer,
+      viewer,
     };
-  }, [args.cols, args.rows, args.reattachMode, args.viewer]);
+  }, [args.cols, args.rows, args.reattachMode, viewer]);
 
   const scopeEpicId = args.scope.kind === "epic" ? args.scope.epicId : null;
   // Callers commonly construct a scope literal during render. Keep an
@@ -273,8 +297,8 @@ export function useTerminalSessionHandle(
   // intent now follows its lease.
   useEffect(() => {
     if (handle === null || !args.enabled) return;
-    handle.store.getState().restateViewer(args.viewer);
-  }, [handle, args.enabled, args.viewer]);
+    handle.store.getState().restateViewer(viewer);
+  }, [handle, args.enabled, viewer]);
 
   useEffect(() => {
     if (handle === null) return;

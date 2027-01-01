@@ -436,6 +436,10 @@ export const chatLocateTestState = hoisted_chatLocateTestState;
 const hoisted_dockChat = vi.hoisted(() => ({ forced: false }));
 export const dockChat = hoisted_dockChat;
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
+
 // The real wake, watched: a case that asks what starts a sandbox answers it.
 vi.mock(import("@/lib/sandboxes/sandbox-wake"), async (importOriginal) => {
   const actual = await importOriginal();

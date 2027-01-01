@@ -29,12 +29,27 @@ import {
   hostTransportKeyFor,
   connectionIdentity,
 } from "@/lib/host/transport-key";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
 const KEY_SEPARATOR = "\u0000";
+
+// A fallback that connects first on the web can trigger a second handoff
+// while the person is typing.
+function dialOrder(
+  watched: ReadonlySet<string>,
+  preferred: string | null,
+): ReadonlySet<string> {
+  return isWebApp() &&
+    watched.size > 1 &&
+    preferred !== null &&
+    watched.has(preferred)
+    ? new Set([preferred, ...watched])
+    : watched;
+}
 
 /** A computer to watch, with the identity its session is built for. */
 interface WantedWatch {
@@ -195,7 +210,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       options.directory.listedEntries() === null
     )
       return wanted;
-    for (const hostId of watched) {
+    for (const hostId of dialOrder(watched, snapshot.effectiveHostId)) {
       const row = options.directory.findById(hostId);
       if (
         row === null ||

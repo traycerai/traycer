@@ -229,6 +229,7 @@ const {
   withHostLoginItemRegistrationLock,
   hasPendingLoginItemRevision,
   hasUnappliedPendingLoginItemRevision,
+  hostLoginItemRemoved,
   unregisterHostLoginItemGuarded,
   setBootoutSpawnFnForTests,
 } = await import("../host-login-item");
@@ -1046,6 +1047,43 @@ describe("registerHostLoginItem - legacy manifest retirement (present-manifest d
         legacyManifest: "absent",
       },
     );
+  });
+});
+
+describe("hostLoginItemRemoved", () => {
+  const read = (status: string | undefined): LoginItemSettings => ({ status });
+
+  it.each([
+    ["enabled", "not-registered", "not-found", true],
+    ["enabled", "not-registered", "not-registered", true],
+    ["not-registered", "not-registered", "not-found", true],
+    // This build saw the record before, so its absence now is an answer.
+    ["enabled", "not-found", "not-found", true],
+    ["requires-approval", "not-found", "not-found", true],
+    // It never saw one: the record can belong to an earlier build.
+    ["not-found", "not-found", "not-found", false],
+    ["not-registered", "not-found", "not-found", false],
+    ["not-supported", "not-supported", "not-supported", false],
+    ["enabled", "enabled", "not-found", false],
+    ["enabled", "requires-approval", "not-found", false],
+    ["enabled", "not-registered", "enabled", false],
+    ["enabled", undefined, "not-found", false],
+    ["enabled", "not-registered", undefined, false],
+  ] as const)(
+    "before %s, now %s with the legacy label %s: %s",
+    (before, primary, legacy, removed) => {
+      getLoginItemSettings
+        .mockReturnValueOnce(read(primary))
+        .mockReturnValueOnce(read(legacy));
+      expect(hostLoginItemRemoved(before)).toBe(removed);
+    },
+  );
+
+  it("is not proven when macOS cannot be asked", () => {
+    getLoginItemSettings.mockImplementation(() => {
+      throw new Error("login items unavailable");
+    });
+    expect(hostLoginItemRemoved("enabled")).toBe(false);
   });
 });
 

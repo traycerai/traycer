@@ -528,6 +528,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "Local sweep gating of this client",
   },
+  "shared/host-client/phone-listings.ts::seeds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Saved registry entries for one login until the first live listing settles their admission",
+  },
   "shared/host-client/host-key-pin.ts::pqReadsInFlight": {
     class: "NOT-AN-ANSWER",
     reason:

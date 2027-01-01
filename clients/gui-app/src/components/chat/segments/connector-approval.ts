@@ -177,6 +177,25 @@ function richMessage(fields: Fields): boolean {
   );
 }
 
+const BROWSER = "Traycer's browser";
+const SIMULATOR = "Traycer's simulator";
+
+export function isTraycerServiceFact(fact: {
+  label: string;
+  value: string;
+}): boolean {
+  return (
+    fact.label === "Connected service" &&
+    (fact.value === BROWSER || fact.value === SIMULATOR)
+  );
+}
+
+function toolLabel(service: string | undefined, tool: string): string {
+  if (service === BROWSER && tool === "repl") return "";
+  const action = service === SIMULATOR ? tool.replace(/^simulator_/, "") : tool;
+  return words(action).toLowerCase();
+}
+
 export function connectorApproval(
   card: ChatApprovalState,
 ): ConnectorApproval | null {
@@ -192,7 +211,7 @@ export function connectorApproval(
     service: service ?? `custom server ${call.server}`,
     unverified: service ? null : { server: call.server, tool: call.tool },
     expand: service === "Slack" && richMessage(fields),
-    tool: words(call.tool).toLowerCase(),
+    tool: toolLabel(service, call.tool),
     fields,
     action: plain?.action ?? fallbackAction(service, call.tool),
     question: plain?.question ?? null,

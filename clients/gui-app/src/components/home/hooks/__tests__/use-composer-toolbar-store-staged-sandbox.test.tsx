@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -136,6 +144,23 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     refetch: vi.fn(),
   }),
 }));
+const directory = vi.hoisted(() => ({
+  entry: null as HostDirectoryEntry | null,
+}));
+vi.mock(
+  "@traycer-clients/shared/host-client/host-connection-registry",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-connection-registry")
+      >();
+    return {
+      ...actual,
+      readHostDirectoryEntry: (hostId: string) =>
+        directory.entry ?? actual.readHostDirectoryEntry(hostId),
+    };
+  },
+);
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://billing.test" }),
 }));
@@ -160,6 +185,32 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
     profileId,
 }));
 
+// The reads the sandbox default agent makes: which providers Personal holds an
+// account for, and whether that answer is in.
+const accounts = vi.hoisted(() => ({
+  reading: false,
+  providers: [] as ReadonlyArray<string>,
+}));
+vi.mock("@/hooks/environment/use-addressed-environment", () => ({
+  usePersonalEnvironment: () => ({
+    resolved: true,
+    environmentId: "env-personal",
+  }),
+}));
+vi.mock("@/hooks/environment/use-provider-environment-items", () => ({
+  useEnvironmentItemsByIdQuery: () => ({
+    data: [],
+    isFetching: accounts.reading,
+  }),
+}));
+vi.mock("@/components/settings/hosts/tabs/host-provider-standing", () => ({
+  useHostProviderExistingAuth: () => ({
+    fetchingFor: () => false,
+    hasExistingAuth: (providerId: string) =>
+      accounts.providers.includes(providerId),
+  }),
+}));
+
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
@@ -175,6 +226,10 @@ import {
   renderHookWithQueryClient,
   renderWithQueryClient,
 } from "@/components/composer/__tests__/composer-query-wrapper";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { useSandboxDefaultAgent } from "@/hooks/sandboxes/use-sandbox-default-agent";
+import { setWebApp } from "@/lib/mobile-app";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
@@ -195,6 +250,7 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { useAccountLastPickStore } from "@/stores/composer/account-last-pick-store";
 
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
@@ -258,6 +314,21 @@ function newTarget(os: "linux" | "windows", cpus: number): StagedSandboxTarget {
     name: "",
     wakeString: null,
   };
+}
+
+/** A sandbox of the person's own, as their computer list names it. */
+function personalSandboxEntry(hostId: string): HostDirectoryEntry {
+  return {
+    ...listedComputerEntry(hostId, "box", "connectable"),
+    owner: { kind: "user", id: "user-1" },
+    sandbox: {
+      state: "awake",
+      frozen: false,
+      profile: null,
+      ownerTeamName: null,
+      ownerTeamId: null,
+    },
+  } as HostDirectoryEntry;
 }
 
 /** What the chip shows. */
@@ -839,5 +910,218 @@ describe("a kept pick's draft write while the presented harness has no model", (
     );
     expect(store.getState().values.selection.harnessId).toBe("traycer");
     expect(kept).not.toHaveBeenCalled();
+  });
+});
+
+describe("the agent an untouched box starts on for a sandbox, on the website", () => {
+  // Wired as the message boxes wire the two hooks.
+  function renderWebToolbar(settingsSeed: ChatRunSettings | null) {
+    return renderHookWithQueryClient(() => {
+      const startPick = useSandboxDefaultAgent({
+        settingsSeed,
+        hostId: null,
+        stagedSurfaceKey: SURFACE,
+      });
+      return useComposerToolbarStore(
+        "landing",
+        fallbackSeedSource(settingsSeed, HOST_CLIENT),
+        null,
+        {
+          hostClient: HOST_CLIENT,
+          hostId: HOST_ID,
+          chatLineCarriesAutoMode: null,
+          ultracodeCarried: false,
+          stagedSurfaceKey: SURFACE,
+          sendsToRestingSandbox: false,
+          startPick,
+        },
+      );
+    });
+  }
+
+  function stage(target: StagedSandboxTarget) {
+    act(() => {
+      useStagedSandboxStore.getState().stage(SURFACE, target);
+    });
+  }
+
+  beforeEach(() => {
+    setWebApp(true);
+    accounts.reading = false;
+    accounts.providers = [];
+    host.harnesses = host.available(true, true);
+    host.cloudTraycer = [{ slug: "traycer-cloud" }];
+  });
+
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  it("is Traycer's own, with the cloud list's model, with no account", async () => {
+    const { result } = renderWebToolbar(null);
+    stage(newTarget("linux", 2));
+
+    await waitFor(() =>
+      expect(chip(result.current.getState())).toMatchObject({
+        harnessId: "traycer",
+        model: "traycer-cloud",
+      }),
+    );
+  });
+
+  it("is the one Personal has an account for", async () => {
+    accounts.providers = ["claude-code"];
+    const { result } = renderWebToolbar(null);
+    stage(newTarget("linux", 2));
+
+    await waitFor(() =>
+      expect(chip(result.current.getState())).toMatchObject({
+        harnessId: "claude",
+        model: "sonnet-5.5",
+      }),
+    );
+  });
+
+  it.each([
+    ["nothing is staged", null],
+    [
+      "a team's sandbox is staged",
+      {
+        ...newTarget("linux", 2),
+        configuration: { kind: "team" as const, teamId: "t", teamName: "T" },
+      },
+    ],
+  ])("stays the usual default while %s", async (_name, target) => {
+    const { result } = renderWebToolbar(null);
+    if (target !== null) stage(target);
+
+    await waitFor(() =>
+      expect(chip(result.current.getState()).harnessId).toBe("codex"),
+    );
+  });
+
+  it("goes by whose environment a sandbox host is in, not by who pays for it", async () => {
+    // No list of sandboxes answers here, so nothing says who pays.
+    directory.entry = personalSandboxEntry(HOST_ID);
+    onTestFinished(() => {
+      directory.entry = null;
+    });
+    accounts.providers = ["claude-code"];
+    const { result } = renderHookWithQueryClient(() => {
+      const startPick = useSandboxDefaultAgent({
+        settingsSeed: null,
+        hostId: HOST_ID,
+        stagedSurfaceKey: null,
+      });
+      return useComposerToolbarStore(
+        "landing",
+        fallbackSeedSource(null, HOST_CLIENT),
+        null,
+        {
+          hostClient: HOST_CLIENT,
+          hostId: HOST_ID,
+          chatLineCarriesAutoMode: null,
+          ultracodeCarried: false,
+          stagedSurfaceKey: null,
+          sendsToRestingSandbox: false,
+          startPick,
+        },
+      );
+    });
+
+    await waitFor(() =>
+      expect(chip(result.current.getState()).harnessId).toBe("claude"),
+    );
+  });
+
+  it("is never applied over a saved pick", async () => {
+    const { result } = renderWebToolbar(PICK);
+    stage(newTarget("linux", 2));
+
+    await waitFor(() =>
+      expect(chip(result.current.getState())).toMatchObject({
+        harnessId: "codex",
+        model: "gpt-6-astra",
+      }),
+    );
+  });
+
+  it.each([
+    ["another agent", "claude", "sonnet-5.5"],
+    ["the same agent with another model", "codex", "gpt-6-astra"],
+  ] as const)(
+    "keeps a pick of %s made while the accounts are being read",
+    (_name, harnessId, modelSlug) => {
+      accounts.reading = true;
+      const { result, rerender } = renderWebToolbar(null);
+      stage(newTarget("linux", 2));
+      act(() => {
+        result.current
+          .getState()
+          .setSelection({ harnessId, modelSlug, profileId: null });
+      });
+
+      accounts.reading = false;
+      rerender();
+
+      expect(result.current.getState().selection).toMatchObject({
+        harnessId,
+        modelSlug,
+      });
+    },
+  );
+});
+
+describe("an untouched box with the account's last pick", () => {
+  afterEach(() => {
+    useAccountLastPickStore.setState({ pick: null });
+  });
+
+  it.each([
+    ["takes the pick while nothing is staged", false, "claude"],
+    ["stays on the app's default with a team's sandbox staged", true, "codex"],
+  ] as const)("%s", async (_name, teamStaged, shown) => {
+    host.harnesses = host.available(true, true);
+    useAccountLastPickStore.setState({
+      pick: {
+        harnessId: "claude",
+        model: "sonnet-5.5",
+        reasoningEffort: null,
+        serviceTier: null,
+      },
+    });
+    if (teamStaged) {
+      useStagedSandboxStore.getState().stage(SURFACE, {
+        ...newTarget("linux", 2),
+        configuration: { kind: "team", teamId: "t", teamName: "T" },
+      });
+    }
+
+    // Wired as `landing-composer.tsx` wires the two hooks.
+    const { result } = renderHookWithQueryClient(() => {
+      const startPick = useSandboxDefaultAgent({
+        settingsSeed: null,
+        hostId: null,
+        stagedSurfaceKey: SURFACE,
+      });
+      return useComposerToolbarStore(
+        "landing",
+        fallbackSeedSource(null, HOST_CLIENT),
+        null,
+        {
+          hostClient: HOST_CLIENT,
+          hostId: HOST_ID,
+          chatLineCarriesAutoMode: null,
+          ultracodeCarried: false,
+          stagedSurfaceKey: SURFACE,
+          sendsToRestingSandbox: false,
+          startPick,
+        },
+      );
+    });
+
+    await waitFor(() =>
+      expect(chip(result.current.getState()).harnessId).toBe(shown),
+    );
   });
 });

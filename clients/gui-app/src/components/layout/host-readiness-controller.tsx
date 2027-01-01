@@ -923,9 +923,9 @@ function useHostlessSandboxBootstrap(readiness: SurfaceReadiness): boolean {
   const noHost = readiness.kind === "mobile-no-host";
   const staged = useStagedSandbox(useComposerSurfaceHostKey()) !== null;
   const catalogue = useSandboxCatalogue(noHost).data ?? null;
-  if (!noHost) return false;
   return (
-    staged || (catalogue !== null && defaultStageShape(catalogue) !== null)
+    noHost &&
+    (staged || (catalogue !== null && defaultStageShape(catalogue) !== null))
   );
 }
 

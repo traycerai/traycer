@@ -99,8 +99,8 @@ function TeamsTrip(props: {
       status={status}
       menu={null}
       buttons={buttons}
-      // The code entry has its own way back.
-      end={end === null || code.view !== null ? null : <EndButton end={end} />}
+      // A code entry opened from the menu has its own way back.
+      end={end === null || code.asked ? null : <EndButton end={end} />}
       below={below}
     />
   );

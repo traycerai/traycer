@@ -66,11 +66,12 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   `environment.communicationGraph.readPage` and `.readPairPage`, and the
  *   text and origin of their rows, `.readDetails`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
- *   agent guide (`environment.configuration.guide.*`), a person's drafts
- *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
- *   the files of their cloud drafts (`drafts.readFile`), so all of them work
- *   with no computer of the team running. And the titles of artifacts in any of
- *   a person's tasks (`epic.getArtifactTitles`): the request alone names those
+ *   agent guide (`environment.configuration.guide.*`), a person's drafts for
+ *   a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`), the
+ *   files of their cloud drafts (`drafts.readFile`) and the settings that
+ *   follow the account (`userSettings.*`), so all of them work with no
+ *   computer of the team running. And the titles of artifacts in any of a
+ *   person's tasks (`epic.getArtifactTitles`): the request alone names those
  *   tasks, which a computer shared with a team must not learn. Always the pool
  *   in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
@@ -1114,6 +1115,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   "terminal.plain.rename": "target-host",
   "terminal.readOutput": "target-host",
   "terminal.rename": "target-host",
+  // The settings that follow the account: read and written with no computer.
+  "userSettings.get": "pool-only",
+  "userSettings.merge": "pool-only",
   "workspace.browseFolders": "target-host",
   "workspace.mentionFiles": "target-host",
   "workspace.mentionFolders": "target-host",

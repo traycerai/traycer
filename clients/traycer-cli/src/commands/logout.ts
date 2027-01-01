@@ -30,7 +30,11 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
     await runWithCliStore(async (store) => {
       const before = await store.read();
       if (before !== null) {
-        await signOutSessionViaHttp(config.authnBaseUrl, before.refreshToken);
+        await signOutSessionViaHttp(
+          config.authnBaseUrl,
+          before.refreshToken,
+          false,
+        );
       }
       const outcome = await withCommitRetry(
         () => store.signOut(null, before?.token ?? null),

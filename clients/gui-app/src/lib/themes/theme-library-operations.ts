@@ -6,6 +6,7 @@ import {
   themeDefinitionSchema,
   type ThemeDefinition,
 } from "@/lib/themes/theme-definition";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { THEME_PRESETS } from "@/lib/theme-presets";
 import { getThemeImportConflicts } from "@/lib/themes/theme-library";
 
@@ -78,6 +79,7 @@ const THEME_REFUSALS = {
   "theme-appearance": "This theme does not have that appearance.",
   "theme-import-changed":
     "These themes changed while you were reviewing them. Review the import again or save copies to keep those changes.",
+  "theme-selection-changed": "The chosen theme changed in the meantime.",
   "theme-import-duplicate": "Import one version of each theme at a time.",
   "theme-import-pack": "A replacement theme pack is missing from this import.",
   "theme-invalid": "Theme changes could not be saved.",
@@ -172,8 +174,18 @@ function change(library: ThemeLibrary, operation: ThemeOperation): unknown {
         selected,
       };
     }
-    case "theme-install":
-      return installThemes(library, operation);
+    case "theme-install": {
+      const installed = installThemes(library, operation);
+      const { select } = operation;
+      if (select === undefined) return installed;
+      if (!jsonValuesEqual(library.selected, select.from))
+        throw new ThemeRefused("theme-selection-changed");
+      return chooseTheme(
+        chooseTheme(installed, "light", select.to.light),
+        "dark",
+        select.to.dark,
+      );
+    }
     case "theme-delete":
       return {
         ...library,
@@ -189,21 +201,8 @@ function change(library: ThemeLibrary, operation: ThemeOperation): unknown {
               : library.selected.dark,
         },
       };
-    case "theme-select": {
-      const { appearance, id } = operation;
-      if (
-        id !== null &&
-        !THEME_PRESETS.some((preset) => preset.id === id) &&
-        !library.themes.some(
-          (theme) => theme.id === id && theme.appearance === appearance,
-        )
-      )
-        throw new ThemeRefused("theme-appearance");
-      return {
-        ...library,
-        selected: { ...library.selected, [appearance]: id },
-      };
-    }
+    case "theme-select":
+      return chooseTheme(library, operation.appearance, operation.id);
     case "theme-clear-selection":
       return { ...library, selected: { light: null, dark: null } };
     case "theme-appearance": {
@@ -216,6 +215,54 @@ function change(library: ThemeLibrary, operation: ThemeOperation): unknown {
       return next;
     }
   }
+}
+
+function chooseTheme(
+  library: ThemeLibrary,
+  appearance: "light" | "dark",
+  id: string | null,
+): ThemeLibrary {
+  if (
+    id !== null &&
+    !THEME_PRESETS.some((preset) => preset.id === id) &&
+    !library.themes.some(
+      (theme) => theme.id === id && theme.appearance === appearance,
+    )
+  )
+    throw new ThemeRefused("theme-appearance");
+  return { ...library, selected: { ...library.selected, [appearance]: id } };
+}
+
+/** At most 100 characters, as every theme's name. */
+function nameOnThisDevice(name: string): string {
+  const suffix = " (this device)";
+  return `${name.slice(0, 100 - suffix.length)}${suffix}`;
+}
+
+/** The saved themes that `themes` write over and `keep` keeps, renamed. */
+function keptThemes(
+  library: ThemeLibrary,
+  themes: readonly ThemeDefinition[],
+  keep: Extract<ThemeOperation, { kind: "theme-install" }>["keep"],
+): ThemeDefinition[] {
+  if (keep === undefined) return [];
+  return library.themes.flatMap((theme) => {
+    const next = themes.find(({ id }) => id === theme.id);
+    if (
+      next === undefined ||
+      !Object.hasOwn(keep.ids, theme.id) ||
+      [next, ...keep.agreed].some((known) => jsonValuesEqual(known, theme))
+    )
+      return [];
+    const { collection: _pack, ...own } = theme;
+    return [
+      {
+        ...own,
+        id: keep.ids[theme.id],
+        name: nameOnThisDevice(theme.name),
+      },
+    ];
+  });
 }
 
 function installThemes(
@@ -251,6 +298,7 @@ function installThemes(
         !ids.has(theme.id) &&
         !(theme.collection && collections.has(theme.collection.id)),
     ),
+    ...keptThemes(library, themes, operation.keep),
     ...themes,
   ];
   const selected = { ...library.selected };

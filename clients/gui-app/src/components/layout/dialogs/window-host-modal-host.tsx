@@ -37,7 +37,8 @@ import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signe
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { getClientAppVersion } from "@/lib/app-version";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
+import { useLeaveNoHostAnswersToPage } from "@/stores/host/no-host-answers-store";
 import { appLogger } from "@/lib/logger";
 import {
   hostUpdateActionApplies,
@@ -92,6 +93,11 @@ export function WindowHostModalHost(props: {
    * is what sends a user there in the first place.
    */
   readonly bypassed: boolean;
+  /**
+   * Whether the page in front is the start page or a task. On the website each
+   * says itself, in its own place, that no computer answers.
+   */
+  readonly taskOrStartPage: boolean;
 }): ReactNode {
   const { narration, doorCoverHostId } = useWindowNarration();
   const inWhatsNew = useWhatsNewStore((state) => state.drawn);
@@ -102,6 +108,7 @@ export function WindowHostModalHost(props: {
     <NarratingWindowHostModal
       narration={narration}
       doorCoverHostId={doorCoverHostId}
+      taskOrStartPage={props.taskOrStartPage}
     />
   );
 }
@@ -204,6 +211,18 @@ function useUpdatingHostCard(
   return shown;
 }
 
+function useSwitchAccount(): WindowHostModalProps["onSwitchAccount"] {
+  const hostBinding = useHostBinding();
+  const queryClient = useQueryClient();
+  return hostBinding === null
+    ? undefined
+    : () => {
+        void useSignOutConfirmStore
+          .getState()
+          .signOut(queryClient, hostBinding.auth.prepareSignOut());
+      };
+}
+
 /**
  * Everything the modal needs to DRAW, read only once it is actually drawing.
  *
@@ -216,12 +235,12 @@ function NarratingWindowHostModal(props: {
     { readonly kind: "narrating" }
   >;
   readonly doorCoverHostId: string | null;
+  readonly taskOrStartPage: boolean;
 }): ReactNode {
   const localHostId = useReactiveLocalHostId();
   const narration = useUpdatingHostCard(props.narration, localHostId);
   const localUpdate = offersLocalHostUpdate(narration.variant, localHostId);
-  const hostBinding = useHostBinding();
-  const queryClient = useQueryClient();
+  const onSwitchAccount = useSwitchAccount();
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
   const controller = useHostReadinessController();
   const shellAdmission = useShellLocalPlaneAdmission();
@@ -289,11 +308,18 @@ function NarratingWindowHostModal(props: {
   // is naming WHICH card won, and re-deriving that from the readiness here
   // would be the second copy this suppression exists to avoid.
   useSuppressionLog(gateDrawn?.kind ?? null, narration);
+  const leftToPage = saidByPage({
+    taskOrStartPage: props.taskOrStartPage,
+    appOpen: gateDrawn === null && !gateBlocksApp(predicateInput),
+    narration,
+  });
+  useLeaveNoHostAnswersToPage(leftToPage === "no-host-answers");
   // A cold start with nothing to answer draws nothing: before the app opens
   // the gate shows the launch mark, and after it the app's own surfaces say
   // what is still connecting.
   const drawn =
     gateDrawn === null &&
+    leftToPage === null &&
     !signOutQuestionOpen &&
     (showStartupCard || narration.cause !== "cold-start");
   useMarkLocalUpdateCard(drawn && localUpdate);
@@ -305,14 +331,7 @@ function NarratingWindowHostModal(props: {
   useHoldNobodySignedInSession(drawnDoorCoverHostId);
   if (!drawn) return null;
   const narrationProps: WindowHostModalProps = {
-    onSwitchAccount:
-      hostBinding === null
-        ? undefined
-        : () => {
-            void useSignOutConfirmStore
-              .getState()
-              .signOut(queryClient, hostBinding.auth.prepareSignOut());
-          },
+    onSwitchAccount,
     cause: narration.cause,
     variant: narration.variant,
     failureBody: buildFailureBody({
@@ -365,6 +384,31 @@ function NarratingWindowHostModal(props: {
     return <WindowHostStartupCard {...narrationProps} />;
   }
   return <WindowHostModal {...narrationProps} />;
+}
+
+/**
+ * What the start page and a task say themselves on the website, or `null`. A
+ * card in the middle of the window would lie over their words, and over a
+ * message box that still takes text. They know a computer is too old from the
+ * version it lists, so one that only refused a connection keeps the card.
+ */
+function saidByPage(args: {
+  readonly taskOrStartPage: boolean;
+  readonly appOpen: boolean;
+  readonly narration: Extract<
+    WindowNarrationState,
+    { readonly kind: "narrating" }
+  >;
+}): "no-host-answers" | "older-host" | null {
+  if (!isWebApp() || !args.taskOrStartPage || !args.appOpen) return null;
+  const { cause, variant } = args.narration;
+  if (variant.kind === "update-host") {
+    const { code, hostVersion } = variant.detail;
+    return code === "older-host" && hostVersion !== null ? "older-host" : null;
+  }
+  return cause === "no-usable-host" && variant.kind === "offline"
+    ? "no-host-answers"
+    : null;
 }
 
 /**

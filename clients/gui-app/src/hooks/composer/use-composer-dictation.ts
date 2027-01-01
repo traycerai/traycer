@@ -13,6 +13,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useDictationInTask } from "@/lib/epics/writing-in-task";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { isWebApp } from "@/lib/mobile-app";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { createReportIssueDraftContext } from "@/lib/report-issue-draft-context";
 import { captureDictationFailure } from "@/lib/report-issue-error-capture";
@@ -80,12 +81,15 @@ export function useComposerDictation(
               dictationFailureClass === "speech_recognition_denied"
                 ? "Enable speech recognition for Traycer, then try again."
                 : "Enable microphone access for Traycer, then try again.",
-            action: {
-              label: "Open Settings",
-              onClick: () => {
-                void runnerHost.openMicrophoneSettings();
-              },
-            },
+            // A web page cannot open the browser's settings.
+            action: isWebApp()
+              ? undefined
+              : {
+                  label: "Open Settings",
+                  onClick: () => {
+                    void runnerHost.openMicrophoneSettings();
+                  },
+                },
           }
         : undefined,
       // `code` carries the failure class into the PUBLIC prefill: it is a fixed

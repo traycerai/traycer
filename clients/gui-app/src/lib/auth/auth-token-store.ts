@@ -12,6 +12,7 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { AUTH_ERROR_DISK_FULL } from "@traycer-clients/shared/auth/sign-in-storage";
+import { isWebApp } from "@/lib/mobile-app";
 
 /**
  * Renderer-side handle onto the shell's credentials-file token store.
@@ -96,7 +97,11 @@ export class AuthTokenStore {
       )
         return "kept";
       if (authnBaseUrl !== null && stored !== null)
-        await signOutSessionViaHttp(authnBaseUrl, stored.refreshToken);
+        await signOutSessionViaHttp(
+          authnBaseUrl,
+          stored.refreshToken,
+          isWebApp(),
+        );
       return this.tokenStore.delete(token);
     });
   }
@@ -146,7 +151,11 @@ export class AuthTokenStore {
           : { kind: "kept", credentials };
       }
       if (removed.kind === "deleted" && authnBaseUrl !== null) {
-        await signOutSessionViaHttp(authnBaseUrl, removed.refreshToken);
+        await signOutSessionViaHttp(
+          authnBaseUrl,
+          removed.refreshToken,
+          isWebApp(),
+        );
       }
       return removed;
     });
@@ -175,7 +184,11 @@ export class AuthTokenStore {
     );
     if (authnBaseUrl === null) return removed;
     if (removed.kind === "deleted") {
-      await signOutSessionViaHttp(authnBaseUrl, removed.refreshToken);
+      await signOutSessionViaHttp(
+        authnBaseUrl,
+        removed.refreshToken,
+        isWebApp(),
+      );
     } else if (
       removed.kind === "kept" &&
       removed.blockedByPendingSignIn !== true &&
@@ -188,6 +201,7 @@ export class AuthTokenStore {
       await signOutSessionViaHttp(
         authnBaseUrl,
         removed.credentials.refreshToken,
+        isWebApp(),
       );
     }
     return removed;

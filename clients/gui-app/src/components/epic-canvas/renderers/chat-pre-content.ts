@@ -1,3 +1,4 @@
+import { HOST_STORAGE_FULL_MESSAGE } from "@/lib/host/storage-full-copy";
 import type { ChatDeadTileBannerReason } from "./dead-tile-banner";
 import type {
   HostLeaseDeadState,
@@ -753,6 +754,11 @@ function liveHostDetail(
   const Host = sentenceCase(host);
   switch (evidence) {
     case "refused":
+      if (
+        session?.retries?.code === "CHAT_OPEN_FAILED" &&
+        session.retries.storageFull === true
+      )
+        return HOST_STORAGE_FULL_MESSAGE;
       return `${Host} has not opened it after ${describeAttempts(session?.retries?.count ?? 0)}. ${KEEPS_RETRYING}`;
     case "silent":
       return `${Host} is connected but hasn't sent it yet. It will appear here as soon as it arrives.`;

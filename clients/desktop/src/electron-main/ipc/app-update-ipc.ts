@@ -134,6 +134,7 @@ async function confirmInstall(
 ): Promise<boolean> {
   const report = await readCrossWindowUnsyncableReport(bridge);
   if (report.epics.length === 0) return true;
+  if (target.window.isDestroyed()) return false;
   let requestId: string | undefined;
   const contents = target.window.webContents;
   const onUnresponsive = (): void => {

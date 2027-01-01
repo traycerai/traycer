@@ -43,6 +43,11 @@ const listItemSchema = z.union([
 
 export type DevicePreferenceListItem = z.infer<typeof listItemSchema>;
 
+const themeSelectionSchema = z.strictObject({
+  light: z.string().nullable(),
+  dark: z.string().nullable(),
+});
+
 /**
  * A device record change named by what it does, applied by main to the live
  * record. The cap, position and identity of every collection, and the
@@ -123,6 +128,21 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     themes: z.array(z.unknown()).readonly(),
     replaceCollectionIds: z.array(z.string()).readonly(),
     expectedBaseline: z.string().nullable(),
+    /** Chooses `to` too, and applies nothing unless `from` is still chosen. */
+    select: z
+      .strictObject({ from: themeSelectionSchema, to: themeSelectionSchema })
+      .optional(),
+    /**
+     * Keeps each saved theme the install would write over as a theme of its
+     * own, under the id `ids` gives for its old one. Not one of `agreed`,
+     * versions that `themes` are the next ones of.
+     */
+    keep: z
+      .strictObject({
+        agreed: z.array(z.unknown()).readonly(),
+        ids: z.record(z.string(), z.string()),
+      })
+      .optional(),
   }),
   z.strictObject({ kind: z.literal("theme-delete"), id: z.string() }),
   z.strictObject({
@@ -259,6 +279,12 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   "traycer-gui-app:feature-announcements": [
     operations("consumed"),
     operations("claimants"),
+  ],
+  // One setting's value is one answer of the cloud: two windows' values are
+  // never mixed member by member.
+  "traycer-gui-app:account-settings-sync": [
+    whole("diff", "known", "*"),
+    whole("diff", "baseline", "*"),
   ],
   // Unsent drafts: each draft is sent whole, and a draft leaves the record
   // only by the named removal of the window that sent or discarded it, so a

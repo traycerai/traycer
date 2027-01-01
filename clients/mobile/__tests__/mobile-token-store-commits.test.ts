@@ -83,6 +83,7 @@ function hostAt(authnBaseUrl: string): MobileRunnerHost {
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     serverBaseUrl: "http://localhost:5010",
     iapKey: null,
     iapAudience: "",

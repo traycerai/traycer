@@ -52,6 +52,7 @@ import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { epicPathname } from "@/lib/routes";
 
 const EPIC_ID = "jump-task";
 const CHAT_ID = "jump-chat";
@@ -143,7 +144,7 @@ const home = createRoute({
 });
 const epicRoute = createRoute({
   getParentRoute: () => root,
-  path: "/epics/$epicId/$tabId",
+  path: "/task/$epicId/$tabId",
   component: TaskRoute,
 });
 const historyRoute = createRoute({
@@ -282,7 +283,10 @@ it.each(["plain", "repaired"] as const)(
       const entered = Promise.withResolvers<void>();
       stopBlocking = router.history.block({
         blockerFn: ({ nextLocation }) => {
-          if (nextLocation.pathname !== `/epics/other-task/${otherTab}`)
+          if (
+            nextLocation.pathname !==
+            epicPathname({ epicId: "other-task", tabId: otherTab })
+          )
             return false;
           entered.resolve();
           return late.promise;
@@ -307,7 +311,7 @@ it.each(["plain", "repaired"] as const)(
       notify(router.navigate, NOTIFICATION_TARGET),
     );
     const tabId = taskTabId();
-    const taskPath = `/epics/${EPIC_ID}/${tabId}`;
+    const taskPath = epicPathname({ epicId: EPIC_ID, tabId });
     expect(router.history.location.pathname).toBe(taskPath);
     expect(getTabNavigationDiagnostics().pendingTokenCount).toBe(0);
     if (mode === "repaired") {
@@ -392,7 +396,9 @@ it.each([
         );
     });
     const tabId = taskTabId();
-    expect(router.history.location.pathname).toBe(`/epics/${EPIC_ID}/${tabId}`);
+    expect(router.history.location.pathname).toBe(
+      epicPathname({ epicId: EPIC_ID, tabId }),
+    );
     expectJump(
       existing ? "existing-chat" : chatInstance(tabId, CHAT_ID),
       published,

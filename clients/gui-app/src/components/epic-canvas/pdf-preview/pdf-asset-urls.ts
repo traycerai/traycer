@@ -4,8 +4,12 @@
  * scanned pages incorrectly rather than failing - see that plugin's comment.
  */
 
-/** Mirrors `PDFJS_ASSET_DIR`; `pdf-asset-urls.test.ts` holds the two together. */
-const PDFJS_ASSET_DIR = "pdfjs";
+import { version as pdfjsVersion } from "pdfjs-dist";
+import {
+  PDFJS_ASSET_DIR,
+  webPdfjsAssetDir,
+} from "@/components/epic-canvas/pdf-preview/pdf-asset-dir";
+import { isWebApp } from "@/lib/mobile-app";
 
 export interface PdfDataFileUrls {
   readonly cMapUrl: string;
@@ -16,14 +20,18 @@ export interface PdfDataFileUrls {
 }
 
 /**
- * Resolved against `document.baseURI`, which is the one base that is correct
- * on all three surfaces the viewer ships to: the Vite dev server's origin,
- * the desktop's `app://renderer/` scheme, and Capacitor's local origin. The
+ * Resolved against `document.baseURI`, which is correct for the Vite dev
+ * server's origin, the desktop's `app://renderer/` scheme and Capacitor's
+ * local origin. The website is served from the root of its origin while its
+ * page address is a route (`/task/...`), so there the path starts at the root. The
  * trailing slash is load-bearing - pdf.js appends filenames to these and
  * rejects a base without one.
  */
 function dataFileUrl(directory: string): string {
-  return new URL(`${PDFJS_ASSET_DIR}/${directory}/`, document.baseURI).href;
+  const folder = isWebApp()
+    ? `/${webPdfjsAssetDir(pdfjsVersion)}`
+    : PDFJS_ASSET_DIR;
+  return new URL(`${folder}/${directory}/`, document.baseURI).href;
 }
 
 export function pdfDataFileUrls(): PdfDataFileUrls {

@@ -4025,6 +4025,8 @@ describe("RemoteSession host-leg resume", () => {
     });
 
     it("charges the pacer for a rewritten credential when it reaches the socket: a leg that dies while it is sealed leaves no charge", async () => {
+      // The first redial's spread drawn at zero: it is due at once.
+      vi.spyOn(Math, "random").mockReturnValue(0);
       const { fixture, plane } = await pacedFixture(true);
       const { host, session } = fixture;
       await drainToBetweenOneAndTwoLargeFrames(fixture, plane);

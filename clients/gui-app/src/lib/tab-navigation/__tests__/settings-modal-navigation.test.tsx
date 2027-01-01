@@ -89,7 +89,7 @@ function buildRouter(initialEntries: ReadonlyArray<string>) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-route" />,
   });
   const settingsRoutes = ["providers", "host", "general"].map((section) =>

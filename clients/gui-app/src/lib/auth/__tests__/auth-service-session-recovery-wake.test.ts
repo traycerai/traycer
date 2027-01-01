@@ -192,7 +192,7 @@ describe("AuthService session recovery - wake mid-probe", () => {
     expect(callsWhenHung).toBeGreaterThan(0);
 
     // The wake signal lands while that probe is in flight.
-    // `nudgeSessionRecoveryOnWake` sees `sessionRecoveryInFlight === true`
+    // `retrySessionRecovery` sees `sessionRecoveryInFlight === true`
     // and only records `sessionRecoveryRerunRequested = true` here - the
     // seam this test drives is `IRunnerHost.onSystemResumed`, the
     // deterministic test double `installWakeRefreshListeners` wires

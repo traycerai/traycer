@@ -32,6 +32,7 @@ import { useTaskMoveReads } from "@/hooks/task-move/use-task-move-reads";
 import { useAcceptedRequest } from "@/hooks/task-move/use-task-move-request";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
+import { readActiveEpicIdFromPath } from "@/lib/routes";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   closeSystemOverlay,
@@ -53,6 +54,7 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTabsStore, type TabsStoreState } from "@/stores/tabs/store";
 import {
+  taskMoveInstanceKey,
   moveDraftKey,
   useTaskMoveDialogStore,
   type SuspendedMoveForConnectors,
@@ -81,18 +83,15 @@ function isSettingsActiveInLayout(state: TabsStoreState): boolean {
   );
 }
 
-function epicIdFromPathname(pathname: string): string | null {
-  const match = /^\/epics\/([^/]+)/.exec(pathname);
-  return match?.[1] ?? null;
-}
-
 function matchesReturnPathname(
   pathname: string,
   returnPathname: string,
 ): boolean {
   if (pathname === returnPathname) return true;
-  const returnEpic = epicIdFromPathname(returnPathname);
-  return returnEpic !== null && epicIdFromPathname(pathname) === returnEpic;
+  const returnEpic = readActiveEpicIdFromPath(returnPathname);
+  return (
+    returnEpic !== null && readActiveEpicIdFromPath(pathname) === returnEpic
+  );
 }
 
 /**
@@ -248,16 +247,25 @@ function TaskMoveAcceptDialog(props: {
   const request = useAcceptedRequest(target);
   const starting = useTaskMoveStarting();
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
+  const viewerId = useCloudChatViewerId();
   const { startedByViewer } = request;
 
   useEffect(() => {
     if (!startedByViewer || starting) return;
     showStarted({
+      viewerId,
       taskId: target.taskId,
       moveId: target.moveId,
       teamName: "Personal",
     });
-  }, [startedByViewer, starting, showStarted, target.taskId, target.moveId]);
+  }, [
+    viewerId,
+    startedByViewer,
+    starting,
+    showStarted,
+    target.taskId,
+    target.moveId,
+  ]);
 
   const endIfRequestRefused = (code: TaskMoveRefusalCode): boolean => {
     if (!endsTaskMoveRequest(code)) return false;
@@ -704,6 +712,29 @@ function useStartedMoveHandOff(
   const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
   const queryClient = useQueryClient();
   const { taskId, teamName } = target;
+  const handOff = useCallback(() => {
+    const dialogs = useTaskMoveDialogStore.getState();
+    // Both the poll and the reply can win. Showing progress consumes
+    // this review, so a later reply cannot navigate again or replace another.
+    if (
+      dialogs.target !== target &&
+      (dialogs.acceptTarget?.taskId !== taskId ||
+        dialogs.acceptTarget.moveId !== moveId)
+    ) {
+      // Keep watching a successful start behind another task's review.
+      if (
+        (dialogs.acceptTarget || dialogs.target) &&
+        dialogs.acceptTarget?.taskId !== taskId &&
+        dialogs.target?.taskId !== taskId &&
+        dialogs.started?.moveId !== moveId
+      )
+        showStarted({ viewerId, taskId, moveId, teamName });
+      return;
+    }
+    showStarted({ viewerId, taskId, moveId, teamName });
+    if (!dialogs.hiddenMoveIds.has(taskMoveInstanceKey(taskId, moveId)))
+      openTask();
+  }, [target, viewerId, taskId, moveId, teamName, showStarted, openTask]);
   const send = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "start") return;
     if (answer.kind === "refused") {
@@ -726,8 +757,7 @@ function useStartedMoveHandOff(
       toast("The move didn't start. Check it, then press Move again.");
       return;
     }
-    showStarted({ taskId, moveId, teamName });
-    openTask();
+    handOff();
   });
   const ownMoveSeen =
     current?.kind === "move" &&
@@ -735,8 +765,8 @@ function useStartedMoveHandOff(
     current.move.state !== "requested";
   useEffect(() => {
     if (!ownMoveSeen) return;
-    showStarted({ taskId, moveId, teamName });
-  }, [ownMoveSeen, showStarted, taskId, moveId, teamName]);
+    handOff();
+  }, [ownMoveSeen, handOff]);
   return send;
 }
 
@@ -745,7 +775,7 @@ function useOpenMovingTask(taskId: string, title: string | null): () => void {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  const showing = pathname.startsWith(`/epics/${taskId}/`);
+  const showing = readActiveEpicIdFromPath(pathname) === taskId;
   return useCallback(() => {
     closeSystemOverlay();
     if (showing) return;

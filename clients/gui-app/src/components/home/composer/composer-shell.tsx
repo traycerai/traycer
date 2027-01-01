@@ -37,7 +37,7 @@ import type { FileTransferDragOverlayVariant } from "@/lib/files/file-transfer-p
 import { chordFromEventCtrlAware } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 
 /**
@@ -610,10 +610,11 @@ export interface ComposerAreaProps {
 }
 
 /**
- * Where the open phone sheet sits. A BROWSER's keyboard (iOS Safari overlays it
+ * Where the open phone sheet sits. A dev browser tab's keyboard (iOS Safari overlays it
  * and leaves `--keyboard-inset` at 0, so the surface still runs under it) lifts
- * the sheet's bottom by the measured cover. The installed app measures the same
- * cover but its shell already subtracts it, so there this stays out of the way.
+ * the sheet's bottom by the measured cover. In the installed app and on the
+ * website the shell already subtracts the keyboard, so there this stays out of
+ * the way.
  * Mounted only while the phone sheet is open: measuring the cover lays the
  * document out, and a closed or desktop composer has no use for it.
  */
@@ -628,7 +629,7 @@ function PhoneComposerSheetSlot({
       ref={slotRef}
       data-composer-sheet-slot=""
       style={
-        !isMobileApp() && browserKeyboardInset > 0
+        !isMobileApp() && !isWebApp() && browserKeyboardInset > 0
           ? { bottom: `calc(${browserKeyboardInset}px + 1rem)` }
           : undefined
       }

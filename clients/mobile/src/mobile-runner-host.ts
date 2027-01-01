@@ -1,74 +1,8 @@
-import {
-  PHONE_BASE_COUNT,
-  PHONE_BASE_TOTAL_BYTES,
-} from "@traycer/protocol/common/list-check";
-import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
-import { listVolume } from "@traycer/protocol/common/list-volume";
-import { type ListRead } from "@traycer/protocol/common/list-read";
-import {
-  createSandboxSetupBuildCalls,
-  type SandboxSetupBuildCalls,
-} from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import {
-  readBrowserSandboxCostsForAccount,
-  readSandboxCostsForAccount,
-} from "@traycer-clients/shared/host-client/sandbox-cost-list";
+import { appLogger } from "@/lib/logger";
+import { readSandboxCostsForAccount } from "@traycer-clients/shared/host-client/sandbox-cost-list";
 import { nativeEnvironmentTransport } from "./native-environment-transport";
 import { signRs256WithWebCrypto } from "@traycer-clients/shared/auth/google-token-exchange";
-import {
-  createIapIdTokenProvider,
-  type IapProxyTokenProvider,
-} from "@traycer-clients/shared/auth/iap-id-token";
-import {
-  saveAutoPolicyViaHttp,
-  type AutoPolicySaveResult,
-} from "@traycer-clients/shared/host-client/auto-policy-save";
-import {
-  attachTaskEnvironmentViaHttp,
-  type TaskEnvironmentAttachmentRequest,
-  type TaskEnvironmentAttachmentResult,
-} from "@traycer-clients/shared/host-client/task-environment-attachment";
-import {
-  taskMoveViaHttp,
-  type TaskMoveCall,
-  type TaskMoveResult,
-} from "@traycer-clients/shared/host-client/task-move";
-import {
-  botConnectorSettingsViaHttp,
-  type BotConnectorSettingsRequest,
-  type BotConnectorSettingsResult,
-} from "@traycer-clients/shared/host-client/bot-connector-settings";
-import {
-  skillsRequestViaHttp,
-  type SkillsRequestResult,
-  type SkillsRoute,
-} from "@traycer-clients/shared/host-client/skills-request";
-import {
-  a2aReviewRequestViaHttp,
-  type A2aReviewRequestResult,
-  type A2aReviewRoute,
-} from "@traycer-clients/shared/host-client/a2a-review-request";
-import {
-  listEnvironmentsViaHttp,
-  type EnvironmentDirectoryResult,
-} from "@traycer-clients/shared/host-client/environment-directory";
-import {
-  readHostOwnershipViaHttp,
-  type HostOwnershipResult,
-} from "@traycer-clients/shared/host-client/host-ownership";
-import {
-  listTeamComputersViaHttp,
-  type TeamComputersResult,
-} from "@traycer-clients/shared/host-client/team-computers";
-import {
-  mintTeamComputerInstallTokenViaHttp,
-  type TeamComputerInstallTokenResult,
-} from "@traycer-clients/shared/host-client/team-computer-install";
-import {
-  releaseTeamComputerViaHttp,
-  type TeamComputerReleaseResult,
-} from "@traycer-clients/shared/host-client/team-computer-release";
-import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
+import { createIapIdTokenProvider } from "@traycer-clients/shared/auth/iap-id-token";
 import {
   MobileSandboxArtifacts,
   SandboxArtifacts,
@@ -78,23 +12,9 @@ import { Capacitor, type PluginListenerHandle } from "@capacitor/core";
 import { AppLauncher } from "@capacitor/app-launcher";
 import { Network, type ConnectionStatus } from "@capacitor/network";
 import { SecureStoragePlugin } from "capacitor-secure-storage-plugin";
-import {
-  applySlowDown,
-  createPollSchedule,
-  DEFAULT_DEVICE_REQUEST_TIMEOUT_MS,
-  isDeviceExpired,
-  pollDeviceToken,
-  resetPollInterval,
-  startDeviceAuthorization,
-  withReturnScheme,
-  type DeviceAuthorizationResult,
-  type DeviceClientId,
-  type DevicePollSchedule,
-} from "@traycer-clients/shared/auth/device-auth";
-import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
+import type { DeviceClientId } from "@traycer-clients/shared/auth/device-auth";
 import {
   createHostTokenSource,
-  type HostTokenSource,
   type IdentifyingHostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { createSecureStorageHostTokenPersistence } from "@traycer-clients/shared/auth/host-token-secure-storage";
@@ -104,68 +24,9 @@ import {
   credentialsIdentityFromAuthenticatedUser,
   refreshOnceAbortable,
   validateAuthTokenIdentityAccessOnceAbortable,
-  validateAuthTokenIdentityAccessOnly,
 } from "@traycer-clients/shared/auth/auth-validation";
-import {
-  listUserSessionsViaHttp,
-  mintHostCredentialViaHttp,
-  requestStepUpChallengeViaHttp,
-  revokeAllSessionsViaHttp,
-  claimWhatsNewViaHttp,
-  revokeUserSessionViaHttp,
-  toRetainedStepUpVerifyResult,
-  verifyStepUpChallengeViaHttp,
-  type ListUserSessionsFetchResult,
-  type MintHostCredentialFetchResult,
-  type RetainedStepUpVerifyFetchResult,
-  type RevokeAllSessionsFetchResult,
-  type WhatsNewClaimFetchResult,
-  type WhatsNewRelease,
-  type RevokeUserSessionFetchResult,
-  type StepUpChallengeFetchResult,
-} from "@traycer-clients/shared/auth/devices-sessions-fetcher";
-import {
-  linkLoginStatusViaHttp,
-  mintLinkLoginCodeViaHttp,
-  respondLinkLoginViaHttp,
-  type LinkLoginStatusFetchResult,
-  type MintLinkLoginCodeFetchResult,
-  type RespondLinkLoginFetchResult,
-} from "@traycer-clients/shared/auth/link-login";
-import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
-import type { HostListResponse } from "@traycer/protocol/host/host-status";
-import {
-  type DirectoryRead,
-  isWithinRelayFuseGrace,
-  orderedTransport,
-  readHostDirectory,
-  relayFleetRoute,
-  type HostListFetchResult,
-} from "@traycer-clients/shared/host-client/remote-fetcher";
-import { appLogger } from "@/lib/logger";
-import type { SavedHosts } from "@/lib/host/remembered-hosts";
-import {
-  PhoneListings,
-  type ListedHostKey,
-  type PhoneView,
-} from "./phone-listings";
-import {
-  updateHostVersionPolicyViaHttp,
-  type UpdateHostVersionPolicyFetchResult,
-  type UpdateHostVersionPolicyInput,
-} from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
-import {
-  deregisterHostViaHttp,
-  type DeregisterHostFetchResult,
-} from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import type {
   CredentialsMigrationOutcome,
-  DeviceFlowAuthorization,
-  DeviceFlowResult,
-  DeviceFlowSession,
-  FleetRefreshOutcome,
-  HostRestartRequestResult,
-  IDeviceFlowHost,
   IDeviceDescriber,
   IFileSaveHost,
   ILinkCodeScanner,
@@ -181,17 +42,11 @@ import type {
   ISystemBackHost,
   AccountCredentialDeletion,
   ITokenStore,
-  ITrayState,
-  IWorkspaceFoldersHost,
-  LocalHostSnapshot,
-  LocalHostUnresponsive,
   MicrophoneAccessStatus,
   NotificationShowOutcome,
   PushPermissionState,
   PushRegistrationState,
   PushSeverity,
-  NativeHostListings,
-  RegisteredHostsChange,
   StoredAuthTokens,
   StoredCredentials,
   StoredCredentialsIdentity,
@@ -200,103 +55,19 @@ import type {
   TokenRotateResult,
   TokenStoreChange,
   SignInSaveResult,
-  TrayEpic,
-  TrayIndicatorState,
   VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { HostPageViewBridge } from "@traycer-clients/shared/platform/host-page-view";
 import {
-  createInProcessSelectionAuthority,
-  InMemoryAuthorityIdentitySource,
-  InMemoryHostFleetSource,
-  inertLocalHostOutageSignal,
-  unavailableLocalHostEnsurePort,
-} from "@traycer-clients/shared/host-selection/in-process-selection-authority";
-import {
-  createIncrementingIncarnationIds,
-  silentAuthorityLog,
-  systemAuthorityClock,
-} from "@traycer-clients/shared/host-selection/selection-authority-engine";
-import type {
-  HostFleetEntry,
-  HostFleetRoute,
-  SelectionAuthorityClient,
-} from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
-import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
-import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
+  disposable,
+  type Disposable,
+} from "@traycer-clients/shared/platform/uri-callback";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
-import {
-  createSandboxViaHttp,
-  destroySandboxViaHttp,
-  fetchSandboxCatalogueViaHttp,
-  fetchSandboxCostViaHttp,
-  fetchSandboxViaHttp,
-  fetchTraycerModelsViaHttp,
-  getSandboxAutomationViaHttp,
-  keepSandboxViaHttp,
-  listSandboxesViaHttp,
-  exchangeSandboxList,
-  type SandboxListTransport,
-  openSandboxAutomationViaHttp,
-  patchSandboxViaHttp,
-  cancelSandboxWakeViaHttp,
-  runSandboxVerbViaHttp,
-  updateSandboxVersionPolicyViaHttp,
-  type SandboxAutomationFetchResult,
-  type SandboxAutomationOpenFetchResult,
-  type SandboxCatalogueFetchResult,
-  type SandboxCostsFetchResult,
-  type SandboxCostFetchResult,
-  type SandboxFetchResult,
-  type SandboxCreateFetchResult,
-  type SandboxDestroyGuard,
-  type SandboxListFetchResult,
-  type SandboxCancelWakeFetchResult,
-  type SandboxLifecycleVerbFetchResult,
-  type SandboxVerbFetchResult,
-  type SandboxVersionPolicyFetchResult,
-  type TraycerModelsFetchResult,
-} from "@traycer-clients/shared/host-client/sandbox-control";
-import {
-  fetchNotificationEntryStatesViaHttp,
-  type NotificationEntryStatesFetchResult,
-} from "@traycer-clients/shared/host-client/notification-entry-states";
-import {
-  voiceSessionsAnswerViaHttp,
-  voiceSessionsAvailabilityViaHttp,
-  voiceSessionsEndViaHttp,
-  voiceSessionsMintViaHttp,
-  type VoiceAnswerFetchResult,
-  type VoiceAnswerRequest,
-  type VoiceAvailabilityFetchResult,
-  type VoiceSessionEndFetchResult,
-  type VoiceSessionIndicator,
-  type VoiceSessionMintFetchResult,
-  type VoiceSessionMintRequest,
-  type VoiceTrayAction,
-} from "@traycer-clients/shared/host-client/voice-sessions";
-import {
-  replaceEnvironmentApiKeyViaHttp,
-  type EnvironmentApiKeyReplaceRequest,
-  type EnvironmentApiKeyReplaceResult,
-  fetchEnvironmentProvidersViaHttp,
-  fetchSandboxGrantsViaHttp,
-  fetchTeamEnvironmentViaHttp,
-  type EnvironmentProvidersFetchResult,
-  type SandboxGrantsFetchResult,
-  type TeamEnvironmentFetchResult,
-} from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type {
-  SandboxAutomationOpenTarget,
-  SandboxCreateRequest,
-  SandboxLifecycleVerb,
-  SandboxPatchRequest,
-  SandboxVerbGesture,
-} from "@traycer/protocol/host/sandbox-control";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type { MobileAuthSheet } from "./auth-sheet";
 import type { MobileAppLinks } from "./app-links";
 import type { MobileConnectorLinks } from "./connector-links";
@@ -304,10 +75,9 @@ import type { MobileConnectorReturns } from "./connector-returns";
 import { MobileConnectorReturnStore } from "./connector-return-store";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
-import { approveVisibleScreen } from "./sentry";
+import { approveVisibleScreen } from "@traycer-clients/shared/crash-reports/page-crash-reports";
 import { RotationCodeStore } from "./rotation-code";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
-import { SignedInUser } from "./signed-in-user";
 import {
   MobileDeliveredNotifications,
   type DeliveredNotificationsPlatform,
@@ -316,111 +86,16 @@ import {
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import type { CredentialCommit } from "./push-binding";
-
-/**
- * One selection-fleet member: a host id, whether it is a sandbox and whether
- * a team owns it.
- */
-export interface FleetHostRow {
-  readonly hostId: string;
-  readonly sandbox: boolean;
-  readonly teamOwned: boolean;
-  /** `HostFleetEntry.route`. */
-  readonly route: HostFleetRoute;
-  /** Registry identity for the final admission check; loopback has none. */
-  readonly hostKey?: ListedHostKey;
-}
-
-type MobileFleetRead = {
-  readonly response?: HostListResponse;
-  readonly rows: readonly FleetHostRow[];
-  readonly registry: ListedRegistry | null;
-};
-
-/** The computers a read named, and whether it can say there are no others. */
-interface ListedRegistry {
-  readonly hostIds: readonly string[];
-  readonly complete: boolean;
-}
-
-/** One read of the registry, as both of its callers see it. */
-type ListingAnswer =
-  | Exclude<HostListFetchResult, { kind: "ok" }>
-  | { readonly kind: "discarded" }
-  | {
-      readonly kind: "ok";
-      readonly response: HostListResponse;
-      readonly registry: ListedRegistry;
-    };
-
-interface ListingReader {
-  readonly identityKey: string | null;
-  readonly generation: number;
-  readonly credentialVersion: number;
-}
-
-function listedRegistry(view: PhoneView): ListedRegistry {
-  return {
-    hostIds: [...view.ids],
-    complete: view.kind === "complete" && view.enumerate() !== null,
-  };
-}
-
-/** Why a read failed, in the words its caller already handles. */
-function failedListing(cause: unknown): ListingAnswer {
-  if (typeof cause !== "object" || cause === null || !("kind" in cause))
-    return { kind: "network-error" };
-  if ("discarded" in cause && cause.discarded === true)
-    return { kind: "discarded" };
-  if (cause.kind !== "unauthorized") return { kind: "network-error" };
-  const status = "status" in cause ? cause.status : undefined;
-  return status === 401 || status === 403
-    ? { kind: "unauthorized", status }
-    : { kind: "unauthorized" };
-}
-
-/** The fleet rows one registry listing describes. */
-function fleetRowsOfListing(
-  response: HostListResponse,
-): readonly FleetHostRow[] {
-  const nowMs = Date.now();
-  return response.hosts.map((host) => ({
-    hostId: host.hostId,
-    hostKey: {
-      publicKey: host.publicKey,
-      pqPublicKey: host.pqPublicKey ?? null,
-      registrationRevision: host.registrationRevision,
-    },
-    sandbox: host.kind === "sandbox",
-    teamOwned: host.owner?.kind === "team",
-    route: relayFleetRoute(
-      host.status.connectivity,
-      isWithinRelayFuseGrace(host.status, nowMs),
-    ),
-  }));
-}
-
-function sameFleetHosts(
-  left: readonly HostFleetEntry[],
-  right: readonly HostFleetEntry[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((entry, index) => {
-      const other = right[index];
-      return (
-        other !== undefined &&
-        entry.hostId === other.hostId &&
-        entry.kind === other.kind &&
-        entry.teamOwned === other.teamOwned &&
-        entry.route === other.route
-      );
-    })
-  );
-}
+import {
+  InPageRunnerHost,
+  type InPageRunnerHostOptions,
+} from "@traycer-clients/shared/host-client/in-page-runner-host";
+import { InPageDeviceFlowHost } from "@traycer-clients/shared/auth/in-page-device-flow";
 
 export interface MobileRunnerHostOptions {
   readonly signInUrl: string;
+  /** The web app's public address (`IRunnerHost.webAppBaseUrl`). */
+  readonly webAppBaseUrl: string | null;
   readonly authnBaseUrl: string;
   /** traycer-server, which serves the sandbox control plane. */
   readonly serverBaseUrl: string;
@@ -442,8 +117,8 @@ export interface MobileRunnerHostOptions {
   /** The server pool's endpoint (`IRunnerHost.poolBaseUrl`); `""` for none. */
   readonly poolBaseUrl: string;
   /**
-   * OS push lifecycle owner, or `null` where pushes cannot exist (the dev web
-   * entry, tests). Its click relay and its permission reads are consumed here -
+   * OS push lifecycle owner, or `null` where pushes cannot exist
+   * (tests). Its click relay and its permission reads are consumed here -
    * registration itself follows the token store on its own once `start()` runs
    * in bootstrap.
    */
@@ -452,9 +127,8 @@ export interface MobileRunnerHostOptions {
    * Jumps to this app's notification page in the OS Settings app - the only
    * repair path once the OS has remembered a refusal. Injected (rather than
    * called from here) so the native-settings plugin stays in the bootstrap
-   * entry and these host tests stay plugin-free; `null` on the dev web entry,
-   * where there is no OS page to open - which also makes `pushPermission`
-   * itself `null` there (see `buildPushPermission`).
+   * entry and these host tests stay plugin-free. `null` (tests) also makes
+   * `pushPermission` itself `null` (see `buildPushPermission`).
    */
   readonly openPushSettings: (() => Promise<void>) | null;
   /**
@@ -462,8 +136,7 @@ export interface MobileRunnerHostOptions {
    * Info.plist / AndroidManifest), threaded into the verification URL as
    * `return_scheme` so the cloud's /device approval page can bounce the OS
    * back to this app after approval. `null` where no scheme is registered
-   * (the dev web entry, tests) - firing `traycer://` from a plain browser tab
-   * would launch an installed production app instead.
+   * (tests).
    */
   readonly returnScheme: string | null;
   /**
@@ -473,42 +146,25 @@ export interface MobileRunnerHostOptions {
    * out of this module's web-safe dependency set.
    */
   readonly authSheet: MobileAuthSheet | null;
-  /**
-   * Overrides where the selection authority's fleet membership comes from, or
-   * `null` for the production answer (the registry list under the stored
-   * bearer). The dev entry passes the same dev-slot source the directory's
-   * `remoteFetcher` uses, so the authority can derive an effective host for a
-   * loopback dev host that is not registered in the cloud. Resolves to the
-   * fleet's rows, each flagged sandbox or not, or `null` on a transient
-   * failure (the current fleet is retained - a blip must not read as "you own
-   * no hosts"). Given the stored sign-in, or `null` while signed out.
-   */
-  readonly fleetHostIds:
-    | ((
-        stored: StoredCredentials | null,
-      ) => Promise<readonly FleetHostRow[] | null>)
-    | null;
-  /**
-   * The installed app's saved computers, or `null` in a browser tab, which
-   * keeps nothing between loads.
-   */
-  readonly savedHosts: SavedHosts | null;
+  /** The dev stack's own fleet, or `null` for the account's registry list. */
+  readonly savedHosts: InPageRunnerHostOptions["savedHosts"];
+  readonly fleetHostIds: InPageRunnerHostOptions["fleetHostIds"];
   /**
    * Native QR scanner for link-login sign-in, or `null` where no camera
-   * exists (the dev web entry, tests). Constructed by the entry point so the
+   * exists (tests). Constructed by the entry point so the
    * barcode-scanner plugin import stays out of this module's web-safe
    * dependency set.
    */
   readonly linkCodeScanner: ILinkCodeScanner | null;
   /**
-   * Native device self-description for the approver's prompt, or `null` on
-   * the web entry. Constructed by the entry point for the same web-safety
-   * reason as the scanner.
+   * Native device self-description for the approver's prompt, or `null`
+   * (tests). Constructed by the entry point for the same web-safety reason as
+   * the scanner.
    */
   readonly deviceDescriber: IDeviceDescriber | null;
   /**
    * OS-delivered link-login codes (a QR scanned by the system camera), or
-   * `null` on the web entry, which no OS opens URLs into. Constructed and
+   * `null` where no OS opens URLs into the app (tests). Constructed and
    * started by the entry point to buffer arrivals before the host exists.
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
@@ -519,10 +175,8 @@ export interface MobileRunnerHostOptions {
   /**
    * Native save route for everything the GUI exports (artifact markdown, the
    * usage image, a Mermaid PNG, a chat image), or `null` where the plugins it
-   * needs have no implementation - the dev web entry, tests. Constructed by
-   * the entry point for the same web-safety reason as the scanner above, and
-   * `null` is not a degradation there: a browser tab still has the File System
-   * Access API and `<a download>`, which is exactly what gui-app falls back to.
+   * needs have no implementation (tests). Constructed by the entry point for
+   * the same web-safety reason as the scanner above.
    */
   readonly fileSave: IFileSaveHost | null;
   /**
@@ -547,8 +201,7 @@ export interface MobileRunnerHostOptions {
   /**
    * The microphone permission, its settings page and a live voice session's
    * interruptions (see `voice-audio.ts`), or `null` where there is no OS to
-   * ask (the dev web entry, tests): access then resolves `"granted"` and
-   * `getUserMedia` drives the browser's own prompt.
+   * ask (tests): access then resolves `"granted"`.
    */
   readonly voiceAudio: MobileVoiceAudio | null;
   /**
@@ -558,20 +211,20 @@ export interface MobileRunnerHostOptions {
   readonly deviceDictation: IDeviceDictationHost | null;
   /**
    * The app icon count (see `app-badge.ts`), or `null` where the app has no
-   * icon (the dev web entry, tests). `plugin` is the native writer, `null`
+   * icon (tests). `plugin` is the native writer, `null`
    * where the OS has no badge call (Android): the count is then kept and
    * never written.
    */
   readonly appBadge: { readonly plugin: AppBadgePluginSlice | null } | null;
   /**
    * Opens a host's loopback page in the phone's own web view
-   * (`host-page-view.ts`), or `null` where there is no native shell (the dev
-   * web entry, tests).
+   * (`host-page-view.ts`), or `null` where there is no native shell
+   * (tests).
    */
   readonly hostPageView: HostPageViewBridge | null;
   /**
    * The OS list of delivered notifications (see `delivered-notifications.ts`),
-   * or `null` where there is none (the dev web entry, tests).
+   * or `null` where there is none (tests).
    */
   readonly deliveredNotifications: {
     readonly plugin: DeliveredNotificationsPluginSlice;
@@ -579,70 +232,17 @@ export interface MobileRunnerHostOptions {
   } | null;
 }
 
-const STEP_UP_EXPIRY_SKEW_MS = 5_000;
-
 /** The one scheme this app declares that it asks the OS about. */
 const TELEGRAM_SCHEME = "tg";
 
-interface RetainedStepUpCredential {
-  readonly accessToken: string;
-  readonly expiresAtMs: number;
-}
-
-/**
- * The phone shell's `IRunnerHost`. Unlike the desktop, which routes these calls
- * through Electron main to escape renderer-origin CORS, this shell owns its
- * requests in-process and calls the shared `*ViaHttp` helpers directly - the
- * same posture `MockRunnerHost` takes, and the one the interface's doc comments
- * name for browser/dev shells. Nothing here reimplements a request: every
- * member below delegates to the helper the desktop's main process also uses, so
- * the two boundaries cannot drift.
- */
-export class MobileRunnerHost implements IRunnerHost {
+/** Native lifecycle, storage and OS services for the shared in-page runner. */
+export class MobileRunnerHost extends InPageRunnerHost implements IRunnerHost {
   readonly signInUrl: string;
-  readonly authnBaseUrl: string;
-  readonly environmentTransport = nativeEnvironmentTransport;
-  private readonly serverBaseUrl: string;
-  private readonly iapProxyToken: IapProxyTokenProvider;
+  readonly webAppBaseUrl: string | null;
   readonly relayBaseUrl: string;
-  readonly poolBaseUrl: string;
-  readonly hasLocalHost = false;
-  readonly secureStorage: ISecureStorage = buildSecureStorage();
-  readonly tokenStore: ITokenStore;
-  private readonly mobileTokenStore: MobileTokenStore;
-  readonly hostTokens: HostTokenSource;
   readonly notifications: INotificationHost;
-  readonly tray: ITrayState = new MobileNoopTrayState();
-  readonly workspaceFolders: IWorkspaceFoldersHost = {
-    // No native folder dialog on the phone - remote-host folder adds go
-    // through the RPC-backed remote folder picker in gui-app.
-    canPickNatively: false,
-    pickFolders: async (): Promise<readonly string[]> => [],
-  };
-  readonly fileDrops = {
-    resolveDroppedFilePaths: async (
-      files: readonly File[],
-    ): Promise<readonly string[]> => {
-      void files;
-      return [];
-    },
-    copyDroppedFilePaths: async (
-      paths: readonly string[],
-    ): Promise<readonly string[]> => paths,
-    readNativeClipboardFilePaths: async (): Promise<readonly string[]> => [],
-  };
   readonly fileSave: IFileSaveHost | null;
   readonly canCopyImages: boolean;
-  readonly readsClipboardQuietly = false;
-  readonly zoom = null;
-  readonly service = null;
-  readonly traycerCli = null;
-  readonly migration = null;
-  readonly hostManagement = null;
-  readonly hostTray = null;
-  // No local host, so no lifecycle policy to configure.
-  readonly hostLifecycle = null;
-  readonly browserView = null;
   readonly hostPageView: HostPageViewBridge | null;
   readonly sandboxArtifacts = Capacitor.isNativePlatform()
     ? new MobileSandboxArtifacts(
@@ -658,14 +258,14 @@ export class MobileRunnerHost implements IRunnerHost {
   private readonly connectorAppLinks: MobileAppLinks | null;
   private readonly connectorLinks: MobileConnectorLinks | null;
   readonly connectorReturnStore: ConnectorReturnStore;
-  readonly deviceFlow: MobileDeviceFlowHost;
+  readonly deviceFlow: InPageDeviceFlowHost;
   private readonly authSheet: MobileAuthSheet | null;
   private readonly voiceAudio: MobileVoiceAudio | null;
   readonly deviceDictation: IDeviceDictationHost | null;
   /**
    * The phone's own notification switch. `null` wherever this shell cannot
-   * both read the permission AND open the OS page to repair it (the dev web
-   * entry, tests) - so the GUI's one branch on `null` hides the Settings row
+   * both read the permission AND open the OS page to repair it
+   * (tests) - so the GUI's one branch on `null` hides the Settings row
    * wherever it would have nothing to report or no working button.
    */
   readonly pushPermission: IPushPermissionHost | null;
@@ -674,70 +274,19 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly systemBack: ISystemBackHost | null;
   readonly statusBarTap: IStatusBarTapHost | null;
   readonly haptics: IHapticsHost | null;
-  private retainedStepUpCredential: RetainedStepUpCredential | null = null;
   // One evidence pair per platform - see `resumeEvidenceModeFor` and the
   // MobileSystemResume class doc for why the same Capacitor event names mean
   // different things on iOS, Android, and Web.
-  private readonly systemResume = new MobileSystemResume(
-    resumeEvidenceModeFor(Capacitor.getPlatform()),
-  );
-  private readonly networkPath = new MobileNetworkPathWatcher(
-    this.systemResume,
-  );
-  /**
-   * How many fleet reads (`refreshHostFleet`, `listRegisteredHosts`) have
-   * started; each read's ordinal.
-   */
-  private fleetReadsStarted = 0;
-  /** The ordinal of the newest read that published, or 0. */
-  private newestPublishedFleetRead = 0;
-  private readonly listChecks = new ListCheckReader({
-    bytes: PHONE_BASE_TOTAL_BYTES,
-    count: PHONE_BASE_COUNT,
-  });
-  private fleetReadFailedGeneration: number | null = null;
-  readonly nativeHostListings: NativeHostListings;
-  private readonly listings: PhoneListings;
-  /** The registry's two callers here. Each one's newest read replaces its last. */
-  private readonly fleetCaller = {};
-  private readonly directoryCaller = {};
-  /** The newest read each caller issued, until it settles. */
-  private newestDirectoryRead: {
-    readonly read: number;
-    readonly answer: Promise<HostListFetchResult>;
-  } | null = null;
-  /** This sign-in's first listing while it is on its way. */
-  private firstListing: {
-    readonly reader: ListingReader;
-    readonly settled: Promise<unknown>;
-  } | null = null;
-  private readonly listingListeners = new Set<() => (() => void) | null>();
-  private latestListing: {
-    readonly read: number;
-    readonly generation: number;
-    readonly response: HostListResponse;
-  } | null = null;
-  // Mobile runs the same selection engine as desktop in this window.
-  // With no local host it can use a remote computer or the configured pool.
-  readonly selectionFleet = new InMemoryHostFleetSource({
-    revision: 0,
-    identityGeneration: 0,
-    localHostId: null,
-    hosts: [],
-  });
-  readonly selectionIdentity = new InMemoryAuthorityIdentitySource(null);
-  readonly selectionAuthority: SelectionAuthorityClient;
-  private readonly fleetHostIds:
-    | ((
-        stored: StoredCredentials | null,
-      ) => Promise<readonly FleetHostRow[] | null>)
-    | null;
+  private readonly systemResume: MobileSystemResume;
+  private readonly networkPath: MobileNetworkPathWatcher;
 
   constructor(options: MobileRunnerHostOptions) {
-    this.signInUrl = options.signInUrl;
-    this.authnBaseUrl = options.authnBaseUrl;
-    this.serverBaseUrl = options.serverBaseUrl;
-    this.iapProxyToken = createIapIdTokenProvider({
+    const secureStorage = buildSecureStorage();
+    const systemResume = new MobileSystemResume(
+      resumeEvidenceModeFor(Capacitor.getPlatform()),
+    );
+    const networkPath = new MobileNetworkPathWatcher(systemResume);
+    const iapProxyToken = createIapIdTokenProvider({
       readKey: options.iapKey,
       audience: options.iapAudience,
       sign: signRs256WithWebCrypto,
@@ -751,45 +300,48 @@ export class MobileRunnerHost implements IRunnerHost {
         console.warn(`[mobile] ${message}`);
       },
     });
+    const hostPageView = options.hostPageView;
+    const tokenStore = new MobileTokenStore(
+      secureStorage,
+      options.authnBaseUrl,
+      hostPageView === null
+        ? null
+        : () => {
+            void hostPageView.close();
+          },
+    );
+    super({
+      authnBaseUrl: options.authnBaseUrl,
+      serverBaseUrl: options.serverBaseUrl,
+      poolBaseUrl: options.poolBaseUrl,
+      environmentTransport: nativeEnvironmentTransport,
+      proxyToken: iapProxyToken,
+      tokenStore,
+      secureStorage,
+      hostTokens: tokenStore.hostTokens,
+      systemResume,
+      networkPath,
+      readSandboxCosts: async (principal, timezone) =>
+        readSandboxCostsForAccount(
+          options.serverBaseUrl,
+          await iapProxyToken(),
+          principal,
+          timezone,
+        ),
+      fleetHostIds: options.fleetHostIds,
+      savedHosts: options.savedHosts,
+      info: (line) => appLogger.info(line, {}),
+      blockedHosts: null,
+      listReads: {
+        fleet: "phone-fleet:reconcile",
+        directory: "phone-directory:user-action",
+      },
+    });
+    this.systemResume = systemResume;
+    this.networkPath = networkPath;
+    this.signInUrl = options.signInUrl;
+    this.webAppBaseUrl = options.webAppBaseUrl;
     this.relayBaseUrl = options.relayBaseUrl;
-    this.poolBaseUrl = options.poolBaseUrl;
-    this.fleetHostIds = options.fleetHostIds;
-    const { savedHosts } = options;
-    this.listings = new PhoneListings(options.authnBaseUrl, savedHosts);
-    this.nativeHostListings = {
-      started: () => this.fleetReadsStarted,
-      current: (identity, bearer) => {
-        const latest = this.latestListing;
-        const live = this.selectionIdentity.current();
-        if (
-          !latest ||
-          latest.generation !== live.generation ||
-          identity !== live.identityKey ||
-          !this.mobileTokenStore.matches(identity, bearer)
-        )
-          return null;
-        return {
-          read: latest.read,
-          response: this.listings.admitted(latest.response),
-        };
-      },
-      subscribe: (stage) => {
-        this.listingListeners.add(stage);
-        const release = stage();
-        this.recheckSeededRoutes();
-        release?.();
-        return () => this.listingListeners.delete(stage);
-      },
-      directoryFor: (response) => this.listings.viewOf(response),
-      registrationOf: (view, hostId) =>
-        this.listings.registrationOf(view, hostId),
-      ...(savedHosts === null
-        ? {}
-        : {
-            saved: (identity) => this.listings.saved(identity),
-            save: (identity, view) => this.listings.save(identity, view),
-          }),
-    };
     this.linkCodeScanner = options.linkCodeScanner;
     this.deviceDescriber = options.deviceDescriber;
     this.linkLoginDeepLinks = options.linkLoginDeepLinks;
@@ -806,27 +358,14 @@ export class MobileRunnerHost implements IRunnerHost {
     this.voiceAudio = options.voiceAudio;
     this.deviceDictation = options.deviceDictation;
     this.notifications = buildNotifications(options.pushRegistration);
-    const hostPageView = options.hostPageView;
     this.hostPageView = hostPageView;
-    this.mobileTokenStore = new MobileTokenStore(
-      this.secureStorage,
-      options.authnBaseUrl,
-      hostPageView === null
-        ? null
-        : () => {
-            void hostPageView.close();
-          },
-    );
-    this.tokenStore = this.mobileTokenStore;
-    this.connectorReturnStore = this.mobileTokenStore.connectorReturnStore;
-    let observedCredentialVersion = this.mobileTokenStore.credentialVersion();
-    this.mobileTokenStore.subscribeCommits(() => {
-      const version = this.mobileTokenStore.credentialVersion();
+    this.connectorReturnStore = tokenStore.connectorReturnStore;
+    let observedCredentialVersion = tokenStore.credentialVersion();
+    tokenStore.subscribeCommits(() => {
+      const version = tokenStore.credentialVersion();
       if (version === observedCredentialVersion) return;
       observedCredentialVersion = version;
-      this.listings.follow(this.mobileTokenStore.signedIn());
-      this.latestListing = null;
-      this.listChecks.clear();
+      this.invalidateListings();
       const snapshot = this.selectionFleet.snapshot();
       if (snapshot.registryComplete === true) {
         this.selectionFleet.publishRegistry(
@@ -837,20 +376,19 @@ export class MobileRunnerHost implements IRunnerHost {
         );
       }
     });
-    this.hostTokens = this.mobileTokenStore.hostTokens;
     this.pushPermission = buildPushPermission(
       options.pushRegistration,
       options.openPushSettings,
-      this.systemResume,
-      this.tokenStore,
+      systemResume,
+      tokenStore,
     );
     this.appIconBadge =
       options.appBadge === null
         ? null
         : new MobileAppIconBadge(
             options.appBadge.plugin,
-            this.tokenStore,
-            this.systemResume,
+            tokenStore,
+            systemResume,
           );
     this.deliveredNotifications =
       options.deliveredNotifications === null
@@ -858,1078 +396,20 @@ export class MobileRunnerHost implements IRunnerHost {
         : new MobileDeliveredNotifications({
             plugin: options.deliveredNotifications.plugin,
             platform: options.deliveredNotifications.platform,
-            signIn: this.tokenStore,
+            signIn: tokenStore,
             lookup: (bearerToken, entryIds) =>
               this.getNotificationEntryStates(bearerToken, entryIds),
-            foreground: this.systemResume,
-            networkRecovered: this.networkPath,
+            foreground: systemResume,
+            networkRecovered: networkPath,
             sha256Hex: webCryptoSha256Hex,
           });
     this.deliveredNotifications?.start();
-    this.deviceFlow = new MobileDeviceFlowHost(
+    this.deviceFlow = new InPageDeviceFlowHost(
       options.authnBaseUrl,
+      DEVICE_FLOW_CLIENT_ID,
       options.hostLabel,
       options.returnScheme,
       options.authSheet,
-    );
-    this.selectionAuthority = createInProcessSelectionAuthority({
-      fleet: this.selectionFleet,
-      identity: this.selectionIdentity,
-      // Refusing (rather than deferring) is what makes the engine's ∅
-      // definition come out right on a shell that can never provision: no
-      // usable lease AND no ensure available.
-      localHostEnsure: unavailableLocalHostEnsurePort,
-      localOutage: inertLocalHostOutageSignal,
-      clock: systemAuthorityClock,
-      newIncarnationId: createIncrementingIncarnationIds(),
-      log: silentAuthorityLog,
-      poolConfigured: this.poolBaseUrl.length > 0,
-    }).client;
-    // The identity port follows the token store: the stored credential IS the
-    // phone's signed-in identity (there is no separate auth-session process).
-    // The generation advances only when the USER changes - `syncSelectionId`
-    // compares ids before setting - so a routine token rotation never wipes
-    // the authority's evidence. The first answer seeds both ports from
-    // whatever credential survived the last launch; the fleet publish rides
-    // behind the identity so its generation stamp is the seeded one, not the
-    // initial null's. A failed sign-in or fleet read is retried on the
-    // next resume or network change.
-    const selectionSignIn = new SignedInUser(
-      this.tokenStore,
-      (userId, previous) => {
-        this.syncSelectionIdentity(userId);
-        if (previous === undefined && userId === null) {
-          void this.refreshHostFleet();
-        }
-      },
-    );
-    selectionSignIn.start();
-    const retryFailedReads = (): void => {
-      selectionSignIn.readIfUnknown();
-      if (
-        this.fleetReadFailedGeneration ===
-        this.selectionIdentity.current().generation
-      ) {
-        void this.refreshHostFleet();
-      }
-    };
-    this.systemResume.subscribe(retryFailedReads);
-    this.networkPath.subscribe(retryFailedReads);
-  }
-
-  /**
-   * Advances the identity port when the signed-in USER actually changed, and
-   * re-reads the fleet under the new identity - the same "identity change
-   * refreshes the fleet" edge the engine's own doc names.
-   */
-  private syncSelectionIdentity(userId: string | null): void {
-    if (this.selectionIdentity.current().identityKey === userId) {
-      return;
-    }
-    this.listChecks.clear();
-    this.latestListing = null;
-    this.listings.follow(this.mobileTokenStore.signedIn());
-    this.selectionIdentity.set(userId);
-    void this.refreshHostFleet();
-  }
-
-  /**
-   * `IRunnerHost.refreshHostFleet`: re-reads fleet membership and publishes it
-   * atomically. Callers are the membership mutations (a deregistration, a
-   * fresh registration observed by the directory's poll) plus the identity
-   * edge above; a duplicate call costs one refetch and can never publish
-   * something false.
-   *
-   * The generation is captured before the (async) read and re-checked after,
-   * so a fetch that raced an identity transition is dropped rather than
-   * stamped onto the new account - `superseded`. A read that fails or throws
-   * reports `unavailable` without replacing the authority's fleet.
-   *
-   * Reads overlap (this, the identity edge, and every directory listing -
-   * see `listRegisteredHosts`), and they finish in any order. A successful
-   * read superseded by a LATER-started publication is dropped as
-   * `published`: the authority holds the newer fleet (see `publishFleetRead`).
-   */
-  async refreshHostFleet(): Promise<FleetRefreshOutcome> {
-    const reader = this.listingReader();
-    const identity = this.selectionIdentity.current();
-    const read = this.startFleetRead();
-    const pending = this.resolveFleetHostIds(reader, read);
-    this.noteFirstListing(reader, pending);
-    let fleetRead: MobileFleetRead | "discarded" | null;
-    try {
-      fleetRead = await pending;
-    } catch {
-      fleetRead = null;
-    }
-    if (!this.isCurrentReader(reader)) return { kind: "superseded" };
-    if (fleetRead === "discarded") return { kind: "published" };
-    if (fleetRead === null) {
-      if (read > this.newestPublishedFleetRead) {
-        this.fleetReadFailedGeneration = identity.generation;
-        this.selectionFleet.publishReadFailed(identity.generation);
-      }
-      return { kind: "unavailable" };
-    }
-    if (this.fleetHostIds === null && this.isLateListing(read))
-      return { kind: "published" };
-    this.publishFleetRead(read, identity.generation, fleetRead);
-    return { kind: "published" };
-  }
-
-  private startFleetRead(): number {
-    this.fleetReadsStarted += 1;
-    return this.fleetReadsStarted;
-  }
-
-  private listingReader(): ListingReader {
-    const { identityKey, generation } = this.selectionIdentity.current();
-    return {
-      identityKey,
-      generation,
-      credentialVersion: this.mobileTokenStore.credentialVersion(),
-    };
-  }
-
-  private isCurrentReader(reader: ListingReader): boolean {
-    return (
-      this.selectionIdentity.current().generation === reader.generation &&
-      this.selectionIdentity.current().identityKey === reader.identityKey &&
-      this.mobileTokenStore.credentialVersion() === reader.credentialVersion
-    );
-  }
-
-  /**
-   * A launch asks for its computers twice, for the fleet and for the
-   * directory. Two reads at once cannot tell a missing computer from one the
-   * other read is answering for, so the directory takes the first one's answer.
-   */
-  private noteFirstListing(
-    reader: ListingReader,
-    settled: Promise<unknown>,
-  ): void {
-    if (this.latestListing !== null || this.fleetHostIds !== null) return;
-    const first = { reader, settled };
-    this.firstListing = first;
-    void settled
-      .catch(() => undefined)
-      .finally(() => {
-        if (this.firstListing === first) this.firstListing = null;
-      });
-  }
-
-  // Startup may have recovered a key after the fleet's first answer. Retire
-  // any now-unusable route without claiming a new observation of membership.
-  private recheckSeededRoutes(): void {
-    const latest = this.latestListing;
-    if (
-      !latest ||
-      latest.generation !== this.selectionIdentity.current().generation
-    )
-      return;
-    const listing = this.listings.admitted(latest.response);
-    if (listing === latest.response) return;
-    const current = this.selectionFleet.snapshot();
-    const admitted = new Set(listing.hosts.map((host) => host.hostId));
-    const hosts = current.hosts.filter((host) => admitted.has(host.hostId));
-    if (hosts.length !== current.hosts.length)
-      this.selectionFleet.publishRegistry(
-        current.identityGeneration,
-        null,
-        hosts,
-        current.registryComplete ? (current.registryHostIds ?? []) : null,
-      );
-  }
-
-  /** A later successful start supersedes this read, even if routes compare equal. */
-  private publishFleetRead(
-    read: number,
-    generation: number,
-    result: MobileFleetRead,
-  ): void {
-    if (read < this.newestPublishedFleetRead) return;
-    const { response } = result;
-    const releases: Array<() => void> = [];
-    if (response) {
-      this.latestListing = { read, generation, response };
-      for (const stage of this.listingListeners) {
-        const release = stage();
-        if (release !== null) releases.push(release);
-      }
-    }
-    this.publishRoutes(read, generation, result);
-    // Equal routes can hide changed keys, labels, or the first confirmed empty list.
-    if (response && this.latestListing?.response === response) {
-      for (const release of releases) release();
-    }
-  }
-
-  private publishRoutes(
-    read: number,
-    generation: number,
-    { rows, registry }: MobileFleetRead,
-  ): void {
-    this.newestPublishedFleetRead = read;
-    this.fleetReadFailedGeneration = null;
-    const hosts = rows
-      .filter(
-        (row) =>
-          row.hostKey === undefined ||
-          this.listings.admits(row.hostId, row.hostKey),
-      )
-      .map((row) => ({
-        hostId: row.hostId,
-        kind: row.sandbox ? ("sandbox" as const) : ("remote" as const),
-        teamOwned: row.teamOwned,
-        route: row.route,
-      }));
-    const current = this.selectionFleet.snapshot();
-    const observedIds =
-      registry === null ? null : [...new Set(registry.hostIds)].sort();
-    const sameRoutes =
-      current.identityGeneration === generation &&
-      current.localHostId === null &&
-      sameFleetHosts(current.hosts, hosts);
-    const confirms =
-      read === this.fleetReadsStarted && registry?.complete === true;
-    const agrees =
-      observedIds !== null &&
-      current.registryComplete === true &&
-      current.registryHostIds?.length === observedIds.length &&
-      observedIds.every(
-        (hostId, index) => current.registryHostIds?.[index] === hostId,
-      );
-    // A read that cannot say it saw everything, or was overtaken, adds no
-    // evidence by agreeing with the held complete answer, and ends nothing.
-    if (sameRoutes && agrees) return;
-    const registryIds = confirms ? observedIds : null;
-    if (
-      sameRoutes &&
-      registryIds === null &&
-      current.registryComplete === false
-    )
-      return;
-    this.selectionFleet.publishRegistry(generation, null, hosts, registryIds);
-  }
-
-  /**
-   * `null`: this shell owns no registry cadence - the directory keeps its own
-   * poll timer, exactly as the browser/dev topology does. Membership changes
-   * that poll observes reach the authority through `refreshHostFleet`.
-   */
-  onRegisteredHostsChange(
-    handler: (push: RegisteredHostsChange) => void,
-  ): Disposable | null {
-    void handler;
-    return null;
-  }
-
-  private async resolveFleetHostIds(
-    reader: ListingReader,
-    read: number,
-  ): Promise<MobileFleetRead | "discarded" | null> {
-    if (this.fleetHostIds !== null) {
-      // The dev entry's discovery: its loopback host plus the registry's.
-      const rows = await this.fleetHostIds(await this.tokenStore.get());
-      return rows === null ? null : { rows, registry: null };
-    }
-    const stored = await this.tokenStore.get();
-    if (stored === null) {
-      // Signed out is an answer, not a failure: an empty fleet is what lets
-      // the engine retire a previous account's derivation.
-      return { rows: [], registry: null };
-    }
-    const answer = await this.readListing(
-      stored.token,
-      reader,
-      read,
-      "fleet",
-      "phone-fleet:reconcile",
-    );
-    if (answer.kind === "discarded") return "discarded";
-    // A read that failed says so, even where a newer one has answered since.
-    if (answer.kind !== "ok") return null;
-    if (this.isLateListing(read)) return "discarded";
-    return {
-      rows: fleetRowsOfListing(answer.response),
-      registry: answer.registry,
-      response: answer.response,
-    };
-  }
-
-  beginAuthAttempt(): void {
-    // Device-flow tokens arrive through `deviceFlow`; there is no callback
-    // payload or attempt-specific URL state in the mobile shell.
-  }
-
-  validateAuthTokenIdentity(
-    token: string,
-    signal: AbortSignal | null,
-  ): Promise<AuthIdentityValidationResult> {
-    // Access-only (tech plan §3): a stale token comes back `rejected` and the
-    // caller routes the refresh spend through the locked `tokenStore.rotate`,
-    // so validation can never consume a refresh token.
-    return validateAuthTokenIdentityAccessOnly(
-      this.authnBaseUrl,
-      token,
-      signal,
-    );
-  }
-
-  /**
-   * Every registry listing the app reads also refreshes the authority's
-   * fleet, so the fleet and the directory stand on the SAME observation: a
-   * host the directory now lists online is ranked online for the authority's
-   * pick by that very response, not by a second read that may have seen it
-   * differently. Fenced like `refreshHostFleet`, and adopted only for the
-   * account the authority is scoped to: the bearer must be the stored one,
-   * for the identity and generation the read started under. The dev entry's
-   * fleet adds a loopback host the registry does not list, so it keeps its
-   * own discovery.
-   */
-  async listRegisteredHosts(
-    bearerToken: string,
-    trigger: DirectoryRead | void,
-  ): Promise<HostListFetchResult> {
-    const reader = this.listingReader();
-    const first = this.firstListing;
-    // An arrival asks what the registry says from now on, so it reads itself.
-    if (
-      first !== null &&
-      typeof trigger !== "object" &&
-      this.isCurrentReader(first.reader)
-    ) {
-      await first.settled.catch(() => undefined);
-      const listed = this.latestListing;
-      if (!this.isCurrentReader(reader)) return { kind: "network-error" };
-      if (
-        listed !== null &&
-        listed.generation === reader.generation &&
-        this.mobileTokenStore.matches(reader.identityKey, bearerToken)
-      )
-        return {
-          kind: "ok",
-          response: this.listings.admitted(listed.response),
-        };
-    }
-    const read = this.startFleetRead();
-    const answer = this.readForDirectory(
-      bearerToken,
-      reader,
-      read,
-      typeof trigger === "object"
-        ? "registry-directory:ring"
-        : (trigger ?? "phone-directory:user-action"),
-    );
-    const own = { read, answer };
-    this.newestDirectoryRead = own;
-    try {
-      return await answer;
-    } finally {
-      if (this.newestDirectoryRead === own) this.newestDirectoryRead = null;
-    }
-  }
-
-  private async readForDirectory(
-    bearerToken: string,
-    reader: ListingReader,
-    read: number,
-    label: ListRead,
-  ): Promise<HostListFetchResult> {
-    const answer = await this.readListing(
-      bearerToken,
-      reader,
-      read,
-      "directory",
-      label,
-    );
-    if (!this.isCurrentReader(reader)) return { kind: "network-error" };
-    if (answer.kind === "discarded") {
-      // A newer directory read took this one's place, and answers both.
-      const newer = this.newestDirectoryRead;
-      return newer !== null && newer.read > read
-        ? newer.answer
-        : { kind: "network-error" };
-    }
-    if (answer.kind !== "ok") return answer;
-    if (!this.isLateListing(read)) {
-      if (this.fleetHostIds === null)
-        this.publishFleetRead(read, reader.generation, {
-          rows: fleetRowsOfListing(answer.response),
-          registry: answer.registry,
-          response: answer.response,
-        });
-      // The dev entry's fleet adds a loopback host the registry does not
-      // list, so it keeps its own discovery.
-      else
-        this.latestListing = {
-          read,
-          generation: reader.generation,
-          response: answer.response,
-        };
-    }
-    if (!this.isCurrentReader(reader)) return { kind: "network-error" };
-    const latest = this.latestListing;
-    return {
-      kind: "ok",
-      response: this.listings.admitted(
-        latest !== null && latest.read > read
-          ? latest.response
-          : answer.response,
-      ),
-    };
-  }
-
-  private isLateListing(read: number): boolean {
-    return this.latestListing !== null && read < this.latestListing.read;
-  }
-
-  /** Whether the stored sign-in is the one this read was asked for. */
-  private async isStoredBearer(
-    bearerToken: string,
-    reader: ListingReader,
-  ): Promise<boolean> {
-    try {
-      const stored = await this.tokenStore.get();
-      return (
-        stored !== null &&
-        stored.token === bearerToken &&
-        stored.user.id === reader.identityKey &&
-        this.isCurrentReader(reader)
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  private async readListing(
-    bearerToken: string,
-    reader: ListingReader,
-    order: number,
-    consumer: "fleet" | "directory",
-    label: ListRead,
-  ): Promise<ListingAnswer> {
-    const { identityKey, generation, credentialVersion } = reader;
-    const matches = () =>
-      this.mobileTokenStore.matches(identityKey, bearerToken);
-    if (
-      identityKey === null ||
-      !this.isCurrentReader(reader) ||
-      !(matches() || (await this.isStoredBearer(bearerToken, reader)))
-    )
-      return { kind: "network-error" };
-    const current = () => this.isCurrentReader(reader);
-    const send = orderedTransport(label);
-    let correction: number | null = null;
-    const result = await readHostDirectory(
-      this.authnBaseUrl,
-      bearerToken,
-      {
-        authority: this.listings.begin(identityKey, bearerToken),
-        caller: consumer === "fleet" ? this.fleetCaller : this.directoryCaller,
-        current,
-        info: (line) => appLogger.info(line, {}),
-        check: matches()
-          ? {
-              reader: this.listChecks,
-              order,
-              authority: ["user", identityKey, generation, credentialVersion],
-              current: () => current() && matches(),
-              fleetSuperseded: () =>
-                consumer === "fleet" && order < this.newestPublishedFleetRead,
-              deliverSuperseded: consumer === "directory",
-              fallback: () => listVolume.note("hosts", "fallbacks"),
-            }
-          : undefined,
-        // When two reads at once disagree, one further read settles it, and
-        // its answer goes to everyone.
-        live:
-          this.fleetHostIds === null
-            ? {
-                current,
-                bearer: () => bearerToken,
-                changed: (view) => {
-                  if (correction === null || this.isLateListing(correction))
-                    return;
-                  const response = this.listings.adopt(view);
-                  this.publishFleetRead(correction, generation, {
-                    rows: fleetRowsOfListing(response),
-                    registry: listedRegistry(view),
-                    response,
-                  });
-                },
-              }
-            : undefined,
-      },
-      (service, token, check, signal, corrective) => {
-        if (corrective) correction = this.startFleetRead();
-        return send(service, token, check, signal, corrective);
-      },
-    );
-    if (result.kind === "discarded") return result;
-    if (result.kind === "failed") return failedListing(result.cause);
-    if (!(await this.isStoredBearer(bearerToken, reader)))
-      return { kind: "network-error" };
-    if (this.isLateListing(order) && consumer === "fleet")
-      return { kind: "discarded" };
-    return {
-      kind: "ok",
-      response: this.isLateListing(order)
-        ? this.listings.bind(result)
-        : this.listings.adopt(result),
-      registry: listedRegistry(result),
-    };
-  }
-
-  /** See `DevHostRegistrySource.admits`. */
-  admitsListedHost(hostId: string, key: ListedHostKey): boolean {
-    return this.listings.admits(hostId, key);
-  }
-
-  fleetHoldsListing(listing: HostListResponse): boolean {
-    const latest = this.latestListing;
-    return (
-      this.fleetHostIds === null &&
-      latest?.response === listing &&
-      latest.generation === this.selectionIdentity.current().generation &&
-      this.listings.admitted(listing) === listing
-    );
-  }
-
-  listUserSessions(
-    bearerToken: string,
-    signal: AbortSignal,
-  ): Promise<ListUserSessionsFetchResult> {
-    // Owning the request in-process, this hands the caller's signal straight to
-    // `fetch` and aborts for real - the desktop can only settle its caller.
-    return listUserSessionsViaHttp(this.authnBaseUrl, bearerToken, signal);
-  }
-
-  async revokeUserSession(
-    bearerToken: string,
-    familyId: string,
-    useStepUpCredential: boolean,
-  ): Promise<RevokeUserSessionFetchResult> {
-    const stepUpToken = useStepUpCredential
-      ? this.activeRetainedStepUpToken()
-      : null;
-    const result = await revokeUserSessionViaHttp(
-      this.authnBaseUrl,
-      stepUpToken ?? bearerToken,
-      familyId,
-    );
-    // Parity with the desktop main-process handler (`auth-ipc.ts`): a
-    // step-up-required verdict on a retained credential means the server just
-    // rejected it, so holding it would re-send a credential known to be dead
-    // and re-prompt in a loop.
-    if (result.kind === "step-up-required" && useStepUpCredential) {
-      this.retainedStepUpCredential = null;
-    }
-    return result;
-  }
-
-  async revokeAllSessions(
-    bearerToken: string,
-  ): Promise<RevokeAllSessionsFetchResult> {
-    const result = await revokeAllSessionsViaHttp(
-      this.authnBaseUrl,
-      this.activeRetainedStepUpToken() ?? bearerToken,
-    );
-    this.retainedStepUpCredential = null;
-    return result;
-  }
-
-  claimWhatsNew(
-    bearerToken: string,
-    release: WhatsNewRelease,
-  ): Promise<WhatsNewClaimFetchResult> {
-    return claimWhatsNewViaHttp(this.authnBaseUrl, bearerToken, release);
-  }
-
-  mintHostCredential(
-    bearerToken: string,
-    request: MintHostCredentialRequest,
-  ): Promise<MintHostCredentialFetchResult> {
-    // The caller's own bearer: the mint is not step-up gated, so a retained
-    // step-up credential must not be substituted here.
-    return mintHostCredentialViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      request,
-      null,
-    );
-  }
-
-  requestStepUpChallenge(
-    bearerToken: string,
-  ): Promise<StepUpChallengeFetchResult> {
-    return requestStepUpChallengeViaHttp(this.authnBaseUrl, bearerToken);
-  }
-
-  mintLinkLoginCode(
-    bearerToken: string,
-    signal: AbortSignal,
-  ): Promise<MintLinkLoginCodeFetchResult> {
-    // In-process shell: the shared HTTP helper runs directly, and the caller's
-    // signal aborts the request for real.
-    return mintLinkLoginCodeViaHttp(this.authnBaseUrl, bearerToken, signal);
-  }
-  linkLoginStatus(
-    bearerToken: string,
-    code: string,
-    signal: AbortSignal,
-  ): Promise<LinkLoginStatusFetchResult> {
-    return linkLoginStatusViaHttp(this.authnBaseUrl, bearerToken, code, signal);
-  }
-
-  respondLinkLogin(
-    bearerToken: string,
-    code: string,
-    approve: boolean,
-  ): Promise<RespondLinkLoginFetchResult> {
-    return respondLinkLoginViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      code,
-      approve,
-    );
-  }
-
-  async verifyStepUpChallenge(
-    bearerToken: string,
-    code: string,
-  ): Promise<RetainedStepUpVerifyFetchResult> {
-    const result = await verifyStepUpChallengeViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      code,
-    );
-    if (result.kind === "ok") {
-      this.retainedStepUpCredential = {
-        accessToken: result.response.access_token,
-        expiresAtMs:
-          Date.now() +
-          Math.max(
-            0,
-            result.response.expires_in * 1_000 - STEP_UP_EXPIRY_SKEW_MS,
-          ),
-      };
-    }
-    // Only expiry metadata crosses back out; the bearer stays in here.
-    return toRetainedStepUpVerifyResult(result);
-  }
-
-  /**
-   * Self-nulls on expiry so a dead credential is never re-sent, matching the
-   * desktop closure and `MockRunnerHost` - the three must not drift.
-   */
-  private activeRetainedStepUpToken(): string | null {
-    if (this.retainedStepUpCredential === null) {
-      return null;
-    }
-    if (this.retainedStepUpCredential.expiresAtMs <= Date.now()) {
-      this.retainedStepUpCredential = null;
-      return null;
-    }
-    return this.retainedStepUpCredential.accessToken;
-  }
-
-  updateHostVersionPolicy(
-    bearerToken: string,
-    hostId: string,
-    input: UpdateHostVersionPolicyInput,
-  ): Promise<UpdateHostVersionPolicyFetchResult> {
-    // Addresses any registered host by id, not a local one, so the phone can
-    // drive it the same as any other shell.
-    return updateHostVersionPolicyViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      hostId,
-      input,
-    );
-  }
-
-  readHostOwnership(
-    bearer: string,
-    hostId: string,
-  ): Promise<HostOwnershipResult> {
-    return readHostOwnershipViaHttp(this.authnBaseUrl, bearer, hostId);
-  }
-
-  listTeamComputers(
-    bearer: string,
-    environmentId: string,
-  ): Promise<TeamComputersResult> {
-    return listTeamComputersViaHttp(this.authnBaseUrl, bearer, environmentId);
-  }
-  mintTeamComputerInstallToken(
-    bearerToken: string,
-    environmentId: string,
-  ): Promise<TeamComputerInstallTokenResult> {
-    return mintTeamComputerInstallTokenViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      environmentId,
-    );
-  }
-
-  releaseTeamComputer(
-    bearer: string,
-    hostId: string,
-    environmentId: string,
-  ): Promise<TeamComputerReleaseResult> {
-    return releaseTeamComputerViaHttp(
-      this.authnBaseUrl,
-      bearer,
-      hostId,
-      environmentId,
-    );
-  }
-
-  deregisterHostFromAccount(
-    bearerToken: string,
-    hostId: string,
-  ): Promise<DeregisterHostFetchResult> {
-    // Registry-only write, same vantage as the version policy above: the
-    // phone talks to authn directly (no Electron-main CORS detour) and can
-    // remove any registered host by id.
-    return deregisterHostViaHttp(this.authnBaseUrl, bearerToken, hostId);
-  }
-
-  // The sandbox control plane, from the phone directly: `fetch` is patched by
-  // CapacitorHttp, so traycer-server's CORS allow-list does not apply.
-  private sandboxSetupBuildCalls(): SandboxSetupBuildCalls {
-    return createSandboxSetupBuildCalls(
-      this.serverBaseUrl,
-      this.iapProxyToken,
-      nativeEnvironmentTransport,
-    );
-  }
-
-  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"] = (
-    bearer,
-    environmentId,
-  ) =>
-    this.sandboxSetupBuildCalls().listSandboxSetupBuilds(bearer, environmentId);
-
-  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
-    (bearer, environmentId, buildId, before) =>
-      this.sandboxSetupBuildCalls().readSandboxSetupBuildLog(
-        bearer,
-        environmentId,
-        buildId,
-        before,
-      );
-
-  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"] = (
-    bearer,
-    environmentId,
-    approval,
-  ) =>
-    this.sandboxSetupBuildCalls().rebuildSandboxSetup(
-      bearer,
-      environmentId,
-      approval,
-    );
-
-  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"] = (
-    bearer,
-    environmentId,
-    approval,
-  ) =>
-    this.sandboxSetupBuildCalls().cancelSandboxSetupBuild(
-      bearer,
-      environmentId,
-      approval,
-    );
-
-  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
-    bearer,
-    environmentId,
-    buildId,
-    turnOnCount,
-  ) =>
-    this.sandboxSetupBuildCalls().useSandboxSetupBuild(
-      bearer,
-      environmentId,
-      buildId,
-      turnOnCount,
-    );
-
-  private sandboxSendId = 0;
-  private readonly preparedProxies = new Map<number, string | null>();
-  readonly sandboxListTransport: SandboxListTransport = {
-    inProcess: {
-      reader: this.listChecks,
-      capture: (userId, bearer) => {
-        const version = this.mobileTokenStore.credentialVersion();
-        return () =>
-          this.mobileTokenStore.credentialVersion() === version &&
-          this.mobileTokenStore.matches(userId, bearer);
-      },
-    },
-    prepare: async () => {
-      const proxy = await this.iapProxyToken();
-      const id = ++this.sandboxSendId;
-      this.preparedProxies.set(id, proxy);
-      return { id, serverBaseUrl: this.serverBaseUrl };
-    },
-    send: async (id, request) => {
-      const proxy = this.preparedProxies.get(id);
-      if (proxy === undefined) throw new Error("Sandbox list request expired");
-      this.preparedProxies.delete(id);
-      return exchangeSandboxList(this.serverBaseUrl, proxy, request);
-    },
-    finish: async (id, outcome) => {
-      this.preparedProxies.delete(id);
-      if (outcome === "accept-whole") listVolume.note("sandboxes", "fallbacks");
-      if (outcome !== "discard") listVolume.note("sandboxes", "accepted");
-    },
-  };
-
-  async listSandboxes(
-    bearerToken: string,
-    read: ListRead | void,
-  ): Promise<SandboxListFetchResult> {
-    return listSandboxesViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      read ?? "phone-directory:user-action",
-    );
-  }
-
-  // Through the native request that follows no redirect, as the
-  // environment calls go, rather than the patched `fetch`.
-  async listEnvironments(
-    bearerToken: string,
-  ): Promise<EnvironmentDirectoryResult> {
-    return listEnvironmentsViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-    );
-  }
-
-  async saveAutoPolicy(
-    bearerToken: string,
-    body: string,
-  ): Promise<AutoPolicySaveResult> {
-    return saveAutoPolicyViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      body,
-    );
-  }
-
-  async attachTaskEnvironment(
-    bearerToken: string,
-    request: TaskEnvironmentAttachmentRequest,
-  ): Promise<TaskEnvironmentAttachmentResult> {
-    return attachTaskEnvironmentViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      request,
-    );
-  }
-
-  async botConnectorSettings(
-    bearerToken: string,
-    request: BotConnectorSettingsRequest,
-  ): Promise<BotConnectorSettingsResult> {
-    return botConnectorSettingsViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      request,
-    );
-  }
-
-  async taskMove(
-    bearerToken: string,
-    call: TaskMoveCall,
-  ): Promise<TaskMoveResult> {
-    return taskMoveViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      call,
-    );
-  }
-
-  async skillsRequest(
-    bearerToken: string,
-    route: SkillsRoute,
-    body: object,
-  ): Promise<SkillsRequestResult> {
-    return skillsRequestViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      route,
-      body,
-    );
-  }
-  async a2aReviewRequest(
-    bearerToken: string,
-    route: A2aReviewRoute,
-    body: object,
-  ): Promise<A2aReviewRequestResult> {
-    return a2aReviewRequestViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      route,
-      body,
-    );
-  }
-
-  async getSandboxCosts(
-    bearerToken: string,
-    timezone: string | null,
-  ): Promise<SandboxCostsFetchResult> {
-    const stored = await this.tokenStore.get();
-    if (stored === null || stored.token !== bearerToken)
-      return { kind: "unauthorized" };
-    const userId = stored.user.id;
-    const principal = {
-      userId,
-      bearerToken,
-      isCurrent: async () => {
-        const current = await this.tokenStore.get();
-        return current?.token === bearerToken && current.user.id === userId;
-      },
-    };
-    return Capacitor.isNativePlatform()
-      ? readSandboxCostsForAccount(
-          this.serverBaseUrl,
-          await this.iapProxyToken(),
-          principal,
-          timezone,
-        )
-      : readBrowserSandboxCostsForAccount(
-          this.serverBaseUrl,
-          principal,
-          timezone,
-        );
-  }
-
-  async getSandboxCost(
-    bearerToken: string,
-    sandboxId: string,
-    timezone: string | null,
-  ): Promise<SandboxCostFetchResult> {
-    return fetchSandboxCostViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      sandboxId,
-      timezone,
-    );
-  }
-
-  async getSandbox(
-    bearerToken: string,
-    sandboxId: string,
-  ): Promise<SandboxFetchResult> {
-    return fetchSandboxViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      sandboxId,
-    );
-  }
-
-  async getSandboxCatalogue(
-    bearerToken: string,
-    context: SandboxCatalogueReadinessRequest | null,
-  ): Promise<SandboxCatalogueFetchResult> {
-    return fetchSandboxCatalogueViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      context,
-    );
-  }
-
-  async getTraycerModels(
-    bearerToken: string,
-  ): Promise<TraycerModelsFetchResult> {
-    return fetchTraycerModelsViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-    );
-  }
-
-  // The read and cleared state of the Traycer notifications the phone shows,
-  // from the person's own feed, whatever computer the phone is connected to.
-  async getNotificationEntryStates(
-    bearerToken: string,
-    entryIds: readonly string[],
-  ): Promise<NotificationEntryStatesFetchResult> {
-    return fetchNotificationEntryStatesViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      entryIds,
-    );
-  }
-
-  async getVoiceAvailability(
-    bearerToken: string,
-  ): Promise<VoiceAvailabilityFetchResult> {
-    return voiceSessionsAvailabilityViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-    );
-  }
-
-  async mintVoiceSession(
-    bearerToken: string,
-    request: VoiceSessionMintRequest,
-  ): Promise<VoiceSessionMintFetchResult> {
-    return voiceSessionsMintViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      request,
-    );
-  }
-
-  async answerVoiceCard(
-    bearerToken: string,
-    voiceSessionId: string,
-    request: VoiceAnswerRequest,
-  ): Promise<VoiceAnswerFetchResult> {
-    return voiceSessionsAnswerViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      voiceSessionId,
-      request,
-    );
-  }
-
-  async endVoiceSession(
-    bearerToken: string,
-    voiceSessionId: string,
-  ): Promise<VoiceSessionEndFetchResult> {
-    return voiceSessionsEndViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      voiceSessionId,
     );
   }
 
@@ -1940,197 +420,8 @@ export class MobileRunnerHost implements IRunnerHost {
     return this.voiceAudio?.setLive(live) ?? Promise.resolve();
   }
 
-  setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void> {
-    // No menu-bar or notification-area item on the phone.
-    void indicator;
-    return Promise.resolve();
-  }
-
   reportVisibleScreen(screen: VisibleScreen): void {
     approveVisibleScreen(screen);
-  }
-
-  async createSandbox(
-    bearerToken: string,
-    request: SandboxCreateRequest,
-  ): Promise<SandboxCreateFetchResult> {
-    return createSandboxViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      request,
-    );
-  }
-
-  async destroySandbox(
-    bearerToken: string,
-    sandboxId: string,
-    onlyIfIdle: SandboxDestroyGuard,
-    answerOnceRecorded: boolean | void,
-  ): Promise<SandboxVerbFetchResult> {
-    return destroySandboxViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      sandboxId,
-      onlyIfIdle,
-      answerOnceRecorded,
-    );
-  }
-
-  async patchSandbox(
-    bearerToken: string,
-    sandboxId: string,
-    request: SandboxPatchRequest,
-  ): Promise<SandboxVerbFetchResult> {
-    return patchSandboxViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      sandboxId,
-      request,
-    );
-  }
-
-  async updateSandboxVersionPolicy(
-    bearerToken: string,
-    sandboxId: string,
-    input: UpdateHostVersionPolicyInput,
-  ): Promise<SandboxVersionPolicyFetchResult> {
-    return updateSandboxVersionPolicyViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      sandboxId,
-      input,
-    );
-  }
-
-  async keepSandbox(
-    bearerToken: string,
-    sandboxId: string,
-  ): Promise<SandboxVerbFetchResult> {
-    return keepSandboxViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      sandboxId,
-    );
-  }
-
-  async runSandboxVerb(
-    bearerToken: string,
-    sandboxId: string,
-    verb: SandboxLifecycleVerb,
-    gesture: SandboxVerbGesture | null,
-    timeoutMs: number,
-    waitForCapacity: boolean | void,
-    answerOnceRecorded: boolean | void,
-    force: boolean | void,
-  ): Promise<SandboxLifecycleVerbFetchResult> {
-    return runSandboxVerbViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      sandboxId,
-      verb,
-      gesture,
-      timeoutMs,
-      waitForCapacity,
-      answerOnceRecorded,
-      force,
-    );
-  }
-
-  supportsCapacityWait(): boolean {
-    return true;
-  }
-
-  async cancelSandboxWake(
-    bearerToken: string,
-    sandboxId: string,
-    operationId: string,
-  ): Promise<SandboxCancelWakeFetchResult> {
-    return cancelSandboxWakeViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      sandboxId,
-      operationId,
-      null,
-    );
-  }
-
-  async getSandboxAutomation(
-    bearerToken: string,
-    environmentId: string | null,
-  ): Promise<SandboxAutomationFetchResult> {
-    return getSandboxAutomationViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      environmentId,
-    );
-  }
-
-  async openSandboxAutomation(
-    bearerToken: string,
-    target: SandboxAutomationOpenTarget | null,
-  ): Promise<SandboxAutomationOpenFetchResult> {
-    return openSandboxAutomationViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      target,
-    );
-  }
-
-  getSandboxGrants(
-    bearerToken: string,
-    environmentId: string | null,
-    hostId: string,
-  ): Promise<SandboxGrantsFetchResult> {
-    return fetchSandboxGrantsViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      environmentId,
-      hostId,
-    );
-  }
-
-  getTeamEnvironment(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamEnvironmentFetchResult> {
-    return fetchTeamEnvironmentViaHttp(this.authnBaseUrl, bearerToken, teamId);
-  }
-
-  replaceEnvironmentApiKey(
-    bearerToken: string,
-    request: EnvironmentApiKeyReplaceRequest,
-  ): Promise<EnvironmentApiKeyReplaceResult> {
-    return replaceEnvironmentApiKeyViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      request,
-    );
-  }
-
-  getEnvironmentProviders(
-    bearerToken: string,
-    environmentId: string,
-  ): Promise<EnvironmentProvidersFetchResult> {
-    return fetchEnvironmentProvidersViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      environmentId,
-    );
-  }
-
-  async getLastKnownLocalHostId(): Promise<string | null> {
-    // A phone never runs a host, so there is no pid metadata to read and no
-    // "my own host, currently down" case to disambiguate.
-    return null;
   }
 
   async openExternalLink(url: string): Promise<void> {
@@ -2153,16 +444,6 @@ export class MobileRunnerHost implements IRunnerHost {
     await AppLauncher.openUrl({ url });
   }
 
-  async getRegisteredUrlSchemes(
-    schemes: readonly string[],
-  ): Promise<readonly string[]> {
-    if (!schemes.includes(TELEGRAM_SCHEME)) return [];
-    const { value } = await AppLauncher.canOpenUrl({
-      url: `${TELEGRAM_SCHEME}://resolve`,
-    });
-    return value ? [TELEGRAM_SCHEME] : [];
-  }
-
   async requestMicrophoneAccess(): Promise<MicrophoneAccessStatus> {
     return this.voiceAudio === null
       ? "granted"
@@ -2173,10 +454,6 @@ export class MobileRunnerHost implements IRunnerHost {
     await this.voiceAudio?.openSettings();
   }
 
-  async openFullDiskAccessSettings(): Promise<void> {
-    // No Full Disk Access pane, and no login import, on mobile.
-  }
-
   get connectorReturnScheme(): string | null {
     return this.connectorReturns?.connectorReturnScheme ?? null;
   }
@@ -2185,6 +462,16 @@ export class MobileRunnerHost implements IRunnerHost {
     handler: (delivery: ConnectorReturnDelivery) => void,
   ): Disposable {
     return this.connectorReturns?.onConnectorReturn(handler) ?? disposable();
+  }
+
+  override async getRegisteredUrlSchemes(
+    schemes: readonly string[],
+  ): Promise<readonly string[]> {
+    if (!schemes.includes(TELEGRAM_SCHEME)) return [];
+    const { value } = await AppLauncher.canOpenUrl({
+      url: `${TELEGRAM_SCHEME}://resolve`,
+    });
+    return value ? [TELEGRAM_SCHEME] : [];
   }
 
   onConnectorLink(handler: (link: ConnectorLink) => void): Disposable {
@@ -2219,20 +506,6 @@ export class MobileRunnerHost implements IRunnerHost {
     };
   }
 
-  onLocalHostChange(
-    handler: (snapshot: LocalHostSnapshot | null) => void,
-  ): Disposable {
-    handler(null);
-    return disposable();
-  }
-
-  onLocalHostUnresponsive(
-    handler: (state: LocalHostUnresponsive | null) => void,
-  ): Disposable {
-    handler(null);
-    return disposable();
-  }
-
   onSystemResumed(handler: (event: SystemResumeEvent) => void): Disposable {
     return this.systemResume.subscribe(handler);
   }
@@ -2255,29 +528,8 @@ export class MobileRunnerHost implements IRunnerHost {
     };
   }
 
-  onVoiceTrayAction(handler: (action: VoiceTrayAction) => void): Disposable {
-    // No voice item on the phone, so no action ever comes from one.
-    void handler;
-    return disposable();
-  }
-
   onNetworkPathChanged(handler: () => void): Disposable {
     return this.networkPath.subscribe(handler);
-  }
-
-  async requestHostRespawn(): Promise<HostRestartRequestResult> {
-    // Nothing on the phone can restart a host: the machine running it owns its
-    // lifecycle. `declined` carries that back as a normal outcome the calling
-    // surface renders - the lane never rejects.
-    return {
-      kind: "declined",
-      message: "Restart this host from the machine running it.",
-    };
-  }
-
-  async forceRestartUnresponsiveHost(): Promise<HostRestartRequestResult> {
-    // The phone runs no local host, so it never offers this restart.
-    return this.requestHostRespawn();
   }
 }
 
@@ -2287,206 +539,6 @@ export class MobileRunnerHost implements IRunnerHost {
 // either kind, so `return_scheme` behaves the same both ways. Every authn
 // deployment accepts it, so every environment sends the honest kind.
 const DEVICE_FLOW_CLIENT_ID: DeviceClientId = "mobile";
-
-class MobileDeviceFlowHost implements IDeviceFlowHost {
-  private liveSession: MobileDeviceFlowSession | null = null;
-
-  constructor(
-    private readonly authnBaseUrl: string,
-    private readonly hostLabel: string,
-    private readonly returnScheme: string | null,
-    private readonly authSheet: MobileAuthSheet | null,
-  ) {}
-
-  async start(): Promise<DeviceFlowSession | null> {
-    const authorization = await startDeviceAuthorization(
-      this.authnBaseUrl,
-      { clientId: DEVICE_FLOW_CLIENT_ID, hostLabel: this.hostLabel },
-      { signal: undefined, timeoutMs: DEFAULT_DEVICE_REQUEST_TIMEOUT_MS },
-    );
-    if (authorization.kind !== "started") {
-      return null;
-    }
-    const session = new MobileDeviceFlowSession(
-      this.authnBaseUrl,
-      authorization,
-      this.returnScheme,
-      this.authSheet,
-    );
-    this.liveSession = session;
-    return session;
-  }
-
-  /**
-   * Whether `url` is the pre-filled approval page of the attempt in flight -
-   * the one URL that belongs in the in-app auth sheet. The GUI opens it once
-   * at sign-in and again from its "Open approval page" button, both through
-   * `openExternalLink`.
-   */
-  isLiveVerificationUrl(url: string): boolean {
-    const session = this.liveSession;
-    return (
-      session !== null &&
-      session.isLive &&
-      url === session.authorization.verificationUriComplete
-    );
-  }
-}
-
-class MobileDeviceFlowSession implements DeviceFlowSession {
-  readonly authorization: DeviceFlowAuthorization;
-  private readonly abortController = new AbortController();
-  private readonly handlers = new Set<(result: DeviceFlowResult) => void>();
-  private settledResult: DeviceFlowResult | null = null;
-  private wakePoll: (() => void) | null = null;
-
-  constructor(
-    private readonly authnBaseUrl: string,
-    private readonly started: Extract<
-      DeviceAuthorizationResult,
-      { kind: "started" }
-    >,
-    returnScheme: string | null,
-    private readonly authSheet: MobileAuthSheet | null,
-  ) {
-    this.authorization = {
-      userCode: started.userCode,
-      // Desktop parity: the short display URI stays clean for manual entry;
-      // only the pre-filled URL the shell opens carries the return scheme.
-      verificationUri: started.verificationUri,
-      verificationUriComplete:
-        returnScheme === null
-          ? started.verificationUriComplete
-          : withReturnScheme(started.verificationUriComplete, returnScheme),
-      expiresInSeconds: started.expiresInSeconds,
-      intervalSeconds: started.intervalSeconds,
-    };
-    void this.run();
-  }
-
-  onResult(handler: (result: DeviceFlowResult) => void): Disposable {
-    if (this.settledResult !== null) {
-      handler(this.settledResult);
-      return disposable();
-    }
-    this.handlers.add(handler);
-    return {
-      dispose: () => {
-        this.handlers.delete(handler);
-      },
-    };
-  }
-
-  pollNow(): void {
-    this.wakePoll?.();
-  }
-
-  /** Whether this attempt can still be approved: neither settled nor cancelled. */
-  get isLive(): boolean {
-    return this.settledResult === null && !this.abortController.signal.aborted;
-  }
-
-  cancel(): void {
-    this.abortController.abort();
-    this.wakePoll?.();
-    this.handlers.clear();
-    // The attempt is over (superseded, timed out, or signed out); a sheet
-    // left up would cover an app that has already moved on.
-    this.authSheet?.close();
-  }
-
-  private async run(): Promise<void> {
-    let schedule: DevicePollSchedule = createPollSchedule({
-      intervalSeconds: this.started.intervalSeconds,
-      expiresInSeconds: this.started.expiresInSeconds,
-      startedAtMs: Date.now(),
-    });
-    while (!this.abortController.signal.aborted) {
-      if (isDeviceExpired(schedule, Date.now())) {
-        this.settle({ kind: "expired" });
-        return;
-      }
-      const poll = await pollDeviceToken(
-        this.authnBaseUrl,
-        this.started.deviceCode,
-        DEVICE_FLOW_CLIENT_ID,
-        {
-          signal: this.abortController.signal,
-          timeoutMs: DEFAULT_DEVICE_REQUEST_TIMEOUT_MS,
-        },
-      );
-      if (this.abortController.signal.aborted) {
-        return;
-      }
-      switch (poll.kind) {
-        case "authorized":
-          this.settle({
-            kind: "authorized",
-            token: poll.token,
-            refreshToken: poll.refreshToken,
-          });
-          return;
-        case "access-denied":
-          this.settle({ kind: "denied" });
-          return;
-        case "expired":
-          this.settle({ kind: "expired" });
-          return;
-        case "invalid":
-          this.settle({ kind: "error" });
-          return;
-        case "slow-down":
-          schedule = applySlowDown(schedule, poll.retryAfterSeconds);
-          break;
-        case "authorization-pending":
-          // Desktop parity: an accepted poll means the pacing is compliant
-          // again, so any earlier slow_down widening must not outlive the
-          // violation (see `resetPollInterval` - especially costly here, where
-          // the foreground-resume nudge may poll one interval early).
-          schedule = resetPollInterval(schedule);
-          break;
-        case "network-error":
-          break;
-      }
-      await this.waitForNextPoll(schedule.intervalMs);
-    }
-  }
-
-  private waitForNextPoll(intervalMs: number): Promise<void> {
-    return new Promise((resolve) => {
-      const finish = (): void => {
-        clearTimeout(timer);
-        this.abortController.signal.removeEventListener("abort", finish);
-        if (this.wakePoll === finish) {
-          this.wakePoll = null;
-        }
-        resolve();
-      };
-      const timer = setTimeout(finish, intervalMs);
-      this.wakePoll = finish;
-      this.abortController.signal.addEventListener("abort", finish, {
-        once: true,
-      });
-    });
-  }
-
-  private settle(result: DeviceFlowResult): void {
-    if (this.settledResult !== null || this.abortController.signal.aborted) {
-      return;
-    }
-    this.settledResult = result;
-    for (const handler of this.handlers) {
-      handler(result);
-    }
-    this.handlers.clear();
-    // A sheet still up over a settled attempt has nothing left to show: the
-    // approval was observed by the poll, or the code it displays is dead. A
-    // denial stays - that page is where the user reads what happened.
-    if (result.kind === "authorized" || result.kind === "expired") {
-      this.authSheet?.close();
-    }
-  }
-}
 
 // Must not be "traycer.token"/"traycer.refresh-token": AuthService owns those
 // as the retired legacy per-window slots and wipes them at startup after its
@@ -2549,10 +601,7 @@ function isMissingStorageItem(error: unknown): boolean {
  * same reason this store's own writes are the only changes to its item, so the
  * item is read from storage once per process and served from memory after
  * that: on Android every read decrypts it block by block with the keystore
- * key. The dev entry served to a plain browser tab is the exception: there the
- * plugin keeps the item in `localStorage`, which every tab of the origin
- * shares, and each tab keeps its own copy, so a sign-in, refresh or sign-out
- * in one tab is not seen by another until that tab reloads.
+ * key.
  */
 class MobileTokenStore implements ITokenStore {
   readonly hostTokens: IdentifyingHostTokenSource;
@@ -2621,7 +670,6 @@ class MobileTokenStore implements ITokenStore {
     return this.committedCredentialVersion;
   }
 
-  /** The sign-in this store holds, once it has read it. */
   signedIn(): { readonly userId: string; readonly bearer: string } | null {
     const held = this.resolvedCredential;
     return held && { userId: held.user.id, bearer: held.token };
@@ -3131,6 +1179,7 @@ function buildNotifications(
     // Phones expose permission state and the OS repair link together through
     // `pushPermission`; duplicating that link here would split one capability.
     systemSettings: null,
+    browserPermission: null,
     // `show` stays a no-op ON PURPOSE: OS-level notifications on the phone
     // arrive as remote pushes from the cloud fan-out, not from the renderer's
     // display path - a foregrounded app shows its in-app surfaces instead.
@@ -3169,10 +1218,6 @@ function buildNotifications(
       return disposable();
     },
   };
-}
-
-function disposable(): Disposable {
-  return { dispose: () => undefined };
 }
 
 /**
@@ -3517,7 +1562,7 @@ class MobileSystemResume {
 
   /**
    * The selected native pair, with an exclusive-fallback contract: if either
-   * registration rejects (no plugin bridge - the dev web entry, tests), the
+   * registration rejects (no plugin bridge), the
    * half that DID register is disposed before the DOM pair takes over, so
    * two sources can never own one episode.
    */
@@ -4024,22 +2069,5 @@ class MobileNetworkPathWatcher {
       }
       this.rebaselineActive = false;
     });
-  }
-}
-
-class MobileNoopTrayState implements ITrayState {
-  readonly showsEpics = false;
-
-  async setEpics(epics: readonly TrayEpic[]): Promise<void> {
-    void epics;
-  }
-
-  async setIndicator(state: TrayIndicatorState): Promise<void> {
-    void state;
-  }
-
-  onEpicSelected(handler: (epicId: string) => void): Disposable {
-    void handler;
-    return disposable();
   }
 }

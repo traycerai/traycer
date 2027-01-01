@@ -90,6 +90,7 @@ vi.mock("@/lib/appearance/appearance-cache", () => ({
 }));
 
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
+import { setWebApp } from "@/lib/mobile-app";
 import { persistKey, recordMapStorageKey } from "@/lib/persist/keys";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
@@ -632,6 +633,44 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
 });
 
 describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
+  it("deletes the website's New bot and thread boxes, one that split off included", async () => {
+    installFreshIndexedDb();
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    const drafts = await import("@/stores/task-bots/chat-draft-store");
+    const typed = (text: string) => ({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    });
+    const draft = await drafts.createChatDraft(
+      {
+        userId: "user-1",
+        epicId: "task-1",
+        hostId: "host-1",
+        thread: null,
+        fork: null,
+        anchorTitle: null,
+        anchorText: null,
+        startMessage: null,
+      },
+      null,
+    );
+    await drafts.editChatDraft(draft, { content: typed("one") });
+    await drafts.editChatDraft(draft, {
+      content: typed("two"),
+      seen: draft.content,
+    });
+    expect(
+      await drafts.readReleasedChatDrafts("user-1", "task-1"),
+    ).toHaveLength(1);
+
+    await clearAllPersistedStores({ hostClear: null });
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(await drafts.readChatDraft("user-1", draft.id)).toBeUndefined();
+    expect(await drafts.readReleasedChatDrafts("user-1", "task-1")).toEqual([]);
+  });
+
   // A mix of app-owned per-window partitions, a same-prefix db that is not one
   // of ours, and an unrelated db. Only the known renderer stores are deleted.
   const DB_NAMES = [

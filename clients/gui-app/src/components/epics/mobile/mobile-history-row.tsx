@@ -578,7 +578,7 @@ function RowActivationOverlay(props: {
   return (
     <Link
       ref={linkRef}
-      to="/epics/$epicId/$tabId"
+      to="/task/$epicId/$tabId"
       params={{ epicId: item.epicId, tabId: linkTabId }}
       search={{
         focusedAt: undefined,

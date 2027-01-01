@@ -243,6 +243,7 @@ export interface IpcManagedWindow {
   focus(): void;
   readonly webContents: {
     readonly mainFrame?: object;
+    isDestroyed?(): boolean;
     send(channel: string, payload: unknown): void;
     on?(event: "unresponsive", listener: () => void): void;
     removeListener?(event: "unresponsive", listener: () => void): void;
@@ -2061,11 +2062,12 @@ export class RunnerIpcBridge {
       return false;
     }
     try {
+      const contents = record.window.webContents;
+      if (contents.isDestroyed?.()) return false;
       // Clear stale ownership in unbound windows on replay and fan-out.
       const withholdOwnership =
         channel === RunnerHostEvent.ownershipChange &&
         !this.perWindowState.isLandingBound(windowId);
-      const contents = record.window.webContents;
       if (payload instanceof HostDelivery) {
         const projected = payload.forFrame(contents.mainFrame);
         if (projected === undefined) return false;
