@@ -1005,6 +1005,16 @@ export function showsAnotherPick(
   );
 }
 
+/** The account shown to pay for a Traycer pick that names none, else `null`. */
+export function payerShownByDefault(
+  state: Pick<ComposerToolbarState, "values" | "selection">,
+): string | null {
+  return state.selection.harnessId === "traycer" &&
+    state.values.selection.profileId === null
+    ? state.selection.profileId
+    : null;
+}
+
 /**
  * Whether Send waits for the model list of the agent shown. That list settles
  * an edit, and names the model when none is. One that answered or failed is

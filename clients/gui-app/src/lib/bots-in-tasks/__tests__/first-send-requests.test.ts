@@ -71,6 +71,7 @@ function sendWithWorkspace(
   return r.send.sendChatDraft(draft, {
     settings: SETTINGS,
     showsAnotherPick: false,
+    shownPayer: null,
     threadIsAway: false,
     workspaceMode: deriveWorkspaceMode(1, workspace.worktreeIntent),
     ...workspace,
@@ -121,6 +122,7 @@ describe("the first Send of a thread draft", () => {
     await r.send.sendChatDraft(draft, {
       settings: SETTINGS,
       showsAnotherPick: false,
+      shownPayer: null,
       threadIsAway: true,
       workspaceMode: "folderless",
       worktreeIntent: null,
@@ -400,6 +402,7 @@ describe("the first Send of a bot draft", () => {
       r.send.sendChatDraft(draft, {
         settings: null,
         showsAnotherPick: false,
+        shownPayer: null,
         threadIsAway: false,
         workspaceMode: null,
         flushLocalDraft: null,
@@ -445,6 +448,7 @@ describe("the first Send of a bot draft", () => {
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
         showsAnotherPick: false,
+        shownPayer: null,
         threadIsAway: false,
         workspaceMode: deriveWorkspaceMode(folders, null),
         flushLocalDraft: null,

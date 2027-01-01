@@ -1,5 +1,18 @@
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  atlas,
+  birch,
+  installPayers,
+  seats,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { waitFor } from "@testing-library/react";
 import {
   bodySeam,
+  draftComputer,
+  TRAYCER_SETTINGS,
+  traycerCatalog,
   BOT,
   claudeCatalog,
   CLAUDE_SETTINGS,
@@ -414,5 +427,165 @@ describe("ChatDraftTile thread computer and folders", () => {
     await untilClockless(() => bodySeam.latestProps !== null);
 
     expect(bodySeam.latestProps?.workspaceControls).toBeNull();
+  });
+});
+
+describe("who pays for a new thread", () => {
+  const a = "traycer:team:team-a";
+  const b = "traycer:team:team-b";
+  const named = { ...TRAYCER_SETTINGS, profileId: a };
+  function toolbar() {
+    const store = bodySeam.latestProps?.toolbarStore;
+    if (!store) throw new Error("missing toolbar");
+    return store;
+  }
+  function open(minor: 25 | 26, handlers: MockHandlerMap<HostRpcRegistry>) {
+    return mountThread(
+      () => {
+        installPayers(HOST, birch);
+        draftComputer(HOST, minor);
+        draftComputer(OTHER_HOST, 26);
+        return Promise.resolve();
+      },
+      {
+        ...traycerCatalog(),
+        "epic.getChatRunSettings": () => ({ settings: named }),
+        ...handlers,
+      },
+    ).then(async (rig) => {
+      await screen.findByTestId("draft-box");
+      act(() => {
+        useAuthStore.setState({ shareableTeams: seats });
+        useComposerHarnessMemoryStore
+          .getState()
+          .recordExplicitProfilePick("traycer", a);
+      });
+      return rig;
+    });
+  }
+  function held(rig: MountedTileRig) {
+    const button = screen.getByRole("button", { name: "Send" });
+    fireEvent.click(button);
+    expect(bodySeam.latestProps?.canSubmit).toBe(false);
+    expect(screen.getByTestId("draft-box").textContent).toContain("build it");
+    expect(
+      rig.messenger.calls.filter((c) => c.method === "epic.createChat"),
+    ).toEqual([]);
+  }
+  async function ready() {
+    await waitFor(() => expect(bodySeam.latestProps?.canSubmit).toBe(true));
+  }
+  it("holds a thread for the bot settings then inherits its payer", async () => {
+    const read = Promise.withResolvers<{ settings: typeof named }>();
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => read.promise,
+    });
+    await waitFor(() =>
+      expect(bodySeam.latestProps?.settingsPending).toBe(true),
+    );
+    act(() =>
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", b),
+    );
+    held(rig);
+    read.resolve({ settings: named });
+    await waitFor(() =>
+      expect(bodySeam.latestProps?.settingsPending).toBe(false),
+    );
+    act(() => useAuthStore.setState({ shareableTeams: seats }));
+    await ready();
+    expect(toolbar().getState().selection.profileId).toBe(a);
+    await send();
+    const request = await rig.created;
+    // The computer refuses this stamp once the bot is on another account.
+    expect(request).toMatchObject({
+      thread: { botChatId: BOT },
+      overrideMask: { profileId: false },
+      initialMessage: { accountContext: atlas },
+    });
+    expect(request.settings?.profileId).toBeUndefined();
+  });
+  it("holds a thread after a bot settings failure until Retry answers", async () => {
+    let offline = true;
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => {
+        if (offline)
+          throw new HostRpcError({
+            code: "E_HOST_UNSUPPORTED",
+            message: "offline",
+            requestId: "r",
+            method: "epic.getChatRunSettings",
+            fatalDetails: null,
+          });
+        return { settings: named };
+      },
+    });
+    await screen.findByText(/Bot settings are unavailable/);
+    held(rig);
+    offline = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(bodySeam.latestProps?.settingsPending).toBe(false),
+    );
+    act(() => useAuthStore.setState({ shareableTeams: seats }));
+    await ready();
+    await send();
+    expect(await rig.created).toMatchObject({
+      initialMessage: { accountContext: atlas },
+    });
+  });
+  it("names the displayed default in the thread mask and message when the bot names none", async () => {
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => ({ settings: TRAYCER_SETTINGS }),
+    });
+    await ready();
+    expect(toolbar().getState().selection.profileId).toBe(a);
+    await send();
+    const request = await rig.created;
+    expect(request).toMatchObject({
+      overrideMask: { profileId: true },
+      initialMessage: { settings: { profileId: a }, accountContext: atlas },
+    });
+    // The computer refuses a setting the mask leaves to the bot.
+    expect(request.settings).toEqual({ profileId: a });
+  });
+  it("starts a thread with the Settings stamp while a 10.25 bot is still answering", async () => {
+    const rig = await open(25, {
+      "epic.getChatRunSettings": () => new Promise<never>(() => {}),
+    });
+    await ready();
+    await send();
+    const request = await rig.created;
+    expect(request.settings?.profileId).toBeFalsy();
+    expect(request.initialMessage?.settings?.profileId).toBeFalsy();
+    expect(request.initialMessage?.accountContext).toEqual(birch);
+  });
+  it("retries the frozen thread request after the default changes", async () => {
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => ({ settings: TRAYCER_SETTINGS }),
+      "epic.createChat": () => {
+        throw new Error("lost answer");
+      },
+    });
+    await ready();
+    await send();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() =>
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", b),
+    );
+    fireEvent.click(retry);
+    const sent = () =>
+      rig.messenger.calls
+        .filter((c) => c.method === "epic.createChat")
+        .map((c) => c.params);
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[0]).toMatchObject({
+      settings: { profileId: a },
+      initialMessage: { accountContext: atlas },
+    });
+    expect(sent()[1]).toEqual(sent()[0]);
   });
 });

@@ -185,6 +185,7 @@ async function sentRequest(draft: ChatDraft): Promise<CreateChatRequestV18> {
   await sendChatDraft(stored, {
     settings: null,
     showsAnotherPick: false,
+    shownPayer: null,
     threadIsAway: false,
     workspaceMode: null,
     flushLocalDraft: null,

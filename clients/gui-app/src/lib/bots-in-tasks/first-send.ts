@@ -91,6 +91,11 @@ interface FirstSend {
    */
   showsAnotherPick: boolean;
   /**
+   * The account shown to pay where neither the draft nor its thread's bot names
+   * one. It is sent as a pick: the computer fills in nothing for it.
+   */
+  shownPayer: string | null;
+  /**
    * Whether this is a thread on another computer than its bot's, which can read
    * neither the bot's settings and folders nor the message the thread is from.
    */
@@ -143,6 +148,11 @@ function openingSettings(
     return { settings, overrideMask: OVERRIDES_EVERY_SETTING };
   }
   const picks = threadPicks(draft, settings);
+  if (input.shownPayer !== null)
+    return {
+      settings: { ...picks, profileId: input.shownPayer },
+      overrideMask: { ...draft.overrideMask, profileId: true },
+    };
   return {
     settings: Object.keys(picks).length > 0 ? picks : null,
     overrideMask: draft.overrideMask,

@@ -138,6 +138,7 @@ import {
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useNamesTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   useWritePress,
@@ -250,6 +251,8 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   launchSettingsPending,
+  payerShownByDefault,
+  type ComposerToolbarState,
   showsAnotherPick,
   withoutDefaultAccount,
   type ComposerToolbarStore,
@@ -2023,6 +2026,17 @@ function useDraftToolbar(input: {
   };
 }
 
+/** Until the bot's settings are read, the agent shown is a default's. */
+const SHOWS_A_DEFAULT = { showsAnotherPick: false, shownPayer: null };
+
+/** What is shown, and launched, where the picks and the bot say otherwise or nothing. */
+function shownInPlace(toolbar: ComposerToolbarState) {
+  return {
+    showsAnotherPick: showsAnotherPick(toolbar),
+    shownPayer: payerShownByDefault(toolbar),
+  };
+}
+
 /** What of the agent shown holds Send, and the reason to say. */
 function useShownAgentGate(input: {
   readonly hostId: string | null;
@@ -2516,6 +2530,9 @@ function DraftEditor(props: {
     [expanded, setExpanded],
   );
   useSentBox(draft.id, sent, editorRef, local);
+  // Who pays can be known only from the bot's settings, where a chat names it.
+  const waitsForBot =
+    useNamesTraycerAccounts(activeHostId) !== false || place.away;
   // What Send would start the chat with is known, and may start it.
   const launchReady = [
     !agentGate.accountPending,
@@ -2528,7 +2545,7 @@ function DraftEditor(props: {
   const mayLaunch = [
     launchReady,
     !agentGate.packBlocked,
-    !(place.away && settingsPending),
+    !(waitsForBot && settingsPending),
   ].every(Boolean);
   const canSubmit = readyToSend({
     draft,
@@ -2723,8 +2740,7 @@ function DraftEditor(props: {
       await sendChatDraft(current, {
         content: written,
         settings,
-        // Until the bot's settings are read, the agent shown is a default's.
-        showsAnotherPick: !settingsPending && showsAnotherPick(toolbarState),
+        ...(settingsPending ? SHOWS_A_DEFAULT : shownInPlace(toolbarState)),
         threadIsAway: place.away,
         workspaceMode: sendWorkspaceMode,
         worktreeIntent: sendWorktreeIntent,
