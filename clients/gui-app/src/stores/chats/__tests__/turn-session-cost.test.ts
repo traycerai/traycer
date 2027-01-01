@@ -1,10 +1,13 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type {
   TurnFrame,
   RecordFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { createTurnSession } from "../turn-session";
 import {
+  applyIndexChange,
+  applySkeletonChunk,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
   hydratedRecords,
@@ -142,6 +145,99 @@ it("one hundred words never copy the other turns or their rows", () => {
   const after = hydratedRecords(current).messages;
   expect(after[0]).toBe(current.records.messages.get("x")?.record);
   expect(after.slice(1)).toEqual(hydratedRecords(window).messages.slice(1));
+});
+
+/** {@link open}, where every row has a context and the index names them all. */
+function openIndexed(count: number) {
+  const opened = open(count);
+  for (const { placement } of opened.turns)
+    placement.rows[0].context = { completedSteer: true };
+  const entries = opened.turns.map(
+    ({ placement: { rows } }, ordinal): RowSkeletonEntry => ({
+      rowId: rows[0].rowId,
+      createdAt: ordinal,
+      role: "assistant",
+      byteLength: 1,
+      bodyDigest: "d",
+    }),
+  );
+  const placed = opened.apply(opened.window, turn(opened.turns));
+  const indexRevision = opened.turns[0].placement.indexRevision;
+  const window = applySkeletonChunk({ ...placed, indexRevision }, {
+    epoch: 1,
+    fromOrdinal: 0,
+    entries,
+    isFinal: true,
+  });
+  return { ...opened, window, entries };
+}
+
+it("measures only the rows of the turn a frame replaces", () => {
+  const { window, turns, apply } = openIndexed(200);
+  const stringify = vi.spyOn(JSON, "stringify");
+  onTestFinished(() => stringify.mockRestore());
+  const replaced = structuredClone(turns[0]);
+  replaced.placement.rows[0].context = { legacyRowAnchorAt: 7 };
+  const next = apply(window, turn([replaced]));
+  const measured = stringify.mock.calls.flatMap(([value]: unknown[]) =>
+    turns.filter(
+      ({ placement: { rows } }) =>
+        typeof value === "object" &&
+        value !== null &&
+        Object.hasOwn(value, rows[0].rowId),
+    ),
+  );
+  expect(measured).toEqual([turns[0]]);
+  expect(next.spans[0].rowContext).toEqual({
+    "assistant:x": { legacyRowAnchorAt: 7 },
+  });
+});
+
+it("an index change seats the turns as a new frame of them would", () => {
+  const { window, turns, entries, apply } = openIndexed(3);
+  const index = (
+    before: typeof window,
+    rowCount: number,
+    changes: Parameters<typeof applyIndexChange>[1]["changes"],
+  ) =>
+    applyIndexChange(before, {
+      epoch: 1,
+      rowCount,
+      indexRevision: before.indexRevision + 1,
+      changes,
+      activeTurnId: null,
+    });
+  const resized = index(window, 4, [
+    { type: "updated", entries: [{ ordinal: 0, entry: entries[0] }] },
+  ]);
+  expect(resized.records).toBe(window.records);
+  expect(resized.spans).toBe(window.spans);
+
+  const appended = index(resized, 5, [
+    { type: "appended", entries: [{ ...entries[0], rowId: "user:new" }] },
+  ]);
+  const swapped = index(appended, 5, [
+    {
+      type: "updated",
+      entries: [
+        { ordinal: 1, entry: entries[2] },
+        { ordinal: 2, entry: entries[1] },
+      ],
+    },
+  ]);
+  expect(hydratedRecords(swapped).messages.map((m) => m.messageId)).toEqual([
+    "x",
+    "1",
+    "0",
+    "2",
+  ]);
+  for (const seated of [resized, appended, swapped]) {
+    const rebuilt = apply(seated, turn([turns[0]]));
+    expect(seated.spans).toEqual(rebuilt.spans);
+    expect(seated.turnLayout?.rows).toEqual(rebuilt.turnLayout?.rows);
+    expect(hydratedRecords(seated)).toEqual(hydratedRecords(rebuilt));
+    expect(seated.hydratedBytes).toBe(rebuilt.hydratedBytes);
+  }
 });
 
 it("scrolls through loaded turns without visiting their placements", () => {

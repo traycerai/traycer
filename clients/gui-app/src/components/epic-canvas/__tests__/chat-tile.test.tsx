@@ -196,6 +196,7 @@ import {
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_EXPECTATION_UNCONFIRMED_CODE,
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+  type BackgroundItem,
   type ChatAccessVerdict,
   type ChatPendingInterviewState,
   type ChatQueuedItem,
@@ -239,6 +240,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { shallow } from "zustand/shallow";
 import {
   advanceLegendListFrames,
   advanceLegendListTime,
@@ -10043,6 +10045,73 @@ describe("<ChatTile />", () => {
       });
       return tile;
     }
+
+    it("is not drawn for what its host sends while the turn runs", async () => {
+      prepareShortChat();
+      advanceElapsedTimeWithListClock();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await mountHiddenStreamingTile();
+      const streaming = {
+        messages: [hostUserMessage(), streamingAssistantMessage()],
+        pendingInterviews: [],
+        queueItems: [],
+      };
+      emitStreamingSnapshot(streaming);
+      await screen.findByText("Weighing the options.", { exact: false });
+      await settleLegendList();
+      const list = vi.spyOn(chatMessagesModule, "ChatMessages");
+      onTestFinished(() => list.mockRestore());
+      tile.setPaneVisible(false);
+      await settleLegendList();
+      const hidden = list.mock.lastCall?.[0];
+      const body = vi.spyOn(
+        backgroundTranscriptModule,
+        "useBackgroundTranscript",
+      );
+      onTestFinished(() => body.mockRestore());
+
+      // The whole chat again, as the host sends it when one part of it moved.
+      emitStreamingSnapshot(streaming);
+      await settleLegendList();
+      // A piece of the reply.
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 4,
+        delta: " Comparing costs.",
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(body).not.toHaveBeenCalled();
+      // The turn again, with a command that now runs beside it.
+      const command: BackgroundItem = {
+        taskId: "task-1",
+        title: "bun run dev",
+        blockId: "command-1",
+        parentTaskId: null,
+        kind: "command",
+        scheduledFor: null,
+        individualStopUnavailable: null,
+      };
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "running",
+          activeTurn: runningActiveTurn(),
+          backgroundItems: [command],
+        });
+      });
+      await settleLegendList();
+      // The tile acts on that command while hidden. The app, which is compiled,
+      // draws its list again only for a prop that changed.
+      expect(shallow(list.mock.lastCall?.[0], hidden)).toBe(true);
+
+      tile.setPaneVisible(true);
+      await screen.findByText("Comparing costs.", { exact: false });
+      expect(list.mock.lastCall?.[0].backgroundItems).toEqual([command]);
+    });
 
     it("catches up a frozen streaming transcript on reveal, holds paint through layout, and skips the hold when current", async () => {
       prepareShortChat();
