@@ -31,12 +31,21 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
-  type ChatLiveMoveState,
+  type NumberedChatStay,
+  observeNumberedChatRecord,
   getChatLiveMove,
   readNumberedChatMove,
   useChatLiveMove,
 } from "@/lib/chats/chat-live-move-state";
-import { resolveCurrentChatOwnerHostId } from "@/lib/chats/chat-tab-ownership";
+import { hasConflictingChatPublicIds } from "@/stores/epics/canvas/types";
+import type {
+  ChatRecordRefRow,
+  ChatRecordRefs,
+} from "@/stores/epics/open-epic/chat-record-refs";
+import {
+  isConcreteChatHostId,
+  resolveCurrentChatOwnerHostId,
+} from "@/lib/chats/chat-tab-ownership";
 import { displayTitle } from "@/lib/display-title";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -492,17 +501,15 @@ function RunMove({
       mounted.current = false;
     };
   }, []);
-  const readOwner = useCallback(
-    () =>
-      resolveCurrentChatOwnerHostId({
-        queryClient,
-        epicId,
-        chatId: job.id,
-        publicId: bot ? source.publicId : null,
-        staleHostId: job.source,
-        ownerUserId: job.owner ?? undefined,
-      }),
-    [queryClient, epicId, job, source.publicId, bot],
+  const placement = useCallback(
+    (retry: NumberedChatStay | undefined) =>
+      currentPlacement(
+        job,
+        source,
+        handle?.store.getState().chatRecordRefs.byKey,
+        retry,
+      ),
+    [job, source, handle],
   );
   const { move } = useChatMove({
     epicId,
@@ -518,15 +525,30 @@ function RunMove({
         ? chatTypeUnconfirmed(job.sourceName)
         : `${target.name} can’t take this chat.`,
     onClose: () => {},
-    onResult: (result) => finish(job, result),
+    onResult: (result) =>
+      finish(
+        job,
+        result.kind === "moved"
+          ? moveResult(placement(undefined), target.hostId)
+          : result,
+      ),
     beforeSend: (send) => {
-      const check = (placement: string | null) => {
+      const check = (retry: NumberedChatStay | null | undefined) => {
         if (!mounted.current) return;
         const row = handle?.store.getState().chats.byId[job.id];
         const result = checkSelection(job, source, row, {
           target: target.hostId,
+          retry,
           placement,
-          route: readOwner(),
+          route: () =>
+            resolveCurrentChatOwnerHostId({
+              queryClient,
+              epicId,
+              chatId: job.id,
+              publicId: bot ? source.publicId : null,
+              staleHostId: job.source,
+              ownerUserId: job.owner ?? undefined,
+            }),
         });
         if (result) finish(job, result);
         else if (
@@ -539,22 +561,33 @@ function RunMove({
           });
         else send();
       };
-      if (job.attempt === 0) check(job.source);
+      if (job.attempt === 0) check(undefined);
       else void readPlacement().then(check, () => check(null));
     },
   });
   useEffect(() => {
     if (job.status === "checking") {
-      // Reconcile numbered task records. A tab route alone can still be pending.
-      readOwner();
-      const result = confirmation(epicId, job, target.hostId, live);
-      if (result) finish(job, result);
+      const owner = placement(undefined);
+      const stay = readNumberedChatMove(epicId, job.id);
+      if (
+        !stay ||
+        stay.operationId !== job.operationId ||
+        stay.waitEnded ||
+        live?.phase === "failed" ||
+        owner === "conflict" ||
+        (stay.pending && !live)
+      ) {
+        finish(job, {
+          kind: "unconfirmed",
+          reason: live?.errorMessage ?? "Couldn’t confirm the move.",
+        });
+      } else if (!stay.pending) finish(job, moveResult(owner, target.hostId));
       return;
     }
     if (started.current) return;
     started.current = true;
     move();
-  }, [readOwner, epicId, finish, job, live, move, records, target.hostId]);
+  }, [placement, epicId, finish, job, live, move, records, target.hostId]);
   return null;
 }
 
@@ -598,26 +631,110 @@ function useChatPlacementOnRetry(
     );
     if (matches?.length !== 1) return null;
     const [record] = matches;
-    if (record.pendingMove || record.firstMessageAt === null) return null;
+    if (record.firstMessageAt === null) return null;
     if (
       job.id === source.chatId
         ? record.chatKind !== "bot"
         : record.chatKind !== "thread" || record.threadOf !== source.chatId
     )
       return null;
-    return record.originHostId;
+    return numberedStay(
+      record,
+      record.originHostId,
+      job.id === source.chatId ? source.publicId : null,
+    );
   };
+}
+
+function numberedStay(
+  record: Pick<
+    ChatRecordRefRow,
+    "ownerEpoch" | "ownerUserId" | "pendingMove" | "publicId"
+  >,
+  ownerHostId: string | null,
+  publicId: string | null | undefined,
+): NumberedChatStay | null {
+  if (
+    record.pendingMove ||
+    typeof record.ownerEpoch !== "number" ||
+    !isConcreteChatHostId(ownerHostId) ||
+    hasConflictingChatPublicIds(publicId, record.publicId)
+  )
+    return null;
+  return {
+    ownerHostId,
+    ownerEpoch: record.ownerEpoch,
+    ownerUserId: record.ownerUserId,
+  };
+}
+
+function taskStays(
+  job: Job,
+  source: ChatOfferSource,
+  records: ChatRecordRefs["byKey"] | undefined,
+) {
+  const candidates: NumberedChatStay[] = [];
+  const publicId = job.id === source.chatId ? source.publicId : null;
+  for (const ref of Object.values(records ?? {})) {
+    if (ref.chatId !== job.id || ref.ownerUserId !== job.owner) continue;
+    const stay = numberedStay(ref, ref.hostId, publicId);
+    if (stay) candidates.push(stay);
+  }
+  return candidates;
+}
+
+type Placement = NumberedChatStay | "conflict" | null;
+
+// A tab staying put says nothing about whether another computer took this
+// chat. Compare numbered stays at the point of use, after any wake or read.
+function currentPlacement(
+  job: Job,
+  source: ChatOfferSource,
+  records: ChatRecordRefs["byKey"] | undefined,
+  retry: NumberedChatStay | undefined,
+): Placement {
+  const { epicId } = source;
+  let newest = readNumberedChatMove(epicId, job.id)?.confirmed ?? null;
+  if (newest && newest.ownerUserId !== job.owner) return "conflict";
+  const candidates = taskStays(job, source, records);
+  if (retry) candidates.push(retry);
+  let conflict = false;
+  for (const stay of candidates) {
+    if (!newest || stay.ownerEpoch > newest.ownerEpoch) {
+      newest = stay;
+      conflict = false;
+    } else if (
+      stay.ownerEpoch === newest.ownerEpoch &&
+      stay.ownerHostId !== newest.ownerHostId
+    ) {
+      conflict = true;
+    }
+  }
+  if (conflict) return "conflict";
+  if (!newest) return null;
+  observeNumberedChatRecord(epicId, job.id, newest);
+  if (retry && retry.ownerEpoch < newest.ownerEpoch) return "conflict";
+  return newest;
+}
+
+function moveResult(owner: Placement, target: string): ChatMoveResult {
+  return owner && owner !== "conflict" && owner.ownerHostId === target
+    ? { kind: "moved" }
+    : { kind: "unconfirmed", reason: "Couldn’t confirm the move." };
+}
+
+interface SelectionCheck {
+  target: string;
+  retry: NumberedChatStay | null | undefined;
+  placement: (retry: NumberedChatStay | undefined) => Placement;
+  route: () => string | null;
 }
 
 function checkSelection(
   job: Job,
   source: ChatOfferSource,
   row: ChatProjection | undefined,
-  {
-    target,
-    placement,
-    route,
-  }: { target: string; placement: string | null; route: string | null },
+  check: SelectionCheck,
 ): ChatMoveResult | null {
   const bot = job.id === source.chatId;
   if (!row || !sameChat(job, source, row))
@@ -629,24 +746,33 @@ function checkSelection(
     };
   if (row.pendingMove || hasOutstandingMove(source.epicId, job.id))
     return { kind: "unconfirmed", reason: "This chat is already moving." };
-  if (!placement)
+  const owner =
+    check.retry === null ? "conflict" : check.placement(check.retry);
+  if (
+    owner === "conflict" ||
+    (!check.retry && owner && owner.ownerHostId !== job.source)
+  )
     return {
       kind: "unconfirmed",
       reason: "Couldn’t check where this chat is. Try again.",
     };
-  // A stale source projection may trail a fresh destination record, but
-  // no other computer can agree with that placement.
+  return checkComputer(job, row, owner, check);
+}
+
+function checkComputer(
+  job: Job,
+  row: ChatProjection,
+  owner: NumberedChatStay | null,
+  { target, route }: SelectionCheck,
+): ChatMoveResult | null {
   if (
-    job.attempt &&
-    placement === target &&
-    [job.source, target].includes(row.hostId ?? "") &&
-    (route ?? target) === target
+    owner?.ownerHostId === target &&
+    [job.source, target].includes(row.hostId ?? "")
   )
-    return { kind: "moved" };
+    return moveResult(owner, target);
   if (
-    ![placement, row.hostId, route ?? job.source].every(
-      (host) => host === job.source,
-    )
+    row.hostId !== job.source ||
+    (owner?.ownerHostId ?? route() ?? job.source) !== job.source
   )
     return { kind: "failed", reason: "This chat moved elsewhere." };
   const reason = unavailable(row);
@@ -664,28 +790,4 @@ function sameChat(job: Job, source: ChatOfferSource, row: ChatProjection) {
   if (row.userId !== job.owner || !row.ownedByViewer) return false;
   if (job.id === source.chatId) return row.chatKind === "bot";
   return row.chatKind === "thread" && row.threadOf === source.chatId;
-}
-function confirmation(
-  epicId: string,
-  job: Job,
-  target: string,
-  live: ChatLiveMoveState | null,
-): ChatMoveResult | null {
-  const stay = readNumberedChatMove(epicId, job.id);
-  if (
-    !stay ||
-    stay.operationId !== job.operationId ||
-    stay.waitEnded ||
-    live?.phase === "failed"
-  )
-    return {
-      kind: "unconfirmed",
-      reason: live?.errorMessage ?? "Couldn’t confirm the move.",
-    };
-  if (stay.pending)
-    return live === null
-      ? { kind: "unconfirmed", reason: "Couldn’t confirm the move." }
-      : null;
-  if (stay.confirmed?.ownerHostId === target) return { kind: "moved" };
-  return { kind: "failed", reason: "The chat moved elsewhere." };
 }

@@ -42,6 +42,7 @@ import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { ChangeHostDialog } from "@/components/epic-canvas/renderers/change-host-dialog";
 import { useChatOfferOwner } from "@/components/epic-canvas/renderers/use-chat-clone-offer";
 import {
+  type LookupReply,
   listAnswer,
   lookupRow,
   rowsAnswer,
@@ -54,12 +55,14 @@ import {
   clearChatLiveMove,
   beginChatLiveMove,
   completeChatLiveMoveRequest,
+  readNumberedChatMove,
   recordNumberedChatAnswer,
   settleChatLiveMoveFromStream,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { chatRecordRefsFromSnapshot } from "@/stores/epics/open-epic/chat-record-refs";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -1289,7 +1292,17 @@ describe("moving a bot and selected threads", () => {
         </QueryClientProvider>
       </EpicSessionContext>,
     );
-    return { rows, publish, thread, read };
+    function reportOwner(host: string, epoch: number) {
+      task.store.setState((state) => ({
+        chatRecordRefs: chatRecordRefsFromSnapshot(
+          state.chatRecordRefs,
+          [botRecord(host, epoch)],
+          null,
+          true,
+        ),
+      }));
+    }
+    return { rows, publish, thread, read, reportOwner };
   }
   function tick(name: string) {
     fireEvent.click(screen.getByRole("checkbox", { name }));
@@ -1420,6 +1433,139 @@ describe("moving a bot and selected threads", () => {
     await waitFor(() => expect(screen.getAllByText("Moved")).toHaveLength(3));
     expect(request).toHaveBeenCalledTimes(3);
   });
+  function confirmSource() {
+    const move = {
+      epicId: CHAT.epicId,
+      chatId: CHAT.chatId,
+      operationId: OPERATION_ID,
+      sourceHostId: TARGET_HOST_ID,
+      targetHostId: SOURCE_HOST_ID,
+      targetLabel: null,
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: null,
+    };
+    const press = beginChatLiveMove(move);
+    recordNumberedChatAnswer({
+      ...move,
+      press,
+      stay: {
+        ownerUserId: VIEWER_ID,
+        ownerHostId: SOURCE_HOST_ID,
+        ownerEpoch: 7,
+      },
+      confirmed: true,
+    });
+    clearChatLiveMove(CHAT.epicId, CHAT.chatId);
+  }
+  function botRecord(originHostId: string, ownerEpoch: number) {
+    return lookupRow(CHAT.chatId, {
+      originHostId,
+      ownerUserId: VIEWER_ID,
+      chatKind: "bot",
+      ownerEpoch,
+    });
+  }
+  it.each([
+    { timing: "before", epoch: 6 },
+    { timing: "during", epoch: 6 },
+    { timing: "before", epoch: 7 },
+    { timing: "before", epoch: 8 },
+  ])(
+    "compares destination epoch $epoch with source epoch 7 confirmed $timing the retry read",
+    async ({ timing, epoch }) => {
+      if (timing === "before") confirmSource();
+      request
+        .mockResolvedValue(ready)
+        .mockResolvedValueOnce(refused("source-live"));
+      const { read } = setup();
+      const entered = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<LookupReply>();
+      read.mockImplementationOnce(() => {
+        entered.resolve();
+        return answer.promise;
+      });
+      start();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Try again for Agent" }),
+      );
+      await entered.promise;
+      if (timing === "during") act(confirmSource);
+      answer.resolve(listAnswer([botRecord(TARGET_HOST_ID, epoch)]));
+      await screen.findByText(/^(Unconfirmed|Moved 3 of 3 chats)$/);
+      const confirmed = readNumberedChatMove(
+        CHAT.epicId,
+        CHAT.chatId,
+      )?.confirmed;
+      if (epoch > 7) {
+        expect(screen.getByText("Moved 3 of 3 chats")).toBeTruthy();
+        expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
+        expect(confirmed).toMatchObject({
+          ownerHostId: TARGET_HOST_ID,
+          ownerEpoch: epoch,
+        });
+      } else {
+        expect(screen.getByText("Moved 0 of 3 chats")).toBeTruthy();
+        expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId]);
+        expect(confirmed).toMatchObject({
+          ownerHostId: SOURCE_HOST_ID,
+          ownerEpoch: 7,
+        });
+      }
+    },
+  );
+  it("does not treat a ready reply older than the confirmed source as a settled move", async () => {
+    confirmSource();
+    request.mockResolvedValue({ ...ready, ownerEpoch: 6 });
+    setup();
+    start();
+    await screen.findByText("Moved 0 of 3 chats");
+    expect(screen.getByText("Unconfirmed")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("checks the task's newest owner before sending the bot", async () => {
+    request.mockResolvedValue(ready);
+    const { reportOwner } = setup();
+    act(() => reportOwner("third", 7));
+    start();
+    await screen.findByText(/^(Unconfirmed|Moved 3 of 3 chats)$/);
+    expect(request).not.toHaveBeenCalled();
+  });
+  it.each(["retry", "reply"])(
+    "keeps the queue closed when a newer source record arrives during the %s",
+    async (phase) => {
+      const { reportOwner, read } = setup();
+      request.mockResolvedValue(ready);
+      if (phase === "retry") {
+        request.mockResolvedValueOnce(refused("source-live"));
+        read.mockImplementationOnce(() => {
+          reportOwner(SOURCE_HOST_ID, 9);
+          return Promise.resolve(listAnswer([botRecord(TARGET_HOST_ID, 8)]));
+        });
+        start();
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Try again for Agent" }),
+        );
+      } else {
+        request.mockImplementationOnce(() => {
+          reportOwner(SOURCE_HOST_ID, 9);
+          return Promise.resolve({ ...ready, ownerEpoch: 8 });
+        });
+        start();
+      }
+      await screen.findByText(/^(Unconfirmed|Moved 3 of 3 chats)$/);
+      expect(screen.getByText("Moved 0 of 3 chats")).toBeTruthy();
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("does not warn about waiting threads while checking the last chat", async () => {
+    request.mockResolvedValueOnce(ready).mockResolvedValueOnce(ACCEPTED);
+    setup();
+    tick("Review notes");
+    fireEvent.click(button("Move bot and 1 thread"));
+    await screen.findByText("Still checking");
+    expect(screen.queryByText(/Closing now/)).toBeNull();
+  });
   it("does not call a lost confirmation a move or start the waiting threads", async () => {
     setup();
     start();
@@ -1513,6 +1659,7 @@ describe("moving a bot and selected threads", () => {
     start();
     expect(await screen.findByText("Still checking")).toBeTruthy();
     expect(screen.getByText("Waiting")).toBeTruthy();
+    expect(screen.getByText(/Closing now/)).toBeTruthy();
     expect(request).toHaveBeenCalledTimes(2);
     const live = getChatLiveMove(CHAT.epicId, "a");
     if (!live) throw new Error("missing live move");
@@ -1583,6 +1730,13 @@ describe("moving a bot and selected threads", () => {
       .mockResolvedValueOnce(refused("source-live"));
     setup();
     tick("Review notes");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Change folders for Review notes",
+      }),
+    );
+    fireEvent.click(button("Move without keep"));
+    fireEvent.click(button("Done changing folders for Review notes"));
     pickHost(/Third computer/);
     pickHost(/This Mac/);
     tick("Nested discussion");

@@ -397,7 +397,10 @@ export function useChatMove(args: {
           })
         ) {
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
-          failed("The chat moved elsewhere.");
+          onResult?.({
+            kind: "unconfirmed",
+            reason: "Couldn’t confirm the move.",
+          });
           return;
         }
         evictStaleNotVisibleChatSessions(epicId, chatId, ownerHostId);

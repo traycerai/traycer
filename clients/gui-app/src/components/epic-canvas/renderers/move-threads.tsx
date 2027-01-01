@@ -199,12 +199,9 @@ function progressSummary(
   const progress = `${moved} of ${total} chats moved.`;
   if (busy || checking) {
     let description = total === 1 ? "Moving the bot." : progress;
-    if (checking) {
-      description =
-        total === 1
-          ? "Checking the bot’s move."
-          : progress + " Closing now leaves waiting threads where they are.";
-    }
+    if (checking && total === 1) description = "Checking the bot’s move.";
+    if (checking && rows.some((row) => row.status === "queued"))
+      description += " Closing now leaves waiting threads where they are.";
     return { title: `Moving to ${target}`, description };
   }
   if (rows.some((row) => row.status === "unconfirmed"))
