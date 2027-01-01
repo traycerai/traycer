@@ -884,7 +884,10 @@ function NewConversationModalAttachmentStrip(props: {
           opensIn: {
             epicId: props.epicId,
             // The dialog covers what opens, and keeps its draft.
-            onOpen: () => closeRequestOwnedBy(props.epicId, props.tabId, true),
+            uncover: (open) => {
+              closeRequestOwnedBy(props.epicId, props.tabId, true);
+              open();
+            },
           },
         }}
         // This composer is hash-first now, so a just-pasted chip has no epic

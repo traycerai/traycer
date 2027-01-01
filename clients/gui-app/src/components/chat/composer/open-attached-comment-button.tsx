@@ -1,22 +1,12 @@
-import { use, type ReactNode } from "react";
-import { toast } from "sonner";
+import type { ReactNode } from "react";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
-import { useTaskArtifactLookup } from "@/components/chat/use-task-artifact-lookup";
-import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import { openAttachedComment } from "@/lib/comments/open-attached-comment";
-import { cn } from "@/lib/utils";
 import {
-  attachedCommentRevision,
-  withElementTid,
-} from "@/stores/comments/attached-comment-revision-store";
-
-/** The open task an attached comment's artifact is in. */
-export interface AttachedCommentTask {
-  readonly epicId: string;
-  /** Called before the artifact opens; `null` where nothing covers it. */
-  readonly onOpen: (() => void) | null;
-}
+  openAttachedCommentLabel,
+  useOpenAttachedComment,
+  type AttachedCommentTask,
+} from "@/components/chat/composer/use-open-attached-comment";
+import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
+import { cn } from "@/lib/utils";
 
 /**
  * What an attached comment shows, as the button that opens the artifact at what
@@ -30,30 +20,15 @@ export function OpenAttachedCommentButton(props: {
   readonly className: string;
   readonly children: ReactNode;
 }) {
-  const { epicId, onOpen } = props.task;
-  const { annotationId, source } = props.record;
-  const lookUp = useTaskArtifactLookup(epicId, source.artifactId);
-  const mobileTarget = use(MobileTileOpenTargetContext);
-  const press = useClickNotDrag(() => {
-    const found = lookUp();
-    if (found.kind !== "live") {
-      toast.error(found.notice);
-      return;
-    }
-    onOpen?.();
-    openAttachedComment(
-      { epicId, mobileTarget, ...found },
-      {
-        boardPath: source.boardPath,
-        element: withElementTid(props.record).elements.at(0) ?? null,
-        servedSha256: attachedCommentRevision(annotationId),
-      },
-    );
-  });
+  const press = useClickNotDrag(
+    useOpenAttachedComment(props.record, props.task),
+  );
   return (
     <button
       type="button"
-      aria-label={`Open in ${source.artifactTitle || "the artifact"}: ${props.name}`}
+      aria-label={openAttachedCommentLabel(props.record, props.name)}
+      // A sent comment's words belong to its message.
+      data-find-include="true"
       className={cn(
         props.className,
         "cursor-pointer rounded-md pe-1 hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",

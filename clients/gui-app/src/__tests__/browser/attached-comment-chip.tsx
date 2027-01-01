@@ -2,6 +2,11 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
+  BrowserAnnotationRecord,
+  CanvasElementCapture,
+} from "@traycer/protocol/persistence/epic/messages";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type {
   CommentThreadWire,
   EditCommentRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -18,6 +23,8 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { listedBotRow } from "@/components/settings/environment/__tests__/listed-bot-row";
 import { Toaster } from "@/components/ui/sonner";
 import { openInSidePane } from "@/lib/bots-in-tasks/open-task-pane";
+import { base64ToBytes } from "@/lib/composer/image-base64";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
 import {
   setMobileApp,
   setMobileAppPlatform,
@@ -55,19 +62,25 @@ import { RequestContext, SessionHostClient } from "./new-bot-chat-views";
 import { createPageQueryClient } from "./page-query-client";
 import { placeTask } from "./shell-task";
 import "@/lib/theme-applier";
-import "@/index.css";
-import "../../../../mobile/src/web/index.native.css";
 
 /**
  * A COMMENT ATTACHED TO A BOT'S MESSAGE, in real Chrome: the task's real shell
  * with a bot's real chat in it, beside a canvas of two boards that lie far
  * apart and an HTML artifact of two long pages, neither open yet. `?column=1`
  * puts the task's left column beside them, and `?phone=1` is the installed app
- * on a phone.
+ * on a phone. `?sent=` puts comments in a sent message, halfway up a long chat:
+ * `one` on the canvas; `several` on the canvas, the HTML artifact and a page of
+ * the built-in browser; `lost` on an element without an id, made on a revision
+ * this device does not know.
  */
 const PARAMS = new URLSearchParams(window.location.search);
 const PHONE = PARAMS.has("phone");
 const COLUMN = PARAMS.has("column");
+const SENT = PARAMS.get("sent");
+// The installed app's stylesheet switches every width breakpoint off.
+await (PHONE
+  ? import("../../../../mobile/src/web/index.native.css")
+  : import("@/index.css"));
 const CHAT_ID = "release-helper";
 const TAB_ID = "attached-comment-tab";
 const CHAT_NODE = {
@@ -96,7 +109,7 @@ const canvas = artifactOf(
     "boards/start.html": htmlPage("Start", "<p>Welcome</p>"),
     "boards/payment.html": htmlPage(
       "Payment",
-      "<p>Choose how to pay</p><button>Pay now</button>",
+      '<p>Choose how to pay</p><button data-tid="pay">Pay now</button>',
     ),
   }),
 );
@@ -152,6 +165,209 @@ const canvasStore = openProofCanvas(canvas.id, {
   order: ["boards/start.html", "boards/payment.html"],
   extra: {},
 });
+
+/** A picture as a comment carries one: a few plain shapes in `color`. */
+async function smallPicture(
+  color: string,
+): Promise<{ readonly hash: string; readonly base64: string }> {
+  const drawing = document.createElement("canvas");
+  drawing.width = 240;
+  drawing.height = 200;
+  const context = drawing.getContext("2d");
+  if (context === null) throw new Error("nothing draws the picture");
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, 240, 200);
+  context.fillStyle = color;
+  context.fillRect(20, 24, 200, 48);
+  context.fillRect(20, 136, 96, 40);
+  context.fillStyle = "#d4d4d8";
+  context.fillRect(20, 92, 160, 12);
+  context.fillRect(20, 112, 120, 12);
+  const base64 = drawing.toDataURL("image/png").split(",")[1];
+  const bytes = base64ToBytes(base64);
+  if (bytes === null) throw new Error("the picture has no bytes");
+  return { hash: await sha256Hex(bytes), base64 };
+}
+
+const PICTURES = {
+  blue: await smallPicture("#2563eb"),
+  green: await smallPicture("#16a34a"),
+  orange: await smallPicture("#ea580c"),
+  violet: await smallPicture("#7c3aed"),
+};
+
+/** What a comment keeps of the element it is on. */
+function capturedElement(input: {
+  readonly selector: string;
+  readonly tagName: string;
+  readonly text: string;
+  readonly tid: string | null;
+}): CanvasElementCapture {
+  return {
+    selector: input.selector,
+    tagName: input.tagName,
+    elementId: null,
+    classNames: [],
+    textPreview: input.text,
+    ariaRole: null,
+    accessibleName: null,
+    boundingBox: {
+      x: 0,
+      y: 0,
+      width: 120,
+      height: 32,
+      top: 0,
+      right: 120,
+      bottom: 32,
+      left: 0,
+    },
+    computedStyles: [],
+    sourceRange: null,
+    tid: input.tid,
+    textRange: null,
+  };
+}
+
+function artifactComment(input: {
+  readonly artifact: Pick<ArtifactProjection, "id" | "title">;
+  readonly boardPath: string;
+  readonly comment: string;
+  readonly element: CanvasElementCapture;
+  readonly picture: keyof typeof PICTURES;
+}): BrowserAnnotationRecord {
+  return {
+    kind: "browser-annotation",
+    annotationId: `sent-${input.picture}`,
+    source: {
+      kind: "canvas",
+      artifactId: input.artifact.id,
+      artifactTitle: input.artifact.title,
+      boardPath: input.boardPath,
+      canvasPage: null,
+    },
+    capturedAt: 1,
+    comment: input.comment,
+    counts: { elements: 1, regions: 0, strokes: 0 },
+    elements: [input.element],
+    imageFileName: `${input.picture}.png`,
+    imageHash: PICTURES[input.picture].hash,
+    droppedElementCount: 0,
+  };
+}
+
+const BROWSER_PAGE = {
+  tabId: "sent-browser-tab",
+  sessionId: "sent-browser-session",
+  origin: "https://example.com",
+  pageUrl: "https://example.com/",
+  pageTitle: "Example Domain",
+};
+
+/** The comments of the sent message, by what `?sent=` asks for. */
+function sentComments(kind: string): BrowserAnnotationRecord[] {
+  const pay = artifactComment({
+    artifact: canvas,
+    boardPath: "boards/payment.html",
+    comment: "Make this button bigger",
+    element: capturedElement({
+      selector: "body > button",
+      tagName: "button",
+      text: "Pay now",
+      tid: "pay",
+    }),
+    picture: "blue",
+  });
+  if (kind === "one") return [pay];
+  const releasePage = ARTIFACTS[1];
+  if (kind === "lost")
+    return [
+      artifactComment({
+        artifact: releasePage,
+        boardPath: "index.html",
+        comment: "Say this more simply",
+        element: capturedElement({
+          selector: "body > section:nth-of-type(2) > p",
+          tagName: "p",
+          text: "An older sentence",
+          tid: null,
+        }),
+        picture: "orange",
+      }),
+    ];
+  if (kind !== "several") throw new Error(`no sent message for ${kind}`);
+  return [
+    artifactComment({
+      artifact: canvas,
+      boardPath: "boards/start.html",
+      comment: "Greet people by name",
+      element: capturedElement({
+        selector: "body > p",
+        tagName: "p",
+        text: "Welcome",
+        tid: null,
+      }),
+      picture: "green",
+    }),
+    pay,
+    artifactComment({
+      artifact: releasePage,
+      boardPath: "index.html",
+      comment: "Name who approves second",
+      element: capturedElement({
+        selector: "body > ul > li:nth-of-type(1)",
+        tagName: "li",
+        text: "Ada Open",
+        tid: "row-Ada",
+      }),
+      picture: "orange",
+    }),
+    {
+      kind: "browser-annotation",
+      annotationId: "sent-violet",
+      ...BROWSER_PAGE,
+      source: { kind: "browser", ...BROWSER_PAGE },
+      capturedAt: 1,
+      comment: "Match this heading",
+      counts: { elements: 1, regions: 0, strokes: 0 },
+      elements: [],
+      imageFileName: "violet.png",
+      imageHash: PICTURES.violet.hash,
+      droppedElementCount: 0,
+    },
+  ];
+}
+
+const said = (lead: string, count: number): string[] =>
+  Array.from(
+    { length: count },
+    (_unused, index) =>
+      `${lead} ${String(index + 1)}: check that the sign-up flow still reads well from the first screen to the last.`,
+  );
+
+/** The sent message with comments, with enough around it to scroll. */
+function sentChat(kind: string): Chat["messages"] {
+  const earlier = said("Earlier note", 10);
+  return moreMessages([
+    ...earlier,
+    "Please go through these.",
+    ...said("Later note", 7),
+  ]).map((message, index) =>
+    index === earlier.length && message.role === "user"
+      ? {
+          ...message,
+          message: {
+            ...message.message,
+            browserAnnotations: sentComments(kind),
+          },
+        }
+      : message,
+  );
+}
+
+const CHAT_MESSAGES =
+  SENT === null
+    ? moreMessages(["Go through the sign-up flow, please."])
+    : sentChat(SENT);
 
 /** Lists one comment, on Ada's row of the HTML artifact, with this text. */
 function listComment(content: JsonContent, updatedAt: number | null): void {
@@ -214,7 +430,7 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
     deliverChatSnapshot(callbacks, {
       id: chatId,
       title: CHAT_NODE.name,
-      messages: moreMessages(["Go through the sign-up flow, please."]),
+      messages: CHAT_MESSAGES,
       finished: true,
     });
   }, 0);
@@ -299,6 +515,12 @@ const queryClient = createPageQueryClient();
 const messengerFactory = newBotMessengerFactory("attached-comment", {
   "epic.readArtifactObject": readStoredObject,
   "epic.listCommentThreads": () => ({ threads: [] }),
+  "epic.readChatAttachment": ({ hash }) => {
+    const picture = Object.values(PICTURES).find((made) => made.hash === hash);
+    return picture === undefined
+      ? { ok: false, reason: "missing" }
+      : { ok: true, bytesBase64: picture.base64, mediaType: "image/png" };
+  },
   "epic.editComment": ({ content }: EditCommentRequest) => {
     listComment(content, Date.now());
     return { ok: true };

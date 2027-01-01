@@ -16,6 +16,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -242,6 +243,7 @@ import {
   CANVAS_CHIP_NAME,
   CANVAS_COMMENT,
   onlyTileOf,
+  PAGE_NOTE,
   PAY_BUTTON,
   showArtifactSurface,
   showTaskRecords,
@@ -456,6 +458,46 @@ describe("a New bot dialog with an attached comment", () => {
     );
 
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+    const surface = showArtifactSurface({
+      epicId: EPIC_ID,
+      artifactId: CANVAS_ARTIFACT_ID,
+      tileInstanceId: onlyTileOf(viewTabId, CANVAS_ARTIFACT_ID).instanceId,
+    });
+    disposers.push(surface.dispose);
+    expect(surface.places).toEqual([
+      {
+        boardPath: CANVAS_COMMENT.source.boardPath,
+        element: PAY_BUTTON,
+        servedSha256: null,
+      },
+    ]);
+  });
+
+  it("closes with the large view from its Open, and opens the artifact at the comment's place", async () => {
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [
+      PAGE_NOTE,
+      CANVAS_COMMENT,
+    ]);
+    mountDialog();
+    await screen.findByRole("textbox");
+    await userEvent.click(
+      screen.getByRole("button", { name: /2 comments in 2/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Open picture: Check the header/ }),
+    );
+    const listed = await screen.findByRole("navigation", {
+      name: "Attachments",
+    });
+
+    await userEvent.click(
+      within(listed).getByRole("button", {
+        name: "Open in Checkout: Make this bigger",
+      }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
     const surface = showArtifactSurface({
       epicId: EPIC_ID,

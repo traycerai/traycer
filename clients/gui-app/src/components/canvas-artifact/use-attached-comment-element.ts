@@ -29,7 +29,19 @@ import {
 const PATIENCE_MS = 1_000;
 
 const CHANGED = "This element was changed or removed";
+const NOT_FOUND = "Couldn't find this element";
 const HIDDEN = "This element is hidden right now";
+
+/** An element that is merely not found may still be there, unharmed. */
+function tell(notice: string): void {
+  if (notice === NOT_FOUND) toast.info(notice);
+  else toast.error(notice);
+}
+
+/** Whether `selector` is the element's own HTML id, and not a place in the page. */
+function isHtmlId(selector: string): boolean {
+  return selector.startsWith("#") && !selector.includes(" > ");
+}
 
 function wordsOf({
   textPreview,
@@ -79,10 +91,7 @@ function placeOfAttached(
     servedSha256 === null
       ? null
       : followPlace(file, { servedSha256, marker }, sha256);
-  if (now === null) {
-    const isHtmlId = selector.startsWith("#") && !selector.includes(" > ");
-    return isHtmlId ? { selector } : null;
-  }
+  if (now === null) return isHtmlId(selector) ? { selector } : null;
   return now.marker === null ? { selector } : { marker: now.marker };
 }
 
@@ -149,6 +158,11 @@ export function useAttachedCommentElement({
       return;
     }
     if (readyDocument === null || !served) return;
+    // Only an id says for certain that the element itself is gone.
+    const missing =
+      attached.tid !== null || isHtmlId(attached.selector)
+        ? CHANGED
+        : NOT_FOUND;
     let missingSince: number | null = null;
     // A page that gave way to another leaves the element to that one.
     const isPageOnShow = (): boolean => {
@@ -161,20 +175,20 @@ export function useAttachedCommentElement({
       if (!finishAttachedComment(awaitedHere)) return;
       // What an earlier press outlined would look like the one not found.
       if (ownSelection() !== null) useCanvasSelectionStore.getState().clear();
-      toast.error(notice);
+      tell(notice);
     };
     /** The element as the page draws it now, or what to tell the reader. */
     const find = async (): Promise<FoundElement | string> => {
       // The revision the page describes the element on.
       const { page, sha256 } = registry.get(boardPath);
-      if (sha256 === null) return CHANGED;
+      if (sha256 === null) return missing;
       const locator = placeOfAttached(
         { artifactId, boardPath },
         attached,
         awaitedHere.place.servedSha256,
         sha256,
       );
-      if (locator === null) return CHANGED;
+      if (locator === null) return missing;
       const [box, element] = await Promise.all([
         bridge.elementPlace(locator),
         bridge.describeElement(locator),
@@ -183,9 +197,9 @@ export function useAttachedCommentElement({
         element === null ||
         (attached.tid === null && !isStillAttached(element, attached))
       )
-        return CHANGED;
+        return missing;
       if (box === "not-drawn") return HIDDEN;
-      if (box === null || box === "not-there") return CHANGED;
+      if (box === null || box === "not-there") return missing;
       return {
         locator,
         selection: {
@@ -218,7 +232,7 @@ export function useAttachedCommentElement({
       const found = await find();
       if (!maySelect()) return;
       if (typeof found === "string") {
-        toast.error(found);
+        tell(found);
         return;
       }
       useCanvasSelectionStore.getState().select(found.selection);
@@ -233,7 +247,7 @@ export function useAttachedCommentElement({
       }
       const isInView = await bridge.revealElement(found.locator);
       if (!isPageOnShow()) return;
-      if (!isInView) giveUp(CHANGED);
+      if (!isInView) giveUp(missing);
       else if (finishAttachedComment(awaitedHere))
         await selectOpened(awaitedHere, select);
     });

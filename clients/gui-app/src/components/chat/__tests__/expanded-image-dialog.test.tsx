@@ -77,6 +77,7 @@ function renderOpenDialog(image: ExpandedImageState): void {
           title="a misty pier"
           navigation={{ index: 0, count: 1, onNavigate: () => {} }}
           onCloseAutoFocus={() => {}}
+          onFocusReturnComplete={undefined}
         >
           <ExpandedImageBody
             alt="a misty pier"

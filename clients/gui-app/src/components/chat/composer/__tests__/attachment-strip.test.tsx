@@ -205,7 +205,7 @@ function Box(props: {
           },
           imageFetcher: FETCHER,
           sessionObjectUrl: () => null,
-          opensIn: { epicId: "epic-1", onOpen: null },
+          opensIn: { epicId: "epic-1", uncover: null },
         }}
       />
     </TooltipProvider>

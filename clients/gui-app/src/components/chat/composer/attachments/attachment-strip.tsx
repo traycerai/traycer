@@ -22,7 +22,7 @@ import {
 } from "@/components/chat/attachments/pr-quote-card";
 import { CommentGroupCard } from "@/components/chat/attachments/comment-group-card";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
-import type { AttachedCommentTask } from "@/components/chat/composer/open-attached-comment-button";
+import type { AttachedCommentTask } from "@/components/chat/composer/use-open-attached-comment";
 import { Dialog } from "@/components/ui/dialog";
 import { type ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
@@ -333,6 +333,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
         comments={comments}
         shownKey={viewer.shownKey}
         onShow={openViewer}
+        onClose={() => setViewer((current) => ({ ...current, open: false }))}
         // Closing the viewer hands the caret back to the draft, or the open
         // list its Escape.
         onCloseAutoFocus={(event) => {
@@ -368,6 +369,7 @@ function listedPlaces(
         imageFetcher={comments.imageFetcher}
         sessionObjectUrl={comments.sessionObjectUrl}
         opensIn={comments.opensIn}
+        pictureApart={false}
         onOpenPicture={() => press.onOpenPicture(record.annotationId)}
       />
     )),
@@ -432,6 +434,7 @@ function ShelfComments(props: {
           imageFetcher={imageFetcher}
           sessionObjectUrl={sessionObjectUrl}
           opensIn={opensIn}
+          pictureApart={false}
           onOpenPicture={() => props.onOpenPicture(first.annotationId)}
         />
       ) : (

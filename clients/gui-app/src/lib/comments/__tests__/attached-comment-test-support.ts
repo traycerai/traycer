@@ -1,16 +1,30 @@
 // A comment attached from a canvas or an HTML page, the task it is on, and a
 // stand-in for the artifact's own surface: the real task session, canvas store
 // and comment registry.
-import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import type {
+  BrowserAnnotationRecord,
+  CanvasAnnotationRecord,
+} from "@traycer/protocol/persistence/epic/messages";
 import { attachedElement } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import {
   registerCommentEditor,
   type AttachedCommentPlace,
 } from "@/lib/comments/comment-editor-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { paneLayout } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+
+const BROWSER_SOURCE = {
+  tabId: "tab-1",
+  sessionId: "session-1",
+  origin: "https://example.com",
+  pageUrl: "https://example.com/",
+  pageTitle: "Example Domain",
+};
 
 export const CANVAS_ARTIFACT_ID = "artifact-checkout";
 export const HTML_ARTIFACT_ID = "artifact-report";
@@ -62,6 +76,21 @@ export const HTML_COMMENT = commentRecord({
   artifactTitle: "Report",
   boardPath: "index.html",
 });
+
+/** A comment from the built-in browser, which has no artifact to open. */
+export const PAGE_NOTE: BrowserAnnotationRecord = {
+  kind: "browser-annotation",
+  annotationId: "comment-in-browser",
+  ...BROWSER_SOURCE,
+  source: { kind: "browser", ...BROWSER_SOURCE },
+  capturedAt: 1,
+  comment: "Check the header",
+  counts: { elements: 1, regions: 0, strokes: 0 },
+  elements: [],
+  imageFileName: "browser.png",
+  imageHash: "hash-browser",
+  droppedElementCount: 0,
+};
 
 /** The chip's button: it is named for the artifact it opens. */
 export const CANVAS_CHIP_NAME = /^Open in Checkout:/;
@@ -121,6 +150,42 @@ export function showTaskRecords(
       allIds: listed.map((entry) => entry.id),
     },
   });
+}
+
+/**
+ * The task open on its chat, with its records loaded. The caller resets the
+ * canvas store and disposes the session.
+ */
+export function openTaskWithChat(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly userId: string;
+}) {
+  const canvas = useEpicCanvasStore.getState();
+  const viewTabId = canvas.openEpicTab(input.epicId, "Task");
+  canvas.openTileInTab(viewTabId, {
+    id: input.chatId,
+    instanceId: "instance-chat",
+    type: "chat",
+    name: "Chat",
+    hostId: "test-host",
+  });
+  const handle = openStoreForTest({
+    epicId: input.epicId,
+    userId: input.userId,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  getOpenEpicRegistry().acquireMounted(input.epicId, () => handle);
+  showTaskRecords(input.epicId, "loaded");
+  return { viewTabId, handle };
+}
+
+/** The tabs of each pane of the task's view. */
+export function paneTabs(viewTabId: string) {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+  if (canvas === undefined) throw new Error("the task has no canvas");
+  return paneLayout(canvas).map((pane) => pane.tabs);
 }
 
 /** The tiles of the task's view that show what `id` names. */

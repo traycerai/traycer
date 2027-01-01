@@ -2,17 +2,28 @@ import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storag
 /**
  * A comment attached from a canvas or an HTML page, above the real
  * `ChatComposer`'s box: pressing its chip opens the artifact beside the chat
- * and shows its place there. The editor, the draft store, the strip, the task
- * session, the canvas store and the comment registry are real; the frame
- * around the box and what needs a running host are not.
+ * and shows its place there, and so does the large view's "Open". The editor,
+ * the draft store, the strip, the task session, the canvas store and the
+ * comment registry are real; the frame around the box and what needs a running
+ * host are not.
  */
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import type {
+  BrowserAnnotationRecord,
+  CanvasAnnotationRecord,
+} from "@traycer/protocol/persistence/epic/messages";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 
 const TAB_HOST = "serving-host";
@@ -76,6 +87,9 @@ import {
   HTML_CHIP_NAME,
   HTML_COMMENT,
   onlyTileOf,
+  openTaskWithChat,
+  PAGE_NOTE,
+  paneTabs,
   PAY_BUTTON,
   showArtifactSurface,
   showTaskRecords,
@@ -93,10 +107,7 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { paneLayout } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ChatComposer } from "../chat-composer";
 
 const TASK = "task-comment";
@@ -135,23 +146,11 @@ beforeEach(() => {
     pendingSubmittedDraftDeletes: {},
   });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  const canvas = useEpicCanvasStore.getState();
-  viewTabId = canvas.openEpicTab(TASK, "Task");
-  canvas.openTileInTab(viewTabId, {
-    id: CHAT,
-    instanceId: "instance-chat",
-    type: "chat",
-    name: "Chat",
-    hostId: "test-host",
-  });
-  const handle = openStoreForTest({
+  ({ viewTabId } = openTaskWithChat({
     epicId: TASK,
+    chatId: CHAT,
     userId: USER,
-    factories: silentLaneFactories(),
-    writeCommand: null,
-  });
-  getOpenEpicRegistry().acquireMounted(TASK, () => handle);
-  showTaskRecords(TASK, "loaded");
+  }));
 });
 
 afterEach(() => {
@@ -222,7 +221,7 @@ function draft() {
 }
 
 /** Types into the box, then attaches `comment` through the draft store. */
-async function typeAndAttach(comment: CanvasAnnotationRecord) {
+async function typeAndAttach(comment: BrowserAnnotationRecord) {
   mountComposer();
   const box = await screen.findByRole("textbox");
   await userEvent.type(box, TYPED);
@@ -241,12 +240,6 @@ function surfaceOf(artifactId: string): ArtifactSurface {
   });
   surfaces.push(surface);
   return surface;
-}
-
-function layout() {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
-  if (canvas === undefined) throw new Error("the task has no canvas");
-  return paneLayout(canvas).map((pane) => pane.tabs);
 }
 
 /** The words are in the box and the draft, and the chip is still there. */
@@ -276,7 +269,7 @@ describe("the chip of an attached comment above a chat's box", () => {
       screen.getByRole("button", { name: CANVAS_CHIP_NAME }),
     );
 
-    expect(layout()).toEqual([[CHAT], [CANVAS_ARTIFACT_ID]]);
+    expect(paneTabs(viewTabId)).toEqual([[CHAT], [CANVAS_ARTIFACT_ID]]);
     expect(surfaceOf(CANVAS_ARTIFACT_ID).places).toEqual([PAYMENT_PLACE]);
     expectMessageKept(box, content, CANVAS_COMMENT);
     expect(document.activeElement).toBe(box);
@@ -354,7 +347,7 @@ describe("the chip of an attached comment above a chat's box", () => {
 
     await userEvent.keyboard(press);
 
-    expect(layout()).toEqual([[CHAT], [CANVAS_ARTIFACT_ID]]);
+    expect(paneTabs(viewTabId)).toEqual([[CHAT], [CANVAS_ARTIFACT_ID]]);
     expect(surfaceOf(CANVAS_ARTIFACT_ID).places).toEqual([PAYMENT_PLACE]);
     expectMessageKept(box, content, CANVAS_COMMENT);
   });
@@ -386,7 +379,44 @@ describe("the chip of an attached comment above a chat's box", () => {
     expect(draft().browserAnnotations).toEqual([]);
     expect(draft().content).toEqual(content);
     expect(box.textContent).toBe(TYPED);
-    expect(layout()).toEqual([[CHAT]]);
+    expect(paneTabs(viewTabId)).toEqual([[CHAT]]);
+  });
+
+  it("closes the large view from its Open, and opens the artifact at the comment's place", async () => {
+    const { box, content } = await typeAndAttach(PAGE_NOTE);
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(ADDRESS, CANVAS_COMMENT);
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: /2 comments in 2/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Open picture: Check the header/ }),
+    );
+    const reader = await screen.findByRole("dialog");
+    const listed = within(
+      within(reader).getByRole("navigation", { name: "Attachments" }),
+    );
+    expect(listed.getAllByRole("button", { name: /^Open in / })).toHaveLength(
+      1,
+    );
+
+    await userEvent.click(
+      listed.getByRole("button", {
+        name: "Open in Checkout: Make this bigger",
+      }),
+    );
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() =>
+      expect(paneTabs(viewTabId)).toEqual([[CHAT], [CANVAS_ARTIFACT_ID]]),
+    );
+    expect(surfaceOf(CANVAS_ARTIFACT_ID).places).toEqual([PAYMENT_PLACE]);
+    expect(box.textContent).toBe(TYPED);
+    expect(draft().content).toEqual(content);
+    expect(draft().browserAnnotations).toEqual([PAGE_NOTE, CANVAS_COMMENT]);
   });
 
   it("takes an HTML page open at an older version back to Latest", async () => {
@@ -437,14 +467,14 @@ describe("the chip of an attached comment above a chat's box", () => {
       await userEvent.click(chip);
 
       expect(error.mock.calls).toEqual([[notice]]);
-      expect(layout()).toEqual([[CHAT]]);
+      expect(paneTabs(viewTabId)).toEqual([[CHAT]]);
       expectMessageKept(box, content, CANVAS_COMMENT);
 
       act(() => showTaskRecords(TASK, "loaded"));
       await userEvent.click(chip);
 
       expect(error).toHaveBeenCalledOnce();
-      expect(layout()).toEqual([[CHAT], [CANVAS_ARTIFACT_ID]]);
+      expect(paneTabs(viewTabId)).toEqual([[CHAT], [CANVAS_ARTIFACT_ID]]);
     },
   );
 });
