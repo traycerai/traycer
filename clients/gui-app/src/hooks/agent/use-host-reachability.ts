@@ -150,10 +150,11 @@ export function useHostReachability(hostId: string): HostReachability {
   const hasReadySession = useRemoteSessionPollReadiness(hostId);
   const poolRestartExpected = usePoolRestartExpected(hostId);
   const listingUnsettled = useHostListingUnsettled(hostId);
+  const offlineLease = lease?.dead?.reason === "offline" ? lease : null;
   const listedVerdict = useMemo(
     () =>
       hostDirectoryVerdict({
-        lease,
+        lease: offlineLease,
         hostId,
         directory,
         directoryLoading,
@@ -162,7 +163,7 @@ export function useHostReachability(hostId: string): HostReachability {
         listingUnsettled,
       }),
     [
-      lease,
+      offlineLease,
       hostId,
       directory,
       directoryLoading,

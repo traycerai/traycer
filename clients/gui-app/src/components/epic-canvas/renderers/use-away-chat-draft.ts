@@ -112,7 +112,7 @@ export function useAwayChatDraft(input: DraftInput): string | null {
   if (opened !== next) setOpened(next);
   const entry = useHostDirectoryEntry(hostId);
   if (!input.away || next === null) return null;
-  return entry === null
-    ? "This computer"
-    : computerNameFromLabel(entry.label, hostId);
+  // An empty label keeps the draft but suppresses the computer notice.
+  const label = entry?.label ?? "This computer";
+  return label === "" ? label : computerNameFromLabel(label, hostId);
 }

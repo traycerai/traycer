@@ -1,7 +1,3 @@
-import {
-  namedHostRefusal,
-  type LandingPlacementTarget,
-} from "@/lib/composer/landing-placement";
 import { useCallback, useState } from "react";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
 
@@ -55,7 +51,6 @@ export interface ComposerHostNoticeControl {
 export function useComposerHostNotice(
   resolvedHostId: string | null,
   sendRefusal: ComposerHostNoticeState | null,
-  target: LandingPlacementTarget,
 ): ComposerHostNoticeControl {
   const [raised, setRaised] = useState<ComposerHostNoticeState | null>(null);
   const [raisedFor, setRaisedFor] = useState<string | null>(resolvedHostId);
@@ -76,11 +71,8 @@ export function useComposerHostNotice(
     setSendRefused(false);
     setRaised(null);
   }, []);
-  const notice = sendRefused ? sendRefusal : raised;
   return {
-    notice: notice?.namedHostDead
-      ? { ...notice, message: namedHostRefusal(target) }
-      : notice,
+    notice: sendRefused ? sendRefusal : raised,
     raise,
     raiseSendRefusal,
     dismiss,

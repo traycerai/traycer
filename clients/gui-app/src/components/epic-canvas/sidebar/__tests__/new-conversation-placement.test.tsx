@@ -1,3 +1,4 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -769,7 +770,9 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
 });
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: [] }),
+  useHostDirectoryList: () => ({
+    data: testState.poolEntry ? [testState.poolEntry] : [],
+  }),
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => {
   const actual =
@@ -2557,7 +2560,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     expect(newBotChoice()).toBeUndefined();
   });
 
-  it("keeps a modal request that requires its named computer on the existing fixed-host refusal", async () => {
+  it("keeps the fixed-host refusal from the press until the next Send", async () => {
     const namedHostId = "computer-row";
     prepareRealPoolPlacement({
       hosts: [{ hostId: namedHostId, kind: "remote", teamOwned: false }],
@@ -2566,6 +2569,11 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       deadComputers: [namedHostId],
     });
 
+    testState.poolEntry = listedComputerEntry(
+      namedHostId,
+      "Studio Mac",
+      "connectable",
+    );
     renderModalHost({ hostId: namedHostId, requiresNamedHost: true });
     expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
       parentId: null,
@@ -2587,9 +2595,21 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     act(() => testState.installEditor?.());
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
+    const refused = `Message not sent. Can't reach "Studio Mac". It may be asleep, or this network may be blocking the connection. Start this from another device, or try again once it's back.`;
+    await waitFor(() => expect(noticeText()).toBe(refused));
+    act(() => {
+      testState.poolEntry = listedComputerEntry(
+        namedHostId,
+        "Studio Mac",
+        "offline",
+      );
+      for (const listener of testState.poolDirectoryListeners) listener();
+    });
+    expect(noticeText()).toBe(refused);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(noticeText()).toBe(
-        "The selected device is offline. Start this from another device, or try again once it's back.",
+        "Studio Mac is offline. Start this from another device, or try again once it's back.",
       ),
     );
     expect(testState.createChat).not.toHaveBeenCalled();

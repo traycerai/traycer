@@ -1296,14 +1296,18 @@ describe("<ChatTile />", () => {
     expect(chatDraftPlainText()).toBe("kept words");
   });
 
-  it.each(["offline", "connectable"] as const)(
-    "keeps both draft actions for an unavailable computer (%s)",
-    async (connectivity) => {
+  it.each([
+    ["offline", HOST_ID],
+    ["connectable", HOST_ID],
+    ["connectable", ""],
+  ] as const)(
+    "keeps both draft actions for an unavailable computer (%s, label %s)",
+    async (connectivity, label) => {
       const lookup = MOCK_HOST_DIRECTORY.findById;
       const remote = remoteEntry(HOST_ID, null);
       const row = {
         ...remote,
-        label: HOST_ID,
+        label,
         remoteStatus: { ...remote.remoteStatus, connectivity },
       };
       const listed = vi
@@ -1332,6 +1336,10 @@ describe("<ChatTile />", () => {
         screen.getByRole("button", { name: "Start a sandbox" }),
       ).toBeTruthy();
       expect(chatDraftPlainText()).toBe("kept words");
+      if (label === "") {
+        expect(screen.queryByTestId("chat-composer-offline")).toBeNull();
+        return;
+      }
       expect(
         screen.getByTestId("chat-composer-offline").textContent,
       ).not.toContain(HOST_ID);

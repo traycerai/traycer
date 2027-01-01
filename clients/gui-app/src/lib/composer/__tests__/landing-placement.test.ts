@@ -1,5 +1,3 @@
-import { act, renderHook } from "@testing-library/react";
-import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
 import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
@@ -142,44 +140,6 @@ describe("resolveLandingPlacement", () => {
     );
   });
 
-  it("refreshes a named refusal without reviving it after dismissal or a host change", () => {
-    const initial = targetWith({ namedHostDead: true, unreached: false });
-    const verdict = resolveLandingPlacement(initial);
-    if (verdict.kind !== "refused") throw new Error("Expected a refusal");
-    const view = renderHook(
-      (target: LandingPlacementTarget) =>
-        useComposerHostNotice(target.resolvedHostId, null, target),
-      { initialProps: initial },
-    );
-    const raise = () =>
-      act(() =>
-        view.result.current.raise({
-          kind: "refused",
-          message: verdict.message,
-          action: null,
-          namedHostDead: true,
-        }),
-      );
-    raise();
-    view.rerender({ ...initial, unreached: true });
-    expect(view.result.current.notice?.message).toContain(
-      `Can't reach "Studio Mac".`,
-    );
-    view.rerender(initial);
-    expect(view.result.current.notice?.message).toBe(verdict.message);
-    view.rerender({ ...initial, namedHostDead: false });
-    expect(view.result.current.notice?.message).toBe(
-      "Message not sent. Try again.",
-    );
-    act(() => view.result.current.dismiss());
-    view.rerender({ ...initial, unreached: true });
-    expect(view.result.current.notice).toBeNull();
-    raise();
-    view.rerender({ ...initial, resolvedHostId: "other" });
-    view.rerender(initial);
-    expect(view.result.current.notice).toBeNull();
-    view.unmount();
-  });
   it("refuses both listings and keeps the named draft unsent", () => {
     const lease = {
       hostId: "host-a",

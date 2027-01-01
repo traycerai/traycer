@@ -2169,7 +2169,7 @@ function ComputerNewConversationModalBody(
     raise: raiseHostNotice,
     raiseSendRefusal,
     dismiss: dismissHostNotice,
-  } = useComposerHostNotice(resolvedHostId, sendRefusal, submitTarget);
+  } = useComposerHostNotice(resolvedHostId, sendRefusal);
   const {
     beforeSubmit: takeDraftStart,
     noteEdit: noteSandboxEdit,
@@ -2275,14 +2275,11 @@ function ComputerNewConversationModalBody(
     [draftWorkspace, latestWorkspaceSeed, stagingKey],
   );
   const placementOrTold = useCallback((): string | null => {
-    const target = submitTargetRef.current;
-    const verdict = resolveLandingPlacement(target);
+    const verdict = resolveLandingPlacement(submitTargetRef.current);
     if (verdict.kind === "ready") return verdict.hostId;
     raiseHostNotice({
       kind: "refused",
       message: verdict.message,
-      namedHostDead:
-        target.namedHostDead === true && target.resolvedHostId !== null,
       action: null,
     });
     return null;

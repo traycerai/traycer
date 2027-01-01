@@ -1,3 +1,4 @@
+import { computerNameFromLabel } from "@/lib/host/host-name";
 import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import {
   fleetConfirmsHostAbsent,
@@ -36,7 +37,7 @@ export function composerHostLabel(
   const entry = entries?.find((candidate) => candidate.hostId === hostId);
   return entry === undefined || entry.label.length === 0
     ? "The selected device"
-    : entry.label;
+    : computerNameFromLabel(entry.label, hostId);
 }
 
 /**
@@ -131,15 +132,6 @@ export function createWithoutCloudVerdictMessage(hostLabel: string): string {
   return `Traycer couldn't confirm your sign-in, and ${hostLabel} can't create tasks on this device without it. Sign in again, or update the device and try again.`;
 }
 
-export function namedHostRefusal(target: LandingPlacementTarget): string {
-  if (!target.namedHostDead) return "Message not sent. Try again.";
-  // Not "pick another device": the row-scoped modal's picker is inert, so
-  // that would point at a control its reader cannot use.
-  return target.unreached
-    ? `Message not sent. ${unreachedMessage(target.hostLabel, "full")} Start this from another device, or try again once it's back.`
-    : `${target.hostLabel} is offline. Start this from another device, or try again once it's back.`;
-}
-
 /**
  * The submit-time re-validation, as a pure function.
  *
@@ -172,7 +164,11 @@ export function resolveLandingPlacement(
   if (target.namedHostDead) {
     return {
       kind: "refused",
-      message: namedHostRefusal(target),
+      // Not "pick another device": the row-scoped modal's picker is inert, so
+      // that would point at a control its reader cannot use.
+      message: target.unreached
+        ? `Message not sent. ${unreachedMessage(target.hostLabel, "full")} Start this from another device, or try again once it's back.`
+        : `${target.hostLabel} is offline. Start this from another device, or try again once it's back.`,
     };
   }
   if (

@@ -25,6 +25,8 @@ import {
   jsonContentForPrompt,
 } from "./use-landing-composer-actions.fixture";
 
+import { composerHostLabel } from "@/lib/composer/landing-placement";
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
 import {
   deviceFile,
   docOfDeviceFiles,
@@ -645,8 +647,22 @@ describe("useLandingComposerActions", () => {
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
     const { result, rerender } = renderHook(
-      () => useLandingComposerActions(useNamedTestPlacementTarget(namedHostId)),
-      { wrapper: queryClientWrapper(queryClient) },
+      (unreached: boolean) =>
+        useLandingComposerActions({
+          ...useNamedTestPlacementTarget(namedHostId),
+          hostLabel: composerHostLabel(
+            [
+              listedComputerEntry(
+                namedHostId,
+                namedHostId,
+                unreached ? "connectable" : "offline",
+              ),
+            ],
+            namedHostId,
+          ),
+          unreached,
+        }),
+      { wrapper: queryClientWrapper(queryClient), initialProps: true },
     );
     const submitArgs = {
       draftId: null,
@@ -662,14 +678,21 @@ describe("useLandingComposerActions", () => {
       refusal = result.current.submit(submitArgs);
     });
     expect(refusal).toEqual({
+      message: `Message not sent. Can't reach "Unnamed computer". It may be asleep, or this network may be blocking the connection. Start this from another device, or try again once it's back.`,
+    });
+    rerender(false);
+    act(() => {
+      refusal = result.current.submit(submitArgs);
+    });
+    expect(refusal).toEqual({
       message:
-        "Local is offline. Start this from another device, or try again once it's back.",
+        "Unnamed computer is offline. Start this from another device, or try again once it's back.",
     });
     expect(landingMocks.request).not.toHaveBeenCalled();
     expect(landingMocks.getActiveHostId()).toBe("host-landing");
 
     landingMocks.namedHostDead = false;
-    rerender();
+    rerender(false);
     act(() => {
       refusal = result.current.submit(submitArgs);
     });
