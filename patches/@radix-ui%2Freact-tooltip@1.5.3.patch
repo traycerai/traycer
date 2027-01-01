@@ -1,5 +1,5 @@
 diff --git a/dist/index.js b/dist/index.js
-index 2b9b90f..fd17e53 100644
+index 2b9b90f..7e28469 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -83,7 +83,11 @@ function trackInteractions(ownerDocument) {
@@ -15,6 +15,19 @@ index 2b9b90f..fd17e53 100644
      };
      ownerDocument.addEventListener("pointerdown", newTracker.handlePointerDown, true);
      ownerDocument.addEventListener("keydown", newTracker.handleKeyDown, true);
+@@ -379,9 +383,9 @@ var TooltipTrigger = /* @__PURE__ */ React.forwardRef(
+           }
+         }),
+         onPointerDown: (0, import_dom.composeEventHandlers)(props.onPointerDown, () => {
+-          if (context.open) {
+-            context.onClose();
+-          }
++          // Patched: unconditional. A press right after the pointer arrives comes
++          // before the render that says the label is open, or during its delay.
++          context.onClose();
+           isPointerDownRef.current = true;
+           (0, import_dom.getOwnerDocument)(triggerElementRef.current).addEventListener(
+             "pointerup",
 @@ -606,7 +610,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
          onEscapeKeyDown,
          onPointerDownOutside,
@@ -27,7 +40,7 @@ index 2b9b90f..fd17e53 100644
            PopperPrimitive.Content,
            {
 diff --git a/dist/index.mjs b/dist/index.mjs
-index 45c500d..1ea69f5 100644
+index 45c500d..dca0521 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
 @@ -43,7 +43,11 @@ function trackInteractions(ownerDocument) {
@@ -43,6 +56,19 @@ index 45c500d..1ea69f5 100644
      };
      ownerDocument.addEventListener("pointerdown", newTracker.handlePointerDown, true);
      ownerDocument.addEventListener("keydown", newTracker.handleKeyDown, true);
+@@ -339,9 +343,9 @@ var TooltipTrigger = /* @__PURE__ */ React.forwardRef(
+           }
+         }),
+         onPointerDown: composeEventHandlers(props.onPointerDown, () => {
+-          if (context.open) {
+-            context.onClose();
+-          }
++          // Patched: unconditional. A press right after the pointer arrives comes
++          // before the render that says the label is open, or during its delay.
++          context.onClose();
+           isPointerDownRef.current = true;
+           getOwnerDocument(triggerElementRef.current).addEventListener(
+             "pointerup",
 @@ -566,7 +570,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
          onEscapeKeyDown,
          onPointerDownOutside,
