@@ -346,8 +346,8 @@ function whoDeclined(
   if (by.source !== null || agentShown(by) !== null)
     return authorNameInLine(by);
   if (listed !== undefined)
-    return listed.owner.kind === "user" ? "you" : "an admin";
+    return listed.owner.kind === "user" ? "you" : "an admin or editor";
   // A new skill is its environment's own. Whose one that is gone was is lost.
   if (home === null || change.operation !== "create") return null;
-  return home.environment.personal ? "you" : "an admin";
+  return home.environment.personal ? "you" : "an admin or editor";
 }

@@ -723,6 +723,7 @@ export type ChatStreamClientHandle = Pick<
       // fixture that predates it.
       | "autoPermissionModeProtocolSupported"
       | "ultracodeProtocolSupported"
+      | "editCommentsProtocolSupported"
       | "deferredTriggerProtocolSupported"
       | "requestsProtocolSupported"
       | "secretSavedProtocolSupported"
@@ -1121,6 +1122,7 @@ function openConnectionProtocolFlags(
   ChatSessionState,
   | "draftBlobBridgeSupported"
   | "ultracodeProtocolSupported"
+  | "editCommentsProtocolSupported"
   | "deferredTriggerProtocolSupported"
   | "queuedWorktreeIntentProtocolSupported"
 > {
@@ -1128,6 +1130,7 @@ function openConnectionProtocolFlags(
     return {
       draftBlobBridgeSupported: false,
       ultracodeProtocolSupported: false,
+      editCommentsProtocolSupported: false,
       deferredTriggerProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
     };
@@ -1135,6 +1138,8 @@ function openConnectionProtocolFlags(
   return {
     draftBlobBridgeSupported: client?.draftBlobBridgeSupported() ?? false,
     ultracodeProtocolSupported: client?.ultracodeProtocolSupported?.() === true,
+    editCommentsProtocolSupported:
+      client?.editCommentsProtocolSupported?.() === true,
     deferredTriggerProtocolSupported:
       client?.deferredTriggerProtocolSupported?.() === true,
     queuedWorktreeIntentProtocolSupported:
@@ -1761,6 +1766,8 @@ export interface UnacknowledgedDeliveryRestore {
 export interface EditUserMessageInput {
   readonly targetMessageId: string;
   readonly content: SendableContent;
+  /** The message's comments the edit keeps; `null` for a host that keeps none. */
+  readonly keptAnnotationIds: ReadonlyArray<string> | null;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
   readonly revertFileChanges: boolean;
@@ -1909,6 +1916,7 @@ export type ChatRestoreSlot =
     }
   | {
       readonly kind: "completed";
+      readonly fromEdit?: boolean;
       readonly checkpointId: string;
       readonly finishedAt: number;
       readonly results: ReadonlyArray<RestoreResultEntry>;
@@ -2280,6 +2288,8 @@ export interface ChatSessionState extends ChatEventFacts {
    */
   readonly autoPermissionModeProtocolSupported: boolean | null;
   readonly ultracodeProtocolSupported: boolean;
+  /** Whether an edit on this line may keep the message's comments. */
+  readonly editCommentsProtocolSupported: boolean;
   readonly deferredTriggerProtocolSupported: boolean;
   /**
    * Whether THIS tab's line carries requests an agent raised
@@ -19673,8 +19683,13 @@ function buildChatSessionStore(
           // would briefly attribute the wrong number to the new turn.
           // Chip falls back to messages[last].usage during the gap.
           const turnIdChanged = previousTurnId !== nextTurnId;
-          const nextBackgroundItems =
-            frame.backgroundItems ?? state.backgroundItems;
+          // The host repeats the turn and its background work on every change
+          // of either. What it only repeats keeps its identity, so that the
+          // chat's tiles are not drawn again for it.
+          const nextBackgroundItems = replaceEqualDeep(
+            state.backgroundItems,
+            frame.backgroundItems ?? state.backgroundItems,
+          );
           // A frame reporting the turn settled (the host's `turnInProgress`
           // when present, `runStatus` idle for an older host) is the point
           // where a send stopped during activation can be declared dead:
@@ -19748,7 +19763,7 @@ function buildChatSessionStore(
             runStatus: frame.runStatus,
             retirementHold,
             ...approvalsForTurn(state, frame.activeTurn),
-            activeTurn: frame.activeTurn,
+            activeTurn: replaceEqualDeep(state.activeTurn, frame.activeTurn),
             turnInProgress: frame.turnInProgress ?? state.turnInProgress,
             turnLifecycleRevision: nextTurnLifecycleRevision(state, {
               activeTurn: frame.activeTurn,
@@ -20277,6 +20292,12 @@ function buildChatSessionStore(
           );
           return {
             restore: {
+              // Cumulative reverts use their command id as checkpoint id.
+              // The editor receives the result before the edit is acknowledged.
+              ...(pendingActionForId(state.pendingActions, frame.checkpointId)
+                ?.action === "editUserMessage"
+                ? { fromEdit: true }
+                : {}),
               kind: "completed",
               checkpointId: frame.checkpointId,
               finishedAt: frame.finishedAt,
@@ -20945,6 +20966,7 @@ function buildChatSessionStore(
         interviewDeliveryRetryProtocolSupported: false,
         autoPermissionModeProtocolSupported: null,
         ultracodeProtocolSupported: false,
+        editCommentsProtocolSupported: false,
         deferredTriggerProtocolSupported: false,
         requestsProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
@@ -21147,6 +21169,7 @@ function buildChatSessionStore(
       // decides alone rather than the mode being vetoed before a handshake.
       autoPermissionModeProtocolSupported: null,
       ultracodeProtocolSupported: false,
+      editCommentsProtocolSupported: false,
       deferredTriggerProtocolSupported: false,
       requestsProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
@@ -21748,6 +21771,9 @@ function buildChatSessionStore(
           targetMessageId: input.targetMessageId,
           messageId,
           content: input.content,
+          ...(input.keptAnnotationIds === null
+            ? {}
+            : { keptAnnotationIds: [...input.keptAnnotationIds] }),
           sender: input.sender,
           settings: input.settings,
           accountContext: readMessageAccount(input.settings, options.hostId),
@@ -23296,6 +23322,7 @@ function buildChatSessionStore(
           interviewDeliveryRetryProtocolSupported: false,
           autoPermissionModeProtocolSupported: null,
           ultracodeProtocolSupported: false,
+          editCommentsProtocolSupported: false,
           deferredTriggerProtocolSupported: false,
           requestsProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,

@@ -6,7 +6,7 @@ import type { ArtifactIndexMemory } from "./artifact-index-memory";
 import { withReplyTime, type ReplyTime } from "@/lib/windowing/read-ahead";
 import {
   epicIndexReadAnswersRequest,
-  type EpicArtifactsChanged,
+  type EpicArtifactIndexNotice,
   type EpicIndexReadRequest,
   EPIC_INDEX_READ_PREPARATION_WAIT_MS,
   type EpicIndexReadResponse,
@@ -84,7 +84,7 @@ export interface ArtifactPageSource {
 export interface ArtifactPageAttachment {
   /** Withdraws reads for this attachment while leaving its drawing in place. */
   hold(): void;
-  notice(frame: EpicArtifactsChanged): void;
+  notice(frame: EpicArtifactIndexNotice): void;
   close(): void;
 }
 
@@ -265,7 +265,7 @@ function plannedRead(
 /** Records only the named IDs that can arrive ahead of this one reply. */
 function overflowsRead(
   read: ReadDeletions,
-  frame: EpicArtifactsChanged,
+  frame: EpicArtifactIndexNotice,
 ): boolean {
   if (frame.deletionsOverflowed) return true;
   if (frame.deletedIds.length === 0) return false;
@@ -288,8 +288,8 @@ function overflowsRead(
 
 function recordNotice(
   scope: ActiveReadSource,
-  frame: EpicArtifactsChanged,
-): EpicArtifactsChanged {
+  frame: EpicArtifactIndexNotice,
+): EpicArtifactIndexNotice {
   const read = scope.reading;
   if (!(read === null ? frame.deletionsOverflowed : overflowsRead(read, frame)))
     return frame;
@@ -796,7 +796,9 @@ export function createArtifactPageSession(
         request(scope, false);
         const state = store.getState();
         const changedDeletion =
-          notice.deletionsOverflowed || notice.deletedIds.length > 0;
+          notice.deletionsOverflowed ||
+          notice.deletedIds.length > 0 ||
+          (notice.restoredIds?.length ?? 0) > 0;
         publish(
           cache,
           undefined,

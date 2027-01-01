@@ -26,6 +26,7 @@ import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { useConfigurationIsPersonal } from "./configuration-source";
 import {
   connectorApprovalEnded,
+  needsSentryFileApproval,
   connectorWebhookStopped,
   type ConnectorApprovalWait,
 } from "./connector-approval";
@@ -1077,6 +1078,7 @@ function Standing(props: StandingProps): ReactNode {
   const personal = useConfigurationIsPersonal();
   const slack = slackStanding(listing, page.slack);
   const standing = rowLine(props, personal, slack);
+  const files = needsSentryFileApproval(listing.service);
   const ended = slack.connectAgain || connectorApprovalEnded(listing.service);
   return (
     <>
@@ -1089,9 +1091,11 @@ function Standing(props: StandingProps): ReactNode {
           )}
         </ReachedStanding>
       )}
-      {standing !== null && ended ? (
+      {standing !== null && (ended || files) ? (
         <ConnectorLine tone="waiting">
-          {COPY.approvalEnded(connectorShortName(catalogueId, name))}
+          {files
+            ? "Reconnect to let bots open files attached to events and feedback."
+            : COPY.approvalEnded(connectorShortName(catalogueId, name))}
         </ConnectorLine>
       ) : null}
       {slack.leftBehind.length === 0 ? null : (
@@ -1370,7 +1374,9 @@ function ConnectButton(
   const live =
     service !== undefined &&
     standing !== "unsure" &&
-    (slack.connectAgain || connectorApprovalEnded(service));
+    (slack.connectAgain ||
+      connectorApprovalEnded(service) ||
+      needsSentryFileApproval(service));
   const shared = onlySharedTeams(page.teams, listing);
   const reconnects =
     ["unfinished", "lost", "ended"].includes(standing) || live || shared;

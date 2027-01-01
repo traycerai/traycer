@@ -44,6 +44,7 @@ function createHarness(): Harness {
         interviewSettlementActionsProtocolSupported: () => true,
         autoPermissionModeProtocolSupported: () => true,
         ultracodeProtocolSupported: () => true,
+        editCommentsProtocolSupported: () => true,
         queuePauseReasonProtocolSupported: () => true,
         queuedWorktreeIntentProtocolSupported: () => true,
         requestsProtocolSupported: () => true,

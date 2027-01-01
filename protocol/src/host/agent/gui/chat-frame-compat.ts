@@ -20,6 +20,7 @@ import {
   CHAT_SUBSCRIBE_RECORDS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
   CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
+  CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -1960,6 +1961,36 @@ export function chatSubscribeSupportsSendCheck(
   );
 }
 
+export function chatSubscribeSupportsEditComments(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR
+  );
+}
+
+/** Keeping nothing is what a lower line does; keeping a comment it cannot. */
+function projectEditComments(
+  frame: ProjectedChatSubscribeClientFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeClientFrame {
+  if (
+    frame.kind !== "editUserMessage" ||
+    !("keptAnnotationIds" in frame) ||
+    chatSubscribeSupportsEditComments(negotiated)
+  ) {
+    return frame;
+  }
+  const { keptAnnotationIds, ...rest } = frame;
+  if (Array.isArray(keptAnnotationIds) && keptAnnotationIds.length > 0) {
+    throw new Error(
+      `editUserMessage.keptAnnotationIds requires chat.subscribe@1.${CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR} or newer`,
+    );
+  }
+  return rest;
+}
+
 export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
@@ -1987,7 +2018,10 @@ export function projectChatClientFrameForVersion(
       `retryHistoryBackfill requires chat.subscribe@1.${CHAT_SUBSCRIBE_HISTORY_FACT_MINOR} or newer`,
     );
   }
-  let projected = projectChatClientFrameBeforeUltracode(frame, negotiated);
+  let projected = projectEditComments(
+    projectChatClientFrameBeforeUltracode(frame, negotiated),
+    negotiated,
+  );
   // A null choice is "unchanged" and leaves a lower line's bytes as they were;
   // a real choice cannot be carried there, and dropping it would run the
   // prompt in a workspace the person did not pick.

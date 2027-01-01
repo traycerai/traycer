@@ -407,7 +407,7 @@ function whyNotFollow(
   skills: readonly FoundSkill[],
   reviewer: boolean,
 ): string | null {
-  if (!reviewer) return "Only an admin can follow a repository.";
+  if (!reviewer) return "Only an admin or editor can follow a repository.";
   return skills.some(({ whyNot }) => whyNot === "Already here")
     ? "Some of its skills are imported. Delete those to follow it."
     : null;

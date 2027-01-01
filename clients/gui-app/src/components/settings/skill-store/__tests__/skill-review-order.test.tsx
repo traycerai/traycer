@@ -179,7 +179,7 @@ describe("the order a review steps through", () => {
   });
 });
 
-const ONLY_ADMINS = "Only an admin can do this.";
+const ONLY_ADMINS = "Only an admin or editor can do this.";
 
 /** What the open review says of a failed decision; null for nothing. */
 function refusal(): string | null {

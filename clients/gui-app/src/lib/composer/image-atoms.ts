@@ -236,6 +236,28 @@ export function omitImageAtomsByHash(
   return { ...content, content: next };
 }
 
+/**
+ * The pictures a send put at the end of the message for its comments, one for
+ * each hash. Taken from the end, so an attached image with the same bytes stays
+ * the person's own.
+ */
+export function commentPictureNodes(
+  content: JsonContent,
+  hashes: ReadonlyArray<string>,
+): ReadonlyArray<JsonContent> {
+  const unclaimed = [...hashes];
+  return (content.content ?? []).reduceRight<ReadonlyArray<JsonContent>>(
+    (nodes, node) => {
+      if (node.type !== "imageAttachment") return nodes;
+      const index = unclaimed.indexOf(stringValue(node.attrs?.hash) ?? "");
+      if (index === -1) return nodes;
+      unclaimed.splice(index, 1);
+      return [node, ...nodes];
+    },
+    [],
+  );
+}
+
 function walk(
   node: JsonContent,
   visit: (node: JsonContent) => boolean,

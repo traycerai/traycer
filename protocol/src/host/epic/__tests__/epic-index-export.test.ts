@@ -1,14 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
-import { EPIC_INDEX_EXPORT_WINDOW } from "@traycer/protocol/host/epic/index-export";
+import { prepareStreamSubscribeRequest } from "@traycer/protocol/host-transport/remote/stream-codec";
 import { EPIC_INDEX_PIN_FRAME_TARGET_BYTES } from "@traycer/protocol/host/epic/index-subscribe";
 
-const line = hostStreamRpcRegistry["epic.index.exportSelection"][1];
-const {
-  openRequestSchema: openRequest,
-  serverFrameSchema: serverFrame,
-  clientFrameSchema: clientFrame,
-} = line.versions[0].contract;
+const method = "epic.index.exportSelection";
+const line = hostStreamRpcRegistry[method][1];
+const { openRequestSchema: openRequest, serverFrameSchema: serverFrame } =
+  line.versions[0].contract;
 const savedTextFrame = line.versions[1].contract.serverFrameSchema;
 
 const text = { hasBinaryPayload: false, authorityEpoch: "epoch-1" } as const;
@@ -24,10 +22,32 @@ const entryFrame = {
 } as const;
 
 describe("epic.index.exportSelection", () => {
-  it("advertises @1.1 and retains @1.0", () => {
-    expect(line.latestMinor).toBe(1);
-    expect(Object.keys(line.versions)).toEqual(["0", "1"]);
+  it("advertises @1.2 and retains @1.0 and @1.1", () => {
+    expect(line.latestMinor).toBe(2);
+    expect(Object.keys(line.versions)).toEqual(["0", "1", "2"]);
+    expect(line.versions[2].contract.serverFrameSchema).toBe(savedTextFrame);
+    expect(line.versions[2].contract.openRequestSchema).toBe(openRequest);
   });
+
+  it.each([
+    { app: 2, peer: 2, minor: 2, creditWindow: 256 },
+    { app: 2, peer: 0, minor: 0, creditWindow: 2 },
+    { app: 2, peer: 1, minor: 1, creditWindow: 2 },
+    { app: 1, peer: 2, minor: 1, creditWindow: 2 },
+  ] as const)(
+    "uses $creditWindow initial credits on @1.$minor for app @1.$app and peer @1.$peer",
+    ({ app, peer, minor, creditWindow }) => {
+      const subscribe = prepareStreamSubscribeRequest(
+        hostStreamRpcRegistry,
+        method,
+        { major: 1, minor: app },
+        { major: 1, minor: peer },
+        { epicId: "e", selection: { kind: "task" } },
+      );
+      expect(subscribe.onWireVersion).toEqual({ major: 1, minor });
+      expect(line.versions[minor].contract.creditWindow).toBe(creditWindow);
+    },
+  );
 
   it("accepts true, false, or no saved-text answer in a @1.1 entry", () => {
     expect(savedTextFrame.parse(entryFrame)).toStrictEqual(entryFrame);
@@ -173,12 +193,21 @@ describe("epic.index.exportSelection", () => {
     ).toBe(true);
   });
 
-  it("grants credit within the window of two entries", () => {
+  it.each([
+    { minor: 0, max: 2 },
+    { minor: 1, max: 2 },
+    { minor: 2, max: 256 },
+  ] as const)("bounds credit to $max on @1.$minor", ({ minor, max }) => {
+    const { contract } = line.versions[minor];
     const credit = (entries: number) =>
-      clientFrame.safeParse({ kind: "credit", ...clientText, entries }).success;
+      contract.clientFrameSchema.safeParse({
+        kind: "credit",
+        ...clientText,
+        entries,
+      }).success;
     expect(credit(1)).toBe(true);
-    expect(credit(EPIC_INDEX_EXPORT_WINDOW)).toBe(true);
+    expect(credit(max)).toBe(true);
     expect(credit(0)).toBe(false);
-    expect(credit(EPIC_INDEX_EXPORT_WINDOW + 1)).toBe(false);
+    expect(credit(max + 1)).toBe(false);
   });
 });

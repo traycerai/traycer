@@ -177,7 +177,7 @@ describe("a follow that fails", () => {
     });
     expect(choice(dialog, "Follow").hasAttribute("disabled")).toBe(true);
     expect(within(dialog).getByRole("alert").textContent).toBe(
-      "Couldn't follow acme/skills. Only an admin can do this.",
+      "Couldn't follow acme/skills. Only an admin or editor can do this.",
     );
     expect(importButton(dialog)).toBeTruthy();
   });

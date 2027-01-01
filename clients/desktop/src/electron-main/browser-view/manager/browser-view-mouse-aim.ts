@@ -14,6 +14,13 @@ export type MouseButton = NonNullable<MouseInputEvent["button"]>;
 /** Someone else is an agent or a remote viewer. */
 export type MouseSender = "person" | "other";
 
+// A corrected mouse event comes back from Chromium as a new event object.
+const originals = new WeakMap<object, MouseInputEvent>();
+
+export function originalMouseEvent(event: object): object {
+  return originals.get(event) ?? event;
+}
+
 /**
  * The page got the press as it was, or gets it if the window's own page says it
  * is this one's, or gets it after the change, or got it aimed from here, or
@@ -118,7 +125,7 @@ export class BrowserViewMouseAim {
   private expected: {
     readonly mouse: MouseInputEvent;
     readonly isInFrame: boolean;
-    readonly onHeard: () => void;
+    readonly onHeard: (echo: MouseInputEvent) => void;
   } | null = null;
 
   constructor(
@@ -256,7 +263,7 @@ export class BrowserViewMouseAim {
     )
       return false;
     this.expected = null;
-    onHeard();
+    onHeard(mouse);
     return true;
   }
 
@@ -521,7 +528,10 @@ export class BrowserViewMouseAim {
         this.expected = {
           mouse: aimed,
           isInFrame,
-          onHeard: () => heard.resolve(true),
+          onHeard: (echo) => {
+            originals.set(echo, mouse);
+            heard.resolve(true);
+          },
         };
         if (!isPress || press === null) return;
         press.outcome = "sent";
