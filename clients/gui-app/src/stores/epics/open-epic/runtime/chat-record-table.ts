@@ -1,3 +1,4 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   sessionKeyOf,
   sessionKeyPartsOf,
@@ -281,6 +282,30 @@ function holdChatRecord(
   if (paired.firstMessageWithoutTime === undefined) return paired;
   const { firstMessageWithoutTime: _wireFact, ...held } = paired;
   return { ...held, firstMessageAt: FIRST_MESSAGE_WITHOUT_TIME };
+}
+
+const separatelyOrderedRowFacts = new Set<string>([
+  "head",
+  "evicted",
+  "publicId",
+  "starterUserId",
+  "initialPermissionMode",
+]);
+
+/** Compare the row facts carried by the list. Head and eviction have their own planes. */
+function statedRecordMatches(
+  stated: HeldChatRecordRow,
+  retained: HeldChatRecordRow | null,
+): boolean {
+  if (retained === stated) return true;
+  if (retained === null) return false;
+  for (const key of Object.keys(stated) as (keyof HeldChatRecordRow)[]) {
+    if (separatelyOrderedRowFacts.has(key)) continue;
+    const value = stated[key];
+    if (value !== undefined && !jsonValuesEqual(value, retained[key]))
+      return false;
+  }
+  return true;
 }
 
 /**
@@ -1632,9 +1657,9 @@ export function createChatRecordTable(
     applyRecords: (records, issuedAtSeq) => {
       observeViewer();
       const nextViewer = getCurrentUserId();
-      snapshotViewer = answeredForViewer === nextViewer ? "same" : "changed";
       const firstViewerSnapshot =
-        viewerSnapshotRequired || snapshotViewer === "changed";
+        viewerSnapshotRequired || answeredForViewer !== nextViewer;
+      snapshotViewer = firstViewerSnapshot ? "changed" : "same";
       answeredForViewer = nextViewer;
       publishedForViewer = nextViewer;
       viewerSnapshotRequired = nextViewer === null;
@@ -1650,9 +1675,10 @@ export function createChatRecordTable(
           snapshotRows.set(key, withHistoryOf(earlier, holdChatRecord(record)));
           continue;
         }
+        const wire = holdChatRecord(record);
         const candidate = preserveBatchCreatorOwnership(
           preserveEqualRevisionCreatorOwnership(
-            holdChatRecord(record),
+            wire,
             table.retainedRow(key),
             snapshotViewer === "same",
           ),
@@ -1669,7 +1695,16 @@ export function createChatRecordTable(
       }
       // A held stamp could otherwise turn every later poll into `unchanged`,
       // leaving an unconfirmed fact masked without another full answer.
-      if (pendingExternalConfirmation.size > 0)
+      const contradicted =
+        snapshotRows.size !== stated.length ||
+        stated.some(
+          (row) =>
+            !statedRecordMatches(
+              holdChatRecord(row),
+              table.retainedRow(chatRefKey(row)),
+            ),
+        );
+      if (pendingExternalConfirmation.size > 0 || contradicted)
         pendingSnapshotIncompleteSeq += 1;
       snapshotViewer = null;
       return result;

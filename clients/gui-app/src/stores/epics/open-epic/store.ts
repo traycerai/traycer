@@ -102,6 +102,7 @@ import {
   EMPTY_CHAT_RECORD_HEADS,
   chatRecordBatch,
   chatRecordKey,
+  chatRecordHeadStampsEq,
   chatRecordWatermarkRank,
   dropChatRecordEntry,
 } from "./chat-record-head";
@@ -109,6 +110,7 @@ import { EMPTY_CHAT_RECORD_STARTERS } from "./chat-record-starters";
 import {
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
+  chatRecordRefMatchesSnapshot,
   chatRecordRefBatch,
   chatRecordRefsBesideList,
   chatRecordRefsForNewViewer,
@@ -1161,7 +1163,7 @@ export interface OpenEpicState {
    * the worker, then reconcile evictions and references against the latest
    * state. A worker projection can arrive synchronously during dispatch.
    */
-  applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => void;
+  applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => boolean;
   /**
    * Applies `host.chatRecords.subscribe` deltas, in order and as one change -
    * the push half of the same record table
@@ -8419,6 +8421,34 @@ export function createOpenEpicStore(
               ),
               ...(next === held ? {} : { chatRecordRefs: next }),
             });
+            // Retained point reads live beside the list. A newer streamed row
+            // that the list omitted, or any conflicting stated field of a
+            // listed copy, prevents the list from certifying its position.
+            return (
+              streamed.length === 0 &&
+              rows.every((row) => {
+                if (row.ownerEpoch === null) return true;
+                const key = chatRecordKey(
+                  row.ownerUserId,
+                  row.originHostId,
+                  row.chatId,
+                );
+                const ref = Object.hasOwn(next.byKey, key)
+                  ? next.byKey[key]
+                  : undefined;
+                if (!chatRecordRefMatchesSnapshot(ref, row, publicIdStated))
+                  return false;
+                if (row.evicted !== mainThreadEvictedByKey.has(key))
+                  return false;
+                const head = applied.chatRecordHeads[key];
+                return (
+                  row.head === undefined ||
+                  row.head === null ||
+                  (Object.hasOwn(applied.chatRecordHeads, key) &&
+                    chatRecordHeadStampsEq(row.head, head))
+                );
+              })
+            );
           },
           applyChatRecordTouches: (patches) => {
             // No head plane to fold in, unlike the rows path above: a recency

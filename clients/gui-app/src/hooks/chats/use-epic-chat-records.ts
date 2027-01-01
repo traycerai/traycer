@@ -69,7 +69,7 @@ interface ListRecovery {
   reconnects: number;
   opened: boolean;
   gaps: number;
-  coveredPositionGeneration: number;
+  coveredDecodePosition: number;
   noteGap(gap: RecordListRevision | number): void;
 }
 
@@ -87,7 +87,7 @@ function listRecovery(store: StoreApi<OpenEpicState>): Readonly<ListRecovery> {
     reconnects: 0,
     opened: hostTransportStatus === "open",
     gaps: 0,
-    coveredPositionGeneration: 0,
+    coveredDecodePosition: 0,
     noteGap(gap) {
       // A published revision object or a projected incomplete-apply count
       // identifies the same gap in every tab. Replace a pre-gap request once.
@@ -302,7 +302,9 @@ interface ChatRecordListAnswer {
 function stampAfterAnswer(
   answer: ChatRecordListAnswer,
   held: RecordListStamp | null,
+  tookSnapshot: boolean,
 ): RecordListStamp | null {
+  if (!tookSnapshot) return null;
   const incoming = answer.listStamp;
   // An unchanged reply supplies only recency patches. Applying those before
   // the contiguous deltas would leave their list revision and this touch
@@ -323,9 +325,9 @@ function applyChatRecordAnswer(
   state: OpenEpicState,
   answer: ChatRecordListAnswer,
   { kept, ended }: RowsBesideList,
-): void {
+): boolean {
   if (answer.chats !== null) {
-    state.applyChatRecordSnapshot({
+    return state.applyChatRecordSnapshot({
       revision: answer.publicationRedirectRevision,
       supported: answer.publicationRedirectRevisionSupported,
       answerSequence: answer.answerSequence,
@@ -348,26 +350,26 @@ function applyChatRecordAnswer(
       kept,
       ended,
     });
-  } else {
-    state.recordChatPublicationRedirectRevision(
-      answer.publicationRedirectRevision,
-      answer.publicationRedirectRevisionSupported,
-      answer.answerSequence,
-      null,
-    );
-    // The `unchanged` arm. No fence: this answer carried no rows, so it
-    // authorizes no omission and the snapshot watermark stays where the
-    // last rows answer left it.
-    //
-    // Guarded on emptiness because that is the STEADY STATE of a quiet
-    // epic - `unchanged` with nothing touched, every 20s - and the apply
-    // crosses the runtime worker's command bridge. The table would gate it
-    // to nothing at the far end; not sending it costs one comparison.
-    if (answer.touched.length > 0) {
-      state.applyChatRecordTouches(answer.touched);
-    }
-    if (ended.length > 0) state.applyChatRowsReadById([], ended, undefined);
   }
+  state.recordChatPublicationRedirectRevision(
+    answer.publicationRedirectRevision,
+    answer.publicationRedirectRevisionSupported,
+    answer.answerSequence,
+    null,
+  );
+  // The `unchanged` arm. No fence: this answer carried no rows, so it
+  // authorizes no omission and the snapshot watermark stays where the
+  // last rows answer left it.
+  //
+  // Guarded on emptiness because that is the STEADY STATE of a quiet
+  // epic - `unchanged` with nothing touched, every 20s - and the apply
+  // crosses the runtime worker's command bridge. The table would gate it
+  // to nothing at the far end; not sending it costs one comparison.
+  if (answer.touched.length > 0) {
+    state.applyChatRecordTouches(answer.touched);
+  }
+  if (ended.length > 0) state.applyChatRowsReadById([], ended, undefined);
+  return true;
 }
 
 // Match the computer's listCloudChats projection. Only a known unwritten
@@ -845,7 +847,7 @@ export function useEpicSyncChatRecords(
     const state = store.getState();
     if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
       const beside = rowsBesideList(handle, answer.chats, answer.listRequest);
-      applyChatRecordAnswer(state, answer, beside);
+      const tookSnapshot = applyChatRecordAnswer(state, answer, beside);
       const positionGeneration = answer.listRequest?.positionGeneration ?? 0;
       const facts = stampFacts(answer.snapshotFacts, positionGeneration);
       // The worker can still fence out a row. The dispatch counters keep
@@ -854,6 +856,7 @@ export function useEpicSyncChatRecords(
         stampAfterAnswer(
           answer,
           stamp.snapshotFacts() === facts ? stamp.read() : null,
+          tookSnapshot,
         ),
         answer.snapshotIncompleteSeqAtDispatch,
         answer.refsViewerGenerationAtDispatch,
@@ -907,12 +910,14 @@ function noteAppliedList(
     answer.chats === null ? null : beside.kept,
   );
   const positionGeneration = answer.listRequest?.positionGeneration ?? 0;
+  const lostOnPeer = recordListPositionGeneration(handle.hostId, null);
   if (
     answer.chats !== null &&
     recovery !== null &&
-    positionGeneration > recovery.coveredPositionGeneration
+    positionGeneration >= lostOnPeer &&
+    lostOnPeer > recovery.coveredDecodePosition
   ) {
-    recovery.coveredPositionGeneration = positionGeneration;
+    recovery.coveredDecodePosition = lostOnPeer;
     readWantedChatsAfterPositionLoss(handle);
   }
 }
