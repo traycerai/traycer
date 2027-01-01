@@ -150,7 +150,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   private readonly hasLocalHost: boolean;
   private remoteEntries: readonly HostDirectoryEntry[] = [];
   /** The computers the last listing showed dialable, for its timing mark. */
-  private readonly listedDialable = new Set<string>();
+  private listedDialable = new Set<string>();
   private stopPqSignals: (() => void) | null = null;
   private snapshotCache: {
     readonly local: LocalHostDirectoryEntry | null;
@@ -1245,11 +1245,10 @@ export class HostDirectoryService implements IHostDirectoryService {
       era.identity,
       startedAt,
     );
-    listingRead.finish(
+    this.listedDialable = listingRead.finish(
       this.listedDialable,
-      this.remoteEntries.filter(
-        (entry) => entry.hostId !== this.lastKnownLocalHostId,
-      ),
+      this.remoteEntries,
+      this.lastKnownLocalHostId,
     );
     // Track both directions. `signed-out` clears rows without a listing, so
     // keeping the flag would report zero hosts when the count is unknown.
@@ -1500,6 +1499,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       },
     );
     this.remoteEntries = [];
+    this.listedDialable.clear();
     this.rowsAreRemembered = false;
     this.lastCommitIdentity = null;
     this.hasObservedRemoteListing = false;

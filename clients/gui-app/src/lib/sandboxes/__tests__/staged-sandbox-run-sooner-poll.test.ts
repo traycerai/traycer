@@ -274,7 +274,7 @@ it("writes the actual start readiness timing on the delivery line after handoff"
   markSandboxDeliveryReadiness(
     "pending-delivery-timing",
     { settingsReady: true, agentReady: true, modelReady: true },
-    { agents: true, providers: true, accountSource: "full" },
+    { agents: true, providers: true },
     stage,
   );
   finishSandboxDelivery("pending-delivery-timing", "delivered");
@@ -345,7 +345,7 @@ it("keeps only the first six settings checks on the delivery line", async () => 
   markSandboxDeliveryReadiness(
     "pending-settings-checks",
     { settingsReady: true, agentReady: true, modelReady: true },
-    { agents: true, providers: true, accountSource: "full" },
+    { agents: true, providers: true },
     stage,
   );
   finishSandboxDelivery("pending-settings-checks", "delivered");

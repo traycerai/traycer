@@ -306,13 +306,12 @@ describe("a desktop Send opens the new task on its first message", () => {
     expect(taskCanvas()?.tiles).toEqual([]);
   });
 
-  it("times the Send's draft flush from its start to its end", async ({
+  it("starts timing the draft flush and drops the timing when creation is refused", async ({
     signal,
   }) => {
-    const ended = vi.fn();
-    const watched = vi
-      .spyOn(sandboxTiming, "watchSandboxFlush")
-      .mockReturnValue(ended);
+    const watched = vi.spyOn(sandboxTiming, "watchSandboxFlush");
+    const dropped = vi.spyOn(sandboxTiming, "dropSandboxCreateTiming");
+    onTestFinished(() => dropped.mockRestore());
     onTestFinished(() => watched.mockRestore());
     const { refuse, pressed } = await sendWhileCreating(signal, {
       before: [],
@@ -320,8 +319,9 @@ describe("a desktop Send opens the new task on its first message", () => {
     });
 
     expect(watched).toHaveBeenCalledExactlyOnceWith(SEND_ID);
-    expect(ended).toHaveBeenCalledTimes(1);
+    expect(dropped).not.toHaveBeenCalled();
     await refuseCreate(refuse, pressed);
+    expect(dropped).toHaveBeenCalledExactlyOnceWith(SEND_ID);
   });
 
   it("says it couldn't finish when the source row is back by the time the task is created", async ({

@@ -1774,8 +1774,6 @@ const deliveredLineSchema = z.strictObject({
   agentMs: z.number().nonnegative(),
   executableMs: z.number().nonnegative(),
   accountWaitStartMs: z.number().nonnegative().optional(),
-  // The mocked provider list makes no cache read for the line to name.
-  accountReleasedBy: z.literal("early").optional(),
   agentRelease: z.enum(["expiry", "account-positive", "executable", "other"]),
   hintAttempts: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   hint1Ms: z.number().nonnegative().optional(),

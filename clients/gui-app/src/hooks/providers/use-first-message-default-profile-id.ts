@@ -28,7 +28,6 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
-import { FIRST_MESSAGE_READ } from "@/lib/sandboxes/sandbox-delivery-timing";
 
 const ONLY_PROVIDER_REQUIREMENT = {
   method: providersListV1023.method,
@@ -199,7 +198,7 @@ function useScopedRead(input: FirstMessageAccountInput, expired: boolean) {
           },
     ...(opening && { dispatchIsCurrent: opening.current }),
     cacheKeyIdentity: [
-      FIRST_MESSAGE_READ,
+      "first-message",
       onlyProvider === null ? null : requestId,
       ...(opening ? [opening.identity, input.profileId] : []),
     ],
@@ -344,8 +343,6 @@ export function useFirstMessageDefaultProfileId(
   readonly refetchScopedProvider:
     | ((options: RefetchOptions) => Promise<unknown>)
     | null;
-  /** For the delivery's timing: which list answered. */
-  readonly accountSource: "scoped" | "full";
 } {
   // A failed handoff can stay mounted after the account deadline. Stop
   // refetching on provider invalidations once this message has timed out.
@@ -379,6 +376,5 @@ export function useFirstMessageDefaultProfileId(
     decision: disabled ? "waiting" : account.decision,
     waiting,
     refetchScopedProvider: waiting && scoped.isEnabled ? scoped.refetch : null,
-    accountSource: provider === undefined ? "full" : "scoped",
   };
 }

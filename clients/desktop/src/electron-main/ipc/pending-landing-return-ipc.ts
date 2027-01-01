@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { log } from "../app/logger";
 import {
   pendingLandingConfirmExistingSchema,
@@ -208,7 +209,8 @@ export function registerPendingLandingReturnIpc(
           const { pendingId } = request.data;
           setImmediate(() => {
             log.info("[sandbox-delivery] receipt write", {
-              pendingId,
+              // The IPC contract also accepts arbitrary legacy strings.
+              ...(z.uuidv4().safeParse(pendingId).success ? { pendingId } : {}),
               receiptWriteMs,
               recorded,
             });

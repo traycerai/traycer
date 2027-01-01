@@ -1022,6 +1022,11 @@ describe("an accepted create's receipt while another window saves", () => {
         const token = driverToken(w.prepareDriver());
         const written = vi.spyOn(log, "info");
         expect(w.recordReceipt(token)).toBe("recorded");
+        expect(JSON.parse(w.served(pendingKey) ?? "null")).toEqual({
+          ...claimed,
+          dispatch: null,
+          delivery: claim.delivery,
+        });
         // The renderer is blocked until the reply: nothing is written before it.
         expect(written).not.toHaveBeenCalledWith(
           "[sandbox-delivery] receipt write",
@@ -1031,17 +1036,12 @@ describe("an accepted create's receipt while another window saves", () => {
         expect(written).toHaveBeenCalledWith(
           "[sandbox-delivery] receipt write",
           {
-            pendingId: PENDING_ID,
+            // This fixture uses a non-UUID pending id, which stays out of the log.
             receiptWriteMs: expect.any(Number),
             recorded: "recorded",
           },
         );
         written.mockRestore();
-        expect(JSON.parse(w.served(pendingKey) ?? "null")).toEqual({
-          ...claimed,
-          dispatch: null,
-          delivery: claim.delivery,
-        });
         await saving;
         await queued;
       })();

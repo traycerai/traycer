@@ -4,14 +4,12 @@ import {
   describe,
   expect,
   it,
-  onTestFinished,
   vi,
   type MockInstance,
 } from "vitest";
 import { appLogger } from "@/lib/logger";
 import {
   beginSandboxCreateTiming,
-  dropSandboxCreateTiming,
   finishSandboxCreateTiming,
   markSandboxCreate,
   setSandboxDeliveryClockForTests,
@@ -48,8 +46,8 @@ describe("the Send's late ticks", () => {
     });
     beginSandboxCreateTiming("send-ticks", 0);
     void bridge.update({ activeTabId: "tab-a" });
-    const flushed = watchSandboxFlush("send-ticks");
-    const flush = bridge.flush().finally(flushed);
+    watchSandboxFlush("send-ticks");
+    const flush = bridge.flush();
     now += 200;
     await vi.advanceTimersByTimeAsync(0);
     written.resolve({ revision: 1, writeMs: 150 });
@@ -66,32 +64,22 @@ describe("the Send's late ticks", () => {
     bridge.dispose();
   });
 
-  it("stops watching long tasks when a flush ends with no create to follow", async () => {
-    const watching = new Set<object>();
-    class Observer {
-      static readonly supportedEntryTypes = ["longtask"];
-      observe(): void {
-        watching.add(this);
-      }
-      disconnect(): void {
-        watching.delete(this);
-      }
-      takeRecords(): PerformanceEntry[] {
-        return [];
-      }
-    }
-    vi.stubGlobal("PerformanceObserver", Observer);
-    onTestFinished(() => {
-      vi.unstubAllGlobals();
-    });
+  it("discards an abandoned press even if the draft flush never settles", () => {
     beginSandboxCreateTiming("send-stopped", 0);
-    const flushed = watchSandboxFlush("send-stopped");
-    expect(watching.size).toBe(1);
-    flushed();
-    await vi.advanceTimersByTimeAsync(0);
+    watchSandboxFlush("send-stopped");
+    now = 15 * 60_000;
+    vi.advanceTimersByTime(now);
 
-    expect(watching.size).toBe(0);
-    dropSandboxCreateTiming("send-stopped");
+    // A later recovery starts at the run, without the old press or flush.
+    markSandboxCreate("send-stopped", "run");
+    markSandboxCreate("send-stopped", "issued");
+    finishSandboxCreateTiming("send-stopped");
+    expect(info).toHaveBeenCalledExactlyOnceWith("[sandbox-create]", {
+      pendingId: "send-stopped",
+      runMs: 0,
+      issuedMs: 0,
+    });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("times the receipt's two blocking calls in place and logs on a later task", async () => {

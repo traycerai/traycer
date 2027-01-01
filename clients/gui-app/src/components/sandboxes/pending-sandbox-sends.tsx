@@ -7,8 +7,6 @@ import { useLiveFlag } from "@/components/settings/environment/configuration-sou
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
-  watchSandboxAccountReads,
-  type AccountSource,
   finishSandboxDelivery,
   markSandboxDelivery,
   markSandboxDeliveryListed,
@@ -1553,7 +1551,7 @@ function PendingSendDelivery(
   );
   useEarlyImageUpload(send, stage, client);
   const delivering = stage.phase === "handoff" && stage.failure === null;
-  const { agentsAnswered, providersAnswered, gate, accountSource } = requested;
+  const { agentsAnswered, providersAnswered, gate } = requested;
   // Open the delivery before the scoped query's mount dispatch can attach its hint.
   useLayoutEffect(() => {
     if (delivering)
@@ -1564,7 +1562,6 @@ function PendingSendDelivery(
           agents: agentsAnswered,
           providers: providersAnswered,
           gate,
-          accountSource,
         },
         stage,
       );
@@ -1575,7 +1572,6 @@ function PendingSendDelivery(
     agentsAnswered,
     providersAnswered,
     gate,
-    accountSource,
     stage,
   ]);
   const [mountToken] = useState(() => Symbol());
@@ -1991,7 +1987,6 @@ function usePendingProbeRefresh(
 
 interface PendingAgentReadiness {
   readonly gate: AgentGate | undefined;
-  readonly accountSource: AccountSource;
   readonly readiness: RequestedAgentReadiness | null;
   readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
@@ -2157,14 +2152,6 @@ function useRequestedAgentOnHost(input: {
     harnesses: harnesses.data?.harnesses,
     catalogUpdatedAt: harnesses.dataUpdatedAt,
   });
-  const { accountSource } = defaultAccount;
-  const queryCache = useQueryClient().getQueryCache();
-  const fullEntryHash = providers.entryHash;
-  // A layout effect: the reads start in passive effects, after it.
-  useLayoutEffect(
-    () => watchSandboxAccountReads(send.id, queryCache, fullEntryHash),
-    [send.id, queryCache, fullEntryHash],
-  );
   const readiness: RequestedAgentReadiness | null = defaultAccount.waiting
     ? { kind: "waiting" }
     : baseReadiness;
@@ -2194,7 +2181,6 @@ function useRequestedAgentOnHost(input: {
   return {
     readiness,
     gate: isNewChat ? gate : undefined,
-    accountSource,
     profileId: defaultAccount.profileId,
     profiles,
     removedProfiles,
