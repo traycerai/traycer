@@ -57,6 +57,7 @@ import { BinaryPlaceholder } from "@/components/epic-canvas/binary-placeholder";
 import { NoLongerChanged } from "@/components/epic-canvas/git-diff/placeholders/no-longer-changed";
 import { SubscriptionErrorState } from "@/components/epic-canvas/git-diff/empty-states/subscription-error-state";
 import { NoChangesInWorktree } from "@/components/epic-canvas/git-diff/empty-states/no-changes-in-worktree";
+import { GitSnapshotErrorBanner } from "@/components/epic-canvas/git-diff/git-snapshot-error-banner";
 import { GitErrorBlock } from "@/components/epic-canvas/git-diff/git-error-block";
 import { GitWatcherStatusNotice } from "@/components/epic-canvas/git-diff/git-watcher-status-notice";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -175,6 +176,15 @@ function GitDiffTileStreamScope(props: {
   );
 }
 
+// A failed poll leaves the cached diff usable. Keep the editor mounted while Git retries.
+function cachedDiffWarning(status: GitListChangedFilesSubscriptionResult) {
+  return status.data !== null &&
+    status.error?.type === "error" &&
+    !status.error.isFatal
+    ? status.error
+    : null;
+}
+
 function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
   const ignoreWhitespace = useSettingsStore(
     (s) => s.diffViewerPreferences.ignoreWhitespace,
@@ -185,12 +195,15 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
   // replays its cached snapshot immediately; if this tile was the sole
   // consumer, a fresh poller computes its first snapshot while the TanStack
   // cache keeps the previous data rendered - no blank frame either way.
-  const subscription = useGitListChangedFilesSubscription({
+  const status = useGitListChangedFilesSubscription({
     hostId: props.node.hostId,
     runningDir: props.node.diff.runningDir,
     ignoreWhitespace,
     enabled: props.isActive,
   });
+
+  const warning = cachedDiffWarning(status);
+  const subscription = warning === null ? status : { ...status, error: null };
 
   const bundleFileCount = bundleChangedFileCount(
     props.node,
@@ -234,6 +247,11 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
         </>
       }
     >
+      {warning !== null ? (
+        <GitSnapshotErrorBanner
+          error={{ message: warning.message, code: null }}
+        />
+      ) : null}
       {isGitFileDiffTileRef(props.node) ? (
         <GitFileDiffTileBody
           node={props.node}

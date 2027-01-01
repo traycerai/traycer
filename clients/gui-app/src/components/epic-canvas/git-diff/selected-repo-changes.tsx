@@ -10,7 +10,6 @@ import {
   type ReactNode,
 } from "react";
 import type Fuse from "fuse.js";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   ChevronDown,
   GitBranch,
@@ -44,9 +43,11 @@ import {
   HoverCardGroup,
 } from "@/components/ui/hover-card";
 import { Badge } from "@/components/ui/badge";
-import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import {
+  GitSnapshotErrorBanner,
+  type SnapshotError,
+} from "./git-snapshot-error-banner";
 import { cn } from "@/lib/utils";
-import { createReportIssueContext } from "@/lib/report-issue-context";
 import { FileList } from "./file-list";
 import { RepoStateBanner } from "./repo-state-banner";
 import { DiffLoadingSkeleton } from "./diff-loading-skeleton";
@@ -372,7 +373,7 @@ function allModulesClean(modules: ReadonlyArray<GitModuleGroup>): boolean {
 function GitModuleGroupsHeader(props: {
   readonly cleanWorkspace: boolean;
   readonly lastUpdatedAtMs: number | null;
-  readonly snapshotError: HostRpcError | null;
+  readonly snapshotError: SnapshotError | null;
   readonly searchVisible: boolean;
   readonly searchQuery: string;
   readonly placeholder: string;
@@ -471,7 +472,12 @@ export function SelectedRepoChanges(
       modules={moduleModel.modules}
       hiddenCleanModuleCount={moduleModel.hiddenCleanModuleCount}
       lastUpdatedAtMs={source.lastUpdatedAtMs}
-      snapshotError={snapshot.error}
+      snapshotError={
+        snapshot.error ??
+        (subscription.error?.type === "error" && !subscription.error.isFatal
+          ? { message: subscription.error.message, code: null }
+          : null)
+      }
       onRefresh={props.onRefresh}
       isRefreshing={props.isRefreshing}
     />
@@ -486,7 +492,7 @@ function GitModuleGroupsView(props: {
   readonly modules: ReadonlyArray<GitModuleGroup>;
   readonly hiddenCleanModuleCount: number;
   readonly lastUpdatedAtMs: number | null;
-  readonly snapshotError: HostRpcError | null;
+  readonly snapshotError: SnapshotError | null;
   readonly onRefresh: () => void;
   readonly isRefreshing: boolean;
 }): ReactNode {
@@ -765,32 +771,6 @@ function GitModuleGroupsView(props: {
           ) : null}
         </GitListScroller>
       ) : null}
-    </div>
-  );
-}
-
-function GitSnapshotErrorBanner(props: { readonly error: HostRpcError }) {
-  return (
-    <div
-      role="alert"
-      className="mx-2 mt-1.5 flex shrink-0 items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs text-warning-foreground"
-      data-testid="git-snapshot-error-banner"
-    >
-      <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">
-        {props.error.message || "Could not refresh git changes"}
-      </span>
-      <ReportIssueAction
-        context={createReportIssueContext({
-          title: "Could not refresh git changes",
-          message: "The Git changes snapshot could not be refreshed.",
-          code: props.error.code,
-          source: "Git changes",
-        })}
-        presentation="icon"
-        variant="warning-ghost"
-        className="-my-1 shrink-0"
-      />
     </div>
   );
 }

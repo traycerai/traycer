@@ -1400,16 +1400,19 @@ describe("useGitListChangedFilesSubscription", () => {
       .spyOn(crypto, "randomUUID")
       .mockReturnValue("11111111-1111-1111-1111-111111111111");
     try {
-      const { result: subscription } = renderHook(
-        () =>
-          useGitListChangedFilesSubscription({
-            hostId: "host1",
-            runningDir: "/repo",
-            ignoreWhitespace: false,
-            enabled: true,
-          }),
-        { wrapper: createWrapper() },
-      );
+      const useChanges = () =>
+        useGitListChangedFilesSubscription({
+          hostId: "host1",
+          runningDir: "/repo",
+          ignoreWhitespace: false,
+          enabled: true,
+        });
+      const { result: subscription } = renderHook(useChanges, {
+        wrapper: createWrapper(),
+      });
+      const { result: tile } = renderHook(useChanges, {
+        wrapper: createWrapper(),
+      });
       const { result: refreshState } = renderHook(
         () =>
           useGitSubscriptionRefreshState({
@@ -1430,6 +1433,25 @@ describe("useGitListChangedFilesSubscription", () => {
       });
       if (oldSession === undefined) throw new Error("Expected initial session");
 
+      const event = (
+        freshNonce: string | null,
+        headSha: string,
+      ): GitSubscribeStatusEventV12 => ({
+        type: "snapshot",
+        runningDir: "/repo",
+        headSha,
+        branch: "main",
+        files: [],
+        fingerprint: `parent-${headSha}`,
+        nestedFingerprint: `nested-${headSha}`,
+        repoMode: "normal",
+        repoState: { kind: "clean" },
+        submodules: [],
+        pollStartedAtMs: 1_000,
+        freshNonce,
+      });
+      oldSession.emitFrame(event(null, "cached"), null);
+      await waitFor(() => expect(tile.current.data?.headSha).toBe("cached"));
       const startRefresh = () =>
         refreshGitSubscriptionWithFreshNonce({
           wsStreamClient: mockWsStreamClient,
@@ -1454,30 +1476,20 @@ describe("useGitListChangedFilesSubscription", () => {
       });
       if (replacement === undefined)
         throw new Error("Expected replacement session");
-      const event = (
-        freshNonce: string,
-        headSha: string,
-      ): GitSubscribeStatusEventV12 => ({
-        type: "snapshot",
-        runningDir: "/repo",
-        headSha,
-        branch: "main",
-        files: [],
-        fingerprint: `parent-${headSha}`,
-        nestedFingerprint: `nested-${headSha}`,
-        repoMode: "normal",
-        repoState: { kind: "clean" },
-        submodules: [],
-        pollStartedAtMs: 1_000,
-        freshNonce,
-      });
       oldSession.emitFrame(
         event("11111111-1111-1111-1111-111111111111", "old-generation"),
         null,
       );
       replacement.emitFrame(event("wrong-nonce", "wrong"), null);
-      await Promise.resolve();
-      expect(subscription.current.data).toBeNull();
+      act(() =>
+        replacement.emitFrame(
+          { type: "error", message: "Git failed", isFatal: false },
+          null,
+        ),
+      );
+      expect(subscription.current.data?.headSha).toBe("cached");
+      expect(tile.current.error).toBeNull();
+      expect(tile.current.data?.headSha).toBe("cached");
       expect(refreshState.current).toBe(true);
 
       replacement.emitFrame(
@@ -1487,6 +1499,7 @@ describe("useGitListChangedFilesSubscription", () => {
       await expect(first).resolves.toBeUndefined();
       await waitFor(() => expect(refreshState.current).toBe(false));
       expect(subscription.current.data?.headSha).toBe("fresh");
+      expect(subscription.current.error).toBeNull();
     } finally {
       randomUuid.mockRestore();
     }
@@ -1826,6 +1839,7 @@ describe("useGitListChangedFilesSubscription", () => {
         null,
       );
       await waitFor(() => expect(result.current.error).not.toBeNull());
+      expect(result.current.pollStartedAtMs).toBe(1_000);
       expect(result.current.watcherStatus).toEqual({
         state: "degraded-error",
         detail: "boom",
@@ -1865,6 +1879,7 @@ describe("useGitListChangedFilesSubscription", () => {
       // path has to clear the value on its own.
       session.emitStatus("closed", { kind: "caller" });
       await waitFor(() => expect(result.current.error).not.toBeNull());
+      expect(result.current.pollStartedAtMs).toBeNull();
       expect(result.current.watcherStatus).toBeNull();
     });
 
