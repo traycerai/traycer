@@ -1,3 +1,7 @@
+import {
+  submittedJob,
+  submittedJobCases,
+} from "@traycer-clients/shared/test-fixtures/submitted-job";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -366,6 +370,39 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
           .filter((call) => call.args[0] === "bootout")
           .map((call) => call.args[1]),
       ).toEqual([agentTarget]);
+    },
+  );
+
+  it.each(submittedJobCases)(
+    "checks a submitted job with %s and %s before bootout",
+    async (first, second, idle) => {
+      await rm(pidMetadataPath, { force: true });
+      const unloaded: string[] = [];
+      const runner: ProcessRunner = async (_command, args) => {
+        const target = args[1] ?? "";
+        if (args[0] === "bootout") {
+          unloaded.push(target);
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
+        if (target === agentTarget && !unloaded.includes(target))
+          return {
+            stdout: submittedJob(target, first, second),
+            stderr: "",
+            exitCode: 0,
+          };
+        return { stdout: "", stderr: "Could not find service", exitCode: 113 };
+      };
+      const removal = createMacosController(runner).uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      });
+      if (idle) await expect(removal).resolves.toBeUndefined();
+      else
+        await expect(removal).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        });
+      expect(unloaded).toEqual(idle ? [agentTarget, serviceTarget] : []);
     },
   );
 

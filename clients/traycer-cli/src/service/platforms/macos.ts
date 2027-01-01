@@ -93,7 +93,7 @@ import {
 } from "./desktop-agent-shutdown";
 import {
   classifyLaunchctlPrintResult,
-  launchdJobIsIdle,
+  launchdJobRemovalState,
   deriveWedgeVerdict,
   type ProbeCommandResult,
   isSmAppServiceLaunchAgentPath,
@@ -760,7 +760,7 @@ type TakeoverLabelProbe =
       // liveness check after the bootout has nothing to key on, and it fails
       // closed on the wait's timeout instead.
       readonly running: boolean;
-      readonly idle: boolean;
+      readonly removalState: "idle" | "scheduled" | "unknown";
       // The kernel's creation stamp for `pid` at probe time (null without a
       // pid, or when it could not be read). Read synchronously (`ps`, 3 s
       // cap) at most once per loaded label per takeover. After a bootout it tells a
@@ -801,7 +801,7 @@ async function probeLabelForTakeover(
     kind: "loaded",
     ownership,
     pid: livePid,
-    idle: launchdJobIsIdle(probe.fields, probe.raw, target),
+    removalState: launchdJobRemovalState(probe.fields, probe.raw, target),
     running:
       livePid !== null ||
       (jobState.kind === "observed" &&
@@ -2170,13 +2170,17 @@ async function bootoutAndWait(
   return notDrained("the job was still loaded when the wait ran out");
 }
 
-async function idleMacJobs(
+async function macJobsForRemoval(
   label: ServiceLabel,
   run: ProcessRunner,
-): Promise<{
-  agent: LaunchdOwnership;
-  service: LaunchdOwnership;
-} | null> {
+): Promise<
+  | {
+      agent: LaunchdOwnership;
+      service: LaunchdOwnership;
+    }
+  | "scheduled"
+  | null
+> {
   const [agent, service] = await Promise.all([
     probeLabelForTakeover(
       `${guiDomain()}/${smAppServiceAgentLabelId(label)}`,
@@ -2187,11 +2191,16 @@ async function idleMacJobs(
   if (
     agent.kind === "indeterminate" ||
     service.kind === "indeterminate" ||
-    (agent.kind === "loaded" && !agent.idle) ||
-    (service.kind === "loaded" && !service.idle) ||
+    (agent.kind === "loaded" && agent.removalState === "unknown") ||
+    (service.kind === "loaded" && service.removalState === "unknown") ||
     !removalRecordsClear(label.environment)
   )
     return null;
+  if (
+    (agent.kind === "loaded" && agent.removalState === "scheduled") ||
+    (service.kind === "loaded" && service.removalState === "scheduled")
+  )
+    return "scheduled";
   return {
     agent: agent.kind === "absent" ? { kind: "not-loaded" } : agent.ownership,
     service:
@@ -2241,8 +2250,14 @@ export async function macLoginItemRunsBundledCli(
 
 export async function macRemovalSlotEmpty(
   label: ServiceLabel,
+  onScheduled: () => void,
 ): Promise<boolean> {
-  return (await idleMacJobs(label, runCommand)) !== null;
+  const jobs = await macJobsForRemoval(label, runCommand);
+  if (jobs === "scheduled") {
+    onScheduled();
+    return false;
+  }
+  return jobs !== null;
 }
 
 async function uninstallService(
@@ -2265,8 +2280,8 @@ async function uninstallService(
   // must also prove both jobs idle before every destructive step.
   const confirmIdle = async () => {
     if (!options.removalStopped && !options.force) return null;
-    const jobs = await idleMacJobs(options.label, run);
-    if (jobs === null) {
+    const jobs = await macJobsForRemoval(options.label, run);
+    if (jobs === null || jobs === "scheduled") {
       throw cliError({
         code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
         message: "Could not confirm that both host jobs stopped. Try again.",

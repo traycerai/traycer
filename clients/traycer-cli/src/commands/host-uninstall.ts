@@ -1,4 +1,9 @@
-import { removalRetry } from "@traycer-clients/shared/host-lifecycle/removal-messages";
+import {
+  removalRetry,
+  macServiceChoice,
+  serviceRecovery,
+  isRemovalAdvice,
+} from "@traycer-clients/shared/host-lifecycle/removal-messages";
 import { readCrashRun, requestCrashExit } from "../host/crash-removal";
 import { crashServiceRecovery } from "../service/removal-recovery";
 import {
@@ -585,11 +590,19 @@ async function removeCheckedHost(
   await ensureStopped();
   let recovery: string | null = null;
   if (
-    !(await removalSlotEmpty(ctx.environment, (message) => {
-      recovery = message;
+    !(await removalSlotEmpty(ctx.environment, {
+      macScheduled: args.prepareRemoval
+        ? serviceRecovery.settings.older
+        : args.all
+          ? serviceRecovery.full.older
+          : macServiceChoice,
+      explain: (message) => {
+        recovery = message;
+      },
     }))
   ) {
-    if (recovery !== null) throw removalBlocked(recovery, false);
+    if (recovery !== null)
+      throw removalBlocked(recovery, isRemovalAdvice(recovery));
     throw unconfirmedStop("unknown");
   }
   if (args.prepareRemoval)

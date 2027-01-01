@@ -1,3 +1,4 @@
+import { submittedJob } from "@traycer-clients/shared/test-fixtures/submitted-job";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -786,5 +787,113 @@ it.each(["missing", "stale"])(
       exitCode: 0,
     });
     expect(existsSync(file)).toBe(false);
+  },
+);
+
+function scheduledJobs(
+  issue: "agent" | "legacy" | "incomplete" | "failed" | "timeout" | "running",
+) {
+  const unloaded: string[] = [];
+  service.runner.mockImplementation(async (command, args) => {
+    if (command !== "launchctl") throw new Error("Expected launchctl");
+    const target = args[1] ?? "";
+    if (args[0] === "bootout") {
+      unloaded.push(target);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (unloaded.includes(target))
+      return { exitCode: 113, stdout: "", stderr: "Could not find service" };
+    if (target.endsWith(".agent"))
+      return {
+        exitCode: 0,
+        stdout: submittedJob(
+          target,
+          "state = not running",
+          issue === "legacy"
+            ? "job state = exited"
+            : "job state = spawn scheduled",
+        ),
+        stderr: "",
+      };
+    const report = submittedJob(
+      target,
+      issue === "running"
+        ? "state = running"
+        : issue === "agent"
+          ? "state = exited"
+          : "state = spawn scheduled",
+      "job state = exited",
+    );
+    return {
+      exitCode: issue === "failed" ? 1 : 0,
+      stdout: issue === "incomplete" ? report.trimEnd().slice(0, -1) : report,
+      stderr: "",
+      ...(issue === "timeout" ? { timedOut: true as const } : {}),
+    };
+  });
+  return unloaded;
+}
+
+it.each([...modes, { all: false, force: false, prepareRemoval: true }])(
+  "offers a way out of a confirmed Mac schedule for %o",
+  async (args) => {
+    usePlatform("darwin");
+    const unloaded = scheduledJobs(args.force ? "legacy" : "agent");
+    const settings = "prepareRemoval" in args;
+    const advice =
+      settings || args.all
+        ? "Traycer keeps crashing. Save your work and warn everyone first. In a terminal outside Traycer, run 'traycer host service uninstall'. This can end running work. " +
+          (settings
+            ? "Then try removing Traycer again."
+            : "Then run 'traycer host uninstall --all'.")
+        : "Traycer can't finish removal and keep the service while the host isn't responding. If you also want to remove the service, save your work and warn everyone first. In a terminal outside Traycer, run 'traycer host service uninstall'. This can end running work. Then run 'traycer host uninstall --all'.";
+    if (settings) {
+      await expect(hostRemovalCheckCommand(makeCtx())).resolves.toMatchObject({
+        data: { kind: "recovery", message: advice },
+      });
+    }
+    await expect(remove(args)).rejects.toMatchObject({
+      code: "E_HOST_UNINSTALL_HOST_RUNNING",
+      message: advice,
+      details: { removalAdvice: advice },
+    });
+    expect(unloaded).toEqual([]);
+    expect(existsSync(file)).toBe(true);
+    await expect(serviceUninstallCommand(makeCtx())).resolves.toMatchObject({
+      exitCode: 0,
+    });
+    expect(unloaded.map((target) => target.split("/").at(-1))).toEqual([
+      "ai.traycer.host.agent",
+      "ai.traycer.host",
+    ]);
+    expect(existsSync(file)).toBe(true);
+    if (settings) {
+      await expect(hostRemovalCheckCommand(makeCtx())).resolves.toMatchObject({
+        data: { kind: "stopped" },
+      });
+      await expect(remove(args)).resolves.toMatchObject({
+        data: { stopped: true },
+      });
+    }
+    await expect(
+      remove({ all: true, force: false, requireStopped: settings }),
+    ).resolves.toMatchObject({ exitCode: 0 });
+    expect(existsSync(file)).toBe(false);
+  },
+);
+
+it.each(["incomplete", "failed", "timeout", "running"] as const)(
+  "withholds Mac schedule advice when the other job is %s",
+  async (issue) => {
+    usePlatform("darwin");
+    const unloaded = scheduledJobs(issue);
+    await expect(hostRemovalCheckCommand(makeCtx())).resolves.toMatchObject({
+      data: { kind: "unknown" },
+    });
+    await expect(remove({ all: true, force: true })).rejects.toMatchObject({
+      code: "E_SERVICE_CONTROL_FAILED",
+    });
+    expect(unloaded).toEqual([]);
+    expect(existsSync(file)).toBe(true);
   },
 );

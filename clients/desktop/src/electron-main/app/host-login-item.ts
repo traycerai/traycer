@@ -3,7 +3,7 @@ import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import {
   classifyLaunchctlPrintResult,
-  launchdJobIsIdle,
+  launchdJobRemovalState,
   deriveWedgeVerdict,
   type ProbeCommandResult,
 } from "@traycer-clients/shared/host-lifecycle";
@@ -361,7 +361,7 @@ async function readLaunchdJobProcess(
   }
   if (
     purpose === "teardown" &&
-    !launchdJobIsIdle(probe.fields, probe.raw, target)
+    launchdJobRemovalState(probe.fields, probe.raw, target) !== "idle"
   )
     return { kind: "job-indeterminate" };
   return { kind: "none" };

@@ -1,3 +1,4 @@
+import { serviceRecovery } from "@traycer-clients/shared/host-lifecycle/removal-messages";
 import type { TraycerRemovalCheck } from "@traycer-clients/shared/platform/runner-host";
 import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CommandFn } from "../runner/runner";
@@ -20,8 +21,11 @@ async function checkLocalWork(
   if (evidence.kind === "unreadable") return { kind: "unknown" };
   let recovery: string | null = null;
   if (
-    await removalSlotEmpty(environment, (message) => {
-      recovery = message;
+    await removalSlotEmpty(environment, {
+      macScheduled: serviceRecovery.settings.older,
+      explain: (message) => {
+        recovery = message;
+      },
     })
   )
     return { kind: "stopped" };

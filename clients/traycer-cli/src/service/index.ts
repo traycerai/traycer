@@ -527,13 +527,19 @@ export async function canRequestCrashExit(
 
 export async function removalSlotEmpty(
   environment: Environment,
-  explain: ((message: string) => void) | null,
+  recovery: {
+    explain: (message: string) => void;
+    macScheduled: string;
+  } | null,
 ): Promise<boolean> {
+  const explain = recovery?.explain ?? null;
   if (!removalRecordsClear(environment)) return false;
   if (process.platform === "win32")
     return windowsRemovalSlotEmpty(serviceLabelFor(environment), explain);
   if (process.platform === "darwin")
-    return macRemovalSlotEmpty(serviceLabelFor(environment));
+    return macRemovalSlotEmpty(serviceLabelFor(environment), () =>
+      recovery?.explain(recovery.macScheduled),
+    );
   return (
     process.platform === "linux" &&
     (await linuxRemovalState(serviceLabelFor(environment), null, explain)) !==
