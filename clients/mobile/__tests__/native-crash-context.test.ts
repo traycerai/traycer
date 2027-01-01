@@ -8,8 +8,8 @@ import {
   type Breadcrumb,
 } from "@sentry/browser";
 import { forwardScopeToNative } from "../src/native-crash-context";
-import { PAGE_BREADCRUMB_CATEGORIES } from "../src/report-egress";
-import { approveVisibleScreen } from "../src/sentry";
+import { PAGE_BREADCRUMB_CATEGORIES } from "@traycer-clients/shared/crash-reports/report-egress";
+import { approveVisibleScreen } from "@traycer-clients/shared/crash-reports/page-crash-reports";
 import { fieldOf, resetSentry, startClient } from "./sentry-test-support";
 
 /**

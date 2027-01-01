@@ -18,6 +18,7 @@
  * returns, so it is parsed with the shared `readRotatedTokens` helper rather
  * than a second copy of that validation.
  */
+import { authnFetch } from "./authn-fetch";
 import { readRotatedTokens } from "./auth-validation";
 import {
   composeRequestAbort,
@@ -25,7 +26,7 @@ import {
   type ComposedRequestAbort,
 } from "./request-abort";
 
-export type DeviceClientId = "cli" | "desktop" | "mobile";
+export type DeviceClientId = "cli" | "desktop" | "mobile" | "web";
 
 /**
  * Per-request cancellation + timeout for the device HTTP calls. `signal` is the
@@ -320,7 +321,7 @@ export async function pollDeviceToken(
   let response: Response;
   try {
     response = await untilAborted(
-      fetch(deviceApiUrl(authnBaseUrl, "token"), {
+      authnFetch(deviceApiUrl(authnBaseUrl, "token"), {
         method: "POST",
         headers: {
           Accept: "application/json",

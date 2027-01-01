@@ -230,7 +230,7 @@ describe("CreditsSettingsPanel", () => {
     expect(screen.queryByText(/acme/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/billing",
+      "https://traycer.ai/billing?from=app",
       "account",
       expect.objectContaining({ type: "click" }),
     );
@@ -420,7 +420,7 @@ describe("CreditsSettingsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /Add credits/ }));
 
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/billing",
+      "https://traycer.ai/billing?from=app",
       "account",
       expect.objectContaining({ type: "click" }),
     );
@@ -452,7 +452,10 @@ describe("CreditsSettingsPanel", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: label }));
       expect(mocks.openLink).toHaveBeenCalledWith(
-        "https://traycer.ai/team/acme/billing",
+        // Only a top-up offers the way back to the app.
+        label === "Add credits"
+          ? "https://traycer.ai/team/acme/billing?from=app"
+          : "https://traycer.ai/team/acme/billing",
         "account",
         expect.objectContaining({ type: "click" }),
       );
@@ -620,7 +623,7 @@ describe("CreditsSettingsPanel", () => {
     expect(screen.queryByText(/acme ·/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/billing",
+      "https://traycer.ai/billing?from=app",
       "account",
       expect.objectContaining({ type: "click" }),
     );
@@ -747,7 +750,7 @@ describe("CreditsSettingsPanel", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/team/renamed/billing",
+      "https://traycer.ai/team/renamed/billing?from=app",
       "account",
       expect.objectContaining({ type: "click" }),
     );

@@ -100,29 +100,12 @@ describe("epic tab architecture contracts", () => {
     ).toEqual(["../../components/epic-canvas/epic-route-session-body.tsx"]);
   });
 
-  it("keeps /epics/$epicId/$tabId as the only concrete epic route", () => {
-    const routeFileNames = routePaths;
+  it("keeps /task/$epicId/$tabId as the one route that draws a task", () => {
+    const drawing = routePaths.filter((filePath) =>
+      /component: EpicRoute\b/.test(readSource(filePath)),
+    );
 
-    expect(
-      routeFileNames.some((filePath) => filePath.endsWith("epics.$epicId.tsx")),
-    ).toBe(false);
-    // The detail route nests under the `/epics` layout; `TopLevelTabHost`
-    // mounts the retained surface above this route adapter.
-    expect(
-      routeFileNames.some((filePath) =>
-        filePath.endsWith("epics.$epicId.$tabId.tsx"),
-      ),
-    ).toBe(true);
-    expect(
-      routeFileNames.some((filePath) =>
-        filePath.endsWith("epics_.$epicId.$tabId.tsx"),
-      ),
-    ).toBe(false);
-
-    expect(routeTreeSource).toMatch(/['"]\/epics\/\$epicId\/\$tabId['"]/);
-    // Old layout-opt-out id is gone now that the detail route is nested.
-    expect(routeTreeSource).not.toMatch(/['"]\/epics_\/\$epicId\/\$tabId['"]/);
-    expect(routeTreeSource).not.toMatch(/path:\s*['"]\/epics\/\$epicId['"]/);
+    expect(drawing).toEqual(["../task.$epicId.$tabId.tsx"]);
     expect(routeTreeSource).not.toContain("EpicsEpicIdRoute");
   });
 
@@ -153,14 +136,16 @@ describe("epic tab architecture contracts", () => {
     expect(failures).toEqual([]);
   });
 
-  it("does not emit epic routes that omit tabId", () => {
-    const forbiddenPatterns = [
-      /["'`]\/epics\/\$epicId["'`]/,
-      /\/epics\/\$\{epicId\}(?!\/)/,
+  it("writes no old /epics task address outside the old redirect", () => {
+    const allowed = [
+      "/epics.$epicId.$tabId.tsx",
+      // The label of the old route name, which a report can still hold.
+      "/report-issue-dialog.tsx",
+      "/routeTree.gen.ts",
     ];
 
-    const failures = forbiddenPatterns.flatMap((pattern) =>
-      matchingFiles(pattern),
+    const failures = matchingFiles(/["'`]\/epics\/[^"'`\s]/).filter(
+      (filePath) => !allowed.some((suffix) => filePath.endsWith(suffix)),
     );
 
     expect(failures).toEqual([]);

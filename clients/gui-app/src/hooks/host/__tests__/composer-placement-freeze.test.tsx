@@ -34,6 +34,7 @@ vi.mock("@/hooks/host/use-new-bot-host", async () =>
 );
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
+  generateBrowserTabId: () => "page-test",
   // See `composer-surface-pin.test.tsx` - the hook subscribes, so a wholesale
   // mock must carry this export even when the id never moves.
   subscribeBrowserTabId: () => () => {},

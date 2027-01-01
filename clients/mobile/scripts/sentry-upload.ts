@@ -2,25 +2,26 @@ import { join } from "node:path";
 import type { SentryVitePluginOptions } from "@sentry/vite-plugin";
 
 /**
- * The Sentry release a mobile build reports under, on both platforms and in
- * both layers: the page's sourcemaps are filed under it, and `cap sync` hands
- * the same name to the native SDKs (`capacitor.config.ts`). The prefix is
- * needed because Sentry release names are shared across the whole
- * organization, and the desktop app already uses bare versions.
+ * The shell a release name starts with. The prefix is needed because Sentry
+ * release names are shared across the whole organization, and the desktop app
+ * already uses bare versions.
  */
-export function mobileSentryRelease(appVersion: string): string {
-  return `traycer-mobile@${appVersion}`;
-}
+type SentryReleaseApp = "traycer-mobile" | "traycer-web";
 
 /**
- * The release named by the build's `VITE_APP_VERSION`, or `""` when it sets
- * none (every local build). The page bakes it and sets it explicitly, upload
- * or not, and `cap sync` hands it to the native SDKs: both layers name the
- * same release even when no sourcemaps are uploaded.
+ * The release a shell's build reports under, named by the build's
+ * `VITE_APP_VERSION`, or `""` when it sets none (every local build). The page
+ * bakes it and sets it explicitly, upload or not, and its sourcemaps are filed
+ * under it. On the phone `cap sync` hands the same name to the native SDKs
+ * (`capacitor.config.ts`), on both platforms: both layers name the same
+ * release even when no sourcemaps are uploaded.
  */
-export function mobileSentryReleaseFromEnv(env: NodeJS.ProcessEnv): string {
+export function sentryReleaseFromEnv(
+  app: SentryReleaseApp,
+  env: NodeJS.ProcessEnv,
+): string {
   const appVersion = env.VITE_APP_VERSION?.trim() ?? "";
-  return appVersion.length > 0 ? mobileSentryRelease(appVersion) : "";
+  return appVersion.length > 0 ? `${app}@${appVersion}` : "";
 }
 
 /**
@@ -30,8 +31,8 @@ export function mobileSentryReleaseFromEnv(env: NodeJS.ProcessEnv): string {
  * except that here the answer ALSO decides whether sourcemaps are emitted at
  * all: see the `build.sourcemap` note in `vite.config.ts`.
  *
- * The release is named `traycer-mobile@<version>` from the lanes'
- * `VITE_APP_VERSION`, the same on iPhone and Android. The plugin injects that
+ * The release is named `<app>@<version>` from the lanes' `VITE_APP_VERSION`,
+ * for the phone the same on iPhone and Android. The plugin injects that
  * name as the `SENTRY_RELEASE` global the SDK reads, and files the uploaded
  * sourcemaps under it, so events and sourcemaps agree by construction. Left
  * unnamed, the plugin would fall back to the release run's commit.
@@ -40,10 +41,11 @@ export function mobileSentryReleaseFromEnv(env: NodeJS.ProcessEnv): string {
  * filing its release under a commit hash again.
  *
  * `filesToDeleteAfterUpload` removes the `.map` files once Sentry has them:
- * `webDir` is copied wholesale into both native projects by `cap sync`, so
- * anything left in `dist/web` ships inside the IPA/APK.
+ * `cap sync` copies the phone's whole output into both native projects, and
+ * the website's is published as it is, so anything left there ships.
  */
 export function sentryUploadOptionsFromEnv(
+  app: SentryReleaseApp,
   env: NodeJS.ProcessEnv,
   webOutDir: string,
 ): SentryVitePluginOptions | null {
@@ -53,8 +55,8 @@ export function sentryUploadOptionsFromEnv(
   if (org.length === 0 || project.length === 0 || authToken.length === 0) {
     return null;
   }
-  const appVersion = env.VITE_APP_VERSION?.trim() ?? "";
-  if (appVersion.length === 0) {
+  const release = sentryReleaseFromEnv(app, env);
+  if (release.length === 0) {
     throw new Error(
       "VITE_APP_VERSION is required to upload sourcemaps: it names the Sentry release",
     );
@@ -64,7 +66,7 @@ export function sentryUploadOptionsFromEnv(
     project,
     authToken,
     telemetry: false,
-    release: { name: mobileSentryRelease(appVersion) },
+    release: { name: release },
     sourcemaps: {
       filesToDeleteAfterUpload: [join(webOutDir, "**", "*.map")],
     },

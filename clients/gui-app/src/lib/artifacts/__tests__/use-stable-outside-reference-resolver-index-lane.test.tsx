@@ -1087,7 +1087,7 @@ describe("an outside reference from a mounted page, on a task read through the i
       await mountResolver({ byId: {}, allIds: [] });
       const server = newServer();
       const bridge = createFakeBridge();
-      const mount = mountArtifact(hostWith(bridge), server);
+      const mount = mountArtifact(hostWith(bridge), server, "a1");
       mounts.push(mount);
       await mount.ready;
       return {

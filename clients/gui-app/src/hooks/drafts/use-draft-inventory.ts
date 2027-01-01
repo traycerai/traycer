@@ -13,6 +13,12 @@ import {
   type DraftInventoryScope,
 } from "@/lib/drafts/draft-inventory";
 import {
+  readCloudDraftCopies,
+  subscribeCloudDraftCopies,
+} from "@/lib/drafts/cloud-draft-copies";
+import { isWebApp } from "@/lib/mobile-app";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
   hasDraftMirrorSession,
   readSessionEpoch,
   subscribeDraftMirrorSessions,
@@ -62,6 +68,15 @@ export function useDraftInventory(
   const newChat = useNewConversationModalStore((state) =>
     crossSurface ? state.draftPatchesByEpicId : NO_NEW_CHAT_DRAFTS,
   );
+  const viewer = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const cloudCopies = useSyncExternalStore(subscribeCloudDraftCopies, () =>
+    crossSurface && isWebApp() && viewer !== null
+      ? readCloudDraftCopies(viewer)
+          .map(({ draftId }) => draftId)
+          .sort()
+          .join(" ")
+      : "",
+  );
   const openChatDraftKeys = useOpenChatDraftKeys();
   const epoch = useSyncExternalStore(
     subscribeDraftMirrorSessions,
@@ -91,6 +106,7 @@ export function useDraftInventory(
         poolScopeId,
         openChatDraftKeys,
         liveSessionHostIds,
+        cloudCopyDraftIds: new Set(cloudCopies.split(" ")),
       }),
     [
       activeDraftId,
@@ -104,6 +120,7 @@ export function useDraftInventory(
       poolScopeId,
       openChatDraftKeys,
       liveSessionHostIds,
+      cloudCopies,
     ],
   );
 }

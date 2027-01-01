@@ -33,6 +33,7 @@ import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-c
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import "./home-touch-targets.css";
 import { isMobileApp } from "@/lib/mobile-app";
+import { isPhoneAppOrTouchWebsite } from "@/lib/phone-app-or-touch-website";
 import {
   landingSurfaceOwnsFocus,
   restoreLandingSurfaceFocus,
@@ -161,12 +162,13 @@ export function LandingDraftSurface() {
       return;
     }
     // The surface becoming focused is not a user gesture, and on the installed
-    // mobile app that alone must not raise the software keyboard - the same
+    // mobile app and in a phone's browser that alone must not raise the
+    // software keyboard - the same
     // rule the composer's own autofocus obeys, restated here because this path
     // reaches the composer and the terminal through their focus REGISTRIES and
     // therefore never runs their guards. Explicit focus (tapping the composer,
     // tapping the terminal) is unaffected: it is the gesture the rule asks for.
-    if (isMobileApp()) return;
+    if (isPhoneAppOrTouchWebsite()) return;
     restoreLandingSurfaceFocus(
       draftId,
       surfaceRef.current,
@@ -177,7 +179,7 @@ export function LandingDraftSurface() {
   useEffect(() => {
     if (!surfaceEffectivelyFocused) return;
     return registerSurfaceFocusRestore(() => {
-      if (isMobileApp()) return;
+      if (isPhoneAppOrTouchWebsite()) return;
       restoreLandingSurfaceFocus(draftId, surfaceRef.current, null);
     });
   }, [draftId, surfaceEffectivelyFocused]);

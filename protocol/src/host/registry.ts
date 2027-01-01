@@ -800,6 +800,8 @@ import {
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
   hostAgentCreateFromRemoteSenderV13,
+  hostAgentCreateFromRemoteSenderV14,
+  hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -1695,6 +1697,10 @@ import {
   providersSettingsFileStatusV10,
   providersSettingsFileStatusV11,
 } from "@traycer/protocol/host/provider-settings-file/contracts";
+import {
+  userSettingsGetV10,
+  userSettingsMergeV10,
+} from "@traycer/protocol/host/user-settings/contracts";
 import {
   permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListUpgradeV11ToV12,
@@ -6287,6 +6293,12 @@ export const HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION: RequiredHostMe
     version: { major: 1, minor: 3 },
   };
 
+export const HOST_AGENT_CREATE_BOT_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "host.agent.createFromRemoteSender",
+    version: { major: 1, minor: 4 },
+  };
+
 export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "providers.list",
@@ -7855,6 +7867,35 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: autoPolicySetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // The settings that follow the account, answered by the server pool alone.
+  // Optional capabilities, never floor methods - see
+  // `user-settings/contracts.ts`.
+  "userSettings.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "userSettings.merge": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsMergeV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -13338,11 +13379,16 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.agent.createFromRemoteSender": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         3: {
           contract: hostAgentCreateFromRemoteSenderV13,
           upgradeFromPreviousVersion: null,
+        },
+        4: {
+          contract: hostAgentCreateFromRemoteSenderV14,
+          upgradeFromPreviousVersion:
+            hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},

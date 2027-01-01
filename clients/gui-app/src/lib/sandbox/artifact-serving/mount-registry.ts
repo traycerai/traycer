@@ -16,6 +16,8 @@ export interface ArtifactMount {
   readonly mountId: string;
   /** Navigation must wait until the shell knows which renderer owns the mount. */
   readonly ready: Promise<void>;
+  /** Whether a read of this mount is running now. */
+  reading(): boolean;
   dispose(): void;
 }
 
@@ -26,7 +28,7 @@ class MountDispatcher {
 
   constructor(private readonly bridge: SandboxArtifactBridge) {}
 
-  mount(server: ArtifactServer): ArtifactMount {
+  mount(server: ArtifactServer, artifactId: string): ArtifactMount {
     const mountId = newMountId();
     const entry: MountedServer = { server, requests: new Map() };
     this.mounts.set(mountId, entry);
@@ -44,11 +46,12 @@ class MountDispatcher {
         },
       };
     }
-    const ready = this.bridge.register(mountId);
+    const ready = this.bridge.register(mountId, artifactId);
     let disposed = false;
     return {
       mountId,
       ready,
+      reading: () => entry.requests.size > 0,
       dispose: () => {
         if (disposed) return;
         disposed = true;
@@ -126,6 +129,7 @@ const dispatchers = new WeakMap<SandboxArtifactBridge, MountDispatcher>();
 export function mountArtifact(
   runnerHost: IRunnerHost,
   server: ArtifactServer,
+  artifactId: string,
 ): ArtifactMount {
   const bridge = runnerHost.sandboxArtifacts;
   if (bridge === null) throw new Error("Artifact serving is unavailable");
@@ -134,5 +138,5 @@ export function mountArtifact(
     dispatcher = new MountDispatcher(bridge);
     dispatchers.set(bridge, dispatcher);
   }
-  return dispatcher.mount(server);
+  return dispatcher.mount(server, artifactId);
 }

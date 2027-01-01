@@ -90,12 +90,12 @@ describe("an address opened while the window is busy drawing", () => {
   });
 
   it.each([
-    { from: "/epics/epic-2/tab-2", address: "/epics/epic-1/tab-1" },
-    { from: "/epics/epic-1/tab-1", address: "/epics" },
-    { from: "/epics/epic-1/tab-1", address: "/draft/new" },
-    { from: "/epics/epic-1/tab-1", address: "/draft/draft-1" },
-    { from: "/epics/epic-1/tab-1", address: "/sample-workspace" },
-    { from: "/epics/epic-1/tab-1", address: "/" },
+    { from: "/task/epic-2/tab-2", address: "/task/epic-1/tab-1" },
+    { from: "/task/epic-1/tab-1", address: "/epics" },
+    { from: "/task/epic-1/tab-1", address: "/draft/new" },
+    { from: "/task/epic-1/tab-1", address: "/draft/draft-1" },
+    { from: "/task/epic-1/tab-1", address: "/sample-workspace" },
+    { from: "/task/epic-1/tab-1", address: "/" },
   ])(
     "$address, from $from, is not covered by the loading screen",
     async ({ from, address }) => {
@@ -106,11 +106,22 @@ describe("an address opened while the window is busy drawing", () => {
     },
   );
 
+  // Older builds made task addresses under `/epics`, which redirect.
+  it("an older task address is not covered by the loading screen", async () => {
+    const { covered, router } = await goWhileDrawing(
+      "/task/epic-2/tab-2",
+      "/epics/epic-1/tab-1",
+    );
+
+    expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
+    expect(covered).toBe(false);
+  });
+
   it("/onboarding, whose page the tabs don't draw, shows the loading screen", async () => {
     useOnboardingStore.setState({ completedAt: null });
 
     const { covered } = await goWhileDrawing(
-      "/epics/epic-1/tab-1",
+      "/task/epic-1/tab-1",
       "/onboarding",
     );
 

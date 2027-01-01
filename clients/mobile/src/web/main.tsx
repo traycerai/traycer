@@ -21,7 +21,6 @@ import {
 } from "capacitor-native-settings";
 import {
   APP_FONT_WAIT_LIMIT_MS,
-  DESKTOP_RETENTION_PROFILE,
   MOBILE_RETENTION_PROFILE,
   TraycerApp,
   hostRpcRegistry,
@@ -52,7 +51,7 @@ import {
   fleetRowsOf,
   readDevHostDiscovery,
   type DevHostSignIn,
-} from "./dev-host-discovery";
+} from "@traycer-clients/shared/host-client/dev-host-discovery";
 import { installNativeHttpToken } from "./native-http-token";
 import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
@@ -97,24 +96,15 @@ import {
 } from "../push-registration";
 import { PushBinding } from "../push-binding";
 
-/**
- * OS push exists only inside the native shells - the dev web entry has no
- * push plugin, so `pushRegistrationTarget` returns `null` for it and the
- * runner host's click sink stays the familiar no-op. The per-platform
- * `(platform, environment)` rule, including why Android is always
- * `production`, lives with that function.
- */
+/** Which shell this is. The entry runs nowhere but in the two native apps. */
+const platform: "ios" | "android" =
+  Capacitor.getPlatform() === "android" ? "android" : "ios";
+
 function buildPushRegistration(
   authnBaseUrl: string,
   isDevSignedBuild: boolean,
-): MobilePushRegistration | null {
-  const target = pushRegistrationTarget(
-    Capacitor.getPlatform(),
-    isDevSignedBuild,
-  );
-  if (target === null) {
-    return null;
-  }
+): MobilePushRegistration {
+  const target = pushRegistrationTarget(platform, isDevSignedBuild);
   return new MobilePushRegistration({
     plugin: PushNotifications,
     authnBaseUrl,
@@ -127,9 +117,7 @@ function buildPushRegistration(
 }
 
 /**
- * How the Settings row's "Open Settings" button leaves the app, or `null` on
- * the dev web entry, which has no OS page to open (and no push permission to
- * repair - `pushRegistration` is `null` there too, so the row never renders).
+ * How the Settings row's "Open Settings" button leaves the app.
  *
  * Both platforms land on the app's NOTIFICATION screen, one tap from the
  * switch: `AppNotification` resolves iOS 15.4+'s notification-settings URL and
@@ -137,21 +125,14 @@ function buildPushRegistration(
  * screen Apple supports opening) below that, where Notifications is one row
  * down anyway.
  */
-function buildOpenPushSettings(): (() => Promise<void>) | null {
-  const platform = Capacitor.getPlatform();
-  if (platform === "ios") {
-    return async (): Promise<void> => {
-      await NativeSettings.openIOS({ option: IOSSettings.AppNotification });
-    };
-  }
+async function openPushSettings(): Promise<void> {
   if (platform === "android") {
-    return async (): Promise<void> => {
-      await NativeSettings.openAndroid({
-        option: AndroidSettings.AppNotification,
-      });
-    };
+    await NativeSettings.openAndroid({
+      option: AndroidSettings.AppNotification,
+    });
+    return;
   }
-  return null;
+  await NativeSettings.openIOS({ option: IOSSettings.AppNotification });
 }
 
 /**
@@ -159,7 +140,7 @@ function buildOpenPushSettings(): (() => Promise<void>) | null {
  * lives on both platforms: the one place a remembered refusal is repaired.
  */
 async function openAppSettings(): Promise<void> {
-  if (Capacitor.getPlatform() === "android") {
+  if (platform === "android") {
     await NativeSettings.openAndroid({
       option: AndroidSettings.ApplicationDetails,
     });
@@ -216,101 +197,71 @@ function bootstrap(): void {
   const sentryOptions = sentryInitOptions(
     config,
     makeFetchTransport,
-    Capacitor.getPlatform() !== "android",
+    platform !== "android",
   );
   if (sentryOptions !== null) {
     initSentry(sentryOptions);
-    // Startup never waits on the native calls behind it. The dev browser tab
-    // has no phone to describe, and as a dev build no build commit either.
-    if (Capacitor.isNativePlatform()) {
-      // First, so what the page sets from here on - the WebView version, the
-      // screen, the trail - also reaches the native crash reports.
-      forwardScopeToNative(getIsolationScope());
-      forwardScopeToNative(getGlobalScope());
-      attachBuildAndPhoneDetails(config.buildCommit);
-      // Asks gui-app to report its runtime worker's failures
-      // (`worker-error-reports.ts`), before any worker starts. The dev
-      // browser tab does not ask.
-      addSentryIntegration(webWorkerIntegration({ worker: [] }));
-    }
+    // First, so what the page sets from here on - the WebView version, the
+    // screen, the trail - also reaches the native crash reports. Startup never
+    // waits on the native calls behind it.
+    forwardScopeToNative(getIsolationScope());
+    forwardScopeToNative(getGlobalScope());
+    attachBuildAndPhoneDetails(config.buildCommit);
+    // Asks gui-app to report its runtime worker's failures
+    // (`worker-error-reports.ts`), before any worker starts.
+    addSentryIntegration(webWorkerIntegration({ worker: [] }));
   }
-  initializeWindowLineage(Capacitor.isNativePlatform());
+  initializeWindowLineage(true);
   // Before the app's first request: Capacitor's native HTTP proxy refuses a
   // request without the per-launch token (`native-http-token.ts`).
-  if (!installNativeHttpToken(window) && Capacitor.isNativePlatform()) {
+  if (!installNativeHttpToken(window)) {
     console.error(
       "[mobile] native HTTP token or server URL missing: native HTTP requests will fail",
     );
   }
   // Before the app's first request: a request that carries a credential
   // says `redirect: "manual"`, which Capacitor's patched `fetch` drops.
-  if (Capacitor.isNativePlatform()) installManualRedirectFetch(window);
+  installManualRedirectFetch(window);
   document.documentElement.classList.add("traycer-mobile-client");
   restrictFramesToSandboxLoader();
-  // LAYOUT policy: the installed app runs the phone layout at every width, an
-  // iPad's included, while the dev browser tab described below keeps deciding
-  // by width like any other window. The stylesheet has to say the same, so
-  // `mount` loads `index.native.css` or `index.css` off this same check: JS
-  // mounting the phone shell while `md:` utilities still turn on would paint
-  // desktop controls over it.
-  setPhoneLayoutOnly(Capacitor.isNativePlatform());
+  // LAYOUT policy: the app runs the phone layout at every width, an iPad's
+  // included. The stylesheet has to say the same (`index.native.css`, which
+  // `mount` loads): JS mounting the phone shell while `md:` utilities still
+  // turn on would paint desktop controls over it.
+  setPhoneLayoutOnly(true);
   // iOS draws a canvas in a page of its own under the app's, so that WebKit
   // can paint it at the size it is shown (`src/canvas-page.ts`). Chromium
   // already does, so Android keeps the canvas in the app's page.
-  if (Capacitor.getPlatform() === "ios") setCanvasPageOpener(openCanvasPage);
-  if (Capacitor.isNativePlatform()) {
-    document.documentElement.classList.add("traycer-phone-layout-only");
-  }
+  if (platform === "ios") setCanvasPageOpener(openCanvasPage);
+  document.documentElement.classList.add("traycer-phone-layout-only");
   // PRODUCT flag, not layout: unlocks mobile-app-only UX policy such as the
   // single-composer draft model and the link-code sign-in entry. See gui-app's
   // `src/lib/mobile-app.ts` for how this differs from the viewport signal.
-  // Platform-derived, not unconditional: this same bundle is ALSO the dev
-  // stack's browser surface (`make dev-gui-app` serves it as the "gui-app"
-  // stream), and a browser tab is not the installed mobile app — it must not
-  // inherit phone-only affordances like "Scan from desktop", which on the
-  // desktop side of that loop is a nonsense offer.
-  setMobileApp(Capacitor.isNativePlatform());
+  setMobileApp(true);
   setArtifactSharingDogfoodEnvironment(config.environment);
   setPhoneStagingBuild(config.environment === "staging");
-  // MEMORY, not product: the installed app runs under iOS's 2 GB WebContent
-  // ceiling, so it keeps fewer hidden tabs mounted and fewer epic / chat /
-  // terminal sessions warm than the desktop does. Gated on the same native
-  // check: the dev browser tab has a desktop's memory and gets the desktop
-  // numbers. Read lazily by every registry, so ordering against their
-  // module evaluation does not matter.
-  setRetentionProfile(
-    Capacitor.isNativePlatform()
-      ? MOBILE_RETENTION_PROFILE
-      : DESKTOP_RETENTION_PROFILE,
-  );
+  // MEMORY, not product: the app runs under iOS's 2 GB WebContent ceiling, so
+  // it keeps fewer hidden tabs mounted and fewer epic / chat / terminal
+  // sessions warm than the desktop does. Read lazily by every registry, so
+  // ordering against their module evaluation does not matter.
+  setRetentionProfile(MOBILE_RETENTION_PROFILE);
   // The shell's platform, for copy that must name the right update channel
-  // (TestFlight / the App Store vs Google Play). Gated on the same native
-  // check as the flag above: the dev browser tab reports platform "web" and
-  // stays `null`, which gui-app answers with store-neutral copy.
-  const nativePlatform = Capacitor.getPlatform();
-  setMobileAppPlatform(
-    nativePlatform === "ios" || nativePlatform === "android"
-      ? nativePlatform
-      : null,
-  );
-  // Native-only: the Keyboard plugin has no web implementation, and the dev
-  // browser tab's overlay keyboard is already covered by gui-app's
-  // visualViewport fallback. Started before render so the first keyboard
-  // event after mount is never missed. Only iOS overlays the keyboard
-  // (`resize: none`), so only there does the bridge own `--keyboard-inset`;
-  // Android resizes its own webview and `100dvh` already tracks it.
-  if (Capacitor.isNativePlatform()) {
-    startNativeKeyboardBridge({
-      plugin: Keyboard,
-      drivesInset: nativePlatform === "ios",
-    });
-  }
-  installNativeCompositionEnd(nativePlatform, TextComposition);
-  if (nativePlatform === "ios") startCoveredAreas(CoveredAreasNative);
+  // (TestFlight / the App Store vs Google Play).
+  setMobileAppPlatform(platform);
+  // Started before render so the first keyboard event after mount is never
+  // missed. Only iOS overlays the keyboard (`resize: none`), so only there does
+  // the bridge own `--keyboard-inset`; Android resizes its own webview and
+  // `100dvh` already tracks it.
+  startNativeKeyboardBridge({
+    plugin: Keyboard,
+    drivesInset: platform === "ios",
+  });
+  installNativeCompositionEnd(platform, TextComposition);
+  if (platform === "ios") startCoveredAreas(CoveredAreasNative);
   installNativeClipboardTextRead(
     Capacitor.isPluginAvailable("ClipboardText") ? ClipboardText : null,
   );
-  if (nativePlatform === "android") {
+  if (platform === "android") {
     startSystemGestureInsets();
     startWindowBackgroundSync({
       document,
@@ -338,32 +289,23 @@ function bootstrap(): void {
   );
   // Share one native launch read and listener. Start both before any await
   // so links arriving during mounting are buffered for the right subscriber.
-  const linkLoginDeepLinks = Capacitor.isNativePlatform()
-    ? new MobileLinkLoginDeepLinks(App)
-    : null;
-  const connectorReturns = Capacitor.isNativePlatform()
-    ? new MobileConnectorReturns(config)
-    : null;
-  const webhookLinks = Capacitor.isNativePlatform()
-    ? new MobileWebhookLinks(config.returnScheme)
-    : null;
-  const appLinks = Capacitor.isNativePlatform()
-    ? new MobileAppLinks(config.returnScheme, (link) =>
-        pushRegistration?.emitClick(link),
-      )
-    : null;
-  const connectorLinks = Capacitor.isNativePlatform()
-    ? new MobileConnectorLinks(config.returnScheme)
-    : null;
-  linkLoginDeepLinks?.start(
-    // A place with a listener of its own is asked before any connector's page.
-    [webhookLinks, appLinks, connectorReturns, connectorLinks].filter(
-      (taker) => taker !== null,
-    ),
+  const linkLoginDeepLinks = new MobileLinkLoginDeepLinks(App);
+  const connectorReturns = new MobileConnectorReturns(config);
+  const webhookLinks = new MobileWebhookLinks(config.returnScheme);
+  const appLinks = new MobileAppLinks(config.returnScheme, (link) =>
+    pushRegistration.emitClick(link),
   );
+  const connectorLinks = new MobileConnectorLinks(config.returnScheme);
+  // A place with a listener of its own is asked before any connector's page.
+  linkLoginDeepLinks.start([
+    webhookLinks,
+    appLinks,
+    connectorReturns,
+    connectorLinks,
+  ]);
   // The probe gates connector returns only. Sign-in and mounting the GUI
   // must still work if the native bridge never answers.
-  void connectorReturns?.checkRegistration(AuthSession);
+  void connectorReturns.checkRegistration(AuthSession);
   void mount({
     pushRegistration,
     linkLoginDeepLinks,
@@ -383,34 +325,22 @@ function bootstrap(): void {
  * before the GUI mounts.
  */
 async function mount(input: {
-  readonly pushRegistration: MobilePushRegistration | null;
-  readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
-  readonly webhookLinks: MobileWebhookLinks | null;
-  readonly connectorReturns: MobileConnectorReturns | null;
-  readonly appLinks: MobileAppLinks | null;
-  readonly connectorLinks: MobileConnectorLinks | null;
+  readonly pushRegistration: MobilePushRegistration;
+  readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks;
+  readonly webhookLinks: MobileWebhookLinks;
+  readonly connectorReturns: MobileConnectorReturns;
+  readonly appLinks: MobileAppLinks;
+  readonly connectorLinks: MobileConnectorLinks;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
-  // The stylesheet that matches `setPhoneLayoutOnly` above: the installed
-  // app's disables every Tailwind breakpoint, the browser tab's keeps them.
-  // Started here so it loads alongside the probe below, and awaited before
-  // the first render so nothing is ever painted in the other layout.
-  const stylesheet = Capacitor.isNativePlatform()
-    ? import("./index.native.css")
-    : import("./index.css");
+  // The stylesheet that matches `setPhoneLayoutOnly` above. Started here so it
+  // loads alongside the probe below, and awaited before the first render so
+  // nothing is ever painted in the other layout.
+  const stylesheet = import("./index.native.css");
   // Asked once, before the host exists, because `IFileSaveHost.downloadFile`
   // is read synchronously at render time - a capability that resolved later
   // would leave a Download control on screen that the shell cannot honour.
   const directDownloads = await supportsDirectDownload();
-  // The scheme registration ships with the NATIVE shell (Info.plist /
-  // AndroidManifest; the iOS staging release lane re-stamps its own), and
-  // the baked config names that same scheme. Platform still decides whether
-  // ANY scheme exists: the dev web entry registers nothing and must not
-  // name a scheme some other installed app would answer.
-  const returnScheme = Capacitor.isNativePlatform()
-    ? config.returnScheme
-    : null;
-  const nativePlatform = Capacitor.getPlatform();
   if (Capacitor.isNativePlatform()) {
     listVolume.start(
       "phone",
@@ -421,6 +351,7 @@ async function mount(input: {
   }
   const host: MobileRunnerHost = new MobileRunnerHost({
     signInUrl: config.signInUrl,
+    webAppBaseUrl: config.webAppBaseUrl,
     authnBaseUrl: config.authnBaseUrl,
     serverBaseUrl: config.serverBaseUrl,
     // Staging's server is fronted by IAP: a staging release build packages
@@ -435,14 +366,13 @@ async function mount(input: {
       ? installSavedHosts(config.authnBaseUrl)
       : null,
     pushRegistration,
-    openPushSettings: buildOpenPushSettings(),
-    returnScheme,
-    // The sign-in sheet intercepts that same scheme's return link, so it
-    // exists exactly where a scheme does.
-    authSheet:
-      returnScheme === null
-        ? null
-        : new MobileAuthSheet(AuthSession, App, returnScheme),
+    openPushSettings,
+    // The scheme registration ships with the NATIVE shell (Info.plist /
+    // AndroidManifest; the iOS staging release lane re-stamps its own), and
+    // the baked config names that same scheme. The sign-in sheet intercepts
+    // its return link.
+    returnScheme: config.returnScheme,
+    authSheet: new MobileAuthSheet(AuthSession, App, config.returnScheme),
     // Discovery includes the loopback dev host in both the directory and
     // the selection fleet. Installed builds use the registry alone.
     fleetHostIds:
@@ -458,84 +388,52 @@ async function mount(input: {
                 memory: devHostRegistryMemory,
               }),
             ),
-    // `@capacitor/barcode-scanner` has no web implementation, so the camera
-    // capability exists only on a native install; the browser entry keeps the
-    // manual code-entry path alone.
-    linkCodeScanner: Capacitor.isNativePlatform()
-      ? new MobileLinkCodeScanner()
-      : null,
-    // Same native-only gate: the Device plugin has web fallbacks, but the
-    // browser entry has nothing better than its own UA to report.
-    deviceDescriber: Capacitor.isNativePlatform()
-      ? new MobileDeviceDescriber()
-      : null,
+    linkCodeScanner: new MobileLinkCodeScanner(),
+    deviceDescriber: new MobileDeviceDescriber(),
     linkLoginDeepLinks,
     webhookLinks: input.webhookLinks,
     connectorReturns: input.connectorReturns,
     connectorAppLinks: input.appLinks,
     connectorLinks: input.connectorLinks,
-    // Native-only, like the two above: the share sheet is the OS surface a
-    // phone user saves through, and neither plugin has a web implementation
-    // worth preferring over the browser save APIs gui-app already falls back
-    // to in a tab.
-    fileSave: Capacitor.isNativePlatform()
-      ? new MobileFileSave(directDownloads)
-      : null,
-    // Native-only: the browser entry has no OS permission to read and no
-    // settings page to open, and `getUserMedia` raises the browser's prompt.
-    voiceAudio: Capacitor.isNativePlatform()
-      ? new MobileVoiceAudio(VoiceAudio, openAppSettings)
-      : null,
+    fileSave: new MobileFileSave(directDownloads),
+    voiceAudio: new MobileVoiceAudio(VoiceAudio, openAppSettings),
     // Present where the app project carries the native recognizer.
     deviceDictation: Capacitor.isPluginAvailable("DeviceDictation")
       ? new MobileDeviceDictation(DeviceDictation)
       : null,
+    hostPageView: createHostPageViewBridge(HostPageView),
     // The icon count is written where the app project carries the badge
     // writer (iOS); Android's launcher shows what it shows for the
     // notifications in the list.
-    hostPageView: Capacitor.isNativePlatform()
-      ? createHostPageViewBridge(HostPageView)
-      : null,
-    appBadge: Capacitor.isNativePlatform()
-      ? {
-          plugin: Capacitor.isPluginAvailable("AppBadge") ? AppBadge : null,
-        }
-      : null,
-    deliveredNotifications:
-      nativePlatform === "ios" || nativePlatform === "android"
-        ? { plugin: PushNotifications, platform: nativePlatform }
-        : null,
+    appBadge: {
+      plugin: Capacitor.isPluginAvailable("AppBadge") ? AppBadge : null,
+    },
+    deliveredNotifications: { plugin: PushNotifications, platform },
     // The one place this difference is allowed to be named. WKWebView honours
     // an image clipboard write; Android's WebView RESOLVES it having written
     // nothing, because Chromium reaches the Android clipboard for an image
     // through an embedder-supplied image file provider and that embedder
     // installs none. Nothing rejects, so gui-app cannot learn this by trying -
     // it reads the capability instead, and simply does not offer a Copy that
-    // would report a success the clipboard never received. The dev web entry
-    // is a real browser tab, where the write works.
-    canCopyImages: Capacitor.getPlatform() !== "android",
+    // would report a success the clipboard never received.
+    canCopyImages: platform !== "android",
     // The other place a platform is named. Android is the one shell whose OS
     // raises a back request - the hardware key and the system back gesture,
     // which the OS takes before the WebView sees a touch, so the GUI's own
     // edge swipe never fires there. iOS has neither, and its edge swipe IS
-    // that recognizer; the dev web entry has the browser's own back.
-    systemBack:
-      Capacitor.getPlatform() === "android" ? new MobileSystemBack(App) : null,
+    // that recognizer.
+    systemBack: platform === "android" ? new MobileSystemBack(App) : null,
     // iOS's half of the same rule: tapping the status bar is that platform's
     // "scroll to top", and no other shell has a status bar to tap.
-    statusBarTap:
-      Capacitor.getPlatform() === "ios" ? new MobileStatusBarTap(window) : null,
-    // Both shells give the tick; the dev web entry is a browser tab with none.
-    haptics: Capacitor.isNativePlatform()
-      ? new MobileHaptics(TouchFeedback)
-      : null,
+    statusBarTap: platform === "ios" ? new MobileStatusBarTap(window) : null,
+    haptics: new MobileHaptics(TouchFeedback),
   });
   // After the host exists: registration follows the token store (sign-in,
   // app start while signed in, sign-out) and the host's resume edge (a
   // permission granted later in the OS Settings app), and the plugin
   // listeners attach now so a cold-start tap is captured before the GUI
   // mounts.
-  pushRegistration?.start(host.tokenStore, host);
+  pushRegistration.start(host.tokenStore, host);
   const remoteFetcher: RemoteHostFetcher | null =
     devHostFetch === null
       ? null

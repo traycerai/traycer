@@ -75,6 +75,9 @@ import { useOptionalHostClient } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
+import { ConnectComputerAction } from "@/components/host/connect-computer-action";
+import { useNoOwnComputer } from "@/hooks/host/use-no-own-computer";
+import { isWebApp } from "@/lib/mobile-app";
 type InstallState = "detected" | "missing" | "pending";
 
 function installStateFor(state: ProviderCliState | undefined): InstallState {
@@ -1275,15 +1278,33 @@ function ProviderPhoneDescription(props: {
   );
 }
 
+function connectToCheckAccountsLine(): string {
+  return `Connect a ${isWebApp() ? "computer" : "device"} to check your accounts`;
+}
+
 /**
  * The act's status: what was found, or, while Traycer cloud serves and no
  * computer can read the providers, "Start a sandbox" and "Connect a computer".
+ * A person with no computer at all on the website starts a sandbox from the
+ * message box instead, where its price is shown.
  */
 function ProviderDiscoveryStatus(props: {
+  readonly hostUnavailable: boolean;
   readonly computerNeeded: boolean;
   readonly anyEnabled: boolean;
   readonly line: string;
 }) {
+  const noOwnComputer = useNoOwnComputer();
+  if (noOwnComputer && props.hostUnavailable) {
+    return (
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <p className="text-ui-xs text-muted-foreground">
+          Start a sandbox from the message box. You see its price first.
+        </p>
+        <ConnectComputerAction beforeOpen={null} size="default" />
+      </div>
+    );
+  }
   if (props.computerNeeded) return <ComputerNeededActions placement={null} />;
   return (
     <p
@@ -1470,8 +1491,7 @@ export function OnboardingDetectedAgents() {
     ).length ?? 0;
   const computerNeeded = servedByCloud && hostUnavailable;
   let discoveryStatus = "Finding your providers…";
-  if (hostUnavailable)
-    discoveryStatus = "Connect a device to check your accounts";
+  if (hostUnavailable) discoveryStatus = connectToCheckAccountsLine();
   else if (providers !== undefined)
     discoveryStatus = `${enabledProviderCount} enabled · ${installedProviderCount} installed`;
 
@@ -1479,6 +1499,7 @@ export function OnboardingDetectedAgents() {
     <div className="onboarding-provider-agents flex min-h-0 flex-1 flex-col">
       <div className="onboarding-provider-status flex shrink-0 items-center justify-end gap-3">
         <ProviderDiscoveryStatus
+          hostUnavailable={hostUnavailable}
           computerNeeded={computerNeeded}
           anyEnabled={enabledProviderCount > 0}
           line={discoveryStatus}

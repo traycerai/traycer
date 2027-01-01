@@ -720,6 +720,20 @@ it("records the installed app beside the host, also with no host to manage", asy
   );
 });
 
+it("skips a destroyed page when broadcasting a window change", async () => {
+  const { a, b } = await bootTwoWindows([], []);
+  const send = vi.spyOn(b.window.webContents, "send");
+  vi.spyOn(b.window.webContents, "isDestroyed").mockReturnValue(true);
+  b.window.emitWebContents("destroyed");
+
+  const before = a.window.messagesOn(RunnerHostEvent.windowsChange).length;
+  a.window.hide();
+  expect(a.window.messagesOn(RunnerHostEvent.windowsChange)).toHaveLength(
+    before + 1,
+  );
+  expect(send).not.toHaveBeenCalled();
+});
+
 describe("quit with several windows", () => {
   it("asks the window that holds the words, and does not quit on a clean window's say-so", async () => {
     const { a } = await bootTwoWindows([WORDS], []);
@@ -1340,6 +1354,24 @@ describe("a relaunch", () => {
 
     expect(shell.relocationMoves).toBe(0);
     expect(await quitOutcome()).toBe("app quit");
+  });
+
+  it("cancels an update prompt if the requesting window closed during review", async () => {
+    const { b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+    b.suppressFreshReply = true;
+    const install = invoke(RunnerHostInvoke.appUpdateInstall, b.window);
+    expect(
+      b.window.messagesOn(RunnerHostEvent.getFreshUnsyncedSnapshot),
+    ).toHaveLength(1);
+    b.window.destroy();
+    const readPage = vi.fn(() => {
+      throw new TypeError("Object has been destroyed");
+    });
+    Object.defineProperty(b.window, "webContents", { get: readPage });
+
+    await install;
+    expect(readPage).not.toHaveBeenCalled();
+    expect(shell.installing).toBe(false);
   });
 
   it("a direct installUpdate request asks in the window that asked using reviewOnly polling, and installs nothing once the person cancels", async () => {

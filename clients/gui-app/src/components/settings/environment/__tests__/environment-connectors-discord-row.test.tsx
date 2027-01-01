@@ -15,9 +15,10 @@ import {
 import { handlers } from "./environment-mcp-servers-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import { setWebApp } from "@/lib/mobile-app";
 import { DiscordBotPicker } from "@/components/settings/environment/discord-bot-picker";
 import {
   DiscordServerRow,
@@ -50,12 +51,17 @@ function shownStandings(): string[] {
 }
 
 describe("a trip to Discord's page while the window holds every control", () => {
+  afterEach(() => {
+    setWebApp(false);
+  });
   it.each([
     { state: "waiting", held: true },
     { state: "waiting", held: false },
+    { state: "web", held: false },
     { state: "failed", held: true },
     { state: "failed", held: false },
   ] as const)("holds its ways on: $state, $held", async ({ state, held }) => {
+    setWebApp(state === "web");
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [], hostServers: [] }),
@@ -76,6 +82,14 @@ describe("a trip to Discord's page while the window holds every control", () => 
       { wrapper: harness.Wrapper },
     );
 
+    if (state === "web") {
+      expect(
+        await screen.findByText(/Sign in at Discord in the new tab/),
+      ).toBeTruthy();
+      expect(screen.getByLabelText("Return code")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+      return;
+    }
     const offered = await screen.findAllByRole("button");
     expect(offered.length).toBeGreaterThan(1);
     expect(offered.map((button) => button.hasAttribute("disabled"))).toEqual(

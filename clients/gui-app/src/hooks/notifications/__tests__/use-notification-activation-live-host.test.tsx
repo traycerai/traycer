@@ -142,7 +142,7 @@ async function mountRetained(payload: NotificationPayload): Promise<{
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: (search: Record<string, unknown>) => search,
   });
   const router = createRouter({
@@ -211,7 +211,7 @@ describe("notification activation reads the live host", () => {
 
       await waitFor(() => {
         expect(retained.router.state.location.pathname).toMatch(
-          /^\/epics\/epic-origin\//,
+          /^\/task\/epic-origin\//,
         );
       });
       expect(retained.markAsRead).toHaveBeenCalledWith("host:prompt-1");
@@ -227,7 +227,7 @@ describe("notification activation reads the live host", () => {
 
       await waitFor(() => {
         expect(retained.router.state.location.pathname).toMatch(
-          /^\/epics\/epic-origin\//,
+          /^\/task\/epic-origin\//,
         );
       });
       expect(retained.markAsRead).toHaveBeenCalledWith("host:prompt-1");

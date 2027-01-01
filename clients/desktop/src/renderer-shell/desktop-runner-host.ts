@@ -294,6 +294,7 @@ export interface DesktopPreloadBridge {
   readonly authnBaseUrl: string;
   readonly relayBaseUrl: string;
   readonly poolBaseUrl?: string;
+  readonly webAppBaseUrl?: string;
   // Runtime redirect_uri from main (dev loopback). Empty string when the build
   // uses the compile-time custom-scheme redirect (staging/prod).
   readonly authRedirectUri: string;
@@ -1063,6 +1064,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   ) => Promise<RemoteMcpLoginResult>;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
+  readonly webAppBaseUrl: string | null;
   readonly environmentTransport = fetchEnvironmentTransport;
   readonly relayBaseUrl: string;
   readonly poolBaseUrl: string;
@@ -1154,6 +1156,8 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.nativeHostListings = new DesktopListings(this.authnBaseUrl);
     this.relayBaseUrl = options.bridge.relayBaseUrl;
     this.poolBaseUrl = options.bridge.poolBaseUrl ?? "";
+    const webAppBaseUrl = options.bridge.webAppBaseUrl ?? "";
+    this.webAppBaseUrl = webAppBaseUrl === "" ? null : webAppBaseUrl;
     this.hasLocalHost = options.bridge.localHostCapability !== "none";
     this.windows = options.bridge.windows;
     this.menu = options.bridge.menu;
@@ -1263,6 +1267,7 @@ export class DesktopRunnerHost implements IRunnerHost {
 
     this.notifications = {
       systemSettings: this.bridge.notifications.systemSettings,
+      browserPermission: null,
       show: (
         title,
         body,

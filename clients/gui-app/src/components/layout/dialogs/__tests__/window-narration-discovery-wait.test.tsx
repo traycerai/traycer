@@ -282,7 +282,7 @@ function renderNarrator(
     <QueryClientProvider client={client}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostReadinessControllerContext.Provider value={controller}>
-          <WindowHostModalHost bypassed={false} />
+          <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
         </HostReadinessControllerContext.Provider>
       </RunnerHostProvider>
     </QueryClientProvider>,

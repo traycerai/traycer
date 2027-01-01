@@ -1,10 +1,27 @@
+import { HostNoticeBox } from "@/components/settings/panels/host-notice-box";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useId, type ReactNode } from "react";
 import { ShieldAlert } from "lucide-react";
 import type { BlockedHost } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 
 export function HostKeyAlerts({ team }: { readonly team: boolean }): ReactNode {
-  return team ? null : <BlockedComputers />;
+  const runner = useRunnerHostOrNull();
+  return (
+    <>
+      {runner?.temporaryHostKeys ? (
+        <HostNoticeBox
+          tone="note"
+          testId="temporary-host-keys"
+          alert={false}
+          action={null}
+        >
+          This tab remembers computer keys until you reload or close it.
+        </HostNoticeBox>
+      ) : null}
+      {team ? null : <BlockedComputers />}
+    </>
+  );
 }
 
 function BlockedComputers(): ReactNode {

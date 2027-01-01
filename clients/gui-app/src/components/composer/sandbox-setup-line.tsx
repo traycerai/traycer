@@ -17,6 +17,7 @@ import { AlertCircle, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useConfigurationBillingUrl } from "@/hooks/sandboxes/use-configuration-billing-url";
+import { useNoCreditsFallback } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
@@ -752,20 +753,28 @@ function SandboxFailureExitActions(props: {
 }): ReactNode {
   const { actions } = props;
   const sandboxId = props.stage.createdSandboxId;
+  const chooseAnotherHostTestId = `${props.prefix}-choose-another-host`;
   return (
     <>
-      {props.stage.failure?.kind === "credits" ? null : (
-        <LineButton
-          label={props.terminalOnly ? OPEN_TERMINAL : OPEN_TERMINAL_INSTEAD}
-          testId={`${props.prefix}-open-terminal`}
-          onClick={actions.onOpenTerminal}
+      {props.stage.failure?.kind === "credits" ? (
+        <NoCreditsFallbackButton
+          actions={actions}
+          testId={chooseAnotherHostTestId}
         />
+      ) : (
+        <>
+          <LineButton
+            label={props.terminalOnly ? OPEN_TERMINAL : OPEN_TERMINAL_INSTEAD}
+            testId={`${props.prefix}-open-terminal`}
+            onClick={actions.onOpenTerminal}
+          />
+          <LineButton
+            label={actions.chooseAnotherHostLabel}
+            testId={chooseAnotherHostTestId}
+            onClick={actions.onChooseAnotherHost}
+          />
+        </>
       )}
-      <LineButton
-        label={actions.chooseAnotherHostLabel}
-        testId={`${props.prefix}-choose-another-host`}
-        onClick={actions.onChooseAnotherHost}
-      />
       {props.cancelLabel === null ? null : (
         <LineButton
           label={props.cancelLabel}
@@ -1405,6 +1414,23 @@ function SetupSteps(props: {
         );
       })}
     </ol>
+  );
+}
+
+function NoCreditsFallbackButton(props: {
+  readonly actions: SandboxSetupLineActions;
+  readonly testId: string;
+}): ReactNode {
+  const fallback = useNoCreditsFallback(
+    props.actions.onChooseAnotherHost,
+    props.actions.chooseAnotherHostLabel,
+  );
+  return fallback === null ? null : (
+    <LineButton
+      label={fallback.label}
+      testId={props.testId}
+      onClick={fallback.onAction}
+    />
   );
 }
 

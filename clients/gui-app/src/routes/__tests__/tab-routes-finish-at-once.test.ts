@@ -65,7 +65,7 @@ describe("addresses whose page the tabs draw", () => {
     { address: "/draft/new", asks: 0 },
     { address: "/draft/draft-1", asks: 0 },
     { address: "/epics", asks: 1 },
-    { address: "/epics/epic-1/tab-1", asks: 1 },
+    { address: "/task/epic-1/tab-1", asks: 1 },
     { address: "/sample-workspace", asks: 0 },
   ])("finishes $address in the turn it is asked for", async (route) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

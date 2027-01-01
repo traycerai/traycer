@@ -46,7 +46,10 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
 import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
+import {
+  surfaceLiftsForKeyboard,
+  useVirtualKeyboardInsetWhen,
+} from "@/hooks/ui/use-virtual-keyboard-inset";
 import { openThread } from "@/lib/bots-in-tasks";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { openTaskChatInPane } from "@/lib/bots-in-tasks/open-task-pane";
@@ -68,7 +71,6 @@ import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat
 import { displayTitle } from "@/lib/display-title";
 
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
@@ -1073,14 +1075,17 @@ function searchStatusLine(
 }
 
 /**
- * In the phone's drawer in a browser, room under the results for the
+ * In the phone's drawer in a dev browser tab, room under the results for the
  * on-screen keyboard, which covers the page rather than shrinking it, so the
- * last result can scroll up above it. The installed app and a browser that
- * shrinks the page leave nothing covered.
+ * last result can scroll up above it. The installed app's and the website's
+ * drawer ends above the keyboard, and a browser that shrinks the page leaves
+ * nothing covered.
  */
 function KeyboardSpacer(): ReactNode {
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const inset = useVirtualKeyboardInsetWhen(inDrawer && !isMobileApp());
+  const inset = useVirtualKeyboardInsetWhen(
+    inDrawer && surfaceLiftsForKeyboard(),
+  );
   if (inset === 0) return null;
   return <div aria-hidden style={{ height: inset }} className="shrink-0" />;
 }

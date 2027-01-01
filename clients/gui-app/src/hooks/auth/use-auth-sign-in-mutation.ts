@@ -1,18 +1,21 @@
 import { useMutation } from "@tanstack/react-query";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
+import { signInAgain } from "@/lib/auth/hosted-sign-in";
 import { useAuthService } from "@/lib/host";
 import { authMutationKeys } from "@/lib/query-keys";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { useRunnerHost } from "@/providers/use-runner-host";
 
 export function useAuthSignInMutation() {
   const auth = useAuthService();
+  const { tokenStore } = useRunnerHost();
   return useMutation({
     mutationKey: authMutationKeys.signIn(),
-    mutationFn: () => auth.signIn(),
-    // Only `sign_in_started` belongs to the gesture. `signIn()` resolves once
-    // the device flow is LAUNCHED (and swallows launch failures), so the
-    // terminal succeeded/failed events are emitted by AuthService when the
-    // OAuth result actually lands.
+    mutationFn: () =>
+      hostedSignIn() ? signInAgain(tokenStore) : auth.signIn(),
+    // Only the gesture is recorded here: starting sign-in is not completing it,
+    // and AuthService records how it ends.
     onMutate: () => {
       Analytics.getInstance().track(AnalyticsEvent.SignInStarted, {
         source: "direct_ui",

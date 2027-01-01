@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isWebApp } from "@/lib/mobile-app";
 import { launchCoverUp, useHoldLaunchCover } from "@/lib/launch/launch-cover";
 
 /** A hand-off between two boot surfaces is far shorter than this. */
@@ -20,7 +21,11 @@ export function launchWaitContinues(): boolean {
 function joinBootWait(): BootWait {
   const now = performance.now();
   // The cover plays the arrival: the mark under it has already landed.
-  if (launchCoverUp()) return { startedAt: 0, elapsedMs: now };
+  if (
+    launchCoverUp() ||
+    (isWebApp() && lastUnmountedAt === Number.NEGATIVE_INFINITY)
+  )
+    return { startedAt: 0, elapsedMs: now };
   return bootWaitContinues(now)
     ? { startedAt, elapsedMs: now - startedAt }
     : { startedAt: now, elapsedMs: 0 };

@@ -23,6 +23,12 @@ import {
  * cancels a previous observation, including when the static key changes.
  */
 
+/**
+ * The store cannot vouch for this host. Refuse it until a new listing
+ * succeeds, even where an ordinary persistence failure permits a retry.
+ */
+export class HostKeyPinUnavailableError extends Error {}
+
 /** Every remembered PQ pin, from one reading of the store. */
 export interface HostPqPinReading {
   /**
@@ -87,11 +93,7 @@ export class HostKeyPinMismatchError extends Error {
 interface InstalledPinning {
   readonly store: HostKeyPinStore;
   readonly onMismatch: (error: HostKeyPinMismatchError) => void;
-  /**
-   * A first-sight pin the store could not write. Reported rather than thrown,
-   * because the caller is a registry read whose contract is a `{ kind }` union
-   * and one unwritable pin must not fail every host in the answer.
-   */
+  /** Report a failed pin read or write without failing the other hosts in the list. */
   readonly onPinWriteFailed: (hostId: string, cause: unknown) => void;
 }
 
@@ -608,9 +610,8 @@ export function firstHostPqRead(
   return pqReadsInFlight.get(identityKey(hostId, publicKey))?.settled ?? null;
 }
 /**
- * Backs pinning with a shell's durable store. Until a shell installs one,
- * {@link applyHostKeyPins} keeps validated keys in memory. A shell that installs
- * a store also retains its first sight across restarts.
+ * A shell must install a store to compare static keys across listings.
+ * Without one, only the PQ key for each (host, static key) pair is held.
  */
 export function installHostKeyPinStore(pinning: InstalledPinning): void {
   cancelPqPinAttempts();
@@ -794,9 +795,7 @@ export async function applyHostKeyPinsGuarded(
         offeredKey,
         pinLocation: pinning.store.describeLocation(),
       });
-      notices.push(() => {
-        pinning.onMismatch(mismatch);
-      });
+      notices.push(() => pinning.onMismatch(mismatch));
     };
     if (pinning !== null) {
       let classical: string | null = null;
@@ -827,13 +826,15 @@ export async function applyHostKeyPinsGuarded(
         continue;
       }
       if (classical === null) {
-        // A failed first write is reported and retried; nothing was pinned.
         try {
           classical = await pinning.store.pin(host.hostId, host.publicKey);
         } catch (cause) {
-          notices.push(() => {
-            pinning.onPinWriteFailed(host.hostId, cause);
-          });
+          notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+          if (cause instanceof HostKeyPinUnavailableError && isCurrent()) {
+            rejectedStaticKeys.add(identity);
+            finishFirstRead();
+            continue;
+          }
         }
         if (!isCurrent()) {
           finishFirstRead();
@@ -853,7 +854,6 @@ export async function applyHostKeyPinsGuarded(
         finishFirstRead();
         continue;
       }
-      rejectedStaticKeys.delete(identity);
     }
     let offeredValid = true;
     if (offered !== null) {
@@ -891,10 +891,15 @@ export async function applyHostKeyPinsGuarded(
             holdPqKey(host.hostId, host.publicKey, durable);
         }
         validatedPqReads.add(identity);
-      } catch {
+      } catch (cause) {
         durable = null;
         readFailed = true;
         validatedPqReads.delete(identity);
+        if (cause instanceof HostKeyPinUnavailableError && isCurrent()) {
+          notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+          rejectedStaticKeys.add(identity);
+          continue;
+        }
         console.warn(
           "[host-key-pin] unable to read a post-quantum pin; retrying",
         );
@@ -907,6 +912,7 @@ export async function applyHostKeyPinsGuarded(
     // first sight cannot replace a key held by this process.
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
     if (conflictingPqKeys.has(identity)) continue;
+    if (pinning !== null) rejectedStaticKeys.delete(identity);
     const memoryHeld = heldPqKeys.get(identity)?.pqPublicKey;
     if (
       memoryHeld !== undefined &&

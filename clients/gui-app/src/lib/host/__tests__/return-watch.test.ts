@@ -58,7 +58,11 @@ import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { AwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { mountReturnWatch } from "@/lib/host/return-watch";
-import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const sessions = vi.hoisted(() => ({
   acquired: [] as string[],
@@ -168,11 +172,14 @@ function createDirectory(remoteFetcher: RemoteHostFetcher | null) {
 function mount(
   awake: AwakeChatSandboxes,
   kernel: SelectionEvidenceKernel,
+  offlineHostId: string | null,
 ): { readonly dispose: () => void } {
   const directory = createDirectory(null);
   vi.spyOn(directory, "awaitsFirstListing").mockReturnValue(false);
   vi.spyOn(directory, "findById").mockImplementation((hostId) =>
-    sandboxHostEntry(hostId, null),
+    hostId === offlineHostId
+      ? offlineSandboxHost(hostId)
+      : sandboxHostEntry(hostId, null),
   );
   return mountWithDirectory(awake, kernel, directory);
 }
@@ -224,6 +231,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setWebApp(false);
+  setMobileApp(false);
   vi.restoreAllMocks();
 });
 
@@ -391,7 +400,7 @@ it("watches a computer on a new session once the access it watched under ended",
 describe("the return watch and awake sandboxes with a chat open", () => {
   it("dials one the selection does not name once on mount, and keeps the session once ready", () => {
     const awake = createAwake([SANDBOX]);
-    const watch = mount(awake.sandboxes, createKernel());
+    const watch = mount(awake.sandboxes, createKernel(), null);
     expect(sessions.acquired).toEqual([SANDBOX]);
 
     becomeReady(SANDBOX);
@@ -404,7 +413,7 @@ describe("the return watch and awake sandboxes with a chat open", () => {
 
   it("dials one that appears later, once", () => {
     const awake = createAwake([]);
-    const watch = mount(awake.sandboxes, createKernel());
+    const watch = mount(awake.sandboxes, createKernel(), null);
     expect(sessions.acquired).toEqual([]);
 
     awake.set([SANDBOX]);
@@ -418,7 +427,7 @@ describe("the return watch and awake sandboxes with a chat open", () => {
 
   it("releases a session when its sandbox leaves the set, and the rest on dispose", () => {
     const awake = createAwake([SANDBOX, OTHER_SANDBOX]);
-    const watch = mount(awake.sandboxes, createKernel());
+    const watch = mount(awake.sandboxes, createKernel(), null);
 
     awake.set([OTHER_SANDBOX]);
     expect(sessions.released).toEqual([SANDBOX]);
@@ -428,18 +437,45 @@ describe("the return watch and awake sandboxes with a chat open", () => {
     expect(awake.listeners.size).toBe(0);
   });
 
-  it("still watches a host the selection names when no sandbox is in the set", () => {
+  it("skips the offline preferred computer and starts the fallback immediately on web", () => {
+    setWebApp(true);
     const kernel = createKernel();
     vi.spyOn(kernel, "snapshot").mockReturnValue({
       ...kernel.snapshot(),
-      returnWatchHostIds: [SANDBOX],
+      effectiveHostId: OTHER_SANDBOX,
+      returnWatchHostIds: [SANDBOX, OTHER_SANDBOX],
     });
 
-    const watch = mount(createAwake([]).sandboxes, kernel);
-
+    const watch = mount(createAwake([]).sandboxes, kernel, OTHER_SANDBOX);
     expect(sessions.acquired).toEqual([SANDBOX]);
     watch.dispose();
   });
+
+  it.each([
+    ["web", [SANDBOX, OTHER_SANDBOX], [OTHER_SANDBOX, SANDBOX]],
+    ["web", [OTHER_SANDBOX], [OTHER_SANDBOX]],
+    ["web", [SANDBOX], [SANDBOX]],
+    ["desktop", [SANDBOX, OTHER_SANDBOX], [SANDBOX, OTHER_SANDBOX]],
+    ["mobile", [SANDBOX, OTHER_SANDBOX], [SANDBOX, OTHER_SANDBOX]],
+  ] as const)(
+    "starts all watched hosts immediately on %s with watch list %j",
+    (shell, returnWatchHostIds, expected) => {
+      setWebApp(shell === "web");
+      setMobileApp(shell === "mobile");
+      const kernel = createKernel();
+      vi.spyOn(kernel, "snapshot").mockReturnValue({
+        ...kernel.snapshot(),
+        effectiveHostId: OTHER_SANDBOX,
+        returnWatchHostIds,
+      });
+
+      const watch = mount(createAwake([]).sandboxes, kernel, null);
+      expect(sessions.acquired).toEqual(expected);
+      becomeReady(returnWatchHostIds[0]);
+      expect(sessions.acquired).toEqual(expected);
+      watch.dispose();
+    },
+  );
 });
 
 describe("an idle, reachable fleet", () => {

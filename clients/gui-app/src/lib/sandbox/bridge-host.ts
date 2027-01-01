@@ -45,11 +45,12 @@ import { parseArtifactAddress } from "./artifact-serving/artifact-address";
  * The app side of the sandbox frame, with no DOM in it: the caller hands it
  * every message whose `event.source` is the frame's window and every frame
  * `load`, and gives it a `post` that writes to that window. It speaks the
- * MCP Apps (2026-01-26) JSON-RPC dialect, plus two notifications of ours
- * (`traycer/notifications/document-ready` and `…/shortcut`).
+ * MCP Apps (2026-01-26) JSON-RPC dialect, plus notifications of ours
+ * (`traycer/notifications/…`).
  *
- * Trust is `event.source` alone - an opaque frame's `event.origin` is always
- * "null" - plus a nonce that proves the composed document. Loader mode allows
+ * Trust is `event.source` - an opaque frame's `event.origin` is always "null",
+ * and where a page has an origin of its own the caller checks it too - plus a
+ * nonce that proves the composed document. Loader mode allows
  * two loads (the loader and its rewrite); served mode allows only one and
  * needs no resource handshake. A folder page navigation or an explicitly
  * authorized canvas query reload must prove the new document again. An extra
@@ -113,7 +114,16 @@ export interface SandboxHostContext {
   readonly platform: "desktop" | "mobile" | "web";
 }
 
-export type SandboxStatus = "loading" | "ready" | "crashed" | "disposed";
+/**
+ * `unsupported`: no artifact page can open in this app or browser, so there is
+ * nothing to retry.
+ */
+export type SandboxStatus =
+  | "loading"
+  | "ready"
+  | "crashed"
+  | "unsupported"
+  | "disposed";
 
 export interface SandboxSize {
   /** Whether the artifact can scroll vertically at the current zoom. */
@@ -181,6 +191,11 @@ export interface SandboxBridgeEvents {
   readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onDoubleClick?: (element: CanvasElement) => void;
   readonly onTextSelection?: (selection: CanvasTextSelection | null) => void;
+  /**
+   * A served page began to run. It proves nothing yet: `onStatus("ready")`
+   * comes once the page and everything in it has loaded.
+   */
+  readonly onDocumentStarted?: () => void;
   readonly onPageError?: (error: CanvasPageError) => void;
   readonly onRelativeLink?: (href: string) => void;
   /** Only from the proven page of a served plain-html artifact. */
@@ -337,6 +352,7 @@ const APP_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 const BEFORE_DOCUMENT_PROOF: ReadonlySet<string> = new Set([
+  "traycer/notifications/document-started",
   "traycer/notifications/document-ready",
   "traycer/notifications/document-loading",
   "traycer/notifications/early-error",
@@ -1649,6 +1665,9 @@ export class SandboxBridgeHost {
   private dispatch(message: InboundMessage): void {
     const { method, id, params } = message;
     switch (method) {
+      case "traycer/notifications/document-started":
+        this.onDocumentStarted(params);
+        return;
       case "traycer/notifications/document-loading":
         this.onDocumentLoading(params);
         return;
@@ -1688,7 +1707,14 @@ export class SandboxBridgeHost {
       default:
         break;
     }
-    if (method === null) return;
+    if (method !== null) this.dispatchRest(id, method, params);
+  }
+
+  private dispatchRest(
+    id: RequestId | null,
+    method: string,
+    params: unknown,
+  ): void {
     if (id === null) {
       this.receiveCanvasNotification(method, params);
       this.relayScroll(method, params);
@@ -1830,6 +1856,11 @@ export class SandboxBridgeHost {
       this.clearTimer(this.pageHandshakeTimer);
     }
     return true;
+  }
+
+  private onDocumentStarted(params: unknown): void {
+    if (isRecord(params) && params.nonce === this.options.document.nonce)
+      this.options.events.onDocumentStarted?.();
   }
 
   private reportPageLocation(

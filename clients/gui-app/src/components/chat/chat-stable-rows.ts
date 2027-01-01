@@ -110,6 +110,7 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   role: (a, b) => a.role === b.role,
   content: (a, b) => a.content === b.content,
   segments: (a, b) => a.segments === b.segments,
+  splitReplySegments: (a, b) => a.splitReplySegments === b.splitReplySegments,
   structuredContent: (a, b) => a.structuredContent === b.structuredContent,
   attachments: (a, b) => a.attachments === b.attachments,
   browserAnnotations: (a, b) => a.browserAnnotations === b.browserAnnotations,

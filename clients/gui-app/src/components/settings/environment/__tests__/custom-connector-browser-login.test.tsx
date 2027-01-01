@@ -7,7 +7,9 @@ import {
   type,
 } from "./custom-connector-form-test-support";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import { setWebApp } from "@/lib/mobile-app";
 import { refreshConnectorReturns } from "@/components/settings/environment/connector-return-broker";
 import {
   WIRE_LAUNCH_NONCE,
@@ -87,6 +89,20 @@ describe("Browser login from the custom connector form", () => {
       test.wire.attemptCalls().find(({ operation }) => operation === "redeem")
         ?.body,
     ).toMatchObject({ proof: { kind: "code", code: "ABCDEFGH" } });
+  });
+
+  it("shows the code box while it waits on the website, where nothing else returns", async () => {
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    await mountBrowserForm({});
+    await connectWithHeader();
+
+    expect(await dialog().findByLabelText("Return code")).toBeTruthy();
+    expect(
+      dialog().getByText(CONNECTOR_LIST_COPY.typeReturnCode("Acme")),
+    ).toBeTruthy();
+    expect(dialog().getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(dialog().queryByRole("button", { name: "Back" })).toBeNull();
   });
 
   it("comes back filled once the server answered the cancel, changes the same connector on the next press, and takes No login", async () => {

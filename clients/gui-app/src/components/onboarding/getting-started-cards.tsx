@@ -7,7 +7,7 @@ import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
-import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
+import { downloadPageUrl } from "@/lib/auth/platform-base-url";
 import { useOpenLink, type OpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -52,8 +52,7 @@ export function GettingStartedCards(props: {
     computer.hostId === null
       ? null
       : { hostId: computer.hostId, hostName: computer.hostName };
-  const signInUrl = useRunnerHostOrNull()?.signInUrl;
-  const downloadUrl = `${resolvePlatformBaseUrl(signInUrl === undefined || signInUrl.length === 0 ? "https://traycer.ai/sign-in" : signInUrl)}/download`;
+  const downloadUrl = downloadPageUrl(useRunnerHostOrNull()?.signInUrl);
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-3">
       {props.entries.map((entry) => (

@@ -299,6 +299,7 @@ function host(): MobileRunnerHost {
   return new MobileRunnerHost({
     signInUrl: "http://localhost:32352/sign-in",
     authnBaseUrl: AUTHN_BASE_URL,
+    webAppBaseUrl: null,
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",

@@ -23,6 +23,7 @@ export interface WindowRegistryCreateWithIdOptions {
 export interface RegistryManagedWindow {
   readonly webContents: {
     readonly id: number;
+    isDestroyed?(): boolean;
     isCrashed?(): boolean;
     on?(event: "render-process-gone", listener: () => void): unknown;
     off?(event: "render-process-gone", listener: () => void): unknown;
@@ -320,11 +321,11 @@ export class WindowRegistry<
     // ever publishing its restored attempts.
     return this.mru.list().filter((id) => {
       const window = this.getWindowById(id);
-      return (
-        window !== null &&
-        !window.isDestroyed() &&
-        !window.webContents.isCrashed?.()
-      );
+      // A closed window throws on webContents access. Its page can also
+      // emit destroyed before the window closes, when isCrashed already throws.
+      if (window === null || window.isDestroyed()) return false;
+      const contents = window.webContents;
+      return !contents.isDestroyed?.() && !contents.isCrashed?.();
     });
   }
 

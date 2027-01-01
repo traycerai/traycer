@@ -24,8 +24,7 @@ import { usePreferenceServed } from "@/lib/persist/use-preference-served";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 
 /**
- * Onboarding and optional setup progress, persisted locally. The setup runs
- * once per machine: `completedAt` is set when it is finished or skipped.
+ * Setup completion follows the account. Other setup progress stays on this device.
  */
 interface OnboardingState {
   readonly setupReminderDismissed: boolean;

@@ -94,7 +94,7 @@ export function useSandboxHostPayer(
  * for a row with no owner, a host that is not a sandbox, and while the
  * directory cannot say.
  */
-function useSandboxHostConfiguration(
+export function useSandboxHostConfiguration(
   hostId: string | null,
 ): StageConfiguration | null {
   const subscribe = useCallback(

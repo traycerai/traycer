@@ -2,6 +2,7 @@ import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-oper
 import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { appLogger } from "@/lib/logger";
+import { writeSetting } from "@/lib/persist/setting-storage";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableDesktopStateIpcError,
@@ -676,14 +677,14 @@ function requireRouted(key: string): void {
 const localStorageBackend: PreferenceBackend = {
   getItem: (key) => window.localStorage.getItem(key),
   setItem: (key, value) => {
-    window.localStorage.setItem(key, value);
+    writeSetting(key, value);
   },
   getRecord: (key) => {
     const raw = window.localStorage.getItem(key);
     return raw === null ? null : (parsePreferenceJson(raw) ?? null);
   },
   setRecord: (key, value) => {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    writeSetting(key, JSON.stringify(value));
   },
   removeItem: (key) => {
     window.localStorage.removeItem(key);
@@ -754,9 +755,11 @@ function sendLocalEdit(
   if (outcome.kind === "refused") {
     return { outcome: "refused", refusal: outcome.reason };
   }
-  if (outcome.kind === "applied") {
-    window.localStorage.setItem(key, JSON.stringify(outcome.record));
-  }
+  if (
+    outcome.kind === "applied" &&
+    !writeSetting(key, JSON.stringify(outcome.record))
+  )
+    return NOT_APPLIED;
   return { outcome: outcome.kind };
 }
 
@@ -1075,15 +1078,18 @@ export interface AccountPreferenceStorage {
   getItem(name: string): string | null;
   setItem(name: string, value: string): void;
   removeItem(name: string): void;
-  /** Set or delete pins in `state.selections`, without rewriting the others. */
-  setPins(pins: AccountPreferencePins): void;
+  /**
+   * Set or delete pins in `state.selections`, without rewriting the others.
+   * False when Local Storage did not take them: they are still to be written.
+   */
+  setPins(pins: AccountPreferencePins): boolean;
 }
 
 interface AccountPreferenceBackend {
   readonly getItem: (name: AccountName) => string | null;
   readonly setItem: (name: AccountName, value: string) => void;
   readonly removeItem: (name: AccountName) => void;
-  readonly setPins: (name: AccountName, pins: AccountPreferencePins) => void;
+  readonly setPins: (name: AccountName, pins: AccountPreferencePins) => boolean;
   readonly bind: (target: AccountPreferenceTarget | null) => void;
   /** The account the stores are bound to now, installed or not. */
   readonly boundTarget: () => AccountPreferenceTarget | null;
@@ -1129,14 +1135,20 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
   getItem: (name) => window.localStorage.getItem(name.name),
   // Local Storage holds what the store applied: that is the outcome.
   setItem: (name, value) => {
-    window.localStorage.setItem(name.name, value);
-    currentOutcome?.({ outcome: "applied" });
+    const saved = writeSetting(name.name, value);
+    currentOutcome?.(saved ? { outcome: "applied" } : NOT_APPLIED);
   },
   removeItem: (name) => {
     window.localStorage.removeItem(name.name);
   },
   setPins: (name, pins) => {
-    editLocalStorageRecord(name.name, (record) => withPins(record, pins));
+    let changes = false;
+    const saved = editLocalStorageRecord(name.name, (record) => {
+      const next = withPins(record, pins);
+      changes = next !== null;
+      return next;
+    });
+    return saved || !changes;
   },
   bind: (target) => {
     const changed =
@@ -1230,8 +1242,8 @@ export const accountPreferenceStorage: AccountPreferenceStorage = {
   },
   setPins: (pins) => {
     const parsed = parseAccountName(pins.name);
-    if (accountWritesHeld) return;
-    accountBackend.setPins(parsed, pins);
+    if (accountWritesHeld) return true;
+    return accountBackend.setPins(parsed, pins);
   },
 };
 
@@ -3338,6 +3350,7 @@ function desktopAccountBackend(
     },
     setPins: (name, pins) => {
       preferences.setAccountPins(name, pins);
+      return true;
     },
     bind: (target) => {
       preferences.bindAccount(target);
@@ -3478,8 +3491,7 @@ function editLocalStorageRecord(
   const current = raw === null ? null : (parsePreferenceJson(raw) ?? null);
   const next = edit(current);
   if (next === null) return false;
-  window.localStorage.setItem(key, JSON.stringify(next));
-  return true;
+  return writeSetting(key, JSON.stringify(next));
 }
 
 /**

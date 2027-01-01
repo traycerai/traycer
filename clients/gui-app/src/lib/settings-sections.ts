@@ -34,7 +34,7 @@ import {
   Volume2,
   Waypoints,
 } from "lucide-react";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { soundtrackOffered } from "@/lib/soundtrack/manifest";
 
 export type SettingsSectionId =
@@ -580,9 +580,9 @@ export function retiredMachineSetupState(): HistoryState & {
  * reference. (This used to be `SETTINGS_SECTIONS` itself on every non-mobile
  * build, which gave the same guarantee for free; now that both builds drop
  * something, both need a constant of their own, and the desktop one a second
- * without Sounds.) The `isMobileApp()` read stays inside the function below:
- * the flag is written by the Capacitor entry before the first render, which is
- * not necessarily before this module is evaluated.
+ * without Sounds.) The `isMobileApp()` and `isWebApp()` reads stay inside the
+ * function below: each flag is written by its shell's entry before the first
+ * render, which is not necessarily before this module is evaluated.
  */
 const OFFERED_SECTIONS = SETTINGS_SECTIONS.filter(
   (section) =>
@@ -604,6 +604,18 @@ const MOBILE_APP_SECTIONS: ReadonlyArray<SettingsSection> =
   );
 
 /**
+ * The website's lists. Application Diagnostics is left out for the phone's
+ * reason: every control on it needs a desktop bridge. Its route still renders
+ * the panel, which says so in one sentence.
+ */
+const WEB_SECTIONS: ReadonlyArray<SettingsSection> = DESKTOP_SECTIONS.filter(
+  (section) => section.id !== "app-diagnostics",
+);
+
+const WEB_SECTIONS_WITHOUT_SOUNDS: ReadonlyArray<SettingsSection> =
+  WEB_SECTIONS.filter((section) => section.id !== "app-notifications");
+
+/**
  * The sections a build OFFERS, as opposed to the ones it can resolve.
  *
  * `SETTINGS_SECTIONS` stays whole because it is the compatibility table:
@@ -618,9 +630,9 @@ export function visibleSettingsSections(): ReadonlyArray<SettingsSection> {
   // Sounds holds only the soundtrack, so a build with nothing to play would
   // offer an empty page. Read here for the same reason as `isMobileApp()`:
   // the desktop bridge it reads is a window global, not a module constant.
-  return soundtrackOffered()
-    ? DESKTOP_SECTIONS
-    : DESKTOP_SECTIONS_WITHOUT_SOUNDS;
+  const sounds = soundtrackOffered();
+  if (isWebApp()) return sounds ? WEB_SECTIONS : WEB_SECTIONS_WITHOUT_SOUNDS;
+  return sounds ? DESKTOP_SECTIONS : DESKTOP_SECTIONS_WITHOUT_SOUNDS;
 }
 
 /**

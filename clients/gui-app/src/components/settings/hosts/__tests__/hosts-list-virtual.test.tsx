@@ -35,6 +35,7 @@ function computerRow(
     isDuplicateName: false,
     displayLabel: name,
     kind: "computer",
+    isPersonalComputer: true,
     isStillLocal: false,
     localLabel: null,
     platformLabel: "macOS",

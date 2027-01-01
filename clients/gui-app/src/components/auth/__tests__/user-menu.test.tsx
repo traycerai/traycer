@@ -1,5 +1,13 @@
+/// <reference types="vitest/jsdom" />
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -289,6 +297,42 @@ describe("<UserMenu />", () => {
     await screen.findByTestId("user-menu-identity");
 
     expect(screen.getByTestId("user-menu-manage-subscription")).toBeTruthy();
+    result.cleanupClient();
+  });
+
+  it("offers the website on the web app's own address, and nowhere else", async () => {
+    const menu = (
+      <UserMenu
+        userName="Ada Lovelace"
+        email="ada@example.com"
+        avatarUrl={null}
+        showAppSettings={false}
+        triggerTooltip={null}
+        trigger={null}
+      />
+    );
+    const elsewhere = mountMenu(buildHost(), menu);
+    fireEvent.click(await screen.findByTestId("user-menu-trigger"));
+    await screen.findByTestId("user-menu-sign-out");
+    expect(screen.queryByTestId("user-menu-website")).toBeNull();
+    elsewhere.cleanupClient();
+    cleanup();
+
+    const before = window.location.href;
+    jsdom.reconfigure({ url: "https://app.traycer.ai/" });
+    onTestFinished(() => jsdom.reconfigure({ url: before }));
+    const host = buildHost();
+    const result = mountMenu(host, menu);
+    fireEvent.click(await screen.findByTestId("user-menu-trigger"));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Traycer website" }),
+    );
+
+    await waitFor(() => {
+      expect(host.openedExternalLinks).toEqual([
+        "https://traycer.ai/?from=app",
+      ]);
+    });
     result.cleanupClient();
   });
 

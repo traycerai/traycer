@@ -84,8 +84,11 @@ function bootstrapMain(config: BootstrapConfig): void {
   const notify = (method: string, params: Record<string, unknown>): void => {
     send({ jsonrpc: "2.0", method, params });
   };
+  const servedArtifact = config.artifactPage !== null || config.canvas;
+  if (servedArtifact)
+    notify("traycer/notifications/document-started", { nonce: config.nonce });
   // Load waits for media. Only the app knows when the load budget is paused.
-  if (config.artifactPage !== null || config.canvas) {
+  if (servedArtifact) {
     const interval = window.setInterval(tick, 5_000);
     function tick(): void {
       notify("traycer/notifications/document-loading", { nonce: config.nonce });
@@ -858,6 +861,45 @@ function bootstrapMain(config: BootstrapConfig): void {
     anchor.setAttribute("target", "_self");
   };
 
+  // Safari on a phone opens a long-pressed link by itself, outside the page's
+  // service worker: its preview reads "Not found", and "Open" covers the app.
+  // Only the website is served over `https:`; the app shells keep their menu.
+  if (location.protocol === "https:") {
+    const callout = document.createElement("style");
+    callout.textContent = "a[href]{-webkit-touch-callout:none}";
+    document.head.append(callout);
+  }
+
+  // A sandbox page may send a form nowhere (`form-action 'none'`), but Chrome
+  // asks the framing page's `frame-src` first and paints its error page over a
+  // served page that tries. So the send is refused here, before it starts.
+  // `method="dialog"` sends nothing and closes its dialog. Bubble phase, as
+  // for clicks below: a page's own handlers see the event untouched.
+  // ponytail: a handler that stops propagation without preventing the default
+  // still reaches the error page.
+  const closesDialog = (method: string | null | undefined): boolean =>
+    method?.toLowerCase() === "dialog";
+  window.addEventListener("submit", (event: SubmitEvent) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const method =
+      event.submitter?.getAttribute("formmethod") ??
+      form.getAttribute("method");
+    if (!closesDialog(method)) event.preventDefault();
+  });
+  // `form.submit()` fires no event.
+  const nativeSubmit: unknown = Reflect.get(
+    HTMLFormElement.prototype,
+    "submit",
+  );
+  HTMLFormElement.prototype.submit = function (this: HTMLFormElement): void {
+    if (
+      closesDialog(this.getAttribute("method")) &&
+      typeof nativeSubmit === "function"
+    )
+      Reflect.apply(nativeSubmit, this, []);
+  };
+
   // Bubble phase on window, so a page that handles its own clicks (and calls
   // preventDefault) keeps them.
   window.addEventListener("click", (event) => {
@@ -962,7 +1004,7 @@ function bootstrapMain(config: BootstrapConfig): void {
       // reader's moves between the folder's pages.
       notify(
         "traycer/notifications/document-ready",
-        config.artifactPage === null && !config.canvas
+        !servedArtifact
           ? { nonce: config.nonce, height: lastHeight }
           : {
               nonce: config.nonce,

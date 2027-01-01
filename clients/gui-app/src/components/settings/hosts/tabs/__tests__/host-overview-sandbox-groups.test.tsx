@@ -11,9 +11,10 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type {
-  SandboxCost,
-  SandboxSummary,
+import {
+  sandboxSummarySchema,
+  type SandboxCost,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import type {
@@ -311,6 +312,72 @@ function fact(name: string): string | null {
 }
 
 describe("sandbox facts", () => {
+  it("omits While asleep when the period is known but the program state is missing", () => {
+    renderOverview({
+      state: "suspended",
+      keepProgramsMinutes: 1440,
+      programsUntil: Date.now() + 60000,
+      createdByTaskId: "task",
+      createdByTaskTitle: "Build",
+    });
+    expect(fact("created-for")).toBe(", for Build");
+    expect(screen.queryByText("While asleep")).toBeNull();
+    expect(screen.queryByText("Files only")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each(["tomorrow", null, undefined])(
+    "omits While asleep when saved programs have no readable deadline (%s)",
+    (programsUntil) => {
+      const summary = sandboxSummarySchema.parse({
+        ...sandboxSummaryFixture({ state: "suspended" }),
+        keepProgramsMinutes: 1440,
+        programState: "saved",
+        programsUntil,
+      });
+      expect(summary.programState).toBe("saved");
+      renderOverview(summary);
+      expect(screen.queryByText("While asleep")).toBeNull();
+      expect(screen.queryByText("Files only")).toBeNull();
+      expect(
+        screen.queryByText("Paused programs and unsaved work are lost."),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    ["pending", "Saving programs…"],
+    ["files-only", "Files only"],
+  ] as const)("shows %s without a deadline", (programState, label) => {
+    renderOverview({ state: "suspended", programState, programsUntil: null });
+    expect(screen.getByText(label)).toBeDefined();
+  });
+
+  it("shows deletion due while the server still has the sleeping programs", () => {
+    const due = Date.now() - 60000;
+    renderOverview({
+      state: "suspended",
+      keepProgramsMinutes: 1440,
+      programState: "saved",
+      programsUntil: due,
+      destroyAt: due,
+    });
+    expect(screen.getByText("Deletion due")).toBeDefined();
+    expect(screen.queryByText("Files only")).toBeNull();
+  });
+
+  it("shows files only when the program period itself has ended", () => {
+    renderOverview({
+      state: "suspended",
+      keepProgramsMinutes: 1440,
+      programState: "saved",
+      programsUntil: Date.now() - 60000,
+      destroyAt: null,
+    });
+    expect(screen.getByText("Files only")).toBeDefined();
+    expect(screen.queryByText("Deletion due")).toBeNull();
+  });
+
   it.each([
     { title: "Sandbox setup", shown: "Sandbox setup" },
     { title: "", shown: "Untitled task" },

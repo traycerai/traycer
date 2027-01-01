@@ -594,7 +594,7 @@ if (showStrip || PAGE_PARAMS.has("drawer")) {
 }
 
 const FIXTURE_KEYBINDING_ROUTER: KeybindingRouter = {
-  getPathname: () => `/epics/${EPIC_ID}/${VIEW_TAB_ID}`,
+  getPathname: () => `/task/${EPIC_ID}/${VIEW_TAB_ID}`,
   navigateHome: () => undefined,
   navigateSettings: () => undefined,
   navigateToEpic: () => undefined,

@@ -22,6 +22,7 @@ const BROWSERS = {
     ids: ["chrome_android", "webview_android"],
     label: "Chrome for Android and Android WebView",
   },
+  firefox: { ids: ["firefox"], label: "Firefox" },
 };
 
 function parseTargets(browsers) {

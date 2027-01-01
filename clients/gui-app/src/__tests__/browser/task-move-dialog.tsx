@@ -459,7 +459,7 @@ function sampleMove(
     chats: AGENTS.map((chat, index) => ({
       chatId: chat.chatId,
       state: chatStates[index] ?? "pending",
-      sourceHostId: null,
+      sourceHostId: chat.hostId,
     })),
   });
 }
@@ -470,6 +470,9 @@ const SURROUNDINGS: TaskMoveSurroundings = {
   agentAppearances: new Map(AGENTS.map((chat) => [chat.chatId, null])),
   agentHosts: new Map(AGENTS.map((chat) => [chat.chatId, chat.hostId])),
   busyChatIds: new Set(["a2"]),
+  stoppableChatIds: new Set(["a2"]),
+  startedHere: true,
+  offlineHostIds: STATE === "offline" ? new Set([MINI]) : new Set<string>(),
   hostLabels: new Map([
     [LAPTOP, "Work MacBook Pro"],
     [MINI, "Home Linux"],
@@ -482,6 +485,7 @@ const SURROUNDINGS: TaskMoveSurroundings = {
 const MOVES: ReadonlyMap<string, TaskMove> = new Map(
   Object.entries({
     moving: sampleMove("preparing", ["copied", "pending", "copying"]),
+    copying: sampleMove("preparing", ["published", "copying", "copied"]),
     stop: sampleMove("preparing", ["copied", "pending", "pending"]),
     undoing: sampleMove("rolling_back", ["copied", "pending", "pending"]),
     "undo-long": sampleMove("rolling_back", ["copied", "pending", "pending"]),
@@ -489,6 +493,8 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
     stuck: sampleMove("preparing", ["pending", "pending", "pending"]),
     hidden: sampleMove("preparing", ["copied", "pending", "copying"]),
     finishing: sampleMove("committed", ["rekeyed", "copied", "copied"]),
+    handover: sampleMove("preparing", ["copied", "copied", "copied"]),
+    offline: sampleMove("preparing", ["copied", "published", "pending"]),
     landed: {
       ...sampleMove("done", ["rekeyed", "rekeyed", "rekeyed"]),
       pausedThreads: [
@@ -678,7 +684,7 @@ function MovingFixture(): ReactElement {
           finishingLong: STATE === "finish-long",
         })}
         cancelling={false}
-        stoppingChatId={null}
+        stoppingChatIds={[]}
         actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
       />
     </SampleTask>
@@ -691,6 +697,7 @@ const WALK_STEPS: ReadonlyArray<{
 }> = [
   { state: "preparing", chats: ["pending", "pending", "pending"] },
   { state: "preparing", chats: ["copied", "copying", "pending"] },
+  { state: "preparing", chats: ["copied", "copying", "published"] },
   { state: "preparing", chats: ["copied", "copied", "copied"] },
   { state: "committed", chats: ["rekeyed", "copied", "copied"] },
   { state: "done", chats: ["rekeyed", "rekeyed", "rekeyed"] },
@@ -740,7 +747,10 @@ function WalkFixture(): ReactElement {
   }
   const at = WALK_STEPS[step] ?? WALK_STEPS[0];
   const move = sampleMove(at.state, at.chats);
-  const surroundings = { ...SURROUNDINGS, busyChatIds: new Set<string>() };
+  const surroundings = {
+    ...SURROUNDINGS,
+    busyChatIds: new Set<string>(),
+  };
   const done = at.state === "done";
   return (
     <SampleTask top={null} composer={done ? OPEN_COMPOSER : MOVING_COMPOSER}>
@@ -757,7 +767,7 @@ function WalkFixture(): ReactElement {
           model={buildTaskMoveMovingModel(move, surroundings)}
           slowLines={[]}
           cancelling={false}
-          stoppingChatId={null}
+          stoppingChatIds={[]}
           actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
         />
       )}

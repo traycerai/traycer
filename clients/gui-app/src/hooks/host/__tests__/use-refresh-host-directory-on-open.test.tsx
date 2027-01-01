@@ -1,13 +1,16 @@
-import { cleanup, renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, renderHook, screen } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
 import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { sandboxQueryKeys } from "@/lib/query-keys";
+import { createAppQueryClient } from "@/lib/query-client";
+import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const sources = vi.hoisted<{ binding: unknown }>(() => ({ binding: null }));
@@ -15,6 +18,10 @@ const sources = vi.hoisted<{ binding: unknown }>(() => ({ binding: null }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => sources.binding,
+}));
+
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => null,
 }));
 
 const EMPTY_LIST: SandboxListFetchResult = {
@@ -34,9 +41,7 @@ function setup() {
   );
   const binding = { ...fake, directory: { refresh } };
   sources.binding = binding;
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-  });
+  const queryClient = createAppQueryClient();
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
       {props.children}
@@ -49,7 +54,7 @@ function setup() {
           ?.fetchStatus,
       ).toBe("idle"),
     );
-  return { binding, refresh, wrapper, settled };
+  return { binding, refresh, wrapper, settled, queryClient };
 }
 
 afterEach(() => {
@@ -59,6 +64,34 @@ afterEach(() => {
 });
 
 describe("useRefreshHostDirectoryOnOpen", () => {
+  it("shows a blocked computer on the picker read even while Settings has a fresh list", async () => {
+    const { binding, queryClient, wrapper } = setup();
+    const refused: RegisteredHostList = {
+      hosts: [],
+      blockedHosts: [
+        {
+          hostId: "remote",
+          displayName: "Linux",
+          canVerify: false,
+          staging: false,
+        },
+      ],
+    };
+    const auth = {
+      currentAuthEra: () => ({ identity: "viewer", credentialGeneration: 1 }),
+      fetchRegisteredHosts: vi.fn(() => Promise.resolve(refused)),
+    };
+    sources.binding = { ...binding, auth };
+    queryClient.setQueryData(authQueryKeys.registeredHosts(auth, "viewer"), {
+      hosts: [],
+    });
+    render(<HostKeyAlerts team={false} />, { wrapper });
+    expect(auth.fetchRegisteredHosts).not.toHaveBeenCalled();
+
+    renderHook(() => useRefreshHostDirectoryOnOpen(true), { wrapper });
+    expect(await screen.findByRole("region", { name: "Linux" })).toBeTruthy();
+  });
+
   it("reads the directory and the sandbox list each time it opens", async () => {
     const { binding, refresh, wrapper, settled } = setup();
     const rendered = renderHook(

@@ -92,8 +92,7 @@ export const nativeRequest: NativeRequester = async (request) => {
  * its origin before it is kept: no path and no query, so no identifier and no
  * sign-in code. Nothing is kept while reporting is off.
  *
- * Native only: in the dev browser Capacitor's web implementation sends
- * through the global `fetch`, which the SDK already records.
+ * Native only: Capacitor's web implementation sends through the global `fetch`, which the SDK already records.
  */
 function recordNetworkBreadcrumb(
   request: NativeRequest,

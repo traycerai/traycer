@@ -1,5 +1,7 @@
 import { createElement, type CSSProperties, type ReactNode } from "react";
 import DOMPurify, { type Config } from "dompurify";
+import { WebMarkupLink } from "@/lib/links/web-markup-link";
+import { isWebApp } from "@/lib/mobile-app";
 
 export type TrustedMarkupContentType = "html" | "svg";
 
@@ -47,14 +49,23 @@ const ATTRIBUTE_NAME_MAP: Readonly<Record<string, string>> = {
   "xml:space": "xmlSpace",
 };
 
-type TrustedMarkupPropValue = string | number | CSSProperties;
+export type TrustedMarkupPropValue = string | number | CSSProperties;
+
+// Links go through the web link handler. Image maps and forms can navigate
+// without an anchor, including in the HTML labels of an SVG diagram.
+const MARKUP_RESTRICTIONS = {
+  FORBID_TAGS: ["area", "form"],
+  FORBID_ATTR: ["action", "ismap", "usemap"],
+} satisfies Config;
 
 const HTML_SANITIZE_CONFIG = {
+  ...MARKUP_RESTRICTIONS,
   RETURN_DOM_FRAGMENT: true,
   USE_PROFILES: { html: true },
 } satisfies Config;
 
 const SVG_SANITIZE_CONFIG = {
+  ...MARKUP_RESTRICTIONS,
   RETURN_DOM_FRAGMENT: true,
   USE_PROFILES: {
     html: true,
@@ -103,6 +114,16 @@ function renderTrustedNode(node: Node, key: number): ReactNode {
   const children = Array.from(element.childNodes)
     .map((child, index) => renderTrustedNode(child, index))
     .filter((child) => child !== null);
+  if (isWebApp() && tagName === "a") {
+    const href =
+      element.getAttribute("href") ?? element.getAttribute("xlink:href");
+    if (typeof href === "string" && !href.startsWith("#"))
+      return (
+        <WebMarkupLink key={key} attributes={props} href={href}>
+          {children}
+        </WebMarkupLink>
+      );
+  }
   return createElement(tagName, props, ...children);
 }
 

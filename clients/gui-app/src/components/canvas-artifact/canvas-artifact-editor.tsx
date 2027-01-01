@@ -41,7 +41,10 @@ import type {
   CanvasLayoutSnapshot,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { canvasNoteQuote } from "@traycer/protocol/comments/canvas-comment-places";
-import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import {
+  UNSUPPORTED_BROWSER_NOTICE,
+  type SandboxSource,
+} from "@/components/sandbox/sandbox-frame";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import type {
@@ -684,9 +687,18 @@ function useCanvasReveal({
  * provider for.
  */
 export function CanvasArtifactEditor(props: CanvasArtifactEditorProps) {
+  // A fact about the browser, so any one board's report speaks for them all.
+  const [unsupported, setUnsupported] = useState(false);
+  // One sentence for the whole tile: no board will draw, so no control works.
+  if (unsupported)
+    return (
+      <div className="p-4 text-muted-foreground">
+        {UNSUPPORTED_BROWSER_NOTICE}
+      </div>
+    );
   return (
     <ArtifactExpansion title="Canvas" commentsInline>
-      <CanvasEditorSurface {...props} />
+      <CanvasEditorSurface {...props} onUnsupported={setUnsupported} />
     </ArtifactExpansion>
   );
 }
@@ -990,7 +1002,10 @@ function CanvasEditorSurface({
   boardByteLengths,
   viewOnly,
   onAddError,
-}: CanvasArtifactEditorProps) {
+  onUnsupported,
+}: CanvasArtifactEditorProps & {
+  readonly onUnsupported: (unsupported: boolean) => void;
+}) {
   const state = useCanvasLayoutState(store);
   const readOnly = viewOnly === true || state.readOnly;
   const activeStore = useRef<CanvasLayoutStorePort | null>(null);
@@ -1851,6 +1866,7 @@ function CanvasEditorSurface({
           if (iframe !== undefined && keyboardIsFree(surfaceRef.current))
             focusBoardFrame(iframe);
         }
+        if (status === "unsupported") onUnsupported(true);
         onBoardStatus(path, status);
         frameEvents?.onStatus(path, status);
       },
@@ -1898,6 +1914,7 @@ function CanvasEditorSurface({
     [
       frameEvents,
       onBoardStatus,
+      onUnsupported,
       readOnly,
       ignoresPresses,
       onAddError,

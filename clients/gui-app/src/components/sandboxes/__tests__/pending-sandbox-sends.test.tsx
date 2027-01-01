@@ -137,7 +137,7 @@ import {
   OlderComputerError,
   olderComputerNotice,
 } from "@/lib/bots-in-tasks/older-computer";
-import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { AGENT_CHAT_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -287,8 +287,8 @@ import {
 } from "@/lib/persist/phone-draft-journal";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 
+import { PendingSandboxSendsDriver } from "../pending-sandbox-sends-driver";
 import {
-  PendingSandboxSendsDriver,
   PendingSandboxSendStrip,
   SandboxReadyLineForChat,
 } from "../pending-sandbox-sends";

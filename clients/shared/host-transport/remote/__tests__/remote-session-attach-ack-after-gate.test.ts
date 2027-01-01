@@ -1357,6 +1357,8 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
   });
 
   it("retires a claim dial the relay rejected for an expired grant as indeterminate when its grant was requested late in a second", async () => {
+    // No spread on the claim, so its grant is requested at the drop.
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const { session, evidence, grants } = buildRelayFixture(
       "host-late-second-claim",
       0,

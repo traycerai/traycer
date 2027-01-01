@@ -50,7 +50,7 @@ export type DirectoryRead = ListRead | { readonly joined: () => void };
 /** Per-request budget, mirrors the auth helper's `AUTH_FETCH_TIMEOUT_MS`. */
 export const HOST_LIST_FETCH_TIMEOUT_MS = 10_000;
 
-/** Desktop diagnostics contain no dialable host records. */
+/** A refused computer as the Hosts page names it. Never a dialable record. */
 export interface BlockedHost {
   readonly hostId: string;
   readonly displayName: string | null;

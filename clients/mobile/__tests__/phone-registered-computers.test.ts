@@ -267,6 +267,7 @@ const running: Array<() => void> = [];
 async function launch(userId: string | null) {
   const host = new MobileRunnerHost({
     signInUrl: "http://localhost:32352/sign-in",
+    webAppBaseUrl: null,
     authnBaseUrl: SERVICE,
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",

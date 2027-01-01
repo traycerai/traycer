@@ -116,6 +116,8 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/epics": "Task list",
   "/epics/": "Task list",
   "/epics/$epicId/$tabId": "Task tab",
+  "/task/$epicId/": "Task tab",
+  "/task/$epicId/$tabId": "Task tab",
   "/draft/new": "New task draft",
   "/draft/$draftId": "Task draft",
   "/sample-workspace": "Sample workspace",

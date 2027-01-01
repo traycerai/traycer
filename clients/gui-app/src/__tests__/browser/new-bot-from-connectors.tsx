@@ -279,7 +279,7 @@ const router = createRouter({
     }),
     createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       component: TaskView,
     }),
     createRoute({

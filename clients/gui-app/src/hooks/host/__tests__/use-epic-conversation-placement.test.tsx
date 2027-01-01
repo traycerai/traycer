@@ -27,6 +27,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
+  generateBrowserTabId: () => "page-test",
   subscribeBrowserTabId: () => () => {},
 }));
 

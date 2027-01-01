@@ -9207,6 +9207,96 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     ).toEqual(["host-a", POOL_HOST_ID, "host-a"]);
   });
 
+  it("leaves a refused task alone when the window is hidden and shown again", async () => {
+    const EPIC_ID = "epic-refused-then-hidden";
+    const TAB_ID = "tab-refused-then-hidden";
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    installTestEpicSessionEnvironment(defaultTestEpicSessionEnvironment());
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Refused task");
+    controller.attachSurface(EPIC_ID, TAB_ID);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const opened = spy.sessions.at(0);
+    assertPoolTaskLanes(opened, "expected the cloud's task lanes");
+    act(() => {
+      opened.status.onConnectionStatus("open", null, null, null);
+      opened.state.onConnectionStatus("open", null, null, null);
+      opened.status.onSnapshot(statusLaneSnapshot("cloud-epoch"), true);
+      opened.state.onSnapshot(stateLaneSnapshot("cloud-epoch", "Refused task"));
+    });
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+    act(() => {
+      controller.presentRefusal(EPIC_ID, {
+        unserved: "not-found",
+        computers: [],
+      });
+    });
+
+    act(() => __setBrowserDocumentHiddenForTests(true));
+    act(() => __setBrowserDocumentHiddenForTests(false));
+
+    expect(spy.sessions).toHaveLength(1);
+    expect(registry.peek(EPIC_ID)).toBeNull();
+  });
+
+  it("drops a refused first open and builds the session on the computer it is then given", async () => {
+    const EPIC_ID = "epic-refused-first-open";
+    const TAB_ID = "tab-refused-first-open";
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    const holder = createTestHostClient({
+      hostId: "host-a",
+      taskCalls: [],
+      writeCalls: undefined,
+      writeHandlers: undefined,
+    });
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      resolveHostClient: (hostId) => (hostId === "host-a" ? holder : null),
+    });
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Refused task");
+    controller.attachSurface(EPIC_ID, TAB_ID);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+
+    act(() => {
+      controller.presentRefusal(EPIC_ID, {
+        unserved: "not-found",
+        computers: ["Laptop"],
+      });
+    });
+    expect(registry.peek(EPIC_ID)).toBeNull();
+    expect(controller.readPresentation(EPIC_ID)).toMatchObject({
+      kind: "failed",
+      unserved: "not-found",
+      unservedComputers: ["Laptop"],
+    });
+    expect(spy.sessions).toHaveLength(1);
+
+    act(() => controller.openOnHost(EPIC_ID, "host-a"));
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    const opened = spy.sessions.at(1);
+    assertPoolTaskLanes(opened, "expected the computer's task lanes");
+    act(() => {
+      opened.status.onConnectionStatus("open", null, null, null);
+      opened.state.onConnectionStatus("open", null, null, null);
+      opened.status.onSnapshot(statusLaneSnapshot("holder-epoch"), true);
+      opened.state.onSnapshot(
+        stateLaneSnapshot("holder-epoch", "Refused task"),
+      );
+    });
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+    expect(controller.readEpicHostId(EPIC_ID)).toBe("host-a");
+    expect(
+      fakeDurableStreamTransports()
+        .records.map((record) => record.hostId)
+        .at(-1),
+    ).toBe("host-a");
+  });
+
   it.each(["pool", "computer"] as const)(
     "routes nullable permissionChanged through the access-loss path on a %s task session",
     async (host) => {

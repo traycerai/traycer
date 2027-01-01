@@ -138,6 +138,7 @@ import {
   NOISE_HANDSHAKE_TIMEOUT_MS,
   SESSION_OPEN_ACK_TIMEOUT_MS,
   LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS,
+  RECONNECT_FIRST_SPREAD_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
   RECONNECT_STABLE_RESET_MS,
@@ -6746,7 +6747,7 @@ export class RemoteSession<
     // and a host that is absent is not healthy. Left armed it would fire mid
     // detach and reset the ladder to rung 0 - so a host whose uplink flaps on
     // a period longer than the probation window would have every failure
-    // after its return redialled immediately, which is the exact behaviour the
+    // after its return skip backoff, which is the exact behaviour the
     // window exists to prevent.
     this.clearStableResetTimer();
     // The stall diagnostic reads "no restore evidence" as a fact about the
@@ -7690,7 +7691,7 @@ export class RemoteSession<
    * an auth-plane round trip before it redials, and the connect-path-threw
    * lander is a pre-dial failure; neither cleared the ladder-reset probation
    * timer, so an ABSENT host went on being counted as sustained health and a
-   * timer that expired mid-outage handed the eventual redial the immediate
+   * timer that expired mid-outage handed the eventual redial the recovery
    * rung. Both facts are properties of the DROP - the ladder reset was not
    * earned, and this is when the outage clock starts - so they belong with the
    * drop rather than with one caller's choice of what to do next.
@@ -8333,44 +8334,25 @@ export class RemoteSession<
    * report the SAME value they actually scheduled (never a second jitter/
    * growth roll purely for the log line).
    *
-   * The delay carries equal jitter. Every client that shares a cause - a relay
-   * deploy, a `window 'online'` event crossing a fleet at once - would
-   * otherwise walk the identical 1/2/4/8/16/30 ladder in lockstep and arrive
-   * back at the relay in a herd, at each rung, indefinitely. Jitter is what
-   * makes the tiers a spread rather than a schedule.
+   * Only relay dials mint a grant. Spread those requests even on the first
+   * recovery after a shared outage. Subsequent attempts and sessions that
+   * never reached ready use the ordinary equal-jitter ladder.
    */
-  private scheduleReconnect(): number {
+  private scheduleReconnect(): { retryInMs: number; firstRecovery: boolean } {
     if (this.phase === "closed") {
-      return 0;
+      return { retryInMs: 0, firstRecovery: false };
     }
     if (this.backoffTimer !== null) {
       clearTimeout(this.backoffTimer);
     }
-    // Rung 0 is IMMEDIATE. On a link that blips for a second, the dominant
-    // cost of recovery used to be a backoff we imposed on ourselves before
-    // even trying - a full second of a ~2 s budget spent waiting to find out
-    // whether anything was wrong. A blip is far more likely than a sick host,
-    // so the first attempt after a stable session pays nothing and the ladder
-    // starts from the SECOND consecutive failure: 0, 1s, 2s, 4s ... 30s. The
-    // counter only returns to rung 0 after RECONNECT_STABLE_RESET_MS of
-    // sustained health, so this cannot become a hot loop against a host that
-    // is genuinely refusing.
-    // The immediate rung is for RECOVERY only - a session that was healthy and
-    // lost its link, where a blip is far likelier than a sick host. A session
-    // that has never connected keeps the original ladder untouched: its
-    // retries are evidence about host liveness, and doubling their rate would
-    // both hammer a host that is legitimately down and accelerate the
-    // death-streak machinery that reads those attempts.
-    // Every non-immediate rung carries equal jitter: clients that share a
-    // cause (a relay deploy, an `online` event crossing a fleet) would
-    // otherwise walk the identical ladder in lockstep and arrive back at the
-    // relay in a herd, at each rung, indefinitely.
-    const immediate = this.reconnectAttempt === 0 && this.hasReachedReadyOnce;
     const rung = this.reconnectAttempt - this.recoveryRungOffset;
-    const delay = immediate
-      ? 0
+    const firstRecovery = rung < 0;
+    const delay = firstRecovery
+      ? this.dial.kind === "relay"
+        ? Math.floor(this.pseudoJitter() * RECONNECT_FIRST_SPREAD_MS)
+        : 0
       : jitteredBackoffFor(
-          Math.max(0, rung),
+          rung,
           RECONNECT_INITIAL_BACKOFF_MS,
           RECONNECT_MAX_BACKOFF_MS,
           () => this.pseudoJitter(),
@@ -8382,14 +8364,14 @@ export class RemoteSession<
     this.backoffFollowsAdmittedLoss = false;
     const now = Date.now();
     this.armBackoffTimer(now, delay, now);
-    return delay;
+    return { retryInMs: delay, firstRecovery };
   }
 
   /**
    * How far `reconnectAttempt` runs AHEAD of the backoff rung it will be
    * spent on.
    *
-   * A session that has reached ready spends its first attempt on the immediate
+   * A session that has reached ready spends its first attempt on the
    * recovery redial, so the exponential ladder starts one attempt later and
    * every rung it reaches is `attempt - 1`. A session that has never connected
    * has no such freebie and its rung IS its attempt.
@@ -8545,7 +8527,7 @@ export class RemoteSession<
       0,
       this.reconnectAttempt - this.recoveryRungOffset + 1,
     );
-    const retryInMs = this.scheduleReconnect();
+    const { retryInMs, firstRecovery } = this.scheduleReconnect();
     this.backoffFollowsAdmittedLoss = armedBy === "admitted-loss";
     this.consumePendingForce(generation);
     const immediate = this.immediateRedial;
@@ -8554,10 +8536,11 @@ export class RemoteSession<
       this.pullRedialToNow(immediate.reason);
     }
     // Classifies the wait for the streams, as armed once every pull above has
-    // applied; it changes no delay. A recovery's own timed redial (a
-    // credential that moved on) and a redial pulled to now are not a wait.
+    // applied. The initial spread, a credential recovery and a forced
+    // redial all count as recovery even when the timer has a positive delay.
     if (
       redial === "backoff" &&
+      !firstRecovery &&
       retryInMs > 0 &&
       this.backoffTimer !== null &&
       this.backoffDelayMs > 0

@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import { searchSettings } from "@/lib/settings-search/settings-search";
+import { setWebApp } from "@/lib/mobile-app";
 
 const soundtrackOfferedMock = vi.hoisted(() => ({ value: true }));
 
@@ -34,16 +35,20 @@ const FAKE_RUNNER_HOST = createFakeRunnerHost({});
  * case about it can add it and show the difference.
  */
 const DESKTOP: SettingsAvailabilityContext = {
-  runnerHost: createFakeRunnerHost({
-    browserView: new FakeBrowserViewBridge(undefined),
-    zoom: DESKTOP_ZOOM,
-    notifications: {
-      ...FAKE_RUNNER_HOST.notifications,
-      systemSettings: { open: () => Promise.resolve() },
-    },
-  }),
+  runnerHost: Object.assign(
+    createFakeRunnerHost({
+      browserView: new FakeBrowserViewBridge(undefined),
+      zoom: DESKTOP_ZOOM,
+      notifications: {
+        ...FAKE_RUNNER_HOST.notifications,
+        systemSettings: { open: () => Promise.resolve() },
+      },
+    }),
+    { power: { setSleepBlocked: () => Promise.resolve() } },
+  ),
   featureSettings: null,
   mobileApp: false,
+  webApp: false,
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
@@ -67,6 +72,7 @@ const MOBILE: SettingsAvailabilityContext = {
   }),
   featureSettings: null,
   mobileApp: true,
+  webApp: false,
   phoneLayout: true,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
@@ -864,3 +870,60 @@ function landingsFor(
     (result) => `${result.entry.section}#${result.entry.anchor ?? "<top>"}`,
   );
 }
+
+describe("settings search on the website", () => {
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  /** A tab has no desktop bridges at all. */
+  const WEB: SettingsAvailabilityContext = {
+    ...DESKTOP,
+    runnerHost: FAKE_RUNNER_HOST,
+    webApp: true,
+  };
+
+  function voiceDescription(context: SettingsAvailabilityContext): string {
+    const voice = searchSettings("Voice input", context).find(
+      (result) => result.entry.label === "Voice input",
+    );
+    return voice?.entry.description ?? "<not found>";
+  }
+
+  it("finds no Prevent sleep, Diagnostics or link-opening row, all of which desktop has", () => {
+    const found = (context: SettingsAvailabilityContext) => ({
+      sleep: labelsFor("caffeinate", context).includes(
+        "Prevent sleep while running",
+      ),
+      diagnostics: searchSettings("Diagnostics", context).some(
+        (result) => result.entry.section === "app-diagnostics",
+      ),
+      links: searchSettings("links", context).some(
+        (result) => result.entry.anchor?.startsWith("opening-links") === true,
+      ),
+    });
+
+    expect(found(DESKTOP)).toEqual({
+      sleep: true,
+      diagnostics: true,
+      links: true,
+    });
+    setWebApp(true);
+    expect(found(WEB)).toEqual({
+      sleep: false,
+      diagnostics: false,
+      links: false,
+    });
+  });
+
+  it("finds Voice input and says where the audio goes", () => {
+    expect(voiceDescription(DESKTOP)).toContain(
+      "Audio never leaves this device.",
+    );
+    setWebApp(true);
+    expect(voiceDescription(WEB)).toContain(
+      "Audio is sent to your computer to be written down.",
+    );
+    expect(voiceDescription(WEB)).not.toContain("never leaves");
+  });
+});
