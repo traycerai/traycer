@@ -39,6 +39,7 @@ import {
 import {
   CancelAccountWaitContext,
   ComposerSendNoticeContext,
+  BlockedSendContext,
   type ComposerSendNotice,
 } from "./composer-send-notice-context";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
@@ -185,11 +186,15 @@ import {
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useComposerPackGate } from "@/components/home/hooks/use-composer-pack-gate";
+import { Button } from "@/components/ui/button";
 import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
 import { useStartPageOpening } from "@/hooks/sandboxes/use-start-page-opening";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
-import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
+import {
+  useStagedSendSignInCheck,
+  type StagedSendSignInCheck,
+} from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import { stagedSandboxCheckingNotice } from "@/lib/sandboxes/sandbox-agent-refusal";
 import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
@@ -411,7 +416,7 @@ function useSendFailureNotice(
   if (opening) {
     if (isSubmitting && actions.retryingActionId !== opening.clientActionId)
       return null;
-    const retry: ComposerHostNoticeState = {
+    const retry = {
       kind: "refused",
       pending: actions.isPending,
       message:
@@ -422,9 +427,9 @@ function useSendFailureNotice(
           void actions.retryOpening(opening);
         },
       },
-    };
+    } satisfies ComposerHostNoticeState;
     return {
-      key: opening.clientActionId,
+      key: opening.clientActionId ?? opening.key,
       notice: retry,
       transcript: chat?.phase.kind === "unanswered",
       task: null,
@@ -440,6 +445,22 @@ function useSendFailureNotice(
   return { key: failure, notice, transcript: false, task };
 }
 
+function failedPackKey(
+  pack: NewBotPack | null,
+  hostId: string | null,
+  harnessId: string | null,
+) {
+  return pack?.pending && pack.preparing?.kind === "error" && pack.pack !== null
+    ? JSON.stringify([
+        hostId,
+        harnessId,
+        pack.pack,
+        pack.preparing.reason,
+        pack.preparing.retryAtMs,
+      ])
+    : null;
+}
+
 function useLandingNotices(input: {
   readonly actions: LandingComposerActions;
   readonly runtime: DraftRuntime | null;
@@ -450,35 +471,65 @@ function useLandingNotices(input: {
   readonly hostId: string | null;
   readonly harnessId: string | null;
   readonly heldAtMount: string | null;
-  readonly live: ComposerHostNoticeState | null;
+  readonly live: ComposerHostNoticeState | null | undefined;
+  readonly packBlocked: boolean;
+  readonly stagedAhead: boolean;
   readonly catalogue: ComposerHostNoticeState | null;
 }) {
   const { actions, runtime, isSubmitting, chat, pack, hostId, harnessId } =
     input;
   const failure = useSendFailureNotice(actions, runtime, isSubmitting, chat);
   const accountId = useAuthStore((state) => state.profile?.userId ?? null);
-  const packKey =
-    pack?.pending && pack.preparing?.kind === "error" && pack.pack !== null
-      ? JSON.stringify([
-          hostId,
-          harnessId,
-          pack.pack,
-          pack.preparing.reason,
-          pack.preparing.retryAtMs,
-        ])
-      : null;
+  const packKey = failedPackKey(pack, hostId, harnessId);
   const order = useSendNotice({
     ...input,
     accountId,
     packKey,
-    retryKey: failure?.transcript ? null : (failure?.key ?? null),
+    retryKey: failure && !failure.transcript ? failure.key : null,
     retry: failure?.notice ?? null,
   });
+  // An unconfirmed create can outlive its notice. Send must never replay it.
+  const opening = failure?.task === null ? failure : null;
+  const [hidden, hide] = useState<string | null>(null);
+  const transcript = opening?.transcript && opening.key !== hidden;
+  const { recover } = order;
+  const hasOpening = opening?.transcript === false;
+  const recoverOpening = useCallback(
+    (call: LandingCallSubmission | undefined) => {
+      if (call || !hasOpening) return false;
+      recover("retry");
+      return true;
+    },
+    [hasOpening, recover],
+  );
+  const recoverSend = useCallback(() => {
+    if (!input.stagedAhead && input.packBlocked && packKey !== null)
+      recover("pack");
+    else recoverOpening(undefined);
+  }, [input.stagedAhead, input.packBlocked, packKey, recover, recoverOpening]);
   return {
     ...order,
+    recoverOpening,
+    recoverSend,
+    recovery:
+      opening && !transcript && order.source !== "retry" ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="link"
+          className="self-start"
+          disabled={opening.notice.pending}
+          onClick={opening.notice.action.onAction}
+        >
+          Retry previous task
+        </Button>
+      ) : null,
     pack: order.source === "pack" ? pack : null,
-    line: failure?.transcript ? (
-      <ComposerHostNotice notice={failure.notice} onDismiss={order.dismiss} />
+    line: transcript ? (
+      <ComposerHostNotice
+        notice={opening.notice}
+        onDismiss={() => hide(opening.key)}
+      />
     ) : (
       input.line
     ),
@@ -525,9 +576,13 @@ function landingSubmissionInFlight(
  */
 function landingSendRefusal(
   stage: StagedSandbox | null,
-  check: (stage: StagedSandbox) => ComposerHostNoticeState | null,
-): ComposerHostNoticeState | null {
-  return stage !== null && stage.phase !== "handoff" ? check(stage) : null;
+  signIn: StagedSendSignInCheck,
+): ComposerHostNoticeState | null | undefined {
+  if (stage === null || stage.phase === "handoff") return null;
+  const notice = signIn.check(stage);
+  if (notice?.pending) return undefined;
+  if (notice) return notice;
+  return signIn.canClear?.(stage) ? null : undefined;
 }
 
 interface LandingDraftRunOwner {
@@ -1374,7 +1429,12 @@ function startsCreatingCheck(stage: StagedSandbox | null): boolean {
 function refusalNotice(refusal: LandingPlacementRefusal | null) {
   return refusal === null
     ? null
-    : { kind: "refused" as const, message: refusal.message, action: null };
+    : {
+        kind: "refused" as const,
+        message: refusal.message,
+        action: null,
+        placement: true as const,
+      };
 }
 
 const stagedLaunchScopes = new WeakMap<object, StagedSendScope>();
@@ -2324,7 +2384,7 @@ function ComputerLandingComposer(
     stagedNow,
     stagedSignInCheck.check,
   );
-  const sendRefusal = landingSendRefusal(stagedNow, stagedSignInCheck.check);
+  const sendRefusal = landingSendRefusal(stagedNow, stagedSignInCheck);
   const accountGate = useStore(toolbarStore, (state) => {
     if (defaultAccountReady) return "ready" as const;
     if (stagedNow || !hostClient || !followsDefault || !runtime) return null;
@@ -2534,6 +2594,9 @@ function ComputerLandingComposer(
   );
   const {
     notice: shown,
+    recovery,
+    recoverOpening,
+    recoverSend,
     pack,
     line,
     dismiss: dismissNotice,
@@ -2550,6 +2613,8 @@ function ComputerLandingComposer(
     chat: startPage.opening,
     line: stagedSend.line,
     pack: packGate.pack,
+    packBlocked: packGate.blocked,
+    stagedAhead: workspaceGate.stagedAhead,
     hostId: resolvedHostId,
     harnessId,
     heldAtMount,
@@ -4025,6 +4090,7 @@ function ComputerLandingComposer(
       )
         return false;
       if (draftSendPending()) return false;
+      if (recoverOpening(call)) return false;
       takeDraftStart();
       const authority = pressedAuthority ?? captureManualAuthority(true);
       const stage = readStagedSandbox(composerSurfaceKey);
@@ -4061,6 +4127,7 @@ function ComputerLandingComposer(
       holdAccountPress,
       pressRef,
       draftSendPending,
+      recoverOpening,
       beginPress,
       routeSend,
       captureManualAuthority,
@@ -4182,11 +4249,12 @@ function ComputerLandingComposer(
   }, [actions.worktreeRefusal]);
   const pressSend = useCallback(() => {
     if (sendHint !== null && hasSubmittableContent) {
+      recoverSend();
       sendNotice.current?.open();
       return false;
     }
     return handleSubmit(undefined, undefined);
-  }, [sendHint, hasSubmittableContent, handleSubmit]);
+  }, [sendHint, hasSubmittableContent, handleSubmit, recoverSend]);
 
   useSendOnceReady({
     draftId,
@@ -4284,6 +4352,7 @@ function ComputerLandingComposer(
         notice={shown}
         onDismiss={onDismiss}
       />
+      {recovery}
       <LandingTeamChatLine
         owner={owner}
         hostId={resolvedHostId}
@@ -4427,7 +4496,7 @@ function ComputerLandingComposer(
     >
       <CancelAccountWaitContext value={cancel}>
         <ComposerSendNoticeContext value={sendNotice}>
-          {page}
+          <BlockedSendContext value={recoverSend}>{page}</BlockedSendContext>
         </ComposerSendNoticeContext>
       </CancelAccountWaitContext>
     </LandingCallScope>

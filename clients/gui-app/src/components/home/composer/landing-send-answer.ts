@@ -1,9 +1,9 @@
-import { useState, useCallback, type RefObject } from "react";
+import { useLayoutEffect, useState, useCallback, type RefObject } from "react";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
 import { landingDraftHeldBySend } from "@/lib/sandboxes/pending-landing-source-ref";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
-  personCancelCount,
+  captureStageCancellation,
   readStagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
@@ -31,7 +31,10 @@ const CHECKING_SEND_NOTICE = {
   action: null,
 };
 
-type Refusal = ComposerHostNoticeState | "live" | null;
+type Refusal =
+  | (ComposerHostNoticeState & { readonly placement?: true })
+  | "live"
+  | null;
 
 type Answer =
   | { readonly source: "send" | "host"; readonly reason: Refusal }
@@ -43,7 +46,9 @@ export interface NoticeInputs {
   readonly retryKey: object | string | null;
   readonly retry: ComposerHostNoticeState | null;
   readonly packKey: string | null;
-  readonly live: ComposerHostNoticeState | null;
+  readonly runtime?: object | null;
+  /** undefined means the check lacks evidence. null means it cleared. */
+  readonly live: ComposerHostNoticeState | null | undefined;
   readonly catalogue: ComposerHostNoticeState | null;
 }
 
@@ -78,17 +83,44 @@ function changed(seen: Sources, input: Sources) {
   );
 }
 
-/** One place for the last settlement. Store-backed failures enter once, on
- * arrival, so dismissing their successor cannot bring them back. */
+// Draft runtimes survive tab remounts but end with the draft. Keep one
+// committed answer, never a stack of notices to reveal on dismissal.
+const lastNotice = new WeakMap<
+  object,
+  {
+    seen: Sources;
+    answer: Answer | null;
+    live: ComposerHostNoticeState | null;
+  }
+>();
+
+function useNoticeSnapshot(input: NoticeInputs) {
+  const { hostId, accountId, runtime } = input;
+  const [saved] = useState(() =>
+    runtime ? lastNotice.get(runtime) : undefined,
+  );
+  const [seen, setSeen] = useState<Sources>(
+    saved?.seen ?? {
+      hostId,
+      accountId,
+      retryKey: null,
+      packKey: null,
+    },
+  );
+  const [answer, setAnswer] = useState<Answer | null>(saved?.answer ?? null);
+  const [previous, setPrevious] = useState(saved?.live ?? null);
+  const fallback = seen.accountId === accountId ? previous : null;
+  const live = input.live === undefined ? fallback : input.live;
+  if (live?.message !== previous?.message) setPrevious(live);
+  useLayoutEffect(() => {
+    if (runtime) lastNotice.set(runtime, { seen, answer, live });
+  }, [runtime, seen, answer, live]);
+  return { seen, setSeen, answer, setAnswer, live };
+}
+
 export function useNoticeOrder(input: NoticeInputs, checking: boolean) {
   const { hostId, accountId, retryKey, packKey } = input;
-  const [seen, setSeen] = useState<Sources>({
-    hostId,
-    accountId,
-    retryKey: null,
-    packKey: null,
-  });
-  const [answer, setAnswer] = useState<Answer | null>(null);
+  const { seen, setSeen, answer, setAnswer, live } = useNoticeSnapshot(input);
   if (changed(seen, input)) {
     setSeen({ hostId, accountId, retryKey, packKey });
     if (retryKey !== null && seen.retryKey !== retryKey)
@@ -97,29 +129,40 @@ export function useNoticeOrder(input: NoticeInputs, checking: boolean) {
       setAnswer({ source: "pack" });
     else if (expired(answer, seen, input, checking)) setAnswer(null);
   } else if (answer?.source === "start" && input.live === null) setAnswer(null);
-  const dismiss = useCallback(() => setAnswer(null), []);
+  const dismiss = useCallback(
+    () => setAnswer((last) => (last === answer ? null : last)),
+    [answer, setAnswer],
+  );
+  const recover = useCallback(
+    (source: "retry" | "pack") => setAnswer({ source }),
+    [setAnswer],
+  );
   const retire = useCallback(
     () => setAnswer((last) => (last?.source === "send" ? null : last)),
-    [],
+    [setAnswer],
   );
-  const raise = useCallback((reason: ComposerHostNoticeState | null) => {
-    if (reason) setAnswer({ source: "host", reason });
-    else
-      setAnswer((last) =>
-        last?.source === "retry" || last?.source === "pack" ? last : null,
-      );
-  }, []);
+  const raise = useCallback(
+    (reason: ComposerHostNoticeState | null) => {
+      if (reason) setAnswer({ source: "host", reason });
+      else
+        setAnswer((last) =>
+          last?.source === "retry" || last?.source === "pack" ? last : null,
+        );
+    },
+    [setAnswer],
+  );
   const raiseSendRefusal = useCallback(
     () => setAnswer({ source: "start" }),
-    [],
+    [setAnswer],
   );
   const refuse = useCallback(
     (reason: Refusal) => setAnswer({ source: "send", reason }),
-    [],
+    [setAnswer],
   );
   const wait = checking ? CHECKING_SEND_NOTICE : input.catalogue;
   return {
-    notice: wait ?? settledNotice(answer, input),
+    notice: wait ?? settledNotice(answer, { ...input, live }),
+    recover,
     source: wait ? "waiting" : answer?.source,
     dismiss,
     retire,
@@ -138,7 +181,13 @@ function expired(
   if (answer?.source === "retry") return input.retryKey === null;
   if (answer?.source === "pack") return input.packKey === null;
   if (seen.accountId !== input.accountId) return true;
-  return !checking && seen.hostId !== input.hostId;
+  if (seen.hostId === input.hostId || checking) return false;
+  return (
+    (answer?.source === "host" && answer.reason !== MESSAGE_NOT_SENT_NOTICE) ||
+    (answer?.source === "send" &&
+      answer.reason !== "live" &&
+      answer.reason?.placement === true)
+  );
 }
 
 /** Checking is a delivery guard, independent of which refusal settled last.
@@ -326,7 +375,7 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
       let told = false;
       const hint = worktreeHintForPress();
       const account = signedInUserId();
-      const cancels = personCancelCount(surfaceKey);
+      const cancelled = captureStageCancellation(readStagedSandbox(surfaceKey));
       const pressedId = currentDraftId.current ?? createdDraftId.current;
       const wasOpen = draftOpen(pressedId);
       const earlier =
@@ -356,7 +405,7 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
       // The person's own Cancel, their leaving the draft, or another account.
       const nobodyToTell = (draftId: string | null): boolean =>
         !mounted.current ||
-        personCancelCount(surfaceKey) !== cancels ||
+        cancelled() ||
         signedInUserId() !== account ||
         (wasOpen && !draftOpen(pressedId)) ||
         (draftId !== null &&

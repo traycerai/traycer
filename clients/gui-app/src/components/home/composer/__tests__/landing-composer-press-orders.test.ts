@@ -286,7 +286,11 @@ it("updates live advice without restoring an expired or dismissed answer", () =>
   box.settle("start", "credit", "settled");
   box.refresh({ live: reason("access") });
   expect(box.visible()).toBe("access");
-  box.refresh({ live: null });
+  box.refresh({ live: undefined });
+  expect(box.visible()).toBe("access");
+  box.refresh({ hostId: "moved" });
+  expect(box.visible()).toBe("access");
+  box.refresh({ hostId: "host", live: null });
   box.refresh({ live: reason("credit") });
   expect(box.visible()).toBeNull();
   for (const field of ["hostId", "accountId"] as const) {

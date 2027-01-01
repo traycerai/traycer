@@ -40,6 +40,8 @@ import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 export interface StagedSendSignInCheck {
   /** Advisory render-time copy; Send always verifies the balance afresh. */
   readonly check: (stage: StagedSandbox) => ComposerHostNoticeState | null;
+  /** Only a complete, active check can withdraw a previous refusal. */
+  readonly canClear?: (stage: StagedSandbox) => boolean;
   readonly beforeSend: (
     stage: StagedSandbox,
   ) => Promise<ComposerHostNoticeState | null>;
@@ -189,6 +191,20 @@ export function useStagedSendSignInCheck(
       checkWithUser(stage, authUser.data ?? null, teamBalanceMc),
     [checkWithUser, authUser.data, teamBalanceMc],
   );
+  const canClear = useCallback(
+    (stage: StagedSandbox) => {
+      if (!active || (checksModel && models === undefined)) return false;
+      if (stage.target.kind !== "new") return true;
+      const { configuration, shape } = stage.target;
+      return (
+        catalogue.data !== undefined &&
+        stagePrice(catalogue.data, shape) !== null &&
+        stageBalanceMc(authUser.data ?? null, configuration, teamBalanceMc) !==
+          null
+      );
+    },
+    [active, checksModel, models, catalogue.data, authUser.data, teamBalanceMc],
+  );
   const refetch = authUser.refetch;
   const beforeSend = useCallback(
     async (stage: StagedSandbox): Promise<ComposerHostNoticeState | null> => {
@@ -211,5 +227,8 @@ export function useStagedSendSignInCheck(
     },
     [active, checkWithUser, readTeamBalance, refetch],
   );
-  return useMemo(() => ({ check, beforeSend }), [check, beforeSend]);
+  return useMemo(
+    () => ({ check, canClear, beforeSend }),
+    [check, canClear, beforeSend],
+  );
 }
