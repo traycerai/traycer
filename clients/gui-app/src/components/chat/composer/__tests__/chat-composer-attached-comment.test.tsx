@@ -91,6 +91,7 @@ import {
   PAGE_NOTE,
   paneTabs,
   PAY_BUTTON,
+  readThroughIndexLane,
   showArtifactSurface,
   showTaskRecords,
   tilesOf,
@@ -405,7 +406,7 @@ describe("the chip of an attached comment above a chat's box", () => {
 
     await userEvent.click(
       listed.getByRole("button", {
-        name: "Open in Checkout: Make this bigger",
+        name: "Open in Checkout: Make this bigger, Pay now",
       }),
     );
 
@@ -443,6 +444,24 @@ describe("the chip of an attached comment above a chat's box", () => {
     const tile = onlyTileOf(viewTabId, HTML_ARTIFACT_ID);
     expect(tile.instanceId).toBe("instance-page");
     expect(tile).toHaveProperty("htmlVersion", undefined);
+  });
+
+  it("asks nothing when drawn through the index lane, and one press opens on the late answer", async () => {
+    const index = await readThroughIndexLane(TASK);
+    const { box, content } = await typeAndAttach(CANVAS_COMMENT);
+    await index.answer();
+    expect(index.asked()).toEqual([]);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: CANVAS_CHIP_NAME }),
+    );
+    expect(paneTabs(viewTabId)).toEqual([[CHAT]]);
+    await index.answer();
+
+    expect(paneTabs(viewTabId)).toEqual([[CHAT], [CANVAS_ARTIFACT_ID]]);
+    expect(surfaceOf(CANVAS_ARTIFACT_ID).places).toEqual([PAYMENT_PLACE]);
+    expectMessageKept(box, content, CANVAS_COMMENT);
+    index.session.dispose();
   });
 
   it.each([

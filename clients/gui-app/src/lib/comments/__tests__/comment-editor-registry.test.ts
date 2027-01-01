@@ -22,6 +22,7 @@ import {
   requestAttachedCommentReveal,
   requestCommentThreadAnchorReveal,
   registerCommentEditor,
+  startAttachedCommentLookUp,
   type AttachedBoardReveal,
   type AttachedCommentPlace,
   watchReader,
@@ -809,6 +810,7 @@ describe("requestAttachedCommentReveal", () => {
   }
 
   const awaitedInA = () => awaitedAttachedComment(ARTIFACT_PLACE, "A");
+  const lookUp = () => startAttachedCommentLookUp(EPIC, VIEW);
 
   it("asks only the named tile's surface once it is on screen, until it no longer waits", () => {
     requestAttachedCommentReveal(PLACE, ON_ELEMENT);
@@ -1020,4 +1022,78 @@ describe("requestAttachedCommentReveal", () => {
       expect(isStillAt(earlier)).toBe(isStillThere);
     },
   );
+
+  it.each<{
+    readonly since: string;
+    readonly run: () => void;
+    readonly ended: boolean;
+  }>([
+    { since: "nothing", run: () => undefined, ended: false },
+    {
+      since: "this tile chosen again",
+      run: () => personChoosesTile(EPIC, VIEW, "A"),
+      ended: false,
+    },
+    {
+      since: "a look-up in another task",
+      run: () => startAttachedCommentLookUp("epic-b", "view-b"),
+      ended: false,
+    },
+    { since: "another comment pressed", run: lookUp, ended: true },
+    {
+      since: "another comment opened at once",
+      run: () => requestAttachedCommentReveal(PLACE, ON_BOARD),
+      ended: true,
+    },
+    { since: "a thread opened", run: () => activate("thread-b"), ended: true },
+    {
+      since: "another tile chosen",
+      run: () => personChoosesTile(EPIC, VIEW, "B"),
+      ended: true,
+    },
+    {
+      since: "another task in front",
+      run: () => useEpicCanvasStore.setState({ activeTabId: "view-b" }),
+      ended: true,
+    },
+    {
+      since: "a pick on a canvas",
+      run: personPicksOnACanvas,
+      ended: true,
+    },
+  ])("ends a look-up after $since: $ended", ({ run: readerDoes, ended }) => {
+    const { signal } = lookUp();
+
+    readerDoes();
+
+    expect(signal.aborted).toBe(ended);
+  });
+
+  it("ends a look-up when the thread open at the press is closed", () => {
+    activate("thread-a");
+    const { signal } = lookUp();
+
+    activate(null);
+
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("keeps the newer look-up when the older one finishes", () => {
+    const earlier = lookUp();
+    const later = lookUp();
+
+    earlier.finish();
+
+    expect(later.signal.aborted).toBe(false);
+  });
+
+  it("ends a reveal that still waits when a look-up starts", () => {
+    requestAttachedCommentReveal(PLACE, ON_BOARD);
+
+    lookUp();
+
+    expect(
+      attachedSurface("A", true, "shown").revealAttached,
+    ).not.toHaveBeenCalled();
+  });
 });

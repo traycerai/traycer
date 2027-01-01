@@ -6,6 +6,7 @@ import {
   type AttachedCommentTask,
 } from "@/components/chat/composer/use-open-attached-comment";
 import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { cn } from "@/lib/utils";
 
 /**
@@ -20,22 +21,31 @@ export function OpenAttachedCommentButton(props: {
   readonly className: string;
   readonly children: ReactNode;
 }) {
-  const press = useClickNotDrag(
-    useOpenAttachedComment(props.record, props.task),
-  );
+  const { open, isWaiting } = useOpenAttachedComment(props.record, props.task);
+  const press = useClickNotDrag(open);
   return (
     <button
       type="button"
       aria-label={openAttachedCommentLabel(props.record, props.name)}
+      aria-busy={isWaiting || undefined}
       // A sent comment's words belong to its message.
       data-find-include="true"
       className={cn(
         props.className,
-        "cursor-pointer rounded-md pe-1 hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        "relative cursor-pointer rounded-md pe-1 hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        isWaiting && "cursor-progress [&>:not(:last-child)]:opacity-50",
       )}
       {...press}
     >
       {props.children}
+      {isWaiting ? (
+        // Over the words, so that the message keeps its size.
+        <AgentSpinningDots
+          className="absolute end-1.5 top-1/2 -translate-y-1/2"
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
     </button>
   );
 }

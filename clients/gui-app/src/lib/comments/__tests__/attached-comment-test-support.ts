@@ -1,6 +1,11 @@
 // A comment attached from a canvas or an HTML page, the task it is on, and a
 // stand-in for the artifact's own surface: the real task session, canvas store
 // and comment registry.
+import { act, waitFor } from "@testing-library/react";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { expect, vi } from "vitest";
 import type {
   BrowserAnnotationRecord,
   CanvasAnnotationRecord,
@@ -10,7 +15,11 @@ import {
   registerCommentEditor,
   type AttachedCommentPlace,
 } from "@/lib/comments/comment-editor-registry";
+import { navigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { paneLayout } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -229,4 +238,99 @@ export function showArtifactSurface(tile: {
     },
   });
   return { places, dispose };
+}
+
+const WARM_UP = "warm-up";
+
+export interface IndexLaneRead {
+  readonly lane: FakeEpicIndexLane;
+  readonly session: ArtifactIndexSession;
+  /** Lets what the app has sent reach the serving computer, and answers it. */
+  readonly answer: () => Promise<void>;
+  /** The artifacts the app has asked the serving computer about. */
+  readonly asked: () => string[];
+}
+
+/**
+ * `epicId` read through the artifact index lane, which holds both artifacts and
+ * answers nothing until told to. The caller disposes the session.
+ */
+export async function readThroughIndexLane(
+  epicId: string,
+): Promise<IndexLaneRead> {
+  const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
+  lane.upsert([
+    entryOf(CANVAS_ARTIFACT_ID, { kind: "canvas", title: "Checkout" }),
+    entryOf(HTML_ARTIFACT_ID, { kind: "html", title: "Report" }),
+  ]);
+  const session = indexSessionOnLane(epicId, lane);
+  vi.spyOn(
+    getEpicSessionController(),
+    "readArtifactIndexSession",
+  ).mockImplementation((id) => (id === epicId ? session : null));
+  session.acquirePin(WARM_UP, "row");
+  await waitFor(() => {
+    lane.flush();
+    expect(session.store.getState().deletionsCue).toBeGreaterThan(0);
+  });
+  const answer = async (): Promise<void> => {
+    await act(() => Promise.resolve());
+    await act(() => {
+      lane.flush();
+      return Promise.resolve();
+    });
+  };
+  await answer();
+  const asked = (): string[] =>
+    lane.session
+      .sentOfKind("pin")
+      .flatMap((frame) => frame.pins.map((pin) => pin.artifactId))
+      .filter((id) => id !== WARM_UP);
+  return { lane, session, answer, asked };
+}
+
+function personChoosesTileInPane(
+  view: { readonly epicId: string; readonly tabId: string },
+  paneId: string,
+  tileInstanceId: string,
+): void {
+  navigateNestedFocus(
+    {
+      history: createMemoryHistory(),
+      navigate: () => Promise.resolve(),
+      getLocation: () => ({ pathname: "/", search: {} }),
+    },
+    view,
+    () =>
+      useEpicCanvasStore
+        .getState()
+        .prepareSetActiveTileTabFocusTarget(view.tabId, paneId, tileInstanceId),
+    "user",
+  );
+}
+
+/** Puts a second tile beside the chat's tab, without going to it. */
+export function addOtherTile(
+  viewTabId: string,
+): (tileInstanceId: "instance-chat" | "instance-other") => void {
+  const canvas = useEpicCanvasStore.getState();
+  canvas.openTileInTab(viewTabId, {
+    id: "spec-other",
+    instanceId: "instance-other",
+    type: "spec",
+    name: "Other",
+    hostId: "test-host",
+  });
+  const epicId = canvas.tabsById[viewTabId]?.epicId;
+  const paneId =
+    useEpicCanvasStore.getState().canvasByTabId[viewTabId]?.activePaneId;
+  if (epicId === undefined || paneId === undefined || paneId === null)
+    throw new Error("the task has no pane");
+  /** The person goes to a tile, as a click does. */
+  return (tileInstanceId) =>
+    personChoosesTileInPane(
+      { epicId, tabId: viewTabId },
+      paneId,
+      tileInstanceId,
+    );
 }

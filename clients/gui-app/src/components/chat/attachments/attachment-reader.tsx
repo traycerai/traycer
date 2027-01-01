@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { AttachmentPicture } from "@/components/chat/attachments/attachment-image-tile";
 import {
   useAnnotationPicture,
@@ -14,8 +14,10 @@ import {
   ExpandedImageBody,
   ExpandedImageDialogContent,
 } from "@/components/chat/expanded-image-dialog";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { endAttachedCommentLookUp } from "@/lib/comments/comment-editor-registry";
 import {
   attachedCommentPlaces,
   attachedCommentText,
@@ -64,6 +66,8 @@ interface ReaderItem extends ReaderImage {
     readonly warning: ReactNode;
     /** The comment, if it is on a canvas or page that can open. */
     readonly onArtifact: CanvasAnnotationRecord | null;
+    /** What its Open is called, unlike that of any other comment here. */
+    readonly openName: string;
   } | null;
 }
 
@@ -73,10 +77,17 @@ function commentItems({
   imageFetcher,
   sessionObjectUrl,
 }: ReaderComments): ReadonlyArray<ReaderItem> {
+  const seen = new Map<string, number>();
   return attachedCommentPlaces(records).flatMap((place) =>
     place.records.map((record) => {
       const { text, detail } = attachedCommentText(record);
       const words = text ?? "No comment";
+      const name = [words, detail].filter(Boolean).join(", ");
+      const onArtifact = "tabId" in record ? null : record;
+      const label =
+        onArtifact === null ? "" : openAttachedCommentLabel(onArtifact, name);
+      const count = (seen.get(label) ?? 0) + 1;
+      seen.set(label, count);
       const source = { record, imageFetcher, sessionObjectUrl };
       return {
         key: record.annotationId,
@@ -89,7 +100,8 @@ function commentItems({
           place: place.name,
           placeKey: place.key,
           warning: <CommentWarningLine records={[record]} />,
-          onArtifact: "tabId" in record ? null : record,
+          onArtifact,
+          openName: count === 1 ? name : `${name}, ${String(count)}`,
         },
       };
     }),
@@ -98,18 +110,28 @@ function commentItems({
 
 function OpenCommentButton(props: {
   readonly record: CanvasAnnotationRecord;
-  readonly words: string;
+  readonly name: string;
   readonly task: AttachedCommentTask;
 }): ReactNode {
+  const { open, isWaiting } = useOpenAttachedComment(props.record, props.task);
   return (
     <Button
       type="button"
       variant="outline"
       size="default-touch"
-      aria-label={openAttachedCommentLabel(props.record, props.words)}
-      onClick={useOpenAttachedComment(props.record, props.task)}
+      aria-label={openAttachedCommentLabel(props.record, props.name)}
+      aria-busy={isWaiting || undefined}
+      className={cn(isWaiting && "cursor-progress")}
+      onClick={open}
     >
-      Open
+      <span className={cn(isWaiting && "invisible")}>Open</span>
+      {isWaiting ? (
+        <AgentSpinningDots
+          className="absolute"
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
     </Button>
   );
 }
@@ -195,6 +217,15 @@ function ReaderAside(props: {
   useLayoutEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest" });
   }, [index]);
+  const shownKey = items.at(index)?.key;
+  const epicId = task?.epicId;
+  useEffect(
+    () => () => {
+      // A press on Open that still waits goes with the picture it was made at.
+      if (epicId !== undefined) endAttachedCommentLookUp(epicId);
+    },
+    [epicId, shownKey],
+  );
   const shown = items.at(index)?.comment ?? null;
   const entries = items.map((item, position) => ({ item, position }));
   const images = entries.filter(({ item }) => item.comment === null);
@@ -222,7 +253,7 @@ function ReaderAside(props: {
           {task === null || shown.onArtifact === null ? null : (
             <OpenCommentButton
               record={shown.onArtifact}
-              words={shown.words}
+              name={shown.openName}
               task={task}
             />
           )}
@@ -303,7 +334,7 @@ function ReaderAside(props: {
                 <div className="p-2 ps-0">
                   <OpenCommentButton
                     record={comment.onArtifact}
-                    words={comment.words}
+                    name={comment.openName}
                     task={task}
                   />
                 </div>

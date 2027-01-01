@@ -493,7 +493,7 @@ describe("a New bot dialog with an attached comment", () => {
 
     await userEvent.click(
       within(listed).getByRole("button", {
-        name: "Open in Checkout: Make this bigger",
+        name: "Open in Checkout: Make this bigger, Pay now",
       }),
     );
 

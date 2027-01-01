@@ -109,8 +109,19 @@ interface PendingAttached extends OwedReveal {
 
 type PendingReveal = PendingThread | PendingAttached;
 
+/** A press whose artifact is still being looked up. */
+interface PendingLookUp extends ReaderPlace {
+  readonly ends: AbortController;
+  /** What the person had in front of them at the press. */
+  readonly threadId: string | null;
+  readonly activeTabId: string | null;
+  readonly chosenSeq: number;
+}
+
 /** By task: what is opened later replaces the one before. */
 const pendingReveals = new Map<string, PendingReveal>();
+/** By task, and ended by whatever the person opens next. */
+const pendingLookUps = new Map<string, PendingLookUp>();
 /** By task, the last press, whatever became of it. */
 const lastPresses = new Map<string, symbol>();
 let unsubscribePending: (() => void) | null = null;
@@ -390,7 +401,12 @@ function isOver(pending: PendingReveal): boolean {
 }
 
 function stopWatchingOnceIdle(): void {
-  if (pendingReveals.size > 0 || revealedThreads.size > 0) return;
+  if (
+    pendingReveals.size > 0 ||
+    revealedThreads.size > 0 ||
+    pendingLookUps.size > 0
+  )
+    return;
   unsubscribePending?.();
   unsubscribePending = null;
 }
@@ -407,7 +423,27 @@ function retireRevealed(epicId: string): void {
   revealsChanged();
 }
 
+/** Whether the person opened or closed a thread, or went to another tile or task. */
+function isLookUpOver(lookUp: PendingLookUp): boolean {
+  return (
+    openThreadId(lookUp.epicId) !== lookUp.threadId ||
+    useEpicCanvasStore.getState().activeTabId !== lookUp.activeTabId ||
+    wentToAnotherTile(lookUp)
+  );
+}
+
+/** Ends the look-up of a press, which then opens nothing. */
+export function endAttachedCommentLookUp(epicId: string): void {
+  const lookUp = pendingLookUps.get(epicId);
+  if (lookUp === undefined) return;
+  pendingLookUps.delete(epicId);
+  stopWatchingOnceIdle();
+  lookUp.ends.abort();
+}
+
 function retireOver(): void {
+  for (const [epicId, lookUp] of pendingLookUps)
+    if (isLookUpOver(lookUp)) endAttachedCommentLookUp(epicId);
   for (const [epicId, pending] of pendingReveals)
     if (isOver(pending)) retirePending(epicId);
   for (const [epicId, revealed] of revealedThreads)
@@ -415,6 +451,7 @@ function retireOver(): void {
 }
 
 function retireAll(): void {
+  for (const epicId of pendingLookUps.keys()) endAttachedCommentLookUp(epicId);
   for (const epicId of pendingReveals.keys()) retirePending(epicId);
   for (const epicId of revealedThreads.keys()) retireRevealed(epicId);
 }
@@ -542,14 +579,53 @@ export function requestAttachedCommentReveal(
   }));
 }
 
+/** A press ends what an earlier one in the task still waits for. */
+function startPress(epicId: string): symbol {
+  const press = Symbol("press");
+  lastPresses.set(epicId, press);
+  endAttachedCommentLookUp(epicId);
+  retireRevealed(epicId);
+  return press;
+}
+
+/**
+ * Starts a press on an attached comment whose artifact has to be looked up
+ * before it opens. The signal aborts once the person opens something else in the
+ * task, goes to another tile or another task, or picks something on a canvas.
+ * `finish` is for when the answer is in.
+ */
+export function startAttachedCommentLookUp(
+  epicId: string,
+  viewTabId: string,
+): { readonly signal: AbortSignal; readonly finish: () => void } {
+  startPress(epicId);
+  retirePending(epicId);
+  const ends = new AbortController();
+  pendingLookUps.set(epicId, {
+    epicId,
+    viewTabId,
+    tileInstanceId: tilesOf(viewTabId).front?.ref.instanceId ?? null,
+    ends,
+    threadId: openThreadId(epicId),
+    activeTabId: useEpicCanvasStore.getState().activeTabId,
+    chosenSeq: lastExplicitNestedFocusIntentSeq(epicId, viewTabId),
+  });
+  unsubscribePending ??= watchPending();
+  return {
+    signal: ends.signal,
+    finish: () => {
+      if (pendingLookUps.get(epicId)?.ends === ends)
+        endAttachedCommentLookUp(epicId);
+    },
+  };
+}
+
 function requestReveal(
   place: CommentThreadPlace,
   pendingOf: (owed: OwedReveal) => PendingReveal,
 ): void {
   const { epicId, artifactId, viewTabId, tileInstanceId } = place;
-  const press = Symbol("press");
-  lastPresses.set(epicId, press);
-  retireRevealed(epicId);
+  const press = startPress(epicId);
   if (tileInstanceId === null) {
     retirePending(epicId);
     return;
@@ -767,6 +843,7 @@ export function commentDraftOwner(
 export function clearCommentEditorRegistryForTests(): void {
   editorsByArtifact.clear();
   pendingReveals.clear();
+  pendingLookUps.clear();
   revealedThreads.clear();
   beingSelected.clear();
   lastPresses.clear();
