@@ -691,12 +691,16 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(trackSpy).not.toHaveBeenCalled();
   });
 
-  /** A bridge over a client the test drives, on a computer `L` it never proved. */
+  /**
+   * A bridge over a client the test drives, on a computer `L` it never proved.
+   * `L` is this computer when it is the target.
+   */
   async function drivenBridge(
     hostVersionOf: (hostId: string) => string | null,
+    targetHostId: string,
   ): Promise<{
     readonly tracked: () => readonly unknown[];
-    readonly lose: (reason: HostLossReason) => void;
+    readonly lose: (reason: HostLossReason | undefined) => void;
     readonly select: (accountId: string) => void;
     readonly selectWithLateEvent: () => void;
     readonly lease: (status: "connecting" | "ready") => void;
@@ -716,7 +720,7 @@ describe("mountSelectionAuthorityBridge", () => {
           snapshot: {
             contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
             revision: 0,
-            targetHostId: "L",
+            targetHostId,
             effectiveHostId: "L",
             servingPeer: { kind: "computer", hostId: "L" },
             noPeerPresentation: null,
@@ -747,11 +751,11 @@ describe("mountSelectionAuthorityBridge", () => {
     });
     let revision = 0;
     const lost = (
-      reason: HostLossReason,
+      reason: HostLossReason | undefined,
     ): SelectionRevisioned<SelectionChange> => ({
       revision: (revision += 1),
       change: {
-        targetHostId: "L",
+        targetHostId,
         previousEffectiveHostId: "L",
         effectiveHostId: null,
         servingPeer: null,
@@ -766,7 +770,7 @@ describe("mountSelectionAuthorityBridge", () => {
     ): SelectionRevisioned<SelectionChange> => ({
       revision: (revision += 1),
       change: {
-        targetHostId: "L",
+        targetHostId,
         previousEffectiveHostId: null,
         effectiveHostId: "L",
         servingPeer: { kind: "computer", hostId: "L" },
@@ -805,6 +809,7 @@ describe("mountSelectionAuthorityBridge", () => {
   it("tracks a recovery only once the lost computer is ready, not each time it is selected again", async () => {
     const { tracked, lose, select, lease } = await drivenBridge(
       () => "/Users/someone/build",
+      "L",
     );
 
     // The computer can't start: the app selects it at every try.
@@ -831,6 +836,7 @@ describe("mountSelectionAuthorityBridge", () => {
   it("tracks a recovery that came before the event of its failover", async () => {
     const { tracked, selectWithLateEvent, lease } = await drivenBridge(
       () => "2.0.0",
+      "L",
     );
     lease("ready");
 
@@ -854,6 +860,7 @@ describe("mountSelectionAuthorityBridge", () => {
       let directoryVersion = "1.0.0";
       const { tracked, lose, lease } = await drivenBridge(
         () => directoryVersion,
+        "this-computer",
       );
       lease("ready");
       // Another computer's row follows its update up to a minute later.
@@ -871,7 +878,10 @@ describe("mountSelectionAuthorityBridge", () => {
   );
 
   it("names no version when the directory still has the one that served the app before the refusal", async () => {
-    const { tracked, lose, lease } = await drivenBridge(() => "1.5.4");
+    const { tracked, lose, lease } = await drivenBridge(
+      () => "1.5.4",
+      "this-computer",
+    );
     lease("ready");
     lease("connecting");
 
@@ -887,7 +897,10 @@ describe("mountSelectionAuthorityBridge", () => {
 
   it("names the version that refused the app, not the one it replaced", async () => {
     let directoryVersion = "1.5.4";
-    const { tracked, lose, lease } = await drivenBridge(() => directoryVersion);
+    const { tracked, lose, lease } = await drivenBridge(
+      () => directoryVersion,
+      "this-computer",
+    );
     lease("ready");
     lease("connecting");
     directoryVersion = "2.0.0";
@@ -902,13 +915,61 @@ describe("mountSelectionAuthorityBridge", () => {
     ]);
   });
 
+  it("names the version of this computer's host that is ready and then refuses the app", async () => {
+    const { tracked, lose, lease } = await drivenBridge(() => "2.0.0", "L");
+    // The session opens before the host answers that it refuses this app.
+    lease("ready");
+    lease("connecting");
+
+    lose("version_refused");
+
+    expect(tracked()).toEqual([
+      [
+        AnalyticsEvent.HostFailover,
+        { reason: "version_refused", host_version: "2.0.0" },
+      ],
+    ]);
+  });
+
+  it("keeps the version this computer's host was ready with", async () => {
+    let directoryVersion = "2.0.0";
+    const { tracked, lose, lease } = await drivenBridge(
+      () => directoryVersion,
+      "L",
+    );
+    lease("ready");
+    // Without the running host's own record, the row has the registry's.
+    directoryVersion = "1.0.0";
+    lease("ready");
+    lease("connecting");
+    lose("connection_lost");
+
+    expect(tracked()).toEqual([
+      [
+        AnalyticsEvent.HostFailover,
+        { reason: "connection_lost", host_version: "2.0.0" },
+      ],
+    ]);
+  });
+
+  it("sends a failover without a reason, from an older main process, as other", async () => {
+    const { tracked, lose } = await drivenBridge(() => "2.0.0", "L");
+    lose(undefined);
+    expect(tracked()).toEqual([
+      [AnalyticsEvent.HostFailover, { reason: "other", host_version: "2.0.0" }],
+    ]);
+  });
+
   it.each([
     ["was only replaced", "replaced", "acct-1"],
     ["was lost under another account", "host_stopped", "acct-2"],
   ] as const)(
     "tracks no recovery for a computer that %s",
     async (_name, reason, returnsUnder) => {
-      const { tracked, lose, select, lease } = await drivenBridge(() => null);
+      const { tracked, lose, select, lease } = await drivenBridge(
+        () => null,
+        "L",
+      );
       select("acct-1");
       lose(reason);
       select(returnsUnder);

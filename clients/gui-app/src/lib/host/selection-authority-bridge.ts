@@ -50,7 +50,10 @@ export function mountSelectionAuthorityBridge({
     const version = hostVersionOf(hostId);
     if (version !== null) servedVersions.set(hostId, version);
   };
-  const noteServedVersions = (leases: readonly HostLeaseSnapshot[]): void => {
+  const noteServedVersions = ({
+    leases,
+    targetHostId,
+  }: SelectionKernelSnapshot): void => {
     // A selection event comes before the leases of the same change, so the old
     // list can still call a host ready that has just gone down.
     if (leases === notedLeases) return;
@@ -60,9 +63,12 @@ export function mountSelectionAuthorityBridge({
         status === "ready" ? [hostId] : [],
       ),
     );
-    // Also the hosts that were ready until now: the directory can learn of an
-    // update only after the updated host is ready.
+    // Also the hosts that were ready until now: the directory can learn of
+    // another computer's update only after that computer is ready. This
+    // computer's own row has the running version from the start. Later it can
+    // have the next one, or an older one from the registry.
     for (const hostId of new Set([...readyHostIds, ...ready])) {
+      if (hostId === targetHostId && readyHostIds.has(hostId)) continue;
       noteServedVersion(hostId);
     }
     readyHostIds = ready;
@@ -70,17 +76,22 @@ export function mountSelectionAuthorityBridge({
   const lostVersionOf = (
     hostId: string | null,
     reason: HostLossReason,
+    targetHostId: string | null,
   ): string | null => {
     if (hostId === null) return null;
+    const isLocal = hostId === targetHostId;
     if (reason === "version_refused") {
-      // The process that refused this app, not the one it replaced. A version
-      // that served this app can't be the one that refuses it: the directory
-      // doesn't know the new one yet.
+      // The process that refused this app, not the one it replaced. While
+      // another computer's row still has the version that served this app, the
+      // directory doesn't know the new one yet. This computer is ready before
+      // it refuses, so for it the two are the same.
       const version = hostVersionOf(hostId);
-      return version === servedVersions.get(hostId) ? null : version;
+      return !isLocal && version === servedVersions.get(hostId)
+        ? null
+        : version;
     }
     // Lost in one step: the lease list that says so comes after this event.
-    if (readyHostIds.has(hostId)) noteServedVersion(hostId);
+    if (!isLocal && readyHostIds.has(hostId)) noteServedVersion(hostId);
     return servedVersions.get(hostId) ?? hostVersionOf(hostId);
   };
 
@@ -103,7 +114,9 @@ export function mountSelectionAuthorityBridge({
     const reason = change.previousEffectiveLoss ?? "other";
     Analytics.getInstance().track(AnalyticsEvent.HostFailover, {
       reason,
-      host_version: analyticsHostVersion(lostVersionOf(lostHostId, reason)),
+      host_version: analyticsHostVersion(
+        lostVersionOf(lostHostId, reason, change.targetHostId),
+      ),
     });
     if (lostHostId !== null && reason !== "replaced") {
       lostHostIds.add(lostHostId);
@@ -147,7 +160,7 @@ export function mountSelectionAuthorityBridge({
     }
     flushAnalytics(snapshot.selectionRevision);
     trackRecovery(snapshot);
-    noteServedVersions(snapshot.leases);
+    noteServedVersions(snapshot);
   };
 
   const snapshots = kernel.onChange(apply);
