@@ -427,8 +427,12 @@ export interface IpcAuthTokenStore {
   acceptVerifiedSignIn?(
     token: string,
     accept: () => number | null,
-    takeover: PendingTakeover | null,
   ): Promise<number | null>;
+  confirmTakeover?(
+    approval: PendingTakeover,
+    token: string,
+    current: () => boolean,
+  ): Promise<void>;
   cancelPendingSignIn?(
     accountId: string,
     pendingToken: string,

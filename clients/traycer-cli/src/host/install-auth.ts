@@ -610,6 +610,8 @@ export function formatCredentialProvisionNote(
   switch (outcome.kind) {
     case "active":
       return outcome.minted ? "host authorized" : null;
+    case "registration-superseded":
+      return "Sign in again";
     case "team-unavailable":
       return "the team's computer is waiting to reconnect; no personal sign-in is needed";
     case "unreachable":

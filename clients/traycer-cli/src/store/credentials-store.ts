@@ -44,7 +44,7 @@ const CONTINUATION_RETRY_MS = 1_000;
 const COMMIT_RETRY_ATTEMPTS = 3;
 
 type CliStore = CredentialsMutationStore &
-  Pick<ObservableCredentialsMutationStore, "readCommitted">;
+  Pick<ObservableCredentialsMutationStore, "withCommittedLogin">;
 export function createCliCredentialsStore(): CliStore {
   const credentialsPath = cliCredentialsPath(config.environment);
   return createCredentialsMutationStore({

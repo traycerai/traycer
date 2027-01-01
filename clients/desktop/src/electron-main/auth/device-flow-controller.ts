@@ -58,7 +58,11 @@ export type DeviceFlowStartOutcome =
 export interface DeviceFlowStartHandlers {
   readonly attemptId?: string;
   readonly takeover?: PersonalTakeover["request"];
-  readonly onApproval?: (token: string, intentId: string) => void;
+  readonly onApproval?: (
+    token: string,
+    intentId: string,
+    refreshToken: string,
+  ) => void;
   readonly signal?: AbortSignal;
   /**
    * Delivers the terminal outcome to the renderer that started the attempt.
@@ -232,7 +236,11 @@ export class DeviceFlowController {
       return;
     }
     if (result.kind === "authorized" && result.takeoverIntentId) {
-      handlers.onApproval?.(result.token, result.takeoverIntentId);
+      handlers.onApproval?.(
+        result.token,
+        result.takeoverIntentId,
+        result.refreshToken,
+      );
       handlers.onResult(attemptId, {
         kind: "authorized",
         token: result.token,

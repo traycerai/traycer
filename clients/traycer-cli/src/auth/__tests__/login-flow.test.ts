@@ -41,7 +41,7 @@ const { fakeStore, signInMock } = vi.hoisted(() => {
     signInMock,
     fakeStore: {
       read: vi.fn(),
-      readCommitted: vi.fn(),
+      withCommittedLogin: vi.fn(),
       rotate: vi.fn(),
       signIn: signInMock,
       signOut: vi.fn(),
@@ -216,14 +216,19 @@ describe("runDeviceAuthFlow", () => {
           refreshToken: "minted-refresh",
           takeoverIntentId: intentId,
         });
-        fakeStore.readCommitted.mockResolvedValue({
-          user: { id: "u1" },
-          token: "minted-bearer",
-        });
+        fakeStore.withCommittedLogin.mockImplementation(async (visit) =>
+          visit({
+            refreshToken: "minted-refresh",
+            user: { id: "u1" },
+            token: "minted-bearer",
+          }),
+        );
         const result = runDeviceAuthFlow(makeCtx(), source);
         await started.promise;
         await vi.advanceTimersByTimeAsync(10000);
-        await result;
+        expect((await result).confirmedTakeover).toBe(
+          source === "login" ? true : undefined,
+        );
         const scope = startAuthMock.mock.calls[0][1].takeover;
         if (source === "install") {
           expect(scope).toBeUndefined();

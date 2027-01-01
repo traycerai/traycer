@@ -51,12 +51,20 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   });
 
   const credentialProvision = await provisionRunningHostCredential(ctx);
-  await mintHostTokenForNewSignIn(ctx);
+  if (credentialProvision?.kind !== "registration-superseded")
+    await mintHostTokenForNewSignIn(ctx);
   return {
     data: { user: result.user, bootstrap: null, credentialProvision },
     human: ctx.runtime.json
       ? null
-      : formatSignedIn(result.user, credentialProvision),
+      : formatSignedIn(
+          result.user,
+          // The host may still be observing the sign-in we just confirmed.
+          result.confirmedTakeover &&
+            credentialProvision?.kind === "registration-superseded"
+            ? null
+            : credentialProvision,
+        ),
     exitCode: 0,
   };
 };

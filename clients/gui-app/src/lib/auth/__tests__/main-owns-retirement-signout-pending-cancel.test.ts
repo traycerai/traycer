@@ -322,9 +322,9 @@ describe("main owns retirement: sign-out lifecycle", () => {
       );
       const observeVerification = vi
         .spyOn(pair.file.store, "acceptVerifiedSignIn")
-        .mockImplementation(async (candidate, accept, takeover) => {
+        .mockImplementation(async (candidate, accept) => {
           verified.resolve();
-          return acceptVerifiedSignIn(candidate, accept, takeover);
+          return acceptVerifiedSignIn(candidate, accept);
         });
       let removal: Promise<unknown> | undefined;
       let adoption: Promise<unknown> | undefined;

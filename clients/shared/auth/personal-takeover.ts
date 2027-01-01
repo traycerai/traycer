@@ -120,14 +120,23 @@ export async function personalTakeoverFor(
   };
 }
 
+export function signInPairFingerprint(pair: {
+  token: string;
+  refreshToken: string;
+}): string {
+  return digest(JSON.stringify([pair.token, pair.refreshToken]));
+}
+
 /** Call only after interactive acceptance. A WAL repair can make a failed
  * sign-in readable, but must never create consent. */
 export async function confirmPersonalTakeover(
   scope: PersonalTakeover,
   intentId: string,
   token: string,
-  store: Pick<ObservableCredentialsMutationStore, "readCommitted">,
-): Promise<void> {
+  pairFingerprint: string,
+  store: Pick<ObservableCredentialsMutationStore, "withCommittedLogin">,
+  current: () => boolean,
+): Promise<boolean> {
   const target = join(scope.directory, "host-takeover.json");
   const tmp = target + "." + scope.request.attemptId + ".tmp";
   const file = await open(tmp, "wx", 0o600);
@@ -146,12 +155,25 @@ export async function confirmPersonalTakeover(
     } finally {
       await file.close();
     }
-    const credentials = await store.readCommitted(null);
-    if (credentials?.user.id !== scope.ownerId || credentials.token !== token)
-      return;
-    const pause = await observe(scope.directory);
-    if (pause?.pause !== scope.pause || pause.tenure !== scope.tenure) return;
-    await rename(tmp, target);
+    let published = false;
+    await store.withCommittedLogin(async (credentials) => {
+      if (
+        credentials.user.id !== scope.ownerId ||
+        credentials.token !== token ||
+        signInPairFingerprint(credentials) !== pairFingerprint
+      )
+        return;
+      const pause = await observe(scope.directory);
+      if (
+        pause?.pause !== scope.pause ||
+        pause.tenure !== scope.tenure ||
+        !current()
+      )
+        return;
+      await rename(tmp, target);
+      published = true;
+    });
+    return published;
   } finally {
     await unlink(tmp).catch(() => undefined);
   }

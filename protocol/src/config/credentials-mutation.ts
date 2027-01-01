@@ -319,6 +319,11 @@ type LoginSource = "ordinary" | "committed";
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
   /** Locked recovery authority. Never serves a pending or uncommitted pair. */
   readCommitted(signal: AbortSignal | null): Promise<StoredCredentials | null>;
+  /** The callback runs under the same mutation lock as the committed read.
+   * It must not call back into the store. */
+  withCommittedLogin(
+    visit: (file: StoredCredentials) => Promise<void>,
+  ): Promise<void>;
   rotateCommitted(
     args: CommittedLoginRotation,
   ): Promise<StoredCredentials | null>;
@@ -1269,8 +1274,9 @@ export function createCredentialsMutationStore(
 
   // A recovery caller may act on disk authority only. In particular, a
   // commit-failed MutationResult deliberately carries an in-memory credential.
-  async function readCommitted(
+  async function committedRead(
     signal: AbortSignal | null,
+    visit: ((file: StoredCredentials) => Promise<void>) | null,
   ): Promise<StoredCredentials | null> {
     const result = await runMutation(
       signal,
@@ -1295,10 +1301,15 @@ export function createCredentialsMutationStore(
             rejection: null,
           };
         }
+        await visit?.(file);
         return { outcome: "applied", credentials: file, rejection: null };
       },
     );
     return result.outcome === "applied" ? result.credentials : null;
+  }
+
+  function readCommitted(signal: AbortSignal | null) {
+    return committedRead(signal, null);
   }
 
   async function committedLoginIsUsable(
@@ -2052,6 +2063,9 @@ export function createCredentialsMutationStore(
   return {
     read,
     readCommitted,
+    async withCommittedLogin(visit) {
+      await committedRead(null, visit);
+    },
     rotateCommitted,
     observe,
     hasCredentialUndo,

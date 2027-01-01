@@ -2171,6 +2171,8 @@ export type DeviceFlowResult =
 export interface DeviceFlowSession {
   readonly authorization: DeviceFlowAuthorization;
   onResult(handler: (result: DeviceFlowResult) => void): Disposable;
+  /** Only the originating flow may acknowledge a saved and applied sign-in. */
+  accepted?(): void;
   /**
    * Nudges the shell-side poll loop to dispatch a `/device/token` poll
    * immediately (collapsing the remaining interval wait). Best-effort and

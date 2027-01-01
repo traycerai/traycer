@@ -296,7 +296,7 @@ describe("the hostTokensSnapshot handler", () => {
       now: () => 0,
     });
     await store.signIn(original, original.user);
-    await store.acceptVerifiedSignIn(original.token, () => 1, null);
+    await store.acceptVerifiedSignIn(original.token, () => 1);
     await tokens.obtain(userId, hostId, false, { signal: null, owner: null });
     const bridge = registerWithStore(tokens, store, window);
     const read = vi.spyOn(store, "get");
@@ -342,16 +342,10 @@ describe("the hostTokensSnapshot handler", () => {
         },
         credentialVersion: 0,
       };
-      await store.acceptVerifiedSignIn(
-        replacement.token,
-        () => {
-          const generation = bridge.authSession.beginCredentialSet(snapshot);
-          return bridge.authSession.setVerified(snapshot, generation)
-            ? 1
-            : null;
-        },
-        null,
-      );
+      await store.acceptVerifiedSignIn(replacement.token, () => {
+        const generation = bridge.authSession.beginCredentialSet(snapshot);
+        return bridge.authSession.setVerified(snapshot, generation) ? 1 : null;
+      });
       await vi.waitFor(async () => expect(await passExists()).toBe(false));
     } finally {
       bridge.dispose();

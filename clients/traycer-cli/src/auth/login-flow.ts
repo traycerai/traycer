@@ -30,10 +30,12 @@ import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
 import {
   personalTakeoverFor,
   confirmPersonalTakeover,
+  signInPairFingerprint,
 } from "../../../shared/auth/personal-takeover";
 import { hostEnrollmentRecordPath, cliChatPartCacheDir } from "../store/paths";
 
 interface LoginSuccess {
+  readonly confirmedTakeover?: true;
   readonly token: string;
   readonly user: {
     readonly id: string;
@@ -173,11 +175,25 @@ export async function runDeviceAuthFlow(
     });
   }
   const intentId = tokens.takeoverIntentId;
-  if (scoped && intentId)
-    await runWithCliStore((store) =>
-      confirmPersonalTakeover(scoped, intentId, tokens.token, store),
-    ).catch(() => undefined);
-  return { token: tokens.token, user, authnBaseUrl };
+  const confirmedTakeover =
+    scoped &&
+    intentId &&
+    (await runWithCliStore((store) =>
+      confirmPersonalTakeover(
+        scoped,
+        intentId,
+        tokens.token,
+        signInPairFingerprint(credentials),
+        store,
+        () => true,
+      ),
+    ).catch(() => undefined));
+  return {
+    token: tokens.token,
+    user,
+    authnBaseUrl,
+    ...(confirmedTakeover && { confirmedTakeover: true }),
+  };
 }
 
 export async function persistLoginCredentials(

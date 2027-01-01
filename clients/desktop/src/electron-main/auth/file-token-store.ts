@@ -1,4 +1,7 @@
-import { confirmPersonalTakeover } from "@traycer-clients/shared/auth/personal-takeover";
+import {
+  confirmPersonalTakeover,
+  signInPairFingerprint,
+} from "@traycer-clients/shared/auth/personal-takeover";
 import type { PendingTakeover } from "../auth/pending-takeover";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
@@ -632,7 +635,6 @@ export class FileTokenStore {
         user: identity,
       };
       try {
-        this.appliedSignIn = null;
         const result = await this.store.signInObserved(
           credentials,
           (change) => {
@@ -668,7 +670,7 @@ export class FileTokenStore {
             `credentials sign-in did not apply: ${result.outcome}`,
           );
         }
-        this.appliedSignIn = bearerFingerprint(credentials.token);
+        this.appliedSignIn = signInPairFingerprint(credentials);
         return "saved";
       } catch (error) {
         if (!isDiskFullSignInError(error)) throw error;
@@ -897,7 +899,6 @@ export class FileTokenStore {
   acceptVerifiedSignIn(
     token: string,
     accept: () => number | null,
-    takeover: PendingTakeover | null,
   ): Promise<number | null> {
     // Only the final publication takes the mutation lane. Verification itself
     // can run while cancel or undo holds it.
@@ -913,28 +914,34 @@ export class FileTokenStore {
       )
         return null;
       const version = accept();
-      if (version !== null) {
-        if (
-          takeover &&
-          this.lastSignIn?.saved.token === token &&
-          this.appliedSignIn === bearerFingerprint(token)
-        ) {
-          await confirmPersonalTakeover(
-            takeover.scope,
-            takeover.intentId,
-            token,
-            this.store,
-          ).catch(() => undefined);
-        }
-        this.settleSignIn(token);
-      }
+      if (version !== null) this.settleSignIn(token);
       return version;
     });
   }
 
+  // A sibling can settle the very same session before the initiating
+  // document acknowledges it. Only a successful save advances this witness.
+  confirmTakeover(
+    approval: PendingTakeover,
+    token: string,
+    current: () => boolean,
+  ): Promise<void> {
+    return this.enqueue(async () => {
+      const live = () =>
+        !this.disposed && approval.pair === this.appliedSignIn && current();
+      if (!live()) return;
+      await confirmPersonalTakeover(
+        approval.scope,
+        approval.intentId,
+        token,
+        approval.pair,
+        this.store,
+        live,
+      );
+    });
+  }
+
   private settleSignIn(token: string): void {
-    if (this.appliedSignIn === bearerFingerprint(token))
-      this.appliedSignIn = null;
     this.signInOwners.delete(bearerFingerprint(token));
     if (this.lastSignIn?.saved.token === token) this.lastSignIn = null;
   }
