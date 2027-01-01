@@ -83,6 +83,24 @@ describe("<SandboxShapeSheet />", () => {
       fireEvent.click(systemButton("Windows"));
     }
 
+    it("offers no macOS from a catalogue that lists a Mac provider", () => {
+      withWindowsProvider();
+      const [linux] = CATALOGUE.providers;
+      state.catalogueInUse = {
+        providers: [
+          { ...linux, provider: "daytona-mac", os: ["macos"] },
+          ...state.catalogueInUse.providers,
+        ],
+      };
+      renderSheet(vi.fn());
+
+      expect(
+        within(screen.getByRole("group", { name: "System" }))
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["Linux", "Windows"]);
+    });
+
     it("changes nothing when the pressed system is pressed again", () => {
       withWindowsProvider();
       renderSheet(vi.fn());

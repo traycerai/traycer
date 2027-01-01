@@ -402,3 +402,23 @@ describe("sandboxRowFix", () => {
     ).toBeNull();
   });
 });
+
+describe("a Mac near removal", () => {
+  const mac: Partial<SandboxSummary> = {
+    ...removedAt(TOMORROW_MORNING),
+    os: "macos",
+  };
+
+  it("warns as a Linux row does", () => {
+    const linuxInput = inputOf(removedAt(TOMORROW_MORNING), {});
+    const macInput = inputOf(mac, {});
+
+    expect(sandboxRowStatus(macInput).next).toEqual(
+      sandboxRowStatus(linuxInput).next,
+    );
+    expect(sandboxRowStatus(macInput).next?.tone).toBe("warning");
+    expect(sandboxRowNeed(macInput)).toBe(
+      "This sandbox and the files on it are removed tomorrow.",
+    );
+  });
+});

@@ -35,9 +35,18 @@ import {
  * Money is in millicredits (`Mc`), the credit service's unit.
  */
 
-export type SandboxOs = "linux" | "windows";
+// Stored and live tool cards and setup failure notifications reach peers
+// independently of the HTTP reader's capabilities. Keep their enum frozen.
+export const sandboxLegacyOsSchema = lazySchema(() =>
+  z.enum(["linux", "windows"]),
+);
 
-export const sandboxOsSchema = lazySchema(() => z.enum(["linux", "windows"]));
+export const SANDBOX_MACOS_HEADER = "x-traycer-sandbox-macos";
+export const SANDBOX_MACOS_HEADER_VALUE = "1";
+export const sandboxOsSchema = lazySchema(() =>
+  z.enum(["linux", "windows", "macos"]),
+);
+export type SandboxOs = z.infer<typeof sandboxOsSchema>;
 
 /** `agent` is a sandbox host; `automation` is the per-user Automations pod. */
 export type SandboxKind = "agent" | "automation";

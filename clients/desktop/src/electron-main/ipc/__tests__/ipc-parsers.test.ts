@@ -191,6 +191,12 @@ describe("parseSandboxCreateRequest", () => {
     });
   });
 
+  // The parser reads the system; refusing to create a Mac is the server's.
+  it("passes a macOS request through with every field", () => {
+    const request = { ...VALID, os: "macos" };
+    expect(parseSandboxCreateRequest(request)).toStrictEqual(request);
+  });
+
   it("keeps a null environmentId as the caller's own principal's environment", () => {
     expect(
       parseSandboxCreateRequest({ ...VALID, environmentId: null })

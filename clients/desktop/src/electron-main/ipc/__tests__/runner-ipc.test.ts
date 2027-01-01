@@ -2350,6 +2350,58 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
+  it("forwards a renderer's macOS create request to the control plane", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    bridge.authSession.setVerified(
+      {
+        status: "signed-in",
+        token: "bearer-1",
+        profile: {
+          userId: "account-macos",
+          userName: "test",
+          email: "test@example.invalid",
+        },
+        credentialVersion: 0,
+      },
+      bridge.authSession.beginSet(),
+    );
+    const request = {
+      os: "macos",
+      cpus: 8,
+      memoryMb: 16_384,
+      diskMb: null,
+      region: null,
+      displayName: "mac-box",
+      idleMinutes: null,
+      burst: false,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: null,
+      createdByTaskId: null,
+      clientRequestId: null,
+    };
+    const create = ipcMainState.handlers.get(RunnerHostInvoke.createSandbox);
+    if (create === undefined) throw new Error("create handler missing");
+
+    await create(bareEvent(), "bearer-1", request);
+
+    expect(createSandboxViaHttpMock).toHaveBeenCalledTimes(1);
+    expect(createSandboxViaHttpMock.mock.calls[0]?.[3]).toStrictEqual(request);
+    bridge.dispose();
+  });
+
   it("forwards the viewer's timezone to both cost reads, and rejects one that is neither a string nor null", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({

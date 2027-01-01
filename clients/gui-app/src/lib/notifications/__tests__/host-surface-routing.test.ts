@@ -697,3 +697,29 @@ describe("host surface notification routing", () => {
     expect(postedJumpForChat("bot-1", "host-a")?.target).toEqual(target);
   });
 });
+
+// Sandbox setup has two systems: a phone alert naming a third is not one.
+describe("a phone alert for a sandbox setup", () => {
+  const ALERT = { kind: "sandboxSetup", environmentId: "env-1" } as const;
+
+  it.each(["linux", "windows"])("opens the %s build it names", (os) => {
+    expect(parseNotificationPayload({ ...ALERT, os })).toEqual({
+      ...ALERT,
+      anchor: `sandbox-setup-build-${os}`,
+    });
+  });
+
+  it("is refused for macOS with no anchor to fall back on", () => {
+    expect(parseNotificationPayload({ ...ALERT, os: "macos" })).toBeNull();
+  });
+
+  it("opens the anchor it carries rather than a macOS build", () => {
+    expect(
+      parseNotificationPayload({
+        ...ALERT,
+        os: "macos",
+        anchor: "sandbox-setup-build-linux",
+      }),
+    ).toEqual({ ...ALERT, anchor: "sandbox-setup-build-linux" });
+  });
+});

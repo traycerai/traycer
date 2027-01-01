@@ -449,7 +449,9 @@ export function useChatSandboxTarget(
   // identity so the setup answer, and the transcript built from it, do too.
   return useMemo(
     () =>
-      environmentId === null || os === null ? null : { environmentId, os },
+      environmentId === null || os === null || os === "macos"
+        ? null
+        : { environmentId, os },
     [environmentId, os],
   );
 }

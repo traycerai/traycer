@@ -104,7 +104,7 @@ function parseConfiguration(value: unknown): StageConfiguration | null {
 function parseShape(value: unknown): StageShape | null {
   if (
     !isRecord(value) ||
-    (value.os !== "linux" && value.os !== "windows") ||
+    (value.os !== "linux" && value.os !== "windows" && value.os !== "macos") ||
     typeof value.cpus !== "number" ||
     typeof value.memoryMb !== "number" ||
     typeof value.region !== "string" ||

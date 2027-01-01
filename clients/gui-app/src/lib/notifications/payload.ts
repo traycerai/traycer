@@ -11,7 +11,7 @@ import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/contracts";
 import { botIdSchema } from "@traycer/protocol/host/bot/schemas";
-import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
+import { sandboxLegacyOsSchema } from "@traycer/protocol/host/sandbox-control";
 import {
   existingEpicTabIntentWithNestedFocus,
   navigateToTabIntent,
@@ -464,7 +464,7 @@ function parseEnvironmentPayload(
 function parseSandboxSetupAnchor(
   value: Record<string, unknown>,
 ): string | null {
-  const os = sandboxOsSchema.safeParse(value.os);
+  const os = sandboxLegacyOsSchema.safeParse(value.os);
   return os.success
     ? sandboxSetupBuildAnchor(os.data)
     : readString(value.anchor);

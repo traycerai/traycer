@@ -676,6 +676,45 @@ describe("<SandboxRowActions />", () => {
     expect(statusLines()).toEqual(before);
   });
 
+  // The server refuses a Mac's idle settings, and the extension is one.
+  it("offers a Mac near removal no extension, under the same warning as Linux", async () => {
+    const now = Date.now();
+    const draw = async (os: SandboxSummary["os"]) => {
+      renderRow(
+        <DrawnSandboxRowActions
+          {...SETTINGS_ROW}
+          summary={sandboxSummaryFixture({
+            os,
+            state: "stopped",
+            burst: false,
+            frozen: false,
+            destroyAfterRestingMinutes: 60,
+            destroyAt: now + 1_000,
+          })}
+          now={now}
+        />,
+      );
+      const [, warning] = statusLines();
+      const menu = await rowMenu("build-box");
+      cleanup();
+      return { warning, menu };
+    };
+
+    const linux = await draw("linux");
+    const mac = await draw("macos");
+
+    expect(linux.menu.slice(0, 3)).toEqual([
+      "Give it another 1 hour",
+      "—",
+      "Start",
+    ]);
+    expect(mac.menu[0]).toBe("Start");
+    expect(mac.menu).not.toContain("Give it another 1 hour");
+    expect(mac.menu).toContain("Destroy");
+    expect(linux.warning).not.toBeNull();
+    expect(mac.warning).toBe(linux.warning);
+  });
+
   it("puts Retry destroy first on a failed create whose Destroy failed, and asks again", async () => {
     const client = new QueryClient();
     await leaveFailedSandboxOperation(client, "sbx-failed", "destroy", "u1");

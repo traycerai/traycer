@@ -475,7 +475,7 @@ function settingsRowActions(
   const lifecycle = sandboxCardActions(
     summary.state,
     summary.frozen,
-    summary.kind,
+    summary,
     true,
   ).filter(
     (action) =>
@@ -671,7 +671,10 @@ function lifecycleMenuGroups(input: {
     addCredits: input.frozenOffersAddCredits
       ? addCreditsPlace(shown, input.creditsPressedFor)
       : null,
-    giveAnother: sandboxGiveAnotherLabel(input.summary, input.now),
+    giveAnother:
+      input.summary.os === "macos"
+        ? null
+        : sandboxGiveAnotherLabel(input.summary, input.now),
     setupFailed: settingsFailure && terminal === null,
     runs: input.runs,
   });

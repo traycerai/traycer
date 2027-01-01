@@ -4,7 +4,7 @@ import {
 } from "@traycer/protocol/common/registry";
 import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { managedCommandStatusSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
-import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
+import { sandboxLegacyOsSchema } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSetupRepositorySchema } from "@traycer/protocol/host/sandbox-setup";
 import { webhookStampSchema } from "@traycer/protocol/environment/connector-webhooks";
 import {
@@ -1202,7 +1202,7 @@ export const toolCallSandboxCreatedSchema = lazySchema(() =>
     sandboxId: z.string(),
     hostId: z.string(),
     name: z.string(),
-    os: sandboxOsSchema,
+    os: sandboxLegacyOsSchema,
     cpus: z.number().positive(),
     memoryMb: z.number().int().positive(),
   }),

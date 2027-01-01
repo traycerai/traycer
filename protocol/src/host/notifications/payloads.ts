@@ -29,7 +29,7 @@ import {
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { epicArtifactKindSchema } from "@traycer/protocol/common/registry";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
+import { sandboxLegacyOsSchema } from "@traycer/protocol/host/sandbox-control";
 import {
   taskMoveEndReasonSchema,
   taskMoveIdSchema,
@@ -1588,7 +1588,7 @@ export const hostNotificationSetupImageFailedPayloadSchema = lazySchema(() =>
     .object({
       kind: z.literal("setup_image_failed"),
       environmentId: idSchema,
-      os: sandboxOsSchema,
+      os: sandboxLegacyOsSchema,
       versionNumber: z.number().int().positive().nullable(),
       origin: setupOriginSchema.nullable(),
     })
