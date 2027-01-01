@@ -1172,7 +1172,9 @@ describe("useLandingComposerActions", () => {
         toolbar: defaultToolbar(),
       });
     };
-    vi.mocked(toast.info).mockReturnValueOnce("worktree-notice");
+    vi.mocked(toast.info)
+      .mockReturnValueOnce("worktree-notice")
+      .mockReturnValueOnce("worktree-notice");
     act(press);
     act(press);
 
@@ -1193,6 +1195,12 @@ describe("useLandingComposerActions", () => {
         })
       ],
     ).toBeDefined();
+    act(() => {
+      useWorktreeIntentStagingStore
+        .getState()
+        .setSuspendedWorkspacePaths(key, []);
+    });
+    expect(toast.dismiss).toHaveBeenCalledWith("worktree-notice");
     queryClient.clear();
   });
 

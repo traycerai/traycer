@@ -29,6 +29,7 @@ interface DriverProbe {
   readonly open: (kind: ScenarioKind) => void;
   readonly send: (text: string, options: { image: boolean }) => string;
   readonly lastMessageId: () => string | null;
+  readonly acceptedSendCount: () => number;
   readonly host: {
     readonly accept: (messageId: string) => void;
     readonly turnStarted: (messageId: string) => void;
@@ -498,14 +499,23 @@ test("confirming a composition in a chat does not send it", async ({
     selectionEnd: 2,
   });
   await nextFrames(page, 2);
+  const accepted = () =>
+    page.evaluate(() => window.__send?.acceptedSendCount());
+  const committed = await editor.evaluateHandle((node) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    node.addEventListener("compositionend", () => resolve(), { once: true });
+    return { promise };
+  });
   await page.keyboard.press("Enter");
   await nextFrames(page, 3);
-  expect(await page.evaluate(() => window.__send?.lastMessageId())).toBeNull();
+  expect(await accepted()).toBe(0);
   await expect(editor).toHaveText("seed日本");
   await cdp.send("Input.insertText", { text: "日本" });
+  await committed.evaluate((commit) => commit.promise);
+  await nextFrames(page, 2);
   await expect(editor).toHaveText("seed日本");
+  expect(await accepted()).toBe(0);
   await page.keyboard.press("Enter");
-  await expect
-    .poll(() => page.evaluate(() => window.__send?.lastMessageId()))
-    .toBeTruthy();
+  await expect(editor).toHaveText("");
+  expect(await accepted()).toBe(1);
 });
