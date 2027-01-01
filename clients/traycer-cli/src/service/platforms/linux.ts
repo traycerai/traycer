@@ -9,6 +9,13 @@ import {
 import { noteStopTargetProgress, runAtStopTargetEdge } from "../stop-target";
 import { guardedHostStop } from "../guarded-host-stop";
 import { dirname, isAbsolute } from "node:path";
+import { hostHomeDir } from "../../store/paths";
+import {
+  hostHolderProcessGone,
+  hostHolderRecordPathIn,
+  readHostHolderEvidenceAt,
+} from "../../host/holder-record";
+import { recordedHostSlotIsEmpty } from "../../host/windows-restart-incumbent";
 import { readLiveSupervisorRun } from "../../host/live-supervisor-run";
 import {
   publishedHostProcessGone,
@@ -97,7 +104,7 @@ export function createLinuxController(
   };
   return {
     install: (options) => installService(options, run),
-    uninstall: (options) => uninstallService(options, run),
+    uninstall: (options) => uninstallService(options, run, runner === null),
     status: (label) => statusService(label),
     stop: async (label, options) => {
       if (!options.force && options.shutdownMode === "require-cooperative") {
@@ -393,8 +400,27 @@ async function tryEnableLinger(run: ProcessRunner): Promise<void> {
 async function uninstallService(
   options: UninstallServiceOptions,
   run: ProcessRunner,
+  systemRunner: boolean,
 ): Promise<void> {
-  await run(
+  const confirmIdle = async () => {
+    if (!options.removalStopped && !options.force) return "idle";
+    const state = await linuxRemovalState(
+      options.label,
+      systemRunner ? null : run,
+    );
+    if (state === null)
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        message: "Could not confirm the host service stopped. Try again.",
+        details: null,
+        exitCode: 1,
+      });
+    return state;
+  };
+  await verifyServiceMutationAuthority();
+  if ((await confirmIdle()) === "absent") return;
+  options.onRemovalStarted?.();
+  const disabled = await run(
     "systemctl",
     ["--user", "disable", "--now", unitName(options.label)],
     {
@@ -404,7 +430,20 @@ async function uninstallService(
       tolerateNonZeroExit: true,
     },
   );
+  if (
+    disabled.exitCode !== 0 &&
+    (options.removalStopped ||
+      options.force ||
+      (await fileExists(serviceManifestPath(options.label))))
+  )
+    throw cliError({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: "Could not disable the host service. Try again.",
+      details: { unit: unitName(options.label) },
+      exitCode: 1,
+    });
   await verifyServiceMutationAuthority();
+  await confirmIdle();
   await rm(serviceManifestPath(options.label), { force: true });
   await run("systemctl", ["--user", "daemon-reload"], {
     env: undefined,
@@ -1072,7 +1111,14 @@ export async function linuxServiceTeardownSettled(
     }
   }
   if (runner === null && (await linuxSystemdManagerAbsent())) return true;
-  const run = runner ?? runCommand;
+  const state = await settledUnit(label, runner ?? runCommand);
+  return operation === "disable" ? state === "absent" : state !== null;
+}
+
+async function settledUnit(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<"absent" | "idle" | "registration-unknown" | null> {
   const result = await run(
     "systemctl",
     [
@@ -1089,7 +1135,7 @@ export async function linuxServiceTeardownSettled(
       tolerateNonZeroExit: true,
     },
   );
-  if (result.exitCode !== 0) return false;
+  if (result.exitCode !== 0) return null;
   const fields = new Map<string, string>();
   for (const line of result.stdout.split("\n")) {
     const equals = line.indexOf("=");
@@ -1098,16 +1144,58 @@ export async function linuxServiceTeardownSettled(
   }
   const state = fields.get("ActiveState");
   const substate = fields.get("SubState");
-  return (
-    (state === "inactive" || state === "failed") &&
-    (substate === "dead" || substate === "failed") &&
-    fields.get("MainPID") === "0" &&
-    fields.get("ControlPID") === "0" &&
-    fields.get("Job") === "" &&
-    (operation === "stop" ||
-      (fields.get("LoadState") === "not-found" &&
-        fields.get("UnitFileState") === ""))
-  );
+  if (
+    (state !== "inactive" && state !== "failed") ||
+    (substate !== "dead" && substate !== "failed") ||
+    fields.get("MainPID") !== "0" ||
+    fields.get("ControlPID") !== "0" ||
+    fields.get("Job") !== ""
+  )
+    return null;
+  if (
+    fields.get("LoadState") === "not-found" &&
+    fields.get("UnitFileState") === ""
+  )
+    return "absent";
+  return fields.get("LoadState") === "loaded" ? "idle" : "registration-unknown";
+}
+
+// A host may own the data root before it publishes pid.json. Check the
+// manager as well: an activating unit need not have written either file.
+export async function linuxRemovalState(
+  label: ServiceLabel,
+  runner: ProcessRunner | null,
+): Promise<"idle" | "absent" | null> {
+  try {
+    const state =
+      runner === null && (await linuxSystemdManagerAbsent())
+        ? "absent"
+        : await settledUnit(label, runner ?? runCommand);
+    if (state === null || state === "registration-unknown") return null;
+    const holder = await readHostHolderEvidenceAt(
+      hostHolderRecordPathIn(hostHomeDir(label.environment)),
+      label.environment,
+    );
+    if (
+      holder.kind === "unreadable" ||
+      (holder.kind === "read" && !hostHolderProcessGone(holder.holder))
+    )
+      return null;
+    if (!recordedHostSlotIsEmpty(label.environment)) return null;
+    if (state === "absent") {
+      try {
+        await lstat(serviceManifestPath(label));
+      } catch (error) {
+        if (isErrnoException(error) && error.code === "ENOENT") return "absent";
+        throw error;
+      }
+      return null;
+    }
+    return state;
+  } catch (cause) {
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    return null;
+  }
 }
 
 /**

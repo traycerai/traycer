@@ -54,6 +54,9 @@ export async function publishHostStartAdoption(
     origin,
   );
   return {
+    get hostSpawned() {
+      return lease.hostSpawned === true;
+    },
     // A timeout leaves this lease exactly as it was; the service's own records
     // are read into the same error for the tags its capture carries.
     waitForSpawn: async (): Promise<number | void> => {

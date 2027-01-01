@@ -1080,6 +1080,7 @@ describe("initial chat handoff route coordinator", () => {
       content: HANDOFF_CONTENT,
       files: NO_FILES,
       settings: HANDOFF_SETTINGS,
+      historyOverride: undefined,
       accountContext: { type: "PERSONAL" },
       worktreeIntent: null,
       placement: null,

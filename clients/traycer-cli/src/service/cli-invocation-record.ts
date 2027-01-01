@@ -227,7 +227,7 @@ export interface ServiceRemovalRecordContext {
 }
 
 export interface ServiceUninstallRecordOptions extends ServiceRemovalRecordContext {
-  readonly uninstall: () => Promise<void>;
+  readonly uninstall: () => Promise<void | { readonly refused: unknown }>;
   readonly waitMs: number;
   readonly pollIntervalMs: number;
 }
@@ -611,23 +611,24 @@ export async function runServiceRegistrationWithInvocationRecord(
 export async function runServiceUninstallWithInvocationRecord(
   options: ServiceUninstallRecordOptions,
 ): Promise<void> {
-  await runServiceRemovalWithInvocationRecord<void>({
+  const result = await runServiceRemovalWithInvocationRecord({
     environment: options.environment,
     hostHomeDir: options.hostHomeDir,
     serviceLabel: options.serviceLabel,
     operation: "uninstalled",
     remove: options.uninstall,
-    removed: () => true,
+    removed: (outcome) => outcome === undefined,
     waitMs: options.waitMs,
     pollIntervalMs: options.pollIntervalMs,
   });
+  if (result !== undefined) throw result.refused;
 }
 
 /**
  * Run an OS operation that may remove this label's registration inside the
  * record transaction, and invalidate the record exactly when it did.
  *
- * `uninstall` is the unconditional case (`removed` is always true). The
+ * A refused uninstall keeps the live record until teardown begins. The
  * competing-registration repair is the conditional one: it re-probes
  * ownership itself and only sometimes boots the CLI label out, and the record
  * of a registration that was retired - or half-retired - must not outlive it

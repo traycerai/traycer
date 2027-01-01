@@ -225,6 +225,7 @@ describe("browser annotation attach to send", () => {
 
     render(
       <BrowserAnnotationCard
+        locked={false}
         layout="card"
         onOpenPicture={() => undefined}
         record={record}

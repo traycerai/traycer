@@ -893,7 +893,7 @@ describe("a staged update whose running host refuses the claim", () => {
   ] as const;
 
   it.each(refusals)(
-    "$denied ends the real apply failed with its sentence after one @1.3 claim",
+    "$denied ends the real apply failed with its sentence after one @1.4 claim",
     async ({ denied, code, message }) => {
       computerAt(TODAYS_LIST);
       const incumbent = door;
@@ -923,11 +923,12 @@ describe("a staged update whose running host refuses the claim", () => {
       expect(incumbent.claimShutdowns).toHaveLength(1);
       const claim = incumbent.claimShutdowns[0];
       if (claim === undefined) throw new Error("expected the shutdown claim");
-      expect(claim.schemaVersion).toEqual({ major: 1, minor: 3 });
+      expect(claim.schemaVersion).toEqual({ major: 1, minor: 4 });
       expect(claim.params).toMatchObject({
         intent: "restart",
         restartCause: "update",
       });
+      expect(claim.params).not.toHaveProperty("purpose", "removal");
       expect(computer.relaunch).not.toHaveBeenCalled();
 
       const recorded = await readUpdateAttemptRecord(hostHome);

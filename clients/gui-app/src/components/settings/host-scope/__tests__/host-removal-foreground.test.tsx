@@ -17,6 +17,12 @@ vi.mock("sonner", () => ({
   },
 }));
 
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useRouter: () => null,
+  useNavigate: () => vi.fn(),
+}));
+
 import {
   act,
   cleanup,
@@ -83,6 +89,7 @@ function buildManagement(
     installVersion: notImplemented("installVersion"),
     uninstallHost: notImplemented("uninstallHost"),
     restartHost: notImplemented("restartHost"),
+    checkTraycerRemoval: () => Promise.resolve({ kind: "stopped" }),
     uninstallTraycer,
     clearRemoval: () => Promise.resolve(),
     getHostLogs: notImplemented("getHostLogs"),
@@ -170,6 +177,16 @@ function renderDangerZone(options: {
   };
 }
 
+/** The open dialog's action, once the check has answered that nothing runs. */
+async function enabledConfirm(): Promise<HTMLButtonElement> {
+  const confirm =
+    await screen.findByTestId<HTMLButtonElement>("confirm-action");
+  await waitFor(() => {
+    expect(confirm.disabled).toBe(false);
+  });
+  return confirm;
+}
+
 function describedText(element: HTMLElement): string | null {
   const describedById = element.getAttribute("aria-describedby");
   if (describedById === null) return null;
@@ -216,15 +233,12 @@ describe("Remove Traycer during a foreground host run", () => {
     });
 
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
-    await screen.findByRole("dialog");
+    const confirmAction = await enabledConfirm();
 
     act(() => {
       pushLifecycleView(lifecycleView("foreground", MANAGED_IDLE));
     });
 
-    const confirmAction = (await screen.findByTestId(
-      "confirm-action",
-    )) as HTMLButtonElement;
     await waitFor(() => {
       expect(confirmAction.disabled).toBe(true);
     });
@@ -253,7 +267,7 @@ describe("Remove Traycer during a foreground host run", () => {
     });
 
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
-    fireEvent.click(await screen.findByTestId("confirm-action"));
+    fireEvent.click(await enabledConfirm());
     await waitFor(() => {
       expect(uninstallTraycer).toHaveBeenCalledOnce();
     });
@@ -290,7 +304,7 @@ describe("Remove Traycer during a foreground host run", () => {
     const item = await screen.findByTestId("settings-remove-traycer");
     expect(item.getAttribute("aria-disabled")).toBeNull();
     fireEvent.click(item);
-    fireEvent.click(await screen.findByTestId("confirm-action"));
+    fireEvent.click(await enabledConfirm());
 
     await waitFor(() => {
       expect(uninstallTraycer).toHaveBeenCalledOnce();
@@ -314,7 +328,7 @@ describe("Remove Traycer's declined-uninstall notice", () => {
     });
 
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
-    fireEvent.click(await screen.findByTestId("confirm-action"));
+    fireEvent.click(await enabledConfirm());
 
     await waitFor(() => {
       expect(uninstallTraycer).toHaveBeenCalledOnce();
@@ -342,7 +356,7 @@ describe("Remove Traycer's declined-uninstall notice", () => {
     });
 
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
-    fireEvent.click(await screen.findByTestId("confirm-action"));
+    fireEvent.click(await enabledConfirm());
 
     await waitFor(() => {
       expect(uninstallTraycer).toHaveBeenCalledOnce();
@@ -364,7 +378,7 @@ describe("Remove Traycer's declined-uninstall notice", () => {
     });
 
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
-    fireEvent.click(await screen.findByTestId("confirm-action"));
+    fireEvent.click(await enabledConfirm());
 
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalled();
@@ -394,7 +408,7 @@ describe("Remove Traycer's declined-uninstall notice", () => {
     });
 
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
-    fireEvent.click(await screen.findByTestId("confirm-action"));
+    fireEvent.click(await enabledConfirm());
 
     expect(
       await screen.findByTestId("settings-quit-after-uninstall"),
@@ -424,8 +438,9 @@ describe("Remove Traycer's declined-uninstall notice", () => {
     });
 
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
-    fireEvent.click(await screen.findByTestId("confirm-action"));
+    fireEvent.click(await enabledConfirm());
     fireEvent.click(await screen.findByTestId("settings-retry-uninstall"));
+    fireEvent.click(await enabledConfirm());
 
     await screen.findByTestId("settings-retry-uninstall-spinner");
     expect(screen.getByTestId("settings-retry-uninstall")).toHaveProperty(

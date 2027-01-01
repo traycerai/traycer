@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -460,6 +461,7 @@ async function writeStaged(
     executableSha256: null,
     ...overrides,
   };
+  writeRuntimeDependencies(stagedDir, record);
   await writeHostStagedRecordAt(stagedDir, record);
   return record;
 }

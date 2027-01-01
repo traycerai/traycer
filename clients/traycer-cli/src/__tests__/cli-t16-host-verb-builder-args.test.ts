@@ -16,7 +16,9 @@ import * as cgroupRelocationModule from "../host/cgroup-relocation";
 import * as hostEnsureModule from "../commands/host-ensure";
 import * as hostInstallModule from "../commands/host-install";
 import * as hostLifecycleModule from "../commands/host-lifecycle";
+import * as hostRemovalCheckModule from "../commands/host-removal-check";
 import * as hostRestartModule from "../commands/host-restart";
+import * as hostStatusModule from "../commands/host-status";
 import * as hostStopModule from "../commands/host-stop";
 import { refreshServiceDefinitionUnderContender } from "../commands/service-refresh";
 import { hostHomeDir } from "../store/paths";
@@ -137,6 +139,18 @@ describe("host verb --if-idle / mode builder arguments", () => {
     await parseCommand(["host", "restart"], ["--if-idle"]);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0]?.[0]).toMatchObject({ ifIdle: true });
+  });
+
+  it("`host status --removal-check` runs the removal check in place of the status", async () => {
+    const check = vi
+      .spyOn(hostRemovalCheckModule, "hostRemovalCheckCommand")
+      .mockImplementation(stubCommand());
+    const status = vi
+      .spyOn(hostStatusModule, "hostStatusCommand")
+      .mockImplementation(stubCommand());
+    await parseCommand(["host", "status"], ["--removal-check"]);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(status).not.toHaveBeenCalled();
   });
 
   it("`host install --if-idle` reaches buildHostInstallCommand with team null by default", async () => {

@@ -2844,7 +2844,14 @@ describe("<ProviderReauthBanner />", () => {
     );
 
     await clickAuthenticate();
-    fireEvent.focus(screen.getByLabelText("Paste the code"));
+    mocks.touchLoginMutate.mockClear();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.advanceTimersByTime(50_000);
+      fireEvent.focus(screen.getByLabelText("Paste the code"));
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(mocks.touchLoginMutate).toHaveBeenCalledWith({
       providerId: "claude-code",
@@ -2872,7 +2879,7 @@ describe("<ProviderReauthBanner />", () => {
       await clickAuthenticate();
       await act(() => vi.advanceTimersByTimeAsync(181_000));
 
-      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(3);
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(4);
       expect(mocks.touchLoginMutate).toHaveBeenLastCalledWith({
         providerId: "claude-code",
         profileId: null,
@@ -2887,7 +2894,7 @@ describe("<ProviderReauthBanner />", () => {
         });
       });
       await act(() => vi.advanceTimersByTimeAsync(120_000));
-      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(3);
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(4);
     } finally {
       cleanup();
       vi.useRealTimers();
@@ -2913,11 +2920,11 @@ describe("<ProviderReauthBanner />", () => {
 
       await clickAuthenticate();
       await act(() => vi.advanceTimersByTimeAsync(61_000));
-      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(1);
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(2);
 
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       await act(() => vi.advanceTimersByTimeAsync(120_000));
-      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(1);
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(2);
     } finally {
       cleanup();
       vi.useRealTimers();
@@ -4120,6 +4127,7 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
   beforeEach(() => {
     mocks.startLoginMutate.mockReset();
     mocks.awaitLoginMutate.mockClear();
+    mocks.touchLoginMutate.mockClear();
     mocks.openLink.mockClear();
     mocks.hostKind = "local";
     mockStartLoginAlwaysSucceeds();
@@ -4153,6 +4161,70 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
       return Promise.resolve();
     });
   }
+
+  function renderDevinBanner(): void {
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="devin"
+        state={{
+          ...claudeState({
+            ...ANTIGRAVITY_ACP_AUTH_CAP,
+            oauthArgs: ["acp"],
+            selfOpensBrowser: {},
+            token: { vars: ["WINDSURF_API_KEY"] },
+          }),
+          providerId: "devin",
+        }}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+  }
+
+  it("renews Devin while a browser link is visible in chat", async () => {
+    vi.useFakeTimers();
+    try {
+      renderDevinBanner();
+      await clickAuthenticate();
+      expect(
+        screen.getByRole("button", { name: /Open browser/ }),
+      ).toBeDefined();
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(181_000));
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(4);
+      expect(mocks.touchLoginMutate).toHaveBeenLastCalledWith({
+        providerId: "devin",
+        profileId: null,
+      });
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers a fresh sign-in after a timeout without blaming the account", async () => {
+    renderDevinBanner();
+    await refuseWith({ reason: "Authentication timed out", actionUrl: null });
+
+    expect(screen.getByText("The sign-in timed out.")).toBeDefined();
+    expect(screen.queryByText(/turned down this sign-in/)).toBeNull();
+    expect(screen.queryByText("Authentication timed out")).toBeNull();
+    await clickAuthenticate();
+    expect(mocks.startLoginMutate).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a provider's own failure even when it mentions a timeout", async () => {
+    renderAntigravityBanner();
+    const reason = "The connection timed out while checking your account.";
+    await refuseWith({ reason, actionUrl: null });
+
+    expect(screen.getByText(reason)).toBeDefined();
+    expect(screen.queryByText("The sign-in timed out.")).toBeNull();
+  });
 
   it("says which provider refused, gives its reason, and offers Verify account and 'Try another account'", async () => {
     renderAntigravityBanner();

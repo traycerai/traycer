@@ -25,7 +25,8 @@ interface ComposerImageSource {
 
 interface ImageAttachmentChipProps extends ComposerImageSource {
   displayLabel: ImageAttachmentDisplayLabel;
-  onRemove: () => void;
+  /** `null` while the message is being sent. */
+  onRemove: (() => void) | null;
   /** Opens the strip's viewer at this image. */
   onOpen: () => void;
 }

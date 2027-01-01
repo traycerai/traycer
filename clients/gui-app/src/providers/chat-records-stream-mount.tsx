@@ -26,8 +26,13 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
-import { noteRecordStream } from "@/lib/chats/record-stream-coverage";
+import {
+  noteRecordStream,
+  noteRecordListPositionLost,
+} from "@/lib/chats/record-stream-coverage";
+import { noteChatLookupDelta } from "@/lib/chats/ensure-chats-held";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /**
  * A session that stayed open at least this long before closing counts as
@@ -35,10 +40,28 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
  * Mirrors the reconnect engine's rebuild-pacer healthy-lifetime constant.
  */
 const HEALTHY_SESSION_RESET_MS = 30_000;
-
 interface ArrivedFrame {
   readonly delta: ChatRecordDelta;
   readonly listRevision: RecordListRevision;
+}
+
+function applyRecordDeltas(
+  handle: OpenEpicStoreHandle,
+  deltas: readonly ChatRecordDelta[],
+  viewer: string | null,
+): void {
+  for (const delta of deltas) {
+    noteChatLookupDelta(
+      handle,
+      delta.kind === "upsert" ? delta.record.chatId : delta.chatId,
+    );
+  }
+  const state = handle.store.getState();
+  state.applyChatRecordDeltas(deltas);
+  if (handle.store.getState().evictedChatIds !== state.evictedChatIds) {
+    noteRecordListPositionLost(handle.store);
+  }
+  state.applyChatRecordRefDeltas(deltas, viewer);
 }
 
 /**
@@ -107,13 +130,18 @@ export function ChatRecordsStreamMount(): ReactNode {
     // Narrowed capture: the guard above does not narrow `wsStreamClient`
     // inside the nested `openClient` function declaration.
     const streamClient = wsStreamClient;
+    const recordHostId = hostId;
     const noteOpen = (isOpen: boolean): void =>
       noteRecordStream(hostId, isOpen);
     /** Frames delivered and not yet applied, in stream order. */
     const arrived: ArrivedFrame[] = [];
+    let disposed = false;
     // The identity the stream session subscribes as: whom its frames answer
     // for, taken from the client instance that answers them.
     const answeredForViewer = readStreamClientViewer(streamClient);
+    const ownsViewer = (): boolean =>
+      answeredForViewer !== null &&
+      answeredForViewer === useAuthStore.getState().contextMetadata?.userId;
     const noteHistory = (userId: string, delta: ChatRecordDelta): void => {
       if (delta.kind === "upsert") {
         // The one helper, so a team host's environment-owned `own` row
@@ -165,10 +193,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       const handle = getOpenEpicRegistry().peek(epicId);
       if (handle === null) return;
       if (getEpicSessionHandleHostId(handle) !== hostId) return;
-      handle.store.getState().applyChatRecordDeltas(deltas);
-      handle.store
-        .getState()
-        .applyChatRecordRefDeltas(deltas, answeredForViewer);
+      applyRecordDeltas(handle, deltas, answeredForViewer);
       if (answeredForViewer !== null) {
         for (const delta of deltas) {
           invalidateCloudChatListOnRecordDelta(
@@ -196,7 +221,6 @@ export function ChatRecordsStreamMount(): ReactNode {
     const turn = new MessageChannel();
     turn.port1.onmessage = applyArrived;
     const hostConnection = acquireHostConnection(hostId);
-    let disposed = false;
     let currentClient: ChatRecordsStreamClient | null = null;
     const reopenScheduler = hostConnection.reconnect.openReopenLane(() => {
       const client = currentClient;
@@ -231,8 +255,18 @@ export function ChatRecordsStreamMount(): ReactNode {
               turn.port2.postMessage(null);
             }
           },
+          onDecodeLoss: () => {
+            if (
+              currentClient === client &&
+              openedGeneration === currentViewerGeneration() &&
+              ownsViewer()
+            ) {
+              noteRecordListPositionLost(recordHostId);
+            }
+          },
           onConnectionStatus: (status, reason) => {
             if (currentClient !== client) return;
+            if (status !== "open") applyArrived();
             noteOpen(status === "open");
             if (status === "open") {
               openedAtMs = Date.now();

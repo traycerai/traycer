@@ -1124,6 +1124,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerHostDeferIdleActivation,
           RunnerHostInvoke.traycerHostInstallVersion,
           RunnerHostInvoke.traycerHostUninstall,
+          RunnerHostInvoke.traycerRemovalCheck,
           RunnerHostInvoke.traycerAppUninstall,
           RunnerHostInvoke.traycerHostRemovalGet,
           RunnerHostInvoke.traycerHostRemovalClear,

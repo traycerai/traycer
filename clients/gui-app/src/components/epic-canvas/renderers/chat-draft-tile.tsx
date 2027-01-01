@@ -254,11 +254,13 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   launchSettingsPending,
+  runHistoryOverride,
   showsAnotherPick,
   withoutDefaultAccount,
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
+import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
@@ -2345,6 +2347,22 @@ function DraftSandboxLine(props: {
   );
 }
 
+/** What the draft's first Send runs on, and what that replaces. */
+function firstSendRun(
+  toolbar: ComposerToolbarStoreState,
+  settingsPending: boolean,
+) {
+  // Until the bot's settings are read, the agent shown is a default's.
+  if (settingsPending) return { showsAnotherPick: false };
+  return {
+    showsAnotherPick: showsAnotherPick(toolbar),
+    run: {
+      sent: buildChatRunSettings(toolbar),
+      picked: runHistoryOverride(toolbar),
+    },
+  };
+}
+
 function DraftEditor(props: {
   readonly draft: ChatDraft;
   readonly active: boolean;
@@ -2733,8 +2751,7 @@ function DraftEditor(props: {
       await sendChatDraft(current, {
         content: written,
         settings,
-        // Until the bot's settings are read, the agent shown is a default's.
-        showsAnotherPick: !settingsPending && showsAnotherPick(toolbarState),
+        ...firstSendRun(toolbarState, settingsPending),
         threadIsAway: place.away,
         workspaceMode: sendWorkspaceMode,
         worktreeIntent: sendWorktreeIntent,
@@ -2835,6 +2852,8 @@ function DraftEditor(props: {
       pickerStore.getState().knownSlashCommands,
     );
     const current = captureOpeningPress(null);
+    const toolbar = toolbarStore.getState();
+    const settings = buildChatRunSettings(toolbar);
     const accepted =
       !held &&
       sendsAsQueueOwner(hostClient, userId) &&
@@ -2843,7 +2862,7 @@ function DraftEditor(props: {
         {
           content,
           attachments: [],
-          settings: buildChatRunSettings(toolbarStore.getState()),
+          settings,
           deliveryPolicy: "after_turn",
           restore: { content: typed, browserAnnotations: [] },
           restartConfirmed: false,
@@ -2859,6 +2878,7 @@ function DraftEditor(props: {
       toast.info("You can send once your first message is delivered");
       return;
     }
+    recordModelStandIn(sentTo.chatId, settings, runHistoryOverride(toolbar));
     if (local.read() !== typed) return;
     writeLaterText(draft.id, EMPTY_BOX);
     editorRef.current?.resetContent(EMPTY_BOX, null);
@@ -2970,7 +2990,6 @@ function DraftEditor(props: {
             // The message drawn above the box has its captures.
             captures={sent ? NO_CAPTURES : draft.browserAnnotations}
             content={local.content}
-            locked={sent}
             remove={(id) => editorRef.current?.removeImageAttachmentById(id)}
             replaceContent={(content) =>
               editorRef.current?.changeAttachments(content)
@@ -3278,7 +3297,6 @@ function DraftAttachments({
   draft,
   captures,
   content,
-  locked,
   remove,
   replaceContent,
   saveFailed,
@@ -3286,7 +3304,6 @@ function DraftAttachments({
   draft: ChatDraft;
   captures: ChatDraft["browserAnnotations"];
   content: JsonContent;
-  locked: boolean;
   remove: (id: string) => void;
   replaceContent: (content: JsonContent) => void;
   saveFailed: () => void;
@@ -3334,7 +3351,8 @@ function DraftAttachments({
       sessionObjectUrl={sessionObjectUrl}
       onRemoveImage={remove}
       onReplaceContent={replaceContent}
-      locked={locked}
+      // Once the draft is sent, the box holds the next message.
+      locked={false}
       comments={{
         records: captures,
         remove: removeCaptures,

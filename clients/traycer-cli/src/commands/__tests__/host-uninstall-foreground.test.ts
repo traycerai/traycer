@@ -23,7 +23,7 @@ import type { buildHostUninstallCommand as BuildHostUninstallCommandType } from 
 // Under the contender lock, desktop `host uninstall` must refuse a live
 // foreground run with `E_HOST_NOT_SERVICE_RUN` before deregistration, stop
 // intent, stop or byte removal. Bare uninstall also stops the host, so the
-// guard applies with or without `--all`. A terminal can still stop it.
+// guard applies with or without `--all`. Linux also refuses a terminal-origin uninstall.
 //
 // Redirect `homedir()` before reloading the real `store/paths`. Clear the
 // isolated host home before each test so supervisor records cannot leak.
@@ -36,8 +36,8 @@ import type { buildHostUninstallCommand as BuildHostUninstallCommandType } from 
 // process that is actually alive. `findLiveIncumbentHost` (a live *host*,
 // not a live *supervisor*) is mocked to report a fake reachable host.
 //
-// The terminal `--all` control needs no `pid.json`. A missing published
-// host does not prevent the stop after deregistration.
+// PID.JSON: NOT written for these tests, so the supervisor is up and no host
+// has published yet.
 //
 // `uninstallHostServiceWithAttempt`/`stopHostServiceWithAttempt`
 // (`../../host/update-mutation.ts`) are left REAL - only
@@ -83,6 +83,15 @@ vi.mock("../../service", async (importOriginal) => {
       environment,
       devSlot: null,
     }),
+  };
+});
+
+vi.mock("../../service/platforms/linux", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/platforms/linux")>();
+  return {
+    ...actual,
+    linuxRemovalState: () => Promise.resolve("absent" as const),
   };
 });
 
@@ -235,7 +244,7 @@ afterEach(() => {
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
-describe("buildHostUninstallCommand --all - refusal over a foreground run (desktop origin only)", () => {
+describe("buildHostUninstallCommand --all - refusal over a foreground run", () => {
   it("desktop-origin --all over a live foreground run refuses E_HOST_NOT_SERVICE_RUN before any write", async () => {
     await writeLiveForegroundRun();
 
@@ -294,24 +303,68 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run (deskt
     });
   });
 
-  it("(control) terminal-origin --all over the same live foreground run still proceeds through uninstall, stop, and uninstallHost", async () => {
-    await writeLiveForegroundRun();
+  // The live supervisor owns the run even before a child publishes, and a
+  // stale predecessor publication does not make it safe to remove.
+  it.each([
+    { child: "not published", force: false },
+    { child: "not published", force: true },
+    { child: "published predecessor is dead", force: false },
+    { child: "published predecessor is dead", force: true },
+  ])(
+    "terminal-origin --all refuses a live foreground supervisor when its child is $child (--force: $force)",
+    async ({ child, force }) => {
+      await writeLiveForegroundRun();
+      if (child === "published predecessor is dead") {
+        const { hostPidMetadataPath } = await import("../../store/paths");
+        const path = hostPidMetadataPath("production");
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(
+          path,
+          JSON.stringify({
+            pid: 2_000_000_001,
+            hostId: "stale-predecessor",
+            version: "1.9.0",
+            websocketUrl: "ws://127.0.0.1:55555/rpc",
+            startedAt: "2026-09-01T00:00:00.000Z",
+            processStartIdentity: "linux:fixture-boot 44",
+            processStartIdentityRead: "present",
+            layer0: null,
+            layer0Slot: null,
+          }),
+        );
+      }
+      mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
 
-    const { buildHostUninstallCommand } = await import("../host-uninstall");
-    const command = (
-      buildHostUninstallCommand as typeof BuildHostUninstallCommandType
-    )({
-      all: true,
-      force: false,
-      lifecycleOrigin: "terminal",
-    } as Parameters<typeof buildHostUninstallCommand>[0]);
-    const result = await command(fakeCtx());
+      const { buildHostUninstallCommand } = await import("../host-uninstall");
+      const caught: unknown = await buildHostUninstallCommand({
+        all: true,
+        force,
+        lifecycleOrigin: "terminal",
+      })(fakeCtx()).then(
+        () => null,
+        (err: unknown) => err,
+      );
 
-    expect(mocks.uninstallMock).toHaveBeenCalledTimes(1);
-    expect(mocks.stopMock).toHaveBeenCalledTimes(1);
-    expect(mocks.uninstallHostMock).toHaveBeenCalledTimes(1);
-    expect(result.exitCode).toBe(0);
-  });
+      if (process.platform === "linux") {
+        expect(caught).toMatchObject({
+          code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+          details: { supervisorPid: process.pid, hostPid: null },
+          message:
+            "The host was started in a terminal. Please stop it there with Ctrl-C, then try again.",
+        });
+      } else {
+        expect(caught).toMatchObject({
+          code: force
+            ? CLI_ERROR_CODES.SERVICE_CONTROL_FAILED
+            : CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        });
+      }
+      expect(mocks.uninstallMock).not.toHaveBeenCalled();
+      expect(mocks.uninstallHostMock).not.toHaveBeenCalled();
+      expect(mocks.stopMock).not.toHaveBeenCalled();
+      expect(existsSync(stopIntentFilePath())).toBe(false);
+    },
+  );
 
   it("(control) desktop-origin --all with no foreground run present still proceeds through the actuators", async () => {
     const { readLiveSupervisorRun } =
@@ -358,54 +411,34 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run (deskt
   });
 });
 
-// traycer#1563 R2: the PRODUCTION `readPublishedHost` (not a test double) must
-// report an unreadable `pid.json` as "did not answer", so the boundary read
-// keeps the install rather than reading it as "nothing published".
-describe("buildHostUninstallCommand --all - unreadable pid.json at the boundary", () => {
-  async function writeMalformedPidJson(): Promise<void> {
-    const { hostPidMetadataPath } = await import("../../store/paths");
-    const path = hostPidMetadataPath("production");
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, "{ this is not json");
-  }
+// The PRODUCTION `readPublishedHost` (not a test double) must report an
+// unreadable `pid.json` as "did not answer", never as "nothing published".
+// `--force` names no process here either, so it changes nothing too.
+describe("buildHostUninstallCommand --all - unreadable pid.json", () => {
+  it.each([
+    { force: false, code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING },
+    { force: true, code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED },
+  ])(
+    "a malformed pid.json changes nothing (--force: $force)",
+    async ({ force, code }) => {
+      const { hostPidMetadataPath } = await import("../../store/paths");
+      const path = hostPidMetadataPath("production");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "{ this is not json");
 
-  it("without --force, a malformed pid.json keeps the install and refuses E_HOST_UNINSTALL_HOST_RUNNING", async () => {
-    await writeMalformedPidJson();
+      const { buildHostUninstallCommand } = await import("../host-uninstall");
+      const caught: unknown = await buildHostUninstallCommand({
+        all: true,
+        force,
+        lifecycleOrigin: "terminal",
+      })(fakeCtx()).then(
+        () => null,
+        (err: unknown) => err,
+      );
 
-    const { buildHostUninstallCommand } = await import("../host-uninstall");
-    const command = (
-      buildHostUninstallCommand as typeof BuildHostUninstallCommandType
-    )({
-      all: true,
-      force: false,
-      lifecycleOrigin: "terminal",
-    } as Parameters<typeof buildHostUninstallCommand>[0]);
-    const caught: unknown = await command(fakeCtx()).then(
-      () => null,
-      (err: unknown) => err,
-    );
-
-    expect(caught).toMatchObject({
-      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
-      exitCode: 1,
-    });
-    expect(mocks.uninstallHostMock).not.toHaveBeenCalled();
-  });
-
-  it("with --force, a malformed pid.json still removes the install", async () => {
-    await writeMalformedPidJson();
-
-    const { buildHostUninstallCommand } = await import("../host-uninstall");
-    const command = (
-      buildHostUninstallCommand as typeof BuildHostUninstallCommandType
-    )({
-      all: true,
-      force: true,
-      lifecycleOrigin: "terminal",
-    } as Parameters<typeof buildHostUninstallCommand>[0]);
-    const result = await command(fakeCtx());
-
-    expect(mocks.uninstallHostMock).toHaveBeenCalledTimes(1);
-    expect(result.exitCode).toBe(0);
-  });
+      expect(caught).toMatchObject({ code, exitCode: 1 });
+      expect(mocks.uninstallMock).not.toHaveBeenCalled();
+      expect(mocks.uninstallHostMock).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -20,6 +20,8 @@ interface AnnotationCardProps extends AnnotationPictureSource {
   /** `row` stands in a list whose heading already names the page. */
   readonly layout: "card" | "row";
   readonly onRemove: ((annotationId: string) => void) | null;
+  /** Whether the message is being sent, so Remove can't be pressed. */
+  readonly locked: boolean;
   /**
    * The open task in which a press on a canvas card shows what it is on, or
    * `null` for a card that opens nothing.
@@ -68,6 +70,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
   );
   const body = (
     <CardWords
+      layout={layout}
       words={words}
       saysNothing={text === null}
       detail={detail}
@@ -118,7 +121,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
         className={cn(
           "group flex items-center gap-2.5",
           layout === "card"
-            ? "min-h-14 min-w-[min(100%,15rem)] flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
+            ? "min-h-14 min-w-[min(100%,15rem)] max-w-max flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
             : "w-full min-w-0 py-1",
         )}
       >
@@ -130,6 +133,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
             size="icon-xs"
             aria-label="Remove annotation"
             className="shrink-0"
+            disabled={props.locked}
             onClick={() => onRemove(record.annotationId)}
           >
             <X />
@@ -140,8 +144,11 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
   );
 }
 
+const TEXT_WIDTH = { card: "max-w-96", row: null };
+
 /** What a comment says, and under it what it is on and what to know of it. */
 function CardWords(props: {
+  readonly layout: "card" | "row";
   readonly words: string;
   readonly saysNothing: boolean;
   readonly detail: string | null;
@@ -154,7 +161,12 @@ function CardWords(props: {
 }): ReactNode {
   const { saysNothing, detail, about, dropped, counts } = props;
   return (
-    <span className="flex min-w-0 flex-1 flex-col text-start">
+    <span
+      className={cn(
+        "flex min-w-0 flex-1 flex-col text-start",
+        TEXT_WIDTH[props.layout],
+      )}
+    >
       <span
         data-find-skip={saysNothing ? "" : undefined}
         className={cn(

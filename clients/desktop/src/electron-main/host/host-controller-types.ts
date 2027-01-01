@@ -283,12 +283,7 @@ export const HOST_RUN_UNCONFIRMED_DETAIL =
   "Traycer couldn't tell whether a host you started in a terminal is running. Try again in a moment.";
 export const HOST_RUN_UNCONFIRMED_MESSAGE = `Nothing changed. ${HOST_RUN_UNCONFIRMED_DETAIL}`;
 
-// `host uninstall --all` kept the install because it could not confirm the
-// host stopped: the stop failed, the host is still running, or its pid record
-// or process could not be read. None of these shows the host is not
-// responding, so this says only what happened - including what already had:
-// the CLI turns off the host's automatic start before it asks the host to
-// stop, and that stands.
+// A failed stop after startup was already turned off.
 export const HOST_UNINSTALL_HOST_RUNNING_MESSAGE =
   "Traycer was not fully removed. Its automatic start was turned off, but the host could not be confirmed as stopped, so its files were kept. Try again in a moment.";
 
@@ -300,16 +295,9 @@ export const HOST_UNINSTALL_HOST_RUNNING_MESSAGE =
 export const HOST_RESTART_TARGET_CHANGED_MESSAGE =
   "The host started responding again or was replaced, so it was not restarted.";
 
-// `host uninstall --all` refused to stop a host with work in progress, after
-// it had deregistered the service. No route offers a forced uninstall, so
-// this says what happened and when to try again, not a restart refusal.
 export const HOST_UNINSTALL_HOST_BUSY_MESSAGE =
-  "Traycer was not fully removed. Its automatic start was turned off, but the host has work in progress, so it was not stopped and its files were kept. Try again when it is idle.";
+  "Finish work and close terminals first.";
 
-// Put in front of any other refusal of an uninstall that had already turned
-// off the host's automatic start (the CLI deregisters the service before a
-// busy stop refuses; packaged macOS removes the login item before the CLI
-// runs), so the person is not told nothing changed.
 export const HOST_STARTUP_TURNED_OFF_NOTE =
   "Traycer was not fully removed: its automatic start was turned off.";
 
@@ -341,7 +329,9 @@ export const HOST_STARTUP_TURNED_OFF_NOTE =
 // The IPC layer owns identity policy and supplies it as this closure, so the
 // controller decides only WHEN the question is asked.
 export type LocalHostMutationIntent =
-  | { readonly kind: "background" }
+  // Retry uses the same removal and version policy, but never waits behind
+  // a failed automatic attempt or joins its coalesced result.
+  | { readonly kind: "background"; readonly retry?: true }
   | {
       readonly kind: "user-repair";
       /**

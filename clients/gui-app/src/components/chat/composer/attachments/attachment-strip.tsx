@@ -39,6 +39,7 @@ import {
   contentBeforeRemoval,
   type AttachmentRemoval,
 } from "@/lib/composer/attachment-removal";
+import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
 import {
   collectImageAtoms,
   type ComposerImageAtom,
@@ -138,7 +139,13 @@ function useRemoval(
  * quotes, share one card, which opens the list where each can be taken off.
  */
 export function AttachmentStrip(props: AttachmentStripProps) {
-  const { content, comments, fetcher, sessionObjectUrl, locked } = props;
+  const { comments, fetcher, sessionObjectUrl, locked } = props;
+  // As the editor takes it: a queued message's comment pictures stand outside
+  // its paragraphs until the first edit, and that change is not the person's.
+  const content = useMemo(
+    () => normalizeComposerContentWithSelection(props.content, null).content,
+    [props.content],
+  );
   const records = comments?.records ?? NO_RECORDS;
   const atoms = useMemo(() => collectImageAtoms(content), [content]);
   const { quotes } = useMemo(() => splitAttachedPrQuotes(content), [content]);
@@ -162,16 +169,11 @@ export function AttachmentStrip(props: AttachmentStripProps) {
   }
 
   function removeQuotes(indexes: ReadonlySet<number>): void {
-    if (locked || indexes.size === 0) return;
+    if (indexes.size === 0) return;
     props.onReplaceContent(withoutPrQuotes(content, indexes));
   }
 
-  function removeImage(id: string): void {
-    if (!locked) props.onRemoveImage(id);
-  }
-
   function removeFromList(chosen: Partial<Chosen>): void {
-    if (locked) return;
     const { images, taken, removedQuotes } = { ...NOTHING_CHOSEN, ...chosen };
     const removedRecordIds = new Set(
       taken.map((record) => record.annotationId),
@@ -184,7 +186,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
     );
     // First, as it puts in the document this render holds, images included.
     removeQuotes(removedQuotes);
-    for (const atom of images) removeImage(atom.id);
+    for (const atom of images) props.onRemoveImage(atom.id);
     const restoreRecords =
       comments === null || taken.length === 0
         ? () => undefined
@@ -202,7 +204,6 @@ export function AttachmentStrip(props: AttachmentStripProps) {
   }
 
   function undoRemoval(undone: Removal): void {
-    if (locked) return;
     if (undone.removedImageIds.size + undone.removedQuotes.size > 0) {
       props.onReplaceContent(contentBeforeRemoval(undone, content));
     }
@@ -226,7 +227,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
       key={atom.id}
       atom={atom}
       displayLabel={labelOf(atom)}
-      onRemove={onRemove}
+      onRemove={locked ? null : onRemove}
       onOpen={() => openViewer(atom.id)}
       fetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
@@ -250,6 +251,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
               comments: records.length,
               quotes: quotes.length,
             })}
+            locked={locked}
             onRemoveAll={() =>
               removeFromList({
                 images: atoms,
@@ -283,10 +285,11 @@ export function AttachmentStrip(props: AttachmentStripProps) {
             }
             places={[
               ...listedPlaces(comments, {
+                locked,
                 onRemove: (record) => removeFromList({ taken: [record] }),
                 onOpenPicture: openViewer,
               }),
-              ...listedQuotes(quotes, (index) =>
+              ...listedQuotes(quotes, locked, (index) =>
                 removeFromList({ removedQuotes: new Set([index]) }),
               ),
             ]}
@@ -297,7 +300,9 @@ export function AttachmentStrip(props: AttachmentStripProps) {
             <div className="flex flex-wrap gap-2">
               {atoms
                 .slice(0, tiles.shown)
-                .map((atom) => imageTile(atom, () => removeImage(atom.id)))}
+                .map((atom) =>
+                  imageTile(atom, () => props.onRemoveImage(atom.id)),
+                )}
               {atoms.length > tiles.shown ? (
                 <MoreImagesTile
                   count={atoms.length - tiles.shown}
@@ -314,6 +319,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
               )}
               <ShelfQuotes
                 quotes={quotes}
+                locked={locked}
                 onRemoveOnly={() => removeQuotes(new Set([0]))}
                 onOpenList={() => setListOpen(true)}
               />
@@ -354,6 +360,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
 function listedPlaces(
   comments: ComposerComments | null,
   press: {
+    readonly locked: boolean;
     readonly onRemove: (record: BrowserAnnotationRecord) => void;
     readonly onOpenPicture: (annotationId: string) => void;
   },
@@ -368,6 +375,7 @@ function listedPlaces(
         layout="row"
         record={record}
         onRemove={() => press.onRemove(record)}
+        locked={press.locked}
         imageFetcher={comments.imageFetcher}
         sessionObjectUrl={comments.sessionObjectUrl}
         opensIn={comments.opensIn}
@@ -380,6 +388,7 @@ function listedPlaces(
 
 function listedQuotes(
   quotes: ReadonlyArray<AttachedPrQuote>,
+  locked: boolean,
   onRemove: (index: number) => void,
 ): ComponentProps<typeof AttachmentList>["places"] {
   return attachedPrQuoteGroups(quotes).map((group) => ({
@@ -391,6 +400,7 @@ function listedQuotes(
         quote={quote}
         layout="row"
         onRemove={() => onRemove(index)}
+        locked={locked}
       />
     )),
   }));
@@ -398,6 +408,7 @@ function listedQuotes(
 
 function ShelfQuotes(props: {
   readonly quotes: ReadonlyArray<AttachedPrQuote>;
+  readonly locked: boolean;
   readonly onRemoveOnly: () => void;
   readonly onOpenList: () => void;
 }): ReactNode {
@@ -408,6 +419,7 @@ function ShelfQuotes(props: {
       quote={quotes[0]}
       layout="card"
       onRemove={props.onRemoveOnly}
+      locked={props.locked}
     />
   ) : (
     <PrQuoteGroupCard quotes={quotes} action="Edit" onOpen={props.onOpenList} />
@@ -429,9 +441,10 @@ function ShelfComments(props: {
         <BrowserAnnotationCard
           layout="card"
           record={first}
-          onRemove={(annotationId) => {
-            if (!props.locked) takeOff(props.comments, new Set([annotationId]));
-          }}
+          onRemove={(annotationId) =>
+            takeOff(props.comments, new Set([annotationId]))
+          }
+          locked={props.locked}
           imageFetcher={imageFetcher}
           sessionObjectUrl={sessionObjectUrl}
           opensIn={opensIn}

@@ -676,7 +676,6 @@ import { verifyHostUpdateAttempt } from "../update-verify";
 import {
   readHostInstallRecord,
   writeHostInstallRecord,
-  deleteHostInstallRecord,
   type HostInstallRecord,
 } from "../../manifest/host-install";
 import {
@@ -685,7 +684,7 @@ import {
   readHostStagedRecordAt,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
-import { hostStagedDir } from "../../store/paths";
+import { hostInstallDir, hostStagedDir } from "../../store/paths";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { probeAttemptHolder } from "@traycer-clients/shared/host-update";
 import * as updateOriginBinding from "../update-origin-binding";
@@ -786,7 +785,9 @@ function stagedRecordOf(version: string, stageId: string): HostStagedRecord {
 async function seedInstalled(version: string | null): Promise<void> {
   world.installedVersion = version;
   if (version === null) {
-    await deleteHostInstallRecord(ENVIRONMENT);
+    await rm(join(hostInstallDir(ENVIRONMENT), "install.json"), {
+      force: true,
+    });
     return;
   }
   await writeHostInstallRecord(ENVIRONMENT, installRecordOf(version));
@@ -4716,7 +4717,9 @@ describe("ported: buildHostUpdateCommand composite", () => {
     // read under the lock, driven from the pid read the plan's activation
     // reading performs.
     mocks.readHostPidMetadata.mockImplementationOnce(async () => {
-      await deleteHostInstallRecord(ENVIRONMENT);
+      await rm(join(hostInstallDir(ENVIRONMENT), "install.json"), {
+        force: true,
+      });
       world.installedVersion = null;
       return pidMetadata("2.0.0");
     });
@@ -7738,7 +7741,9 @@ describe("acceptance: cells with no legacy ancestor", () => {
         if (swapRead === "unreadable") {
           // The file only - `world.installedVersion` stays at the target,
           // because the SWAP happened. What failed is the read.
-          await deleteHostInstallRecord(ENVIRONMENT);
+          await rm(join(hostInstallDir(ENVIRONMENT), "install.json"), {
+            force: true,
+          });
           await options.hooks.afterSwap();
           await writeHostInstallRecord(ENVIRONMENT, installRecordOf(target));
         } else {
