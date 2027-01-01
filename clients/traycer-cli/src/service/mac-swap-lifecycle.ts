@@ -74,7 +74,15 @@ export function createMacSwapLifecycle(options: {
         await restart.lifecycle.beforeSwap();
       },
       beforeSwapCommit: NO_INSTALL_PHASE_HOOKS.beforeSwapCommit,
-      afterSwap: async () => restart?.lifecycle.afterSwap(),
+      afterSwap: async () => {
+        if (!restart) return;
+        await restart.lifecycle.afterSwap();
+        if (
+          restart.state.stoppedBeforeSwap &&
+          restart.state.postSwapError !== null
+        )
+          restart.state.macSwapAction = "start-installed";
+      },
       restartAfterAbortedSwap: async () =>
         restart?.lifecycle.restartAfterAbortedSwap(),
     },

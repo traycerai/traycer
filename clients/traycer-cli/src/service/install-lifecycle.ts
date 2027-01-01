@@ -471,7 +471,7 @@ export function createServiceInstallLifecycle(
       await withServiceMutationAuthority(verifyMutationCapability, () =>
         runWithPublishedHostStartAdoption(
           publishHostStartAdoption,
-          controller,
+          restartStop?.macosSupervisor?.labelId ?? controller,
           label,
           async () =>
             controller.relaunchAfterRestart(
@@ -512,7 +512,7 @@ export function createServiceInstallLifecycle(
             await withServiceMutationAuthority(verifyMutationCapability, () =>
               runWithPublishedHostStartAdoption(
                 publishHostStartAdoption,
-                controller,
+                stopped.macosSupervisor?.labelId ?? controller,
                 label,
                 () => controller.relaunchAfterRestart(label, stopped),
               ),
@@ -995,11 +995,14 @@ function reportRelaunchRefusedAfterInstallStop(
 
 async function runWithPublishedHostStartAdoption(
   publish: HostStartAdoptionPublisher,
-  controller: Pick<ServiceController, "hostStartAdoptionLabel">,
+  labelSource: Pick<ServiceController, "hostStartAdoptionLabel"> | string,
   label: ServiceLabel,
   start: () => Promise<void>,
 ): Promise<void> {
-  const serviceLabel = await controller.hostStartAdoptionLabel(label);
+  const serviceLabel =
+    typeof labelSource === "string"
+      ? labelSource
+      : await labelSource.hostStartAdoptionLabel(label);
   // Published at the controller's first spawn edge, not here - see
   // `runWithLeaseAtServiceSpawnEdge`, which also honours a lease through the
   // invocation-record decorator's post-registration rejections (record

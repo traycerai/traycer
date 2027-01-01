@@ -252,7 +252,7 @@ export interface RestartStop {
   readonly stopIntent?: StopIntentIdentity;
   readonly macosRawCooperativeStop?: true;
   /** launchd's process for the job before the stop: the old supervisor. */
-  readonly macosSupervisorPid?: number;
+  readonly macosSupervisor?: { readonly pid: number; readonly labelId: string };
   // True when the host could not be asked to stand down - its RPC endpoint
   // was unreachable, or it acknowledged the claim and then outlived its own
   // force-exit watchdog. The old process may still be running, so the
