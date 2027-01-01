@@ -285,6 +285,32 @@ export const LIMIT_REFUSAL = {
   operation: { ...BALANCE_REFUSAL.operation, paymentRefusal: "spend_limit" },
 } as const;
 
+// Alternative outcomes for the same order before a charge could be made.
+export const STOCK_REFUSAL = {
+  operation: { ...BALANCE_REFUSAL.operation, paymentRefusal: "stock" },
+} as const;
+export const ACCESS_REFUSAL = {
+  operation: { ...BALANCE_REFUSAL.operation, paymentRefusal: "access" },
+} as const;
+export const STOCK_ORDER = {
+  ...failedBooking,
+  returns: [],
+  operation: {
+    operationId: "operation-3",
+    status: "failed",
+    kind: "purchase",
+    code: "payment_failed",
+    paymentRefusal: "stock",
+    chargeSettled: true,
+    cleanupPending: false,
+    retryOffer: null,
+  },
+} as const;
+export const ACCESS_ORDER = {
+  ...STOCK_ORDER,
+  operation: { ...STOCK_ORDER.operation, paymentRefusal: "access" },
+} as const;
+
 // The revoked campaign's share stays void when the other source is restored.
 export const PARTIAL_RETURN = {
   termId: "term-3",

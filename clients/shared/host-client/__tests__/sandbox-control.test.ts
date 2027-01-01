@@ -61,6 +61,7 @@ import {
   BOOKED_MAC_ROW,
   BOOKING_CATALOGUE,
   BOOKING_LIST,
+  ACCESS_REFUSAL,
   BALANCE_REFUSAL,
   EMPTY_BOOKING,
   FAILED_PURCHASE,
@@ -73,6 +74,7 @@ import {
   PURCHASE_REQUEST,
   REUSE_OFFER,
   SETTLED_RETURN,
+  STOCK_REFUSAL,
   TERM_OFFER,
 } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import { RETURN_DAY_COST } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking-usage";
@@ -4412,8 +4414,8 @@ describe("booking shapes", () => {
     });
   });
 
-  it.each([BALANCE_REFUSAL, LIMIT_REFUSAL])(
-    "booking: reads a settled payment refusal at HTTP 409",
+  it.each([BALANCE_REFUSAL, LIMIT_REFUSAL, STOCK_REFUSAL, ACCESS_REFUSAL])(
+    "booking: reads a settled $operation.paymentRefusal refusal at HTTP 409",
     (answer) => {
       expect(decodeSandboxBooking(409, answer)).toStrictEqual({
         kind: "ok",

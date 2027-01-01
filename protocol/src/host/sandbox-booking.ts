@@ -118,7 +118,11 @@ const purchaseStep = lazySchema(() =>
   z.enum(["paying", "reserving", "creating", "starting"]),
 );
 const reuseStep = lazySchema(() => z.enum(["creating", "starting"]));
-const paymentRefusal = lazySchema(() => z.enum(["balance", "spend_limit"]));
+// These outcomes precede any draw. Losing stock after capture instead
+// requires a reservation_failed answer with the full return due.
+const paymentRefusal = lazySchema(() =>
+  z.enum(["balance", "spend_limit", "stock", "access"]),
+);
 
 // Settled means the capture outcome is known, including a definitive refusal
 // or free reuse. It says nothing about how much has been returned.

@@ -17,6 +17,8 @@ import {
   sandboxSummarySchema,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  ACCESS_ORDER,
+  ACCESS_REFUSAL,
   BALANCE_REFUSAL,
   BOOKED_MAC_ROW,
   BOOKING_CATALOGUE,
@@ -35,6 +37,8 @@ import {
   REUSE_OFFER,
   REUSE_REQUEST,
   SETTLED_RETURN,
+  STOCK_ORDER,
+  STOCK_REFUSAL,
   STARTING_POLL,
   TERM_OFFER,
   VOIDED_BOOKING,
@@ -595,6 +599,26 @@ describe("booking answers", () => {
       }).success,
     ).toBe(false);
   });
+
+  it.each([
+    { answer: STOCK_REFUSAL, booking: STOCK_ORDER },
+    { answer: ACCESS_REFUSAL, booking: ACCESS_ORDER },
+  ])(
+    "keeps $answer.operation.paymentRefusal on recovery and a second computer",
+    ({ answer, booking }) => {
+      expect(sandboxBookingResponseSchema.parse(answer)).toStrictEqual(answer);
+      const { clientRequestId: _key, ...operation } = answer.operation;
+      expect(
+        sandboxBookingPollResponseSchema.parse({ operation }),
+      ).toStrictEqual({ operation });
+      expect(sandboxBookingReadSchema.parse({ booking }).booking).toStrictEqual(
+        booking,
+      );
+      expect(
+        sandboxBookingListSchema.parse({ bookings: [booking] }).bookings,
+      ).toStrictEqual([booking]);
+    },
+  );
 
   it("round trips partial and settled returns through keyed, poll and booking reads", () => {
     for (const returned of [PARTIAL_RETURN, SETTLED_RETURN]) {
