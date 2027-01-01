@@ -801,14 +801,7 @@ describe("<ChatTile />", () => {
       },
     );
 
-    it("holds Send again while an account pick is on its way to the computer", async () => {
-      const settings = {
-        ...traycerSettings("ready"),
-        profileId: "traycer:team:team-a",
-      };
-      onTestFinished(() => {
-        useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
-      });
+    async function pickBirchAndHoldWrite() {
       const requested = Promise.withResolvers<void>();
       const answer = Promise.withResolvers<{ updated: boolean }>();
       workspaceRpcTestState.answerProfileWrite = () => {
@@ -817,6 +810,57 @@ describe("<ChatTile />", () => {
       };
       onTestFinished(() => {
         workspaceRpcTestState.answerProfileWrite = null;
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^traycer-live/ }));
+      fireEvent.keyDown(
+        await screen.findByRole("button", { name: "Paid by: Atlas" }),
+        { key: "Enter" },
+      );
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Birch" }));
+      await requested.promise;
+      return async () => {
+        await act(async () => {
+          answer.resolve({ updated: true });
+          await answer.promise;
+        });
+        expect(__chainCountForTests()).toBe(0);
+      };
+    }
+
+    it.each(["Next step", "Implement"])(
+      "%s waits for the picker to finish changing the account before sending",
+      async (action) => {
+        const press = await openAction(action, "named");
+        const accept = await pickBirchAndHoldWrite();
+        try {
+          await refused(
+            press,
+            "The account is changing. Try again in a moment.",
+          );
+        } finally {
+          await accept();
+        }
+        await press();
+        expect(messages()).toMatchObject([
+          {
+            kind: "send",
+            settings: {
+              harnessId: "traycer",
+              profileId: "traycer:team:team-b",
+            },
+            accountContext: birch,
+          },
+        ]);
+      },
+    );
+
+    it("holds Send again while an account pick is on its way to the computer", async () => {
+      const settings = {
+        ...traycerSettings("ready"),
+        profileId: "traycer:team:team-a",
+      };
+      onTestFinished(() => {
+        useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
       });
       keepUnsentMessage({
         messageId: "unsent",
@@ -842,13 +886,7 @@ describe("<ChatTile />", () => {
         messages: [hostUserMessage()],
       });
       await waitForChatTileLoaded();
-      fireEvent.click(screen.getByRole("button", { name: /^traycer-live/ }));
-      fireEvent.keyDown(
-        await screen.findByRole("button", { name: "Paid by: Atlas" }),
-        { key: "Enter" },
-      );
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Birch" }));
-      await requested.promise;
+      const accept = await pickBirchAndHoldWrite();
       try {
         const before = toastTexts().length;
         fireEvent.click(screen.getByRole("button", { name: "Send again" }));
@@ -857,12 +895,8 @@ describe("<ChatTile />", () => {
         ]);
         expect(messages()).toEqual([]);
       } finally {
-        await act(async () => {
-          answer.resolve({ updated: true });
-          await answer.promise;
-        });
+        await accept();
       }
-      expect(__chainCountForTests()).toBe(0);
     });
 
     function traycerSettings(
@@ -903,9 +937,12 @@ describe("<ChatTile />", () => {
     }
     async function openAction(
       action: string,
-      account: "loading" | "missing" | "older",
+      account: "loading" | "missing" | "older" | "named",
     ) {
-      const settings = traycerSettings(account);
+      const settings =
+        account === "named"
+          ? { ...traycerSettings("ready"), profileId: "traycer:team:team-a" }
+          : traycerSettings(account);
       const messages = [hostUserMessage()];
       if (action !== "Send edit")
         messages.push(

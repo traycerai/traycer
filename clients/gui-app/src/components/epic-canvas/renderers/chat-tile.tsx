@@ -9543,6 +9543,11 @@ function useChatTileSessionViewModel(
   const sendNextStep = useCallback(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
+      const accountWait = accountChangeRefusal();
+      if (accountWait !== null) {
+        toast(accountWait);
+        return false;
+      }
       if (userMessageSenderForProfile(profile) === null) return false;
       const content =
         step.tried === undefined
@@ -9601,6 +9606,7 @@ function useChatTileSessionViewModel(
       });
     },
     [
+      accountChangeRefusal,
       canSendNextStep,
       dispatchUserSend,
       nextStepSendRefusal,
@@ -9639,6 +9645,11 @@ function useChatTileSessionViewModel(
   // Checking canAct alone would bypass blocking approvals.
   const sendImplementPlanMessage = useCallback((): boolean => {
     if (!canSendNextStep) return false;
+    const accountWait = accountChangeRefusal();
+    if (accountWait !== null) {
+      toast(accountWait);
+      return false;
+    }
     if (userMessageSenderForProfile(profile) === null) return false;
     const content = buildSubmittedChatJSONContent(
       plainTextPromptContent("Implement the plan above."),
@@ -9664,6 +9675,7 @@ function useChatTileSessionViewModel(
     });
     return outcome.kind === "dispatched" && outcome.accepted;
   }, [
+    accountChangeRefusal,
     canSendNextStep,
     dispatchUserSend,
     nextStepSendRefusal,
