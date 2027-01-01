@@ -4127,6 +4127,7 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
   beforeEach(() => {
     mocks.startLoginMutate.mockReset();
     mocks.awaitLoginMutate.mockClear();
+    mocks.touchLoginMutate.mockClear();
     mocks.openLink.mockClear();
     mocks.hostKind = "local";
     mockStartLoginAlwaysSucceeds();
