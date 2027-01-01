@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ShippedEnvironment } from "../../gui-app/vite/shipped-backends";
 
 type HeaderSet = Readonly<Record<string, string>>;
@@ -52,6 +53,8 @@ export function pageHeaders(input: {
   /** The page's own origin. */
   readonly origin: string;
   readonly artifactPages: string | null;
+  /** The text of the page's import map, or `null` for a page without one. */
+  readonly importMap: string | null;
 }): PageHeaders {
   const dev = input.environment === "dev";
   // A local address is plain http, and stays so.
@@ -61,9 +64,15 @@ export function pageHeaders(input: {
   const appPolicy = [
     "default-src 'none'",
     // Wasm: the diff highlighter's worker and the PDF viewer's picture codecs.
-    // No inline script, so nothing an agent writes into the page can run.
+    // No inline script, so nothing an agent writes into the page can run. The
+    // import map is no script, but a browser asks for its hash like one.
     [
       "script-src 'self' 'wasm-unsafe-eval'",
+      ...(input.importMap === null
+        ? []
+        : [
+            `'sha256-${createHash("sha256").update(input.importMap).digest("base64")}'`,
+          ]),
       ...(dev ? [`'nonce-${DEV_SCRIPT_NONCE}'`] : []),
     ].join(" "),
     // mermaid, Tiptap, sonner, xterm, CodeMirror and docx-preview add `<style>`
