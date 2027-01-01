@@ -35,7 +35,7 @@ export function PrQuoteCard(props: {
       className={cn(
         "flex min-w-0 items-start gap-2.5",
         layout === "card"
-          ? "min-h-14 min-w-[min(100%,15rem)] flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
+          ? "min-h-14 min-w-[min(100%,15rem)] max-w-max flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
           : "w-full py-1",
       )}
     >
@@ -43,6 +43,7 @@ export function PrQuoteCard(props: {
       <div
         className={cn(
           "flex min-h-10 min-w-0 flex-1 flex-col items-start justify-center",
+          layout === "card" && (whole ? "max-w-prose" : "max-w-96"),
           // The message box keeps its controls in view, and its list scrolls.
           whole &&
             onRemove !== null &&

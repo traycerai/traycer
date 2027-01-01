@@ -45,7 +45,12 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
   const words = text ?? "No comment";
   const thumbnail = <AttachmentPicture image={picture} alt="" />;
   const body = (
-    <span className="flex min-w-0 flex-1 flex-col text-start">
+    <span
+      className={cn(
+        "flex min-w-0 flex-1 flex-col text-start",
+        TEXT_WIDTH[layout],
+      )}
+    >
       <span
         data-find-skip={text === null ? "" : undefined}
         className={cn(
@@ -129,7 +134,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
         className={cn(
           "group flex items-center gap-2.5",
           layout === "card"
-            ? "min-h-14 min-w-[min(100%,15rem)] flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
+            ? "min-h-14 min-w-[min(100%,15rem)] max-w-max flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
             : "w-full min-w-0 py-1",
         )}
       >
@@ -151,6 +156,8 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
     </TooltipWrapper>
   );
 }
+
+const TEXT_WIDTH = { card: "max-w-96", row: null };
 
 const PICTURE_FRAME =
   "flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-foreground/5";

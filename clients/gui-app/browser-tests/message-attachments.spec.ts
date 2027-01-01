@@ -410,3 +410,18 @@ for (const quotes of [1, 2]) {
     await expect(editor.locator("[data-composer-chip]")).toHaveCount(1);
   });
 }
+
+for (const where of ["box", "sent"] as const) {
+  test(`a card is as wide as its words, not the room: ${where}`, async ({
+    page,
+  }) => {
+    await (where === "box" ? openBox : openSent)(
+      page,
+      "images=1&comments=2&pages=1&words=none",
+    );
+    const card = await boxOf(group(page));
+    const title = await boxOf(group(page).getByText("2 marked places on"));
+    expect(card.width).toBeLessThan(400);
+    expect(title.x + title.width).toBeLessThanOrEqual(card.x + card.width);
+  });
+}
