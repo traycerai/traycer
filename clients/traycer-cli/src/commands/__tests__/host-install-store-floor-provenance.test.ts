@@ -640,8 +640,8 @@ async function seedActiveAttempt(): Promise<void> {
   }
 }
 
-function publishCompatible(): void {
-  publish({
+function compatibleTarget(): TargetFixture {
+  return {
     ...settingsPinTarget(),
     version: INSTALLED_FOR_PIN,
     sidecar: {
@@ -650,7 +650,7 @@ function publishCompatible(): void {
       teamCustody: 1,
     },
     archiveSha256: INSTALLED_SHA,
-  });
+  };
 }
 
 function prepareServiceCli(): void {
@@ -705,7 +705,7 @@ describe("team recovery across installation and activation", () => {
     },
   );
 
-  it("repairs from a compatible archive past a held legacy backup", async () => {
+  async function holdWithLegacyBackup(): Promise<string> {
     publish(settingsPinTarget());
     await installRelease(SETTINGS_PIN);
     const aside = join(hostHome(), "install.old-123");
@@ -714,11 +714,60 @@ describe("team recovery across installation and activation", () => {
       join(hostHome(), "team-recovery.json"),
       JSON.stringify({ state: { kind: "pending" } }),
     );
+    return aside;
+  }
+
+  it("keeps the torn record and held backup until the user sets the damaged install aside", async () => {
+    const aside = await holdWithLegacyBackup();
+    const install = join(hostHome(), "install");
+    mkdirSync(install);
+    const torn = '{"installId":';
+    writeFileSync(join(install, "install.json"), torn);
+    const archive = writeTargetArchive(compatibleTarget());
+    const repair = () =>
+      installCommand("latest", archive, "terminal")(context());
+    await expect(repair()).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_RECORD_INVALID",
+    });
+    expect(readFileSync(join(install, "install.json"), "utf8")).toBe(torn);
+    expect(existsSync(join(aside, "install.json"))).toBe(true);
+    renameSync(install, join(hostHome(), "damaged-install"));
+    await repair();
+    expect((await readHostInstallRecord(ENV))?.runtimeVersion).toBe(
+      INSTALLED_FOR_PIN,
+    );
+    expect(existsSync(aside)).toBe(false);
+  });
+
+  it("keeps the skipped backup through three refused installs after restoring a compatible predecessor", async () => {
+    publish(compatibleTarget());
+    await installRelease(INSTALLED_FOR_PIN);
+    const saved = join(hostHome(), "saved");
+    renameSync(join(hostHome(), "install"), saved);
+    const aside = await holdWithLegacyBackup();
+    renameSync(saved, join(hostHome(), "install.old-100"));
+    const record = join(aside, "install.json");
+    const original = readFileSync(record);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(installRelease(SETTINGS_PIN)).rejects.toMatchObject({
+        code: "E_HOST_STORE_FORMAT_FLOOR",
+      });
+      await expectInstalledFromRegistry(INSTALLED_FOR_PIN);
+      expect(readFileSync(record)).toEqual(original);
+    }
+    publish(compatibleTarget());
+    await installRelease(INSTALLED_FOR_PIN);
+    await expectInstalledFromRegistry(INSTALLED_FOR_PIN);
+    expect(existsSync(aside)).toBe(false);
+  });
+
+  it("repairs from a compatible archive past a held legacy backup", async () => {
+    const aside = await holdWithLegacyBackup();
     await expect(installRelease(SETTINGS_PIN)).rejects.toMatchObject({
       code: "E_HOST_STORE_FORMAT_FLOOR",
     });
     expect(existsSync(join(aside, "install.json"))).toBe(true);
-    publishCompatible();
+    publish(compatibleTarget());
     await installRelease(INSTALLED_FOR_PIN);
     await expectInstalledFromRegistry(INSTALLED_FOR_PIN);
     expect(existsSync(aside)).toBe(false);
@@ -727,7 +776,7 @@ describe("team recovery across installation and activation", () => {
   it("refuses an older release through ensure and provision after a failed first boot", async () => {
     const journal = join(hostHome(), "team-recovery.json");
     const pending = JSON.stringify({ state: { kind: "pending" } });
-    publishCompatible();
+    publish(compatibleTarget());
     prepareServiceCli();
     serviceCalls.install.mockImplementationOnce(() => {
       writeFileSync(journal, pending);
@@ -846,7 +895,7 @@ describe("Desktop Settings compatibility pin over an update attempt", () => {
   it.each(["stop", "swap"] as const)(
     "keeps the compatible predecessor when recovery starts at %s",
     async (edge) => {
-      publishCompatible();
+      publish(compatibleTarget());
       await installRelease(INSTALLED_FOR_PIN);
       publish(settingsPinTarget());
       serviceCalls.statusState = "running";

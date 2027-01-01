@@ -77,6 +77,25 @@ vi.mock("@sentry/node", () => ({
   close: (timeout: number) => sentryMocks.close(timeout),
 }));
 
+// The fake host has no recovery journal. Real filesystem latency here would
+// count as a simulated second per event-loop turn during stop and relaunch.
+vi.mock(
+  "@traycer/protocol/config/host-update-attempt-fs",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer/protocol/config/host-update-attempt-fs")
+      >();
+    return {
+      ...actual,
+      readRegularFileNoFollowProvingAbsence: (path: string) =>
+        path.endsWith("team-recovery.json")
+          ? Promise.resolve({ kind: "absent" })
+          : actual.readRegularFileNoFollowProvingAbsence(path),
+    };
+  },
+);
+
 // Model the explicit no-stored-sign-in advisory without auth-store I/O in the
 // fake-clock budget. Keep the real command runner and restart waits active.
 const credentialProvision = vi.hoisted(() =>

@@ -12,7 +12,7 @@ function field(value: unknown, key: string): unknown {
 // an active one remains eligible for rollback even after offline expiry.
 export async function meetsTeamCustodyFloor(
   hostHome: string,
-  target: { readonly executablePath: string } | "installed",
+  target: { readonly executablePath: string } | "installed" | null,
 ): Promise<boolean> {
   const journal = await readRegularFileNoFollowProvingAbsence(
     join(hostHome, "team-recovery.json"),

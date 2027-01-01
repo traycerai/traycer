@@ -37,8 +37,8 @@ export type InstallRestoreOutcome =
       readonly version: string;
       /** What `install/` named before; `null` when it was gone or unreadable. */
       readonly replacedVersion: string | null;
-      /** Do not sweep copies skipped during this repair. */
-      readonly keepAsides: boolean;
+      /** A newer copy could not be read and may still be needed. */
+      readonly unreadAside: boolean;
     }
   /** `install/` is gone or damaged, and so is every earlier one. */
   | { readonly kind: "none-usable" }
@@ -120,7 +120,7 @@ export async function restoreInstallFromAside(
       kind: "restored",
       version: candidate.version,
       replacedVersion: placed.version,
-      keepAsides: skipped !== null,
+      unreadAside: skipped === "unread",
     };
   }
   if (policy === "preserve") return refuseInstallRecovery(environment);
@@ -137,9 +137,10 @@ export function refuseInstallRecovery(environment: Environment): never {
   });
 }
 
-type InspectedInstall =
+type InstallCandidate =
   | {
-      readonly state: "whole";
+      readonly state: "recorded";
+      readonly executableSha256: string | null;
       readonly version: string;
       readonly executablePath: string;
     }
@@ -150,11 +151,11 @@ type InspectedInstall =
  * The install a directory holds, by its own `install.json`. The recorded path
  * always lies under `install/`, wherever the directory is now.
  */
-async function inspectInstall(
+export async function readInstallCandidate(
   dir: string,
   installDir: string,
   policy: InstallRecoveryPolicy,
-): Promise<InspectedInstall> {
+): Promise<InstallCandidate> {
   let record: HostInstallRecord | null;
   try {
     record = await readHostInstallRecordAtPath(join(dir, "install.json"));
@@ -176,11 +177,28 @@ async function inspectInstall(
   if (executable.startsWith("..") || isAbsolute(executable)) {
     return { state: "damaged", version: record.version };
   }
-  const executablePath = join(dir, executable);
-  const state = await executableState(executablePath, record.executableSha256);
-  if (state === "whole")
-    return { state, version: record.version, executablePath };
-  return state === "unread" ? { state } : { state, version: record.version };
+  return {
+    state: "recorded",
+    version: record.version,
+    executablePath: join(dir, executable),
+    executableSha256: record.executableSha256,
+  };
+}
+
+async function inspectInstall(
+  dir: string,
+  installDir: string,
+  policy: InstallRecoveryPolicy,
+) {
+  const candidate = await readInstallCandidate(dir, installDir, policy);
+  if (candidate.state !== "recorded") return candidate;
+  const state = await executableState(
+    candidate.executablePath,
+    candidate.executableSha256,
+  );
+  return state === "unread"
+    ? ({ state } as const)
+    : ({ ...candidate, state } as const);
 }
 
 async function pathExists(path: string): Promise<boolean> {

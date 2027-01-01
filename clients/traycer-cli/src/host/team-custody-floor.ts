@@ -6,7 +6,7 @@ import { CLI_ERROR_CODES, cliError, CliError } from "../runner/errors";
 // delete the team's credential. This floor also applies to relaunches.
 export async function assertTeamCustodyFloor(
   hostHome: string,
-  target: { readonly executablePath: string } | "installed",
+  target: { readonly executablePath: string } | "installed" | null,
 ): Promise<void> {
   if (await meetsTeamCustodyFloor(hostHome, target)) return;
   throw cliError({
