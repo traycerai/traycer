@@ -222,6 +222,12 @@ import {
   runAfterPaneActivationFocusIntent,
   usePaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
+import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
+import {
+  namedTraycerAccount,
+  traycerAccountRow,
+  type TraycerAccounts,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 import { isClaudeDefaultModel } from "@/lib/model-label";
 import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
@@ -927,12 +933,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     },
     [ensurePackMutate, hostStarting, targets],
   );
+  // The same accounts the composer resolves its own against.
+  const traycerAccounts = useStore(store, (s) => s.catalog.traycerAccounts);
+  const teams = useAuthStore((s) => s.shareableTeams);
   const profilesByHarnessId = useMemo(
     () =>
-      providersQuery.data === undefined
-        ? EMPTY_PROFILES_BY_HARNESS_ID
-        : profilesByHarnessIdFromProviderStates(providersQuery.data.providers),
-    [providersQuery.data],
+      withTraycerAccounts(
+        providersQuery.data === undefined
+          ? EMPTY_PROFILES_BY_HARNESS_ID
+          : profilesByHarnessIdFromProviderStates(
+              providersQuery.data.providers,
+            ),
+        { accounts: traycerAccounts, selection, teams },
+      ),
+    [providersQuery.data, traycerAccounts, selection, teams],
   );
   const removedProfilesByHarnessId = useMemo(
     () =>
@@ -1348,15 +1362,25 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // An explicit null is a Terminal pin, distinct from a provider not yet visited.
   const { activeProfileIdByHarnessId, activePanelProfileId } = useMemo(() => {
     const map = new Map<GuiHarnessId, string | null>();
+    const defaultTraycerId =
+      traycerAccounts?.kind === "listed" ? traycerAccounts.defaultId : null;
+    const defaultProfileOf = (harnessId: GuiHarnessId): string | null =>
+      harnessId === "traycer"
+        ? defaultTraycerId
+        : (defaultProfiles?.[harnessId] ?? null);
+    const rememberedProfileOf = (harnessId: GuiHarnessId): string | null =>
+      harnessId === "traycer"
+        ? defaultTraycerId
+        : (rememberedProfiles[harnessId] ?? null);
     for (const [harnessId, profiles] of profilesByHarnessId) {
       map.set(
         harnessId,
         defaultsAccount && harnessId !== selection.harnessId
-          ? (defaultProfiles?.[harnessId] ?? null)
+          ? defaultProfileOf(harnessId)
           : resolveActiveProfileForHarness({
               harnessId,
               profiles,
-              rememberedProfileId: rememberedProfiles[harnessId] ?? null,
+              rememberedProfileId: rememberedProfileOf(harnessId),
               ambientSignedOut: degradedHarnessIds.has(harnessId),
               browsedProfileId: browsedProfiles.get(harnessId),
               selectedProfileId:
@@ -1377,6 +1401,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     browsedProfiles,
     defaultsAccount,
     defaultProfiles,
+    traycerAccounts,
     rememberedProfiles,
     profilesByHarnessId,
     degradedHarnessIds,
@@ -2302,7 +2327,10 @@ function HarnessModelPickerTooltip({
       )}
       {ultracodeRequested ? <span>Ultracode requested</span> : null}
       {profileLabel === null ? null : (
-        <TooltipSummaryRow label="Profile" value={profileLabel} />
+        <TooltipSummaryRow
+          label={selection.harnessId === "traycer" ? "Paid by" : "Profile"}
+          value={profileLabel}
+        />
       )}
       {shortcutLabel === null ? null : (
         <ShortcutHint>
@@ -2787,6 +2815,35 @@ function profilesByHarnessIdFromProviderStates(
       provider.profiles,
     ]),
   );
+}
+
+/**
+ * Traycer's rows are who can pay for its chats, never a login of its own. The
+ * account the chat names keeps a row where the computer does not list it, so
+ * the chat never reads as another's.
+ */
+function withTraycerAccounts(
+  profiles: ReadonlyMap<GuiHarnessId, ReadonlyArray<ProviderProfile>>,
+  input: {
+    readonly accounts: TraycerAccounts | undefined;
+    readonly selection: HarnessModelSelection;
+    readonly teams: readonly EpicShareableTeam[];
+  },
+): ReadonlyMap<GuiHarnessId, ReadonlyArray<ProviderProfile>> {
+  const { accounts, selection, teams } = input;
+  if (accounts === undefined) return profiles;
+  const listed = accounts.kind === "listed" ? accounts.rows : [];
+  const named = namedTraycerAccount(selection);
+  const rows =
+    named === null ||
+    listed.some((row) => row.profileId === selection.profileId)
+      ? listed
+      : [...listed, traycerAccountRow(named, teams)];
+  if (accounts.kind === "older" && rows.length === 0) return profiles;
+  const next = new Map(profiles);
+  if (rows.length === 0) next.delete("traycer");
+  else next.set("traycer", rows);
+  return next;
 }
 
 function resolveActiveProviderId(input: {

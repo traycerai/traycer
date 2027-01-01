@@ -90,6 +90,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
     if (method === "epic.create" || method === "epic.createChat")
       return { major: 1, minor: 4 };
     if (method === "epic.updateChatRunSettings") return { major: 1, minor: 3 };
+    if (method === "providers.list") return { major: 10, minor: 25 };
     return null;
   },
 }));

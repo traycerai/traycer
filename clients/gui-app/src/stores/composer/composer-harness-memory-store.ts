@@ -182,7 +182,9 @@ export const useComposerHarnessMemoryStore =
           );
         },
         recordProfileSelection: (hostId, harnessId, profileId) => {
-          if (hostId === null) return;
+          // A Traycer account is the person's on every computer. Its picks are
+          // remembered by `recordExplicitProfilePick` alone.
+          if (hostId === null || harnessId === "traycer") return;
           const state = get();
           const bucket = hostBucket(state, hostId);
           // Return before `set`, not from inside its updater: the persist

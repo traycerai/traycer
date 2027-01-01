@@ -81,6 +81,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
+  useHostOwner: () => null,
   useHostOwnerTeamId: (): string | null => null,
 }));
 

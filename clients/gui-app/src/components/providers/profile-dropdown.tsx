@@ -21,6 +21,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { AccentDot } from "@/components/providers/accent-dot";
 import {
   eligibleProfilesForShortcut,
+  isTraycerAccountRow,
   PROFILE_DISABLED_HINT,
   profileCommitId,
   profileDisplayLabel,
@@ -212,6 +213,7 @@ function ProfileDropdownView({
     offersSignIns,
     accountDetails,
   } = props;
+  const listsPayers = profiles.some(isTraycerAccountRow);
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
   // A non-row pin never checks a row; Settings may still display its fallback.
@@ -323,6 +325,7 @@ function ProfileDropdownView({
               providerLabel,
               triggerIdentity,
               triggerProfile?.enabled ?? true,
+              listsPayers,
             )}
             className="flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-2.5 text-ui-sm text-foreground outline-none transition-colors hover:bg-input/30 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-open:bg-input/30 dark:bg-input/30 dark:hover:bg-input/50"
           >
@@ -405,6 +408,7 @@ function ProfileDropdownView({
         ) : (
           <ProfilePickerList
             profiles={profiles}
+            listsPayers={listsPayers}
             selected={checkedProfile}
             renderRow={renderRow}
             addProfile={addProfile}
@@ -453,8 +457,10 @@ function profileTriggerAccessibleLabel(
   providerLabel: string,
   identity: ProfileDropdownIdentity,
   enabled: boolean,
+  listsPayers: boolean,
 ): string {
-  return `${providerLabel} profile: ${accessibleProfileIdentity(identity)}${enabled ? "" : ", Disabled"}`;
+  const name = listsPayers ? "Paid by" : `${providerLabel} profile`;
+  return `${name}: ${accessibleProfileIdentity(identity)}${enabled ? "" : ", Disabled"}`;
 }
 
 function ProfileTriggerContents(props: {

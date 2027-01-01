@@ -1,4 +1,5 @@
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import {
   profileCommitId,
   resolveProfilePin,
@@ -50,7 +51,10 @@ export function accountOnList(
   removedProfiles: readonly RemovedProviderProfile[],
   settled: boolean,
 ): AccountOnList {
-  if (profileId === null) return { kind: "kept", profileId: null };
+  // Who pays for a Traycer chat is the person's account, not a login the list
+  // could hold.
+  if (profileId === null || accountForTraycerProfileId(profileId) !== null)
+    return { kind: "kept", profileId };
   if (!settled) return { kind: "unanswered" };
   const pin = resolveProfilePin(profiles ?? [], removedProfiles, profileId);
   if (pin.kind === "row")

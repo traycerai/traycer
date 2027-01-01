@@ -9,6 +9,7 @@ import {
   packAgentName,
   useProviderPackGateForClient,
 } from "@/hooks/providers/use-provider-pack-gate";
+import { traycerAccountHint } from "@/lib/traycer-accounts/traycer-account-hint";
 import {
   providerPackPreparingLabel,
   type NewBotPack,
@@ -20,9 +21,29 @@ export interface ComposerPackGate {
   readonly hint: string | null;
 }
 
+/**
+ * What holds Send on the agent shown: its download, and the account its turn
+ * is paid from.
+ */
+export function useComposerPackGate(
+  store: ComposerToolbarStore,
+  target: {
+    readonly hostId: string | null;
+    readonly client: HostClient<HostRpcRegistry> | null;
+  },
+  harnessId: GuiHarnessId | null,
+  active: boolean,
+): ComposerPackGate {
+  const gate = useAgentPackGate(store, target, harnessId, active);
+  const accountHint = useStore(store, traycerAccountHint);
+  return harnessId === null || accountHint === null
+    ? gate
+    : { ...gate, blocked: true, hint: gate.hint ?? accountHint };
+}
+
 /** The label, Retry target and send gate refer to the same pick. Verification
  * can outlast the download, including the first read after reconnecting. */
-export function useComposerPackGate(
+export function useAgentPackGate(
   store: ComposerToolbarStore,
   target: {
     readonly hostId: string | null;

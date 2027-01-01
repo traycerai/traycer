@@ -82,6 +82,7 @@ vi.mock("@/components/home/pickers/terminal-account-first-mention", () => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
+  useHostOwner: () => null,
   useHostOwnerTeamId: (): string | null =>
     mocks.onTeamSandbox.current ? "t1" : null,
 }));
