@@ -144,6 +144,7 @@ export {
   parseLaunchdRunState,
   parseLwcrEvidence,
   classifyLaunchctlPrintResult,
+  launchdJobIsIdle,
   isLaunchctlNotFoundOutput,
   isLaunchctlPermissionOutput,
 } from "./macos/launchctl-print";

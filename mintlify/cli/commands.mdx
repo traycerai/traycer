@@ -94,7 +94,7 @@ The host runs agents and terminals on a computer. Traycer Desktop manages it for
 | `traycer host download [version]` | Download a version without touching the running host. |
 | `traycer host apply` | Install the downloaded version. It doesn't check that the host came back. |
 | `traycer host available` | List versions you can install. `--include-pre-releases` and `--no-include-pre-releases` control prereleases. |
-| `traycer host uninstall` | Stop the host and remove its files. `--all` also removes the service. Your data and sign-in stay. |
+| `traycer host uninstall` | Save and close work and terminals first. Remove the host files and keep your data and sign-in. `--all` also asks to remove the service. See [Removal help](/install#removal-help) if anything remains. |
 
 | Option | Applies to | Purpose |
 | --- | --- | --- |

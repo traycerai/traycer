@@ -1,7 +1,11 @@
-import { useMutation, type UseMutationResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  useMutation,
+  type UseMutationResult,
+} from "@tanstack/react-query";
 import type { TraycerUninstallResult } from "@traycer-clients/shared/platform/runner-host";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { runnerMutationKeys } from "@/lib/query-keys";
+import { runnerMutationKeys, runnerQueryKeys } from "@/lib/query-keys";
 import { toastHostRepairDeclined } from "@/lib/host-restart-toast";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 
@@ -20,6 +24,7 @@ export function useRunnerUninstallTraycer(): UseMutationResult<
   void
 > {
   const { hostManagement } = useRunnerHost();
+  const queryClient = useQueryClient();
   return useMutation<TraycerUninstallResult>({
     mutationKey: runnerMutationKeys.uninstallTraycer(),
     mutationFn: () => {
@@ -38,6 +43,12 @@ export function useRunnerUninstallTraycer(): UseMutationResult<
       if (result.kind === "declined") {
         toastHostRepairDeclined("Remove Traycer", result.message);
       }
+    },
+    onSettled: () => {
+      if (hostManagement !== null)
+        void queryClient.invalidateQueries({
+          queryKey: runnerQueryKeys.hostRemovalState(hostManagement),
+        });
     },
     onError: (error) =>
       toastFromRunnerError(error, "Couldn't remove Traycer's components."),
