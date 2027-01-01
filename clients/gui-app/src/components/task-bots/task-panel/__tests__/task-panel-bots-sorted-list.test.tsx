@@ -187,6 +187,24 @@ function linkedThread(
   });
 }
 
+it("shows a retained thread by its own name until the session returns", () => {
+  botsListState.starters = { one: OWNER };
+  const { view, panelTree } = mountBotsList([
+    named("host", "Host"),
+    linkedThread("one", "Alpha outage", "Zeta", false),
+  ]);
+  const row = () => screen.getByTestId("task-panel-thread-row");
+  expect(row().textContent).toContain("Zeta");
+
+  view.rerender(panelTree("without-session"));
+  expect(row().textContent).toContain("Alpha outage");
+  expect(screen.queryByRole("img", { name: "Slack" })).toBeNull();
+
+  view.rerender(panelTree("visible"));
+  expect(row().textContent).toContain("Zeta");
+  expect(screen.getByRole("img", { name: "Slack" })).toBeTruthy();
+});
+
 /** The names the thread rows show, top to bottom. */
 function threadNames(testId: string): string[] {
   const names = [
