@@ -14,6 +14,7 @@ import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
   type HostTokenMintOutcome,
+  type HostTokenPersistence,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { hostTokenSessionKey } from "@traycer-clients/shared/auth/host-token-store";
@@ -881,7 +882,7 @@ describe("a desktop session's token handoff", () => {
   const publicKey = "ab".repeat(32);
   const registry = hostRegistryUrl("http://localhost:5005");
 
-  async function rig() {
+  async function rig(mode: "memory" | "legacy" | "numbered") {
     const inner = createMemoryHostTokenPersistence();
     const entered = Promise.withResolvers<void>();
     const save = Promise.withResolvers<void>();
@@ -890,20 +891,31 @@ describe("a desktop session's token handoff", () => {
     const mint = vi.fn(() =>
       Promise.resolve({ kind: "ok" as const, token: TOKEN_A1 }),
     );
+    const update: HostTokenPersistence["update"] = async (change) => {
+      entered.resolve();
+      await save.promise;
+      const result = await inner.update(change);
+      saved.resolve();
+      await publish.promise;
+      return result;
+    };
+    let tail = Promise.resolve();
     const main = createHostTokenSource({
       persistence: {
         load: () => inner.load(),
-        update: async (change) => {
-          entered.resolve();
-          await save.promise;
-          const result = await inner.update(change);
-          saved.resolve();
-          await publish.promise;
-          return result;
-        },
+        update,
+        writeSession:
+          mode === "memory"
+            ? undefined
+            : async (_user, _family, change) => {
+                const transaction = tail.then(() => update(change));
+                tail = transaction.then(() => undefined);
+                return { current: true, table: await transaction };
+              },
       },
       mint,
-      signIn: () => "sign-in-token",
+      signIn: () =>
+        mode === "memory" ? "sign-in-token" : bearerForFamily("test-family"),
       now: () => 1_000_000,
     });
     let deliver: (change: HostTokenBridgeChange) => void = () => undefined;
@@ -930,13 +942,15 @@ describe("a desktop session's token handoff", () => {
       },
     );
     const fanOut = vi.spyOn(bridge, "fanOut");
-    const list = await admitWindow(bridge, hostId, publicKey, "7");
+    const revision = mode === "legacy" ? undefined : "7";
+    const list = await admitWindow(bridge, hostId, publicKey, revision);
     const remote = {
       registry,
       publicKey,
       pqPublicKey: null,
-      owner,
-      registrationRevision: "7",
+      ...(revision === undefined
+        ? { owner: null }
+        : { owner, registrationRevision: revision }),
     };
     let wanted = true;
     const sessionCurrent = Object.assign(() => wanted, { remote });
@@ -993,7 +1007,7 @@ describe("a desktop session's token handoff", () => {
   it.each(["adopt", "obtain"] as const)(
     "keeps a window-only retirement out of the originating document (%s)",
     async (operation) => {
-      const r = await rig();
+      const r = await rig("memory");
       const result = r[operation]();
       await r.entered;
       r.retire();
@@ -1019,7 +1033,7 @@ describe("a desktop session's token handoff", () => {
   it.each(["before save", "before publication"] as const)(
     "checks main's same-key registration again %s",
     async (stage) => {
-      const r = await rig();
+      const r = await rig("memory");
       const result = r.obtain();
       await r.entered;
       if (stage === "before publication") {
@@ -1041,7 +1055,7 @@ describe("a desktop session's token handoff", () => {
   );
 
   it("checks the owner, registry and keys against main before minting", async () => {
-    const r = await rig();
+    const r = await rig("memory");
     r.save();
     r.publish();
     for (const change of [
@@ -1064,7 +1078,7 @@ describe("a desktop session's token handoff", () => {
   });
 
   it("keeps another caller's own result when the first session retires", async () => {
-    const r = await rig();
+    const r = await rig("memory");
     const starter = r.obtain();
     const joining = r.frame.obtain(userId, hostId, true, {
       signal: null,
@@ -1082,8 +1096,63 @@ describe("a desktop session's token handoff", () => {
     expect(r.mint).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["legacy", "numbered"] as const)(
+    "keeps a retired joiner from installing a shared mint after the writer reloads (%s)",
+    async (mode) => {
+      const r = await rig(mode);
+      const writer = {
+        sender: Object.assign(new EventEmitter(), { id: 0 }),
+        senderFrame: { parent: null },
+      };
+      const first = invokeHandler(RunnerHostInvoke.hostTokensObtain)(
+        writer,
+        userId,
+        hostId,
+        true,
+        r.main.era(userId),
+        { observed: null, remote: r.remote },
+      );
+      const joined = r.obtain();
+      await r.entered;
+      r.save();
+      await r.saved;
+      writer.sender.emit("did-start-navigation", {}, "", false, true);
+      r.retire();
+      r.publish();
+      expect(await first).toMatchObject({ outcome: { kind: "superseded" } });
+      expect(await joined).toEqual({ kind: "superseded" });
+      expect(r.mint).toHaveBeenCalledTimes(1);
+      expect(r.main.current(userId, hostId)).toEqual(TOKEN_A1);
+      expect(r.messages).toEqual([]);
+      expect(r.frame.current(userId, hostId)).toBeNull();
+      const delivery = r.fanOut.mock.calls.find(
+        ([channel]) => channel === RunnerHostEvent.hostTokensChange,
+      )?.[1];
+      if (!(delivery instanceof HostDelivery))
+        throw new Error("missing sibling delivery");
+      expect(delivery.forFrame(writer.senderFrame)).toMatchObject({
+        token: TOKEN_A1,
+      });
+    },
+  );
+
+  it("delivers an independently saved matching token even when the adopter retires", async () => {
+    const r = await rig("memory");
+    const answer = r.adopt();
+    await r.entered;
+    await r.inner.update(
+      () => new Map([[userId, new Map([[hostId, TOKEN_A1]])]]),
+    );
+    r.save();
+    await r.saved;
+    r.retire();
+    r.publish();
+    expect(await answer).toBe(false);
+    expect(r.messages).toMatchObject([{ hostId, token: TOKEN_A1 }]);
+  });
+
   it("omits only the original document from the change event", async () => {
-    const r = await rig();
+    const r = await rig("memory");
     const answer = r.adopt();
     await r.entered;
     r.save();
@@ -1108,7 +1177,7 @@ describe("a desktop session's token handoff", () => {
   });
 
   it("lets the live caller take its own reply and sends independent imports to the same frame", async () => {
-    const r = await rig();
+    const r = await rig("memory");
     const answer = r.adopt();
     await r.entered;
     await r.inner.update(

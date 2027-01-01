@@ -288,6 +288,10 @@ export function installDesktopHostKeyPins(): void {
   // A failed strict save may have renamed an approved replacement. Only that
   // exact pair can complete without another confirmation, after directory sync.
   const pendingReplacements = new Map<string, string>();
+  const interruptedPins = new Map<
+    string,
+    { publicKey: string; pq: z.infer<typeof pqPinSchema> | undefined }
+  >();
   let savingLegacy: string | null = null;
   let writes: Promise<void> = Promise.resolve();
   let pendingWrites = 0;
@@ -489,6 +493,14 @@ export function installDesktopHostKeyPins(): void {
     return entry?.conflict ? null : entry?.history;
   }
 
+  function needsRecovery({ hostId, value }: RegistrationOffer) {
+    return (
+      interruptedPins.has(hostId) ||
+      (value.registrationRevision !== undefined &&
+        pendingReplacements.has(hostId))
+    );
+  }
+
   const ordered: RegistrationStore = {
     get(registry, hostId) {
       const state = visible(registry, hostId);
@@ -516,17 +528,15 @@ export function installDesktopHostKeyPins(): void {
       }
       // A legacy write has no numbered reservation. Compare its installed
       // pair first, without holding up other computers in this response.
-      const mustWait = ({ hostId, value }: RegistrationOffer) =>
-        hostId === savingLegacy ||
-        (value.registrationRevision !== undefined &&
-          pendingReplacements.has(hostId));
+      const mustWait = (offer: RegistrationOffer) =>
+        offer.hostId === savingLegacy || needsRecovery(offer);
       const waiting = offers.filter(mustWait);
       if (waiting.length) {
         const done = writes;
         const rest = offers.filter((offer) => !mustWait(offer));
         const early = ordered.settle(registry, rest, info, committed, progress);
         await done;
-        await recoverApprovals(waiting, receipts);
+        await recoverLegacySaves(waiting, receipts);
         const later = await ordered.settle(
           registry,
           waiting.filter(({ hostId }) => !receipts.has(hostId)),
@@ -636,13 +646,26 @@ export function installDesktopHostKeyPins(): void {
     return saved;
   }
 
-  async function recoverApprovals(
+  // Only accept the exact pair this store renamed, after compare has
+  // retried the directory sync and read the installed file back.
+  function recoverPin(disk: Payload, id: string) {
+    const pending = interruptedPins.get(id);
+    if (!pending) return true;
+    if (
+      hasHistory(disk, id) ||
+      disk.pins[id] !== pending.publicKey ||
+      !isDeepStrictEqual(disk.pqPins?.[id], pending.pq)
+    )
+      return false;
+    publishPin(disk, id);
+    interruptedPins.delete(id);
+    return true;
+  }
+
+  async function recoverLegacySaves(
     waiting: RegistrationOffer[],
     receipts: Map<string, Settlement>,
   ) {
-    const needsRecovery = ({ hostId, value }: RegistrationOffer) =>
-      value.registrationRevision !== undefined &&
-      pendingReplacements.has(hostId);
     if (!waiting.some(needsRecovery)) return;
     await serialize(async () => {
       const disk = await compare().catch(() => null);
@@ -650,7 +673,12 @@ export function installDesktopHostKeyPins(): void {
         if (!needsRecovery(offer)) continue;
         const { hostId } = offer;
         if (!offer.current()) receipts.set(hostId, { kind: "retired" });
-        else if (!disk || recoverApproval(disk, hostId) === false)
+        else if (
+          !disk ||
+          !recoverPin(disk, hostId) ||
+          (pendingReplacements.has(hostId) &&
+            recoverApproval(disk, hostId) === false)
+        )
           receipts.set(hostId, { kind: "unavailable" });
       }
     });
@@ -661,6 +689,13 @@ export function installDesktopHostKeyPins(): void {
     try {
       await file.saveStrict(disk);
       publishPin(disk, hostId);
+    } catch (error) {
+      if (file.hasPendingSync() && !pendingReplacements.has(hostId))
+        interruptedPins.set(hostId, {
+          publicKey: disk.pins[hostId],
+          pq: disk.pqPins?.[hostId],
+        });
+      throw error;
     } finally {
       savingLegacy = null;
     }
@@ -739,7 +774,7 @@ export function installDesktopHostKeyPins(): void {
         // Do not save a fallback-empty load over an unreadable file. The
         // classical read still has its historical fallback behavior.
         const disk = copyPayload(await compare());
-        if (registered(hostId, disk))
+        if (!recoverPin(disk, hostId) || registered(hostId, disk))
           throw new Error("host registration superseded pin");
         const incumbent = disk.pins[hostId];
         if (incumbent !== undefined) {
@@ -766,7 +801,7 @@ export function installDesktopHostKeyPins(): void {
       await loaded();
       return serialize(async () => {
         const disk = copyPayload(await compare());
-        if (registered(hostId, disk))
+        if (!recoverPin(disk, hostId) || registered(hostId, disk))
           throw new Error("host registration superseded pin");
         const pinnedStatic = disk.pins[hostId];
         if (
@@ -862,6 +897,7 @@ export function installDesktopHostKeyPins(): void {
       const oldPq = disk.pqPins?.[hostId];
       if (
         !canConfirm(disk) ||
+        interruptedPins.has(hostId) ||
         (host.pqPublicKey == null &&
           (oldPq !== undefined ||
             heldHostPqKey(hostId, incumbent) !== null ||

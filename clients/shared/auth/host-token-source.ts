@@ -850,11 +850,14 @@ export function createHostTokenSource(deps: {
     const family = familyOf(userId);
     const partition = partitionOf(userId, family);
     const pair = keyOf(partition, hostId);
+    // A joiner can be the first to publish our write even when it found
+    // the same bytes on disk. An independent import has no pending digest.
+    let released = false;
     const publish = (): boolean => {
       if (eraOf(userId) !== write.era || !mayPublish()) return false;
       if (decided.result.kind === "kept") {
         const pending = unpublished.get(pair);
-        pending?.delete(tokenDigest(token.token));
+        released = pending?.delete(tokenDigest(token.token)) === true;
         if (pending?.size === 0) unpublished.delete(pair);
       }
       return true;
@@ -1023,7 +1026,7 @@ export function createHostTokenSource(deps: {
       userId,
       before,
       current,
-      origin && result.kind === "kept" && result.written
+      origin && result.kind === "kept" && (result.written || released)
         ? { hostId, token: token.token, origin }
         : null,
     );

@@ -885,7 +885,14 @@ describe("desktop registration settlement", () => {
       writeFault.syncGate = gate.promise;
       writeFault.onSyncEntered = entered.resolve;
     } else writeFault.staged = { entered: entered.resolve, wait: gate.promise };
-    return { entered: entered.promise, release: gate.resolve };
+    return {
+      entered: entered.promise,
+      release: gate.resolve,
+      failSync: () => {
+        writeFault.syncGate = null;
+        gate.reject(new Error("injected directory sync failure"));
+      },
+    };
   }
 
   it("rebuilds the staged batch after one withdrawal and publishes the unrelated row immediately", async () => {
@@ -1392,6 +1399,51 @@ describe("desktop registration settlement", () => {
     isCurrent: () => true,
     readHost: async () => replacement,
   };
+
+  it.each(["static", "pq", "numbered"] as const)(
+    "recovers a legacy save after one failed directory sync (%s)",
+    async (mode) => {
+      if (mode !== "static") await applyHostKeyPins([hostRow(null)]);
+      const row = hostRow(
+        mode === "static" ? null : (seven.pqPublicKey ?? null),
+      );
+      const gate = pause("sync");
+      const saving = applyHostKeyPins([row]).catch(() => false);
+      await gate.entered;
+      const target = mode === "numbered" ? seven : { ...row, owner };
+      const pending = list(target);
+      gate.failSync();
+      await saving;
+      expect(await pending).toMatchObject({ kind: "present" });
+      expect(await list(target)).toMatchObject({ kind: "present" });
+    },
+  );
+
+  it("refuses a different PQ pin after an interrupted first save", async () => {
+    await applyHostKeyPins([hostRow(null)]);
+    const gate = pause("sync");
+    await applyHostKeyPins([hostRow(seven.pqPublicKey ?? null)]);
+    await gate.entered;
+    const path = join(directoryPath, "host-key-pins.json");
+    const installed = saved();
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...installed,
+        pqPins: {
+          [seven.hostId]: {
+            publicKey: seven.publicKey,
+            pqPublicKey: pqKeyWire("different"),
+          },
+        },
+      }),
+    );
+    gate.failSync();
+    expect(await list(seven)).toMatchObject({ kind: "withheld" });
+    expect(installedStore.current?.hasPqPin?.(seven.hostId)).toBe(false);
+    writeFileSync(path, JSON.stringify(installed));
+    expect(await list(seven)).toMatchObject({ kind: "present" });
+  });
 
   it("settles the first numbered read behind a legacy PQ save", async () => {
     await applyHostKeyPins([hostRow(null)]);
