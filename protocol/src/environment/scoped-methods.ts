@@ -35,6 +35,7 @@ const names = [
   "scoped.host.accept",
   "scoped.host.settle",
   "scoped.epic.create",
+  "scoped.epic.discoverTask",
   "scoped.epic.batch",
   "scoped.epic.attach",
   "scoped.epic.list",
