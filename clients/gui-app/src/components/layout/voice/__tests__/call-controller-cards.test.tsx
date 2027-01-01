@@ -784,13 +784,9 @@ describe("skipping and repeating", () => {
       frame: { kind: "requestAnswer", requestId: "r1", answers: null },
     },
     {
-      name: "an interview on a stream older than chat.subscribe@1.54",
-      raised: () => {
-        bot().requestsSupported = false;
-        return raiseInterview([
-          { question: "Where to?", options: ["Staging"] },
-        ]);
-      },
+      name: "an interview",
+      raised: () =>
+        raiseInterview([{ question: "Where to?", options: ["Staging"] }]),
       frame: {
         kind: "interviewError",
         blockId: "interview-1",

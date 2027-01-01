@@ -291,6 +291,49 @@ it("reads the approval that holds Tracy's turn once she is spoken to", async () 
   expect(sentTexts(bot())).toEqual([]);
 });
 
+it("reads the approval that holds Tracy for what's waiting, and still tells her", async () => {
+  bot().pendingApprovals = [MIGRATION];
+  bot().activeTurn = runningTurn("turn-before", "message-before");
+  await openTracy([]);
+
+  await say("what's waiting");
+
+  expect(await hear()).toBe(
+    `${BOT_NAME} can't hear you until this is answered. ${MIGRATION_READING}`,
+  );
+  expect(sentTexts(bot())).toEqual([]);
+
+  bot().pendingApprovals = [];
+  act(() =>
+    callbacksOf(bot()).onWindowedSnapshot({
+      ...focusedSnapshotOf(bot()),
+      epicId: TRACY.epicId,
+    }),
+  );
+  await quiet();
+
+  expect(sentTexts(bot())).toEqual(["what's waiting"]);
+});
+
+it("does not swallow what's waiting while Tracy's confirm is being read", async () => {
+  await openTracy([]);
+  act(() => {
+    callbacksOf(bot()).onRequestFrame({
+      kind: "requestOpened",
+      hasBinaryPayload: false,
+      epicId: TRACY.epicId,
+      chatId: TRACY.chatId,
+      request: permissionRequest("p1", {}),
+    });
+  });
+  await hear();
+
+  await answer("what's waiting", { outcome: "other" });
+  await quiet();
+
+  expect(sentTexts(bot())).toEqual(["what's waiting"]);
+});
+
 it.each(["what are my open questions", "what are my choices"])(
   "repeats Tracy's active confirm for %s",
   async (words) => {

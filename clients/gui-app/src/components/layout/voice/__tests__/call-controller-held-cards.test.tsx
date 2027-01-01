@@ -40,6 +40,7 @@ import {
   askInterview,
   bot,
   hear,
+  holdRequests,
   question,
   questionReading,
   quiet,
@@ -53,7 +54,11 @@ import { READING_PAUSE_MS } from "@/lib/voice/scheduler";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import { LEFT_FOR_LATER_LINE } from "@/lib/voice/spoken-card";
+import {
+  LEFT_FOR_LATER_LINE,
+  LEFT_ON_SCREEN_LINE,
+  NOT_SENT_LINE,
+} from "@/lib/voice/spoken-card";
 import {
   chatFileEditApprovalStateSchema,
   type ChatRequest,
@@ -479,19 +484,18 @@ it("reads a card left for later again, with its lead, once words are kept for it
   expect(sentTexts(bot())).toEqual([]);
 });
 
-it("takes the card up again for each later utterance, and says the skip line once", async () => {
+it("takes the card up again for each later utterance, and answers each later", async () => {
   await keptBehindApproval();
   await hear();
   expect(await later()).toBe(WILL_HEAR);
 
   await say("and the docs");
   expect(await hear()).toBe(READ_WITH_LEAD);
-  await answer("later", { outcome: "skip" });
-  await quiet();
+  expect(await later()).toBe(WILL_HEAR);
   await say("and the tests");
   expect(await hear()).toBe(READ_WITH_LEAD);
 
-  expect(timesSaid(WILL_HEAR)).toBe(1);
+  expect(timesSaid(WILL_HEAR)).toBe(2);
   expect(cardActions(bot())).toEqual([]);
   expect(sentTexts(bot())).toEqual([]);
   settledOnHost();
@@ -519,23 +523,39 @@ it("reads a card raised and left during the call once the person speaks to the b
   expect(sentTexts(bot())).toEqual([WORDS, "and the docs"]);
 });
 
-it("leaves a live blocking question unsettled on later, and reads it for words once its turn is gone", async () => {
-  runningBeforeTheCall();
-  await goLive();
-  askInterview([{ question: "Where to?", options: ["Staging", "Production"] }]);
-  publish(bot());
-  expect(await hear()).toBe(INTERVIEW_READING);
+it.each(["skip", "later"])(
+  "skips a question from before the call on %s, and sends the kept words once it has gone",
+  async (word) => {
+    runningBeforeTheCall();
+    askInterview([
+      { question: "Where to?", options: ["Staging", "Production"] },
+    ]);
+    await goLive();
+    await say(WORDS);
+    expect(await hear()).toBe(`${LEAD} ${INTERVIEW_READING}`);
+    await answer("and the docs", { outcome: "other" });
 
-  await later();
-  expect(cardActions(bot())).toEqual([]);
+    await answer(word, { outcome: "skip" });
 
-  bot().activeTurn = null;
-  publish(bot());
-  await say(WORDS);
+    expect(cardActions(bot())).toMatchObject([
+      {
+        kind: "interviewError",
+        blockId: "interview-1",
+        settlement: { outcome: "skipped" },
+      },
+    ]);
+    answerCardAction(bot(), "accepted");
+    expect(await hear()).toBe("Skipped.");
+    expect(sentTexts(bot())).toEqual([]);
 
-  expect(await hear()).toBe(`${LEAD} ${INTERVIEW_READING}`);
-  expect(sentMessages(bot())).toEqual([]);
-});
+    settledOnHost();
+    await quiet();
+    publish(bot());
+    await quiet();
+
+    expect(sentTexts(bot())).toEqual([WORDS, "and the docs"]);
+  },
+);
 
 it.each([
   {
@@ -597,5 +617,110 @@ it.each([{ left: true }, { left: false }])(
     settledOnHost();
     expect(await hear()).toContain(questionReading("r1"));
     expect(sentTexts(bot())).toEqual([WORDS]);
+  },
+);
+
+it.each([
+  {
+    how: "misheard twice",
+    leave: async () => {
+      await answer("mm", { outcome: "unclear" });
+      await hear();
+      await answer("mm", { outcome: "unclear" });
+      expect(await hear()).toBe(LEFT_ON_SCREEN_LINE);
+    },
+  },
+  {
+    how: "its answer was refused",
+    leave: async () => {
+      await answer("allow", { outcome: "decision", decision: "allow" });
+      await hear();
+      await say("yes");
+      answerCardAction(bot(), "rejected");
+      expect(await hear()).toBe(NOT_SENT_LINE);
+    },
+  },
+])(
+  "reads a card raised during the call again after it was let go: $how",
+  async ({ leave }) => {
+    runningBeforeTheCall();
+    await goLive();
+    bot().pendingApprovals = [MIGRATION];
+    publish(bot());
+    await hear();
+    await leave();
+
+    await say(WORDS);
+
+    expect(await hear()).toBe(READ_WITH_LEAD);
+    expect(sentTexts(bot())).toEqual([]);
+
+    await answer("later", { outcome: "skip" });
+    await hear();
+    await say("what's waiting");
+    expect(await hear()).toContain(MIGRATION_READING);
+    settledOnHost();
+    await quiet();
+    expect(sentTexts(bot())).toEqual([WORDS]);
+  },
+);
+
+it("reads a let-go card for what's waiting with nothing kept", async () => {
+  runningBeforeTheCall();
+  await goLive();
+  bot().pendingApprovals = [MIGRATION];
+  publish(bot());
+  await hear();
+  await answer("mm", { outcome: "unclear" });
+  await hear();
+  await answer("mm", { outcome: "unclear" });
+  await hear();
+
+  await say("what's waiting");
+
+  expect(await hear()).toContain(MIGRATION_READING);
+});
+
+it("reads the card being read again for what's waiting while words are kept", async () => {
+  await keptBehindApproval();
+  await hear();
+  await later();
+  holdRequests([question("r9")]);
+  expect(await hear()).toBe(questionReading("r9"));
+
+  await say("what's waiting");
+
+  expect(await hear()).toBe(questionReading("r9"));
+  expect(timesSaid(questionReading("r9"))).toBe(2);
+  expect(sentTexts(bot())).toEqual([]);
+});
+
+it.each([
+  {
+    card: "raised during the call",
+    arrange: async () => {
+      await goLive();
+      holdRequests([question("r1")]);
+    },
+  },
+  {
+    card: "asked for from before the call",
+    arrange: async () => {
+      bot().focused = true;
+      bot().pendingRequests = [question("r1")];
+      await goLive();
+      await say("what's waiting");
+    },
+  },
+])(
+  "does not swallow what's waiting while a card $card is being read",
+  async ({ arrange }) => {
+    await arrange();
+    await hear();
+
+    await answer("what's waiting", { outcome: "other" });
+    await quiet();
+
+    expect(sentTexts(bot())).toEqual(["what's waiting"]);
   },
 );

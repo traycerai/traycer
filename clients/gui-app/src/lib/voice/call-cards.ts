@@ -263,8 +263,8 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   let waiting: ReadonlyArray<SpokenCard> = [];
   /** Cards already taken up, unless the caller asks for a blocker again. */
   const taken = new Set<string>();
-  /** Blocking cards left for later, and whether their skip line was scheduled. */
-  const deferred = new Map<string, boolean>();
+  /** Cards the call left open after taking them up. */
+  const leftOpen = new Set<string>();
   let cardOpen = false;
   let blockedWords: string[] = [];
   let blockers = new Set<string>();
@@ -475,6 +475,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   /** The call is done with the card, settled or not: the next one is read. */
   const release = (held: AnyActive): void => {
     if (active !== held) return;
+    leftOpen.add(held.card.key);
     hush(held);
     leave();
     look();
@@ -556,7 +557,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   };
 
   const canRetake = (key: string): boolean =>
-    heldKeys.has(key) || deferred.has(key);
+    heldKeys.has(key) || leftOpen.has(key);
 
   /** Offer a card again only when the caller speaks, never just on a refresh. */
   const reopenBlockers = (pending: ReadonlyArray<HoldingCard>): void => {
@@ -660,8 +661,10 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     const took = isOwnSession
       ? Object.hasOwn(state.acceptedActions, clientActionId)
       : !isOpen;
-    if (!took) tellAfter(held, isOpen ? NOT_SENT_LINE : NOT_SENT_GONE_LINE);
-    else if (line !== null) tellAfter(held, line);
+    if (!took) {
+      leftOpen.add(held.card.key);
+      tellAfter(held, isOpen ? NOT_SENT_LINE : NOT_SENT_GONE_LINE);
+    } else if (line !== null) tellAfter(held, line);
     active = null;
   };
 
@@ -713,37 +716,35 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     reopenBlockers(holdingCards(state, blockers));
     if (active === null) {
       look();
-    } else if (
-      blockers.has(active.card.key) &&
-      isAnswerable(active) &&
-      active.sent === null
-    ) {
+    } else if (isAnswerable(active)) {
       read(active, "");
+    } else {
+      const { card } = active;
+      hush(active);
+      takeUp(card, "");
     }
   };
 
   const takeWaitingRequest = (said: string): boolean => {
-    if (!askedForWaitingCards(said)) return false;
+    if (deps.isAssistantChat || !askedForWaitingCards(said)) return false;
     const cards = heldCards ?? [];
     const state = currentChat();
     if (state !== null && blockedWords.length > 0) {
+      if (active !== null && active.sent !== null) return false;
       heldCards = [];
       waiting = [...cards, ...waiting];
       hearBlockers(state);
       return true;
     }
-    if (deps.isAssistantChat || active !== null || cards.length === 0) {
+    if (active !== null) return false;
+    if (cards.length === 0) {
       if (state === null) return false;
       const pending = holdingCards(state, blockers);
-      if (!pending.some(({ key }) => canRetake(key))) return false;
-      if (active === null) {
-        reopenBlockers(pending);
-        takeBlocker(
-          pending,
-          new Map(openCards(state).map((card) => [card.key, card])),
-        );
-      }
-      return true;
+      reopenBlockers(pending);
+      return takeBlocker(
+        pending,
+        new Map(openCards(state).map((card) => [card.key, card])),
+      );
     }
     const [next, ...rest] = cards;
     heldCards = [];
@@ -958,31 +959,14 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
 
   const skip = (held: Answerable): void => {
     const { card } = held;
-    const state = currentChat();
-    if (
-      state !== null &&
-      holdingCards(state, blockers).some(({ key }) => key === card.key)
-    ) {
-      if (blockers.has(card.key)) {
-        if (deferred.get(card.key) !== true) {
-          tellAfter(
-            held,
-            `${deps.calledName()} will hear what you said once this is answered.`,
-          );
-          deferred.set(card.key, true);
-        }
-      } else {
-        deferred.set(card.key, false);
-        tellAfter(held, LEFT_FOR_LATER_LINE);
-      }
-      release(held);
-      return;
-    }
     if (card.kind === "question") {
       send(held, SKIPPED_LINE, (state) => skipCard(state, card));
       return;
     }
-    tellAfter(held, LEFT_FOR_LATER_LINE);
+    const line = blockers.has(card.key)
+      ? `${deps.calledName()} will hear what you said once this is answered.`
+      : LEFT_FOR_LATER_LINE;
+    tellAfter(held, line);
     release(held);
   };
 
