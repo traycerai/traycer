@@ -230,20 +230,19 @@ function LiveCanvasSurface(props: LiveCanvasProps) {
 }
 function FixtureCanvasSurface({
   artifactId,
-  artifact,
+  manifest,
   fixture,
   viewOnly,
   onAddError,
 }: {
   readonly viewOnly: boolean | undefined;
-  readonly onAddError: ((error: CanvasErrorAttachment) => void) | undefined;
+  readonly onAddError: BoardErrorHandler;
   readonly artifactId: string;
-  readonly artifact: ArtifactProjection;
+  readonly manifest: ArtifactManifest | null;
   readonly fixture: CanvasArtifactFixture;
 }) {
   const readSpan = useCachedBoardReader(fixture.readSpan);
   const frameEvents = useContext(CanvasFrameEventsContext);
-  const manifest = artifact.head ?? null;
   const sourceForBoard = useBoardSource(artifactId, {
     manifest,
     treePath: fixture.treePath,
@@ -257,9 +256,7 @@ function FixtureCanvasSurface({
       key={artifactId}
       artifactId={artifactId}
       viewOnly={viewOnly}
-      onAddError={(path, error) =>
-        onAddError?.({ artifact, boardPath: path, ...error })
-      }
+      onAddError={onAddError}
       store={fixture.store}
       user={fixture.user}
       sourceForBoard={sourceForBoard}
@@ -314,7 +311,17 @@ export function CanvasBoardsSurface(props: {
   readonly viewOnly: boolean;
   readonly boards: CanvasBoards;
 }) {
-  return (
+  const fixture = useContext(FixtureContext);
+  return fixture !== null ? (
+    <FixtureCanvasSurface
+      key={props.artifactId}
+      artifactId={props.artifactId}
+      manifest={props.boards.manifest}
+      fixture={fixture}
+      viewOnly={props.viewOnly}
+      onAddError={noBoardErrorHandler}
+    />
+  ) : (
     <LiveCanvasSurface
       key={props.artifactId}
       epicId={props.epicId}
@@ -334,10 +341,16 @@ export function CanvasArtifactSurface(props: CanvasArtifactSurfaceProps) {
     <FixtureCanvasSurface
       key={props.artifactId}
       artifactId={props.artifactId}
-      artifact={props.artifact}
+      manifest={props.artifact.head ?? null}
       fixture={fixture}
       viewOnly={props.viewOnly}
-      onAddError={props.onAddError}
+      onAddError={(path, error) =>
+        props.onAddError?.({
+          artifact: props.artifact,
+          boardPath: path,
+          ...error,
+        })
+      }
     />
   );
 }
