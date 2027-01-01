@@ -17,32 +17,9 @@ import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/s
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 /**
- * THE SPINNER-FOREVER CATALOG — the regression suite for the audit's
- * "Spinner-forever paths (catalogued)" table, and the acceptance artifact for
- * invariant 6 (every host-dependent loading state carries a deadline AND a
- * terminal presentation).
- *
- * Five of the six rows are pinned NEXT TO THEIR SUBJECT rather than restated
- * here, because a catalog that re-mounts six subtrees to repeat pins that
- * already live beside the code is worse coverage wearing a better name. This
- * file is the index, and it owns the one row that had no home:
- *
- * | Row | What it was | Pinned in |
- * | --- | --- | --- |
- * | Epic re-point | epic re-point: snapshot never arrives | `providers/__tests__/epic-session-provider.test.tsx` — "bounds an authority that never attaches at the establishing deadline". Closed by `ESTABLISHING_DEADLINE_MS`; pinned, not re-proved. |
- * | S2 | `host-starting` forever, Clone withheld | **HERE** — it needed a real `<ChatTile>` and had no existing harness that could drive reachability. |
- * | Null tab client | null tab client ⇒ `enabled:false` ⇒ forever `isPending` | `renderers/__tests__/published-chat-tile.test.tsx` (bounded words + `data-load-kind`, not "no spinner") |
- * | Indeterminate connectivity | `indeterminate` ⇒ optimistic retry, no banner | `hooks/agent/__tests__/use-host-reachability.starting-deadline.test.tsx` (stays `reachable` — deliberately) + `hooks/host/__tests__/use-bounded-host-load.test.tsx` (content reaches `timed-out`) |
- * | Terminal loads | terminal/shell-output bare skeletons | each tile's own suite: `terminal-tile-close-navigation`, `managed-command-output-tile`, `terminal-panel/__tests__/landing-terminal-tile-bounded-load` |
- * | S6 | Clone CTA silent no-op on same host | `renderers/__tests__/use-chat-clone-on-host-switch.test.tsx` (asserts the refusal TOAST, not merely that no clone happened — "no clone happened" is also true when the button is unwired) |
- *
- * The mechanism this whole family shares was diagnosed correctly at ONE call
- * site years before it was fixed at the seam. `snapshot-diff-tile-body.tsx`
- * still carries the comment: "Use isLoading (isPending && isFetching), NOT
- * isPending: a content-less edit (both hashes null) disables the query, which
- * leaves isPending permanently true but isFetching false - that case must fall
- * through to the source-unavailable banner, not spin forever." One surface
- * defended itself; five did not. That is the argument for a shared seam.
+ * At the host startup deadline, the banner here offers Change host
+ * while the body keeps waiting. A disabled query can remain pending
+ * without fetching, so pending alone cannot justify a spinner.
  */
 
 vi.mock(
@@ -145,13 +122,8 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 }));
 
 /**
- * The ONE seam this file drives. Everything else above is scaffolding to get a
- * `<ChatTile>` on screen; this is the input the test is actually about.
- *
- * `useHostReachability` is deliberately NOT mocked - the real hook runs, with
- * the real `useLoadDeadline` and the real `HOST_STARTING_BUDGET_MS` behind it.
- * Mocking reachability would have made this test assert that a fake returns
- * what the fake was told to return.
+ * Keep useHostReachability real so useLoadDeadline enforces
+ * HOST_STARTING_BUDGET_MS when no restart is expected.
  */
 const directoryState: {
   data: readonly HostDirectoryEntry[] | undefined;
@@ -242,10 +214,7 @@ afterEach(() => {
 });
 
 /**
- * The epic-session harness delivers its snapshot on a `setTimeout(0)`, so the
- * gate above `<ChatTile>` opens one tick after render. Without this the whole
- * tree renders `null` and every assertion below fails for a reason that has
- * nothing to do with reachability - the empty-mount shape.
+ * Advance past the setTimeout(0) snapshot that lets ChatTile mount.
  */
 async function settleEpicSession(): Promise<void> {
   await act(async () => {

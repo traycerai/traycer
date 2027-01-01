@@ -84,10 +84,8 @@ export const guiHarnessIdSchema = lazySchema(() =>
 export type GuiHarnessId = z.infer<typeof guiHarnessIdSchema>;
 
 /**
- * Frozen harness id set as the released `chat.subscribe@1.0–1.6` lines shipped
- * it - i.e. everything before Reasonix, which first rides `1.7`. (`1.6` looked
- * unreleased and is not: the committed released-baseline surface advertises it
- * with exactly these nineteen ids.) Bound by the wire-freeze copies of every released server-frame schema
+ * `chat.subscribe@1.0–1.6` freezes nineteen ids. Reasonix starts at `1.7`.
+ * Use this set for each server-frame schema on those minors
  * that carries a harness id (runtime session/plan events, the active turn); a
  * newer host must not project an id an installed older client's strict enum
  * cannot decode.
@@ -289,11 +287,7 @@ export type GuiHarnessIdV60 = z.infer<typeof guiHarnessIdSchemaV60>;
 /**
  * Frozen harness id set as shipped in protocol v7.0 (with Hugging Face).
  *
- * Taken when v7.1 opened for the catalog row's `authStatus`: v7.0 stops being
- * the head line there, so it can no longer track the live enum. Identical to
- * `guiHarnessIdSchema` at
- * the freeze cut - the freeze pins the SET, so a future harness cannot widen a
- * line v1.2.0-rc.1 peers already negotiate. Do NOT add new harnesses here -
+ * Keep the set fixed for v1.2.0-rc.1 peers. Do NOT add new harnesses here -
  * extend the latest `guiHarnessIdSchema`; a v8.0 bridge drops post-v7.0 ids
  * for older callers.
  */
@@ -326,12 +320,7 @@ export type GuiHarnessIdV70 = z.infer<typeof guiHarnessIdSchemaV70>;
  * Frozen harness id set as `cli-v1.3.0` / `host-v1.3.0` shipped v8.0 - i.e.
  * everything through Reasonix, before Antigravity.
  *
- * v7.0's docblock above hands v8.0 the job of tracking live growth, and that
- * was correct while v8.0 was UNRELEASED. 1.3.0 was then cut from a branch that
- * predates Antigravity, so the tag pinned v8.0 at these twenty ids while
- * `main` had already widened the live enum underneath it - the shipped line
- * and the live line disagreed with nothing in between to catch it until the
- * released-baseline gate resolved the new tag.
+ * The release tags pin twenty ids even if the live enum grows.
  *
  * Do NOT add new harnesses here - extend the latest `guiHarnessIdSchema`; the
  * head line's bridge drops post-v8.0 ids for older callers.
@@ -366,12 +355,8 @@ export type GuiHarnessIdV80 = z.infer<typeof guiHarnessIdSchemaV80>;
  * Frozen harness id set as the `1.5.0` tags shipped major 9 - everything
  * through Antigravity, before Command Code.
  *
- * Major 9 was opened to carry what v8.0 froze off and bound the live enum, on
- * the reading that the head line is the unreleased one. `1.5.0` then shipped
- * every minor of it, so the next id would have widened three released lines
- * (`agent.gui.listHarnesses@9.0`-`@9.2`, `agent.list@9.0`/`@9.1`) and
- * `agent.configure@6.0` in place. Pinned here the moment the next id arrives,
- * which is one release later than the V80 note argues for.
+ * `1.5.0` pins `agent.gui.listHarnesses@9.0`–`@9.2`, `agent.list@9.0`/`@9.1`
+ * and `agent.configure@6.0` to this set.
  *
  * Do NOT add new harnesses here - extend the latest `guiHarnessIdSchema`; the
  * head line's bridge drops post-v9 ids for older callers.
@@ -476,11 +461,8 @@ export function canReceiveA2AMessages(target: A2ACapabilityTarget): boolean {
 /** Shared UTF-8 byte ceiling for a single A2A message body. */
 export const A2A_MESSAGE_MAX_UTF8_BYTES = 16 * 1024 * 1024;
 
-// Re-exported, not defined here: it moved to `utils/text/utf8` once the
-// transcript skeleton needed the same count. It stays exported from THIS
-// module because it is half of the size gate above - a caller checking a body
-// against `A2A_MESSAGE_MAX_UTF8_BYTES` should not have to know the counter
-// lives somewhere else.
+// Keep the byte counter beside A2A_MESSAGE_MAX_UTF8_BYTES so callers
+// can find both halves of the size check here.
 export { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
 // ─── Agent-to-agent unary surface (`agent.create` / `agent.list` /
@@ -567,9 +549,7 @@ export type CreateAgentWorkspace = z.infer<typeof createAgentWorkspaceSchema>;
  * the host's persisted `AMBIENT_PROFILE_ID` sentinel). Ambient is expressed
  * exclusively through `{ kind: "ambient" }` - a managed `{ kind: "profile" }`
  * arm must never carry this literal as its `profileId`, or the two arms could
- * claim the same identity through disagreeing shapes. Batch-2 review finding:
- * these contracts are unreleased, so the schema is hardened directly rather
- * than through a version bridge.
+ * claim the same identity through disagreeing shapes.
  */
 export const AMBIENT_PROFILE_ID_SENTINEL = "ambient";
 
@@ -596,13 +576,13 @@ const managedProfileIdSchema = lazySchema(() =>
  *     account: frozen v1.0's `profileId: null` already means sender
  *     inheritance for a same-surface/same-harness child, so an explicit
  *     `ambient` choice has no v1.0-representable wire value and, like
- *     `last_used`, can never downgrade to `agent.create@1.0` (batch-1 review
- *     correction - see `agentCreateDowngradeV20ToV10`).
+ *     `last_used`, can never downgrade to `agent.create@1.0`
+ *     (see `agentCreateDowngradeV20ToV10`).
  *   - `profile` - pin to a specific managed profile by id.
  *   - `inherit_sender` - version-bridge-only arm: what a v1.0 caller's
  *     `profileId: null` upgrades to (inherit the sender agent's profile).
  *     Never offered by new discovery, rate-limit, configuration, tool, or
- *     CLI contracts - see the A2A profile-awareness ticket's guardrails.
+ *     CLI contracts.
  */
 export const profileSelectionSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -988,11 +968,9 @@ export type ListHarnessModelsResponse = z.infer<
  *
  * `surface` lets a caller route to the right per-agent UI (e.g. a GUI chat
  * interface vs a TUI terminal interface) without a second round-trip.
- * `isLocal` is the host's authoritative answer to "did I mint this
- * session?" - `hostId` equals the responding host's id. Cross-host
- * entries are returned for read-only enumeration; mutating RPCs
- * (`agent.sendMessage`) reject them with `RECEIVER_NOT_LOCAL` until the
- * relay/mailbox transport lands.
+ * `isLocal` reflects whether the caller can reach the agent locally.
+ * A matching `hostId` alone is insufficient. See `agent.sendMessage` for
+ * cross-host delivery.
  */
 const releasedAgentSummarySchema = lazySchema(() =>
   z.object({
@@ -1071,12 +1049,8 @@ export type AgentRunConfig = z.infer<typeof agentRunConfigSchema>;
  * The `agent.list@9.0` row: the released base plus `runConfig`, with the
  * harness id pinned to the set major 9 shipped.
  *
- * It was suffixed when `@9.1` moved the head off it, and at that point it was
- * NOT an id freeze: it extended the live `releasedAgentSummarySchema`, so a new
- * harness id reached a `@9.0` caller. That stopped being correct when `1.5.0`
- * shipped major 9. Both minors now pin `guiHarnessIdSchemaV90` and major 10
- * carries what came after, exactly as the suffixed copies below do for the
- * majors before it.
+ * `@9.0` and `@9.1` both pin `guiHarnessIdSchemaV90` as shipped in `1.5.0`.
+ * Major 10 carries Command Code.
  */
 export const agentSummarySchemaV90 = lazySchema(() =>
   releasedAgentSummarySchema.extend({
@@ -1089,8 +1063,7 @@ export type AgentSummaryV90 = z.infer<typeof agentSummarySchemaV90>;
 /**
  * The `agent.list@9.1` row: `@9.0`'s plus the terminal-agent session facet,
  * frozen at the same harness id set (`agentSummarySchemaV90` pins the ids
- * `1.5.0` shipped, so this extension does too). Released in `1.5.0`; `@9.2`
- * took the canonical alias next, and major 10 is the head.
+ * `1.5.0` shipped, so this extension does too).
  */
 export const agentSummarySchemaV91 = lazySchema(() =>
   agentSummarySchemaV90.extend({
@@ -1102,14 +1075,8 @@ export type AgentSummaryV91 = z.infer<typeof agentSummarySchemaV91>;
 
 // ── `agent.list@9.1`: is a silent peer asleep, or over? ────────────────────
 //
-// `active` answers whether an agent is executing RIGHT NOW, and nothing on
-// this row answered what a `false` means. An orchestrator enumerating its
-// peers saw the same row for an agent between turns, an agent whose session
-// was idle-reaped, and an agent that was archived - so a reaped peer read as
-// dead and stopped being addressed, which is the misreading
-// `agent-session-state.ts` exists to fix. A reaped agent resumes on the next
-// message; the caller just had no way to know that.
-//
+// `active` reports work observed on this host. Remote rows report false.
+// An idle-reaped session can resume on the next message.
 //
 // Two plain added keys, so a `@9.0` caller's schema strips them and the
 // downgrade bridges keep working unchanged - each reparses through a frozen
@@ -1118,13 +1085,8 @@ export type AgentSummaryV91 = z.infer<typeof agentSummarySchemaV91>;
 
 // ── `agent.list@9.2`: is this agent archived? ──────────────────────────────
 //
-// The host has always known. It marked archived rows on the direct A2A tool
-// listing and nowhere else, because the flag was a tool-side extension the
-// wire row had no key for: an `agent.list` RPC answer was parsed through this
-// schema and lost it. So `traycer agent list --json` could not tell an
-// archived agent from an idle live one, and `sessionState` is no substitute -
-// it is `null` on every GUI chat by design.
-//
+// Use `archived` to distinguish archived agents from idle live agents.
+// `sessionState` is null for every GUI chat.
 //
 // One plain added key on a non-strict row, so a `@9.1` or `@9.0` caller's
 // schema strips it, and the eight major-9 downgrade bridges keep working
@@ -1141,13 +1103,9 @@ export type AgentSummaryV92 = z.infer<typeof agentSummarySchemaV92>;
 
 // ── `agent.list@10.1`: which profile and mode does this agent run on? ─────
 //
-// `agent.configure` takes the whole run tuple - `traycer agent configure`
-// requires `--profile`, and an omitted `--permission-mode` becomes
-// `full_access` - yet nothing a script could read named either half, so
-// restating an agent's tuple to change one part of it meant guessing the
-// rest. The host already reads both for the A2A `traycer_list_agents`
-// listing; the wire row had no key for them, so `traycer agent list --json`
-// lost them.
+// Expose both fields so scripts can preserve the rest of the run tuple.
+// `traycer agent configure` requires `--profile` and defaults an omitted
+// `--permission-mode` to `full_access`.
 //
 // Two plain added keys on a non-strict row, so a 10.0 caller's schema strips
 // them, and the nine major-10 downgrade bridges keep working unchanged - each
@@ -1367,11 +1325,8 @@ export const listAgentsResponseSchemaV20 = lazySchema(() =>
 export type ListAgentsResponseV20 = z.infer<typeof listAgentsResponseSchemaV20>;
 
 // ── Frozen protocol-v3.0 agent.list response (with Amp, before Devin/Pi) ───
-// `agent.list` enumerates every agent in the epic - including Devin/Pi GUI
-// harness chats a newer client created - so an already-shipped v3.0 client
-// would hit a strict enum on those rows. v3.0 is frozen here as actually
-// shipped (with Amp). Do not add new harnesses here - use the existing
-// version bridges.
+// Keep these sets frozen. Use downgrade bridges to omit rows with ids
+// an older client's strict enum cannot decode.
 export const agentSummarySchemaV30 = lazySchema(() =>
   releasedAgentSummarySchema.extend({
     harnessId: guiHarnessIdSchemaV30.nullable(),
@@ -1385,12 +1340,7 @@ export const listAgentsResponseSchemaV30 = lazySchema(() =>
 export type ListAgentsResponseV30 = z.infer<typeof listAgentsResponseSchemaV30>;
 
 // ── Frozen protocol-v4.0 agent.list response (with Devin/Pi, pre-Hermes/omp) ─
-// `agent.list` enumerates every agent in the epic - including Hermes/omp GUI
-// harness chats a newer client created - so an already-shipped v4.0 client
-// would hit a strict enum on those rows. v4.0 is frozen here as actually
-// shipped (with Devin/Pi); the v5.0 line carries Hermes/omp rows and v5→v4 /
-// v5→v3 / v5→v2 / v5→v1 bridges drop them for older callers. Do not add new
-// harnesses here - use the existing v5 bridge.
+// The v5→v4 through v5→v1 bridges drop Hermes rows.
 export const agentSummarySchemaV40 = lazySchema(() =>
   releasedAgentSummarySchema.extend({
     harnessId: guiHarnessIdSchemaV40.nullable(),
@@ -1404,13 +1354,8 @@ export const listAgentsResponseSchemaV40 = lazySchema(() =>
 export type ListAgentsResponseV40 = z.infer<typeof listAgentsResponseSchemaV40>;
 
 // ── Frozen protocol-v5.0 agent.list response (with Hermes, before omp) ──────
-// `agent.list` enumerates every agent in the epic - including omp GUI harness
-// chats a newer client created - so an already-shipped v5.0 client would hit a
-// strict enum on those rows. This line IS released (`cli-v1.1.8` /
-// `host-v1.1.8`, both tagged 2026-07-25), so it is frozen here as actually
-// shipped; the v6.0 line carries omp rows and v6→v5 … v6→v1 bridges drop them
-// for older callers. Do not add new harnesses here - use the existing v6
-// bridge.
+// `cli-v1.1.8` / `host-v1.1.8` pin this set. The v6→v5 through v6→v1
+// bridges drop omp rows.
 export const agentSummarySchemaV50 = lazySchema(() =>
   releasedAgentSummarySchema.extend({
     harnessId: guiHarnessIdSchemaV50.nullable(),
@@ -1424,13 +1369,8 @@ export const listAgentsResponseSchemaV50 = lazySchema(() =>
 export type ListAgentsResponseV50 = z.infer<typeof listAgentsResponseSchemaV50>;
 
 // ── Frozen protocol-v6.0 agent.list response (with omp, pre-Hugging Face) ───
-// `agent.list` enumerates every agent in the epic - including Hugging Face GUI
-// harness chats a newer client created - so an already-shipped v6.0 client
-// would hit a strict enum on those rows. This line IS released (`cli-v1.1.9` /
-// `host-v1.1.9`, both tagged 2026-07-29), so it is frozen here as actually
-// shipped; the v7.0 line carries Hugging Face rows and v7→v6 … v7→v1 bridges
-// drop them for older callers. Do not add new harnesses here - use the
-// existing v7 bridge.
+// `cli-v1.1.9` / `host-v1.1.9` pin this set. The v7→v6 through v7→v1
+// bridges drop Hugging Face rows.
 export const agentSummarySchemaV60 = lazySchema(() =>
   releasedAgentSummarySchema.extend({
     harnessId: guiHarnessIdSchemaV60.nullable(),
@@ -1444,13 +1384,8 @@ export const listAgentsResponseSchemaV60 = lazySchema(() =>
 export type ListAgentsResponseV60 = z.infer<typeof listAgentsResponseSchemaV60>;
 
 // ── Frozen protocol-v7.0 agent.list response (with Hugging Face, pre-Reasonix)
-// `agent.list` enumerates every agent in the epic - including Reasonix GUI
-// harness chats a newer client created - so an already-shipped v7.0 client
-// would hit a strict enum on those rows. This line IS released (`cli-v1.2.0` /
-// `host-v1.2.0`, both tagged 2026-08-24), so it is frozen here as actually
-// shipped; the v8.0 line carries Reasonix rows and v8→v7 … v8→v1 bridges drop
-// them for older callers. Do not add new harnesses here - use the existing v8
-// bridge.
+// `cli-v1.2.0` / `host-v1.2.0` pin this set. The v8→v7 through v8→v1
+// bridges drop Reasonix rows.
 //
 // The row body is hand-frozen off `releasedAgentSummarySchema` plus the
 // `runConfig` field v7.0 shipped, rather than `agentSummarySchema.extend(...)`:
@@ -1471,10 +1406,8 @@ export const listAgentsResponseSchemaV70 = lazySchema(() =>
 export type ListAgentsResponseV70 = z.infer<typeof listAgentsResponseSchemaV70>;
 
 // ── Frozen protocol-v8.0 agent.list response (with Reasonix, pre-Antigravity)
-// This line IS released (`cli-v1.3.0` / `host-v1.3.0`), and was cut from a
-// branch that predates Antigravity - so it shipped the twenty-id set and is
-// frozen here as actually shipped. v9.0 carries Antigravity rows and v9→v8 …
-// v9→v1 bridges drop them for older callers. Do not add new harnesses here.
+// `cli-v1.3.0` / `host-v1.3.0` pin twenty ids. The v9→v8 through v9→v1
+// bridges drop Antigravity rows.
 //
 // Hand-frozen off `releasedAgentSummarySchema` for the same reason v7.0 is: a
 // field added to the live `agentSummarySchema` must not widen a released line.

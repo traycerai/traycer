@@ -4,7 +4,7 @@ import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletio
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   useMaybeOpenEpicHandle,
@@ -35,7 +35,12 @@ function queuedRowDelete(state: OpenEpicState, artifactId: string): boolean {
       command.state === "pending" &&
       command.intent.kind === "delete-artifact" &&
       command.intent.artifactId === artifactId &&
-      command.intent.fromSelection !== true,
+      command.intent.fromSelection !== true &&
+      (command.intent.confirmedWitness !== undefined ||
+        (state.artifactDeleteView?.pendingCommandIds.includes(
+          command.commandId,
+        ) ??
+          true)),
   );
 }
 
@@ -86,6 +91,19 @@ function useArtifactRowDeleteScope(
   };
 }
 
+function pressedDeleteView({
+  state: { variables },
+}: Mutation): string | null | undefined {
+  if (
+    typeof variables !== "object" ||
+    variables === null ||
+    !("artifactDeleteView" in variables)
+  )
+    return undefined;
+  const view = variables.artifactDeleteView;
+  return view === null || typeof view === "string" ? view : undefined;
+}
+
 /** The pending delete belongs to the task, including when its row is redrawn. */
 export function useArtifactRowDeletePending(artifactId: string): boolean {
   const handle = useMaybeOpenEpicHandle();
@@ -100,9 +118,26 @@ export function useArtifactRowDeletePending(artifactId: string): boolean {
     readQueue,
     readQueue,
   );
-  // The mutation also covers admission before the worker projects the queue.
-  const pressed = useIsMutatingOf(filters) > 0;
-  return queued || pressed;
+  // The mutation covers admission before the queue projects the command.
+  // Only rows with a pending press need to observe the current view.
+  const pressed = useMutationStateOf(
+    { ...filters, status: "pending" },
+    pressedDeleteView,
+  );
+  const viewStore = pressed.length > 0 ? store : undefined;
+  const readDeleteView = useCallback(
+    () => viewStore?.getState().artifactDeleteView?.id ?? null,
+    [viewStore],
+  );
+  const deleteView = useSyncExternalStore(
+    viewStore?.subscribe ?? noSubscription,
+    readDeleteView,
+    readDeleteView,
+  );
+  return (
+    queued ||
+    (session === null ? pressed.includes(deleteView) : pressed.length > 0)
+  );
 }
 
 export function useArtifactRowDelete(args: {
@@ -182,17 +217,28 @@ export function useArtifactRowDelete(args: {
     mutationKey: filters.mutationKey,
     meta,
     retry: false,
-    mutationFn: async (_input: void, run) => run?.(),
+    mutationFn: async (
+      _input: { readonly artifactDeleteView: string | null } | undefined,
+      run,
+    ) => run?.(),
   });
 
   return {
     remove: () => {
+      const artifactDeleteView =
+        handle.store.getState().artifactDeleteView?.id ?? null;
       if (
-        queries.isMutating(filters) > 0 ||
+        queries.isMutating({
+          ...filters,
+          predicate: (mutation) =>
+            filters.predicate(mutation) &&
+            (session !== null ||
+              pressedDeleteView(mutation) === artifactDeleteView),
+        }) > 0 ||
         (session === null && deleteArtifact.isPending)
       )
         return;
-      request.mutate();
+      request.mutate(session === null ? { artifactDeleteView } : undefined);
     },
   };
 }

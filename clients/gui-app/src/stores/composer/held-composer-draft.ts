@@ -85,7 +85,6 @@ function prefixOf(address: ChatDraftAddress): string | null {
 
 const ownKey = (prefix: string): string => `${prefix}${windowToken}`;
 
-/** `fallback` where storage is disabled or refuses. */
 function withStorage<T>(
   action: "read" | "write",
   fallback: T,
@@ -134,7 +133,6 @@ function parseEntry(raw: string | null): HeldEntry | null {
   };
 }
 
-/** Keeps `entry` for this window, here and in storage. */
 function keep(prefix: string, entry: Omit<HeldEntry, "stored">): void {
   const stored = withStorage("write", false, (storage) => {
     storage.setItem(
@@ -310,7 +308,6 @@ function hold(
   });
 }
 
-/** Keeps where the caret is in the text held for the chat, if any is. */
 export function holdComposerSelection(
   address: ChatDraftAddress,
   selection: DraftSelection,

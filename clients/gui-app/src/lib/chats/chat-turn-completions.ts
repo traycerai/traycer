@@ -3,12 +3,16 @@ import {
   type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import {
+  getChatSessionHandleHostId,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
 import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
 
 const CHAT_REGISTRY = getChatSessionRegistry();
 
 export interface ChatTurnCompletion {
+  readonly hostId: string | null;
   readonly epicId: string;
   readonly chatId: string;
   readonly chatTitle: string | null;
@@ -98,6 +102,7 @@ function subscribeHandleCompletions(
     notifyState = result.state;
     if (result.completed) {
       onComplete({
+        hostId: getChatSessionHandleHostId(handle),
         epicId: state.epicId,
         chatId: state.chatId,
         chatTitle: state.chat?.title ?? null,

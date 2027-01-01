@@ -1,18 +1,10 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
-/**
- * Wire shapes for the host's simulator domain: iOS Simulators and Android
- * Emulators running on the host's own machine, supervised by the host through
- * the `simulator-tools` pack and never exposed directly.
- *
- * The per-simulator identifier is `simulatorId` - the iOS udid or the Android
- * serial - and never `deviceId`: this repo reserves "device" as UI copy for
- * `hostId`.
- *
- * Every schema is a `lazySchema` stand-in so importing this module builds
- * nothing (the eager-schema census pins that).
- */
+// The host supervises local simulators through simulator-tools. Never expose
+// them directly. simulatorId is the iOS UDID or an Android AVD name that
+// becomes a serial on boot. The UI reserves "device" for hostId. Keep
+// schemas lazy to avoid building on import.
 
 export const SIMULATOR_PLATFORMS = ["ios", "android"] as const;
 export const simulatorPlatformSchema = lazySchema(() =>
@@ -94,12 +86,8 @@ export const simulatorHubStateSchema = lazySchema(() =>
 );
 export type SimulatorHubState = z.infer<typeof simulatorHubStateSchema>;
 
-/**
- * The released `@1.0` lines below are frozen: each `...V10` schema is the
- * shape its contract shipped with, and the unsuffixed schema is the live
- * `@1.1` shape that extends it. Never point a `@1.0` contract at a live
- * schema; a field added there would grow onto the released line.
- */
+// Keep 1.0 contracts on their frozen V10 schemas. Extending the live 1.1
+// schemas must never add fields to 1.0.
 
 /**
  * The key of one booted instance or ledger row: the iOS udid, or the Android
@@ -562,13 +550,9 @@ export const configSimulatorSetRequestSchemaV10 = lazySchema(() =>
   }),
 );
 /**
- * `@1.1`: a partial write merged with the stored block. `enabled: null` and
- * an absent `idleMinutes` keep the stored value, so `{ enabled: null,
- * idleMinutes }` never turns simulators on or off. `enabled` stays a
- * required key because a minor cannot make a request field optional: a
- * `@1.1` write that omits it could not be projected onto a `@1.0` host, and
- * a `null` one is refused there, which is right, since that host has no
- * idle window to write.
+ * A 1.1 partial write keeps stored values for enabled when null and for
+ * idleMinutes when omitted. The enabled key must remain required for 1.0
+ * compatibility. A 1.0 host rejects null because it has no idle window.
  */
 export const configSimulatorSetRequestSchema = lazySchema(() =>
   z.object({

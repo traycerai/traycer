@@ -105,8 +105,6 @@ describe("findEligibleOffset", () => {
   });
 
   it("skips one closed-task entry when walking back", () => {
-    // current -> closed-b (skip) -> closed-a (skip) -> open
-    // But with only closed-b between current and a single closed, use a shorter stack.
     const short = ["/epics/e1/open", "/epics/e1/closed-a", "/epics/e1/current"];
     expect(findEligibleOffset(short, 2, -1, isEligible)).toBe(-2);
   });

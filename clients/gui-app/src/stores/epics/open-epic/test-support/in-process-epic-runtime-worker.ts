@@ -7,18 +7,9 @@
  * default - a suite that merely mounts a session must not be handed a live
  * replica it did not ask for.
  *
- * This is what a suite that DOES want one installs instead. It is the same
- * construction `openStoreForTest` has always used, extracted so the two cannot
- * drift: that harness is now a consumer of this helper rather than a second
- * copy of it. The provider suites reach it through
- * `__setEpicRuntimeWorkerFactoryForTests`, which is the seam that survived the
- * relocation - the stream-factory override did not, because a factory built on
- * MAIN cannot cross `postMessage` to a runtime that lives in the worker.
- *
- * One bridge harness, two explicit composition modes, no second wiring. The rule
- * `open-store-for-test.ts`'s header states - "a second wiring is a second
- * harness to keep honest, and the two would drift in exactly the places that
- * matter" - is why this file exists rather than a copy in the provider suite.
+ * Share the bridge and composition modes with `openStoreForTest`. Provider
+ * suites install this via `__setEpicRuntimeWorkerFactoryForTests` because a
+ * stream factory built on main cannot cross `postMessage`.
  */
 import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
 import type { FakeBridgeDelivery } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";

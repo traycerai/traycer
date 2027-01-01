@@ -8,12 +8,10 @@ import { ArtifactShareDialog } from "./artifact-share-dialog";
 export type ArtifactShareAppearance = "icon" | "tool" | "text";
 
 /**
- * An open artifact's share action. `children` places its button, which is
- * absent until the task's host answers that the person has something to share.
- * The dialog stays out here, so it outlasts whatever holds the button. `icon`
- * sits in a Markdown artifact's corner. `tool` sits among a canvas's tools.
- * `text` sits among a file's actions, where a phone already has a "Share" that
- * sends the file itself.
+ * Wait for the host's share offer. Keep the dialog outside `children` so it
+ * outlives the button's container. Use `icon` in a Markdown corner, `tool`
+ * among canvas tools and `text` among file actions, where the phone's
+ * existing Share sends the file itself.
  */
 export function ArtifactShareAction(props: {
   readonly epicId: string;

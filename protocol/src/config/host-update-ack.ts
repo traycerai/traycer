@@ -7,7 +7,7 @@ import { isValidUpdateDispatchAckReason } from "./host-update-ack-reason";
  *
  * Written by the CLI child immediately AFTER its claim is durable, and read by
  * the host resolver that spawned it, to answer `host.update.install` with a
- * real `attemptId` instead of a null one (Ticket 07 §5.2.8).
+ * real `attemptId`.
  *
  * ## Why a SIBLING FILE and not a field on the attempt record
  *
@@ -30,9 +30,6 @@ import { isValidUpdateDispatchAckReason } from "./host-update-ack-reason";
  * Same reason as `./host-stop-intent` and `./host-update-attempt-paths`: two
  * processes in TWO repositories must resolve the exact same file and agree on
  * the exact same bytes, and `traycer-host` cannot import the CLI package.
- * ONE definition, imported by both — deliberately not the mirrored-by-contract
- * arrangement the legacy `update-progress.json` marker uses, whose two
- * independent derivations of one path is a divergence this ticket had to pin.
  *
  * ## The nonce is what makes a stale file harmless
  *

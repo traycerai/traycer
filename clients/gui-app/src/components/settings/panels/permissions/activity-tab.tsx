@@ -35,10 +35,7 @@ import { cn } from "@/lib/utils";
 import type { SettingsRuleDraft } from "@/stores/tabs/system-overlay-types";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 
-/**
- * The four outcome families, one per row and exhaustive: a `block` that asked
- * nobody (`unattended`) is not "Asked you", so it is a family of its own.
- */
+/** Unattended blocks count as refusals because nobody was asked. */
 type ActivityFamily = "allowed" | "asked" | "refused" | "undecided";
 
 type ActivityFilter = "all" | ActivityFamily;
@@ -72,11 +69,8 @@ function familyOf(entry: AutoJudgeRecentEntry): ActivityFamily {
   }
 }
 
-/**
- * The host's failure kinds a setting on the Judge tab fixes: no judge chosen,
- * one that cannot run, one whose adapter failed, a record that cannot be read.
- * A judge that ran and could not decide, or ran out of time, is not a setting.
- */
+// Judge settings can fix availability failures. A timeout or an inconclusive
+// verdict after the judge ran needs a different remedy.
 const JUDGE_AVAILABILITY_FAILURE_KINDS: ReadonlySet<string> = new Set([
   "no-judge-configured",
   "judge-unavailable",
@@ -96,13 +90,8 @@ const NO_VERDICT_FAILURE_KINDS: ReadonlySet<string> = new Set([
   "no-verdict",
 ]);
 
-/**
- * The card's own sentence for a decision no judge made, and whether "Fix in
- * Judge" follows it. The entry's reason is the card's machine string when the
- * host recorded one, so it gets the card's exact line; otherwise the failure
- * kind picks the family. The fix link keys on the kind when there is one,
- * because a kind names the cause precisely where a string only suggests it.
- */
+// A recognized reason supplies the card's wording. Prefer the failure kind
+// for the fix link because it identifies the cause more precisely.
 function undecidedLine(entry: AutoJudgeRecentEntry): {
   readonly sentence: string;
   readonly fixInJudge: boolean;
@@ -146,7 +135,6 @@ export function ActivityTab(props: {
    * where there are no account rules to draft (a team computer).
    */
   readonly onAllowFromNowOn: ((draft: SettingsRuleDraft) => void) | null;
-  /** "Fix in Judge": show the Judge tab. */
   readonly onFixInJudge: () => void;
 }): ReactNode {
   return (
@@ -281,7 +269,6 @@ function ActivityList(props: {
   );
 }
 
-/** The status recipe per family: success, warning, and the neutral tag. */
 const FAMILY_BADGE_VARIANTS: Readonly<
   Record<ActivityFamily, "success" | "warning" | "muted">
 > = {

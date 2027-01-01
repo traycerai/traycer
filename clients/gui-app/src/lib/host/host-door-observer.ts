@@ -26,13 +26,9 @@ import {
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 
 /**
- * How many of this app's connections each host process instance has admitted
- * and not yet lost, across every transport: renderer streams, unary calls,
- * one-shot streams and relay sessions. No report, a refusal's or a mint's,
- * covers a host while its CURRENT instance has one admitted: a cover over a
- * working connection is never true. Once another instance of the host id is
- * observed, the earlier one's admissions no longer count, and their late
- * releases change only that instance's count.
+ * Count admissions per process instance across all transports. Suppress
+ * host and token refusals while the current instance has a working
+ * connection. A late release affects only the instance that admitted it.
  */
 const admittedNow = new WeakMap<HostInstance, number>();
 
@@ -151,10 +147,8 @@ function noteRefusal(hostId: string, details: FatalErrorDetails): void {
 }
 
 /**
- * The one place a host's refusal becomes this app's state of it. A relay's own
- * session kill never comes here. A one-host door (the relay's) names no
- * instance: it is credited to the host's current one, which for a host reached
- * only through the relay is its one and only.
+ * The relay names no instance, so credit admission to the current one.
+ * A relay's own session kill never counts as a host refusal here.
  */
 export function appHostDoorObserver(hostId: string): HostDoorObserver {
   return {

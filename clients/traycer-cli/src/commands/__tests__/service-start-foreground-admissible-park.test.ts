@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,18 +17,14 @@ import type { HostUpdateAttemptRecord } from "@traycer-clients/shared/host-updat
 // A park the start's own admission ADMITS reaches the foreground guard.
 // `host service start` contends under `supervisor-relaunch-maintenance`, whose
 // `supervisorRelaunchDisposition` allows a `waiting-for-work` park outright -
-// the routine outcome of `parkForWork` over a busy host. Such a start proceeds
-// with no foreground run (test 7) and is refused `E_HOST_NOT_SERVICE_RUN` by
-// the guard, not by admission, over one (test 8). The refused-by-admission
-// half is `service-start-foreground.test.ts`, tests 5-6.
+// the routine outcome of `parkForWork` over a busy host. With admission
+// granted, a live foreground run still blocks the start with
+// `E_HOST_NOT_SERVICE_RUN`. See `service-start-foreground.test.ts` for
+// refusals at admission.
 //
-// Red until `service-start.ts` takes that admission (review round 1): under
-// `service-maintenance` admission refuses the park `E_HOST_UPDATE_ATTEMPT_ACTIVE`
-// first. Kept out of the green run for that reason.
-//
-// Fixture: that file's - hoisted `node:os`, real `store/paths` +
-// `vi.resetModules()`, a `rmSync(hostHomeDir("production"))` sweep in
-// `beforeEach`, the real contender, and real supervisor/attempt records.
+// Redirect `homedir()` before reloading the real `store/paths`. Clear the
+// isolated host home before each test so supervisor records cannot leak.
+// Use the real contender and supervisor and attempt records.
 
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
@@ -108,8 +105,7 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
 
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -216,8 +212,7 @@ beforeEach(async () => {
     join(tmpdir(), "traycer-service-start-fg-admissible-park-test-"),
   );
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
@@ -234,21 +229,11 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("buildServiceStartCommand - a park the admission admits reaches the foreground guard", () => {
-  // Test 7: an admissible park with no foreground run - the start proceeds.
   it("admissible park, no foreground run: the start proceeds", async () => {
     await writeParkedAttempt(admissiblePark());
     const { readLiveSupervisorRun } =
@@ -264,8 +249,6 @@ describe("buildServiceStartCommand - a park the admission admits reaches the for
     expect(result.exitCode).toBe(0);
   });
 
-  // Test 8: the same park PLUS a live foreground run. Admission admits it, so
-  // the foreground guard refuses - `E_HOST_NOT_SERVICE_RUN`, no actuator call.
   it("admissible park plus a live foreground run: the foreground guard refuses E_HOST_NOT_SERVICE_RUN", async () => {
     await writeParkedAttempt(admissiblePark());
     await writeLiveForegroundRun();

@@ -1,3 +1,4 @@
+import { holdFirstPage } from "@/lib/cloud-epic-tasks-query/first-page-refresh";
 import { create } from "zustand";
 import { hashKey } from "@tanstack/react-query";
 import type {
@@ -249,28 +250,25 @@ export const useCloudEpicTasksPagesStore =
       });
     },
     setTaskLocalHome: (identityPrefix, epicId, localHome) => {
-      // The home-marker twin of `setTaskPinned`, added because promotion
-      // completing patched only the TanStack first page: a row loaded
-      // through "Show more" lives here, kept `home: "local"`, and its
-      // cloud-only actions (pin) stayed disabled until a reset or refresh.
-      // Same identity-preserving, generation-neutral contract as the pin
-      // patch.
+      // Show more rows live outside the first page cache. Patch their
+      // home too so promoted tasks can be pinned. Preserve unchanged
+      // pages and the generation.
       set((state) =>
-        patchLocalHomeAcrossIdentities(
+        patchPagesAcrossIdentities(
           state,
           (identity) => identity.startsWith(identityPrefix),
-          epicId,
-          localHome,
+          (page) =>
+            setEpicLocalHomeInCloudTasksResponse(page, epicId, localHome),
         ),
       );
     },
     setTaskLocalHomeForUser: (userId, epicId, localHome) => {
       set((state) =>
-        patchLocalHomeAcrossIdentities(
+        patchPagesAcrossIdentities(
           state,
           (identity) => userIdFromIdentity(identity) === userId,
-          epicId,
-          localHome,
+          (page) =>
+            setEpicLocalHomeInCloudTasksResponse(page, epicId, localHome),
         ),
       );
     },
@@ -681,9 +679,7 @@ export function cloudEpicTasksPageIdentityFromQueryKey(
 /**
  * The `<host>|<user>|` prefix every identity in a scope shares, with each
  * segment ENCODED so a `|` inside a host or user id cannot be read as the
- * boundary by the scope parsers below. Spelled once, because a prefix built
- * by hand at a call site is what let an unencoded `a|b` host pass a scope
- * reset and a delete-tombstone lookup under host `a`, user `b`.
+ * boundary during scope resets or tombstone lookups.
  */
 export function cloudEpicTasksPageIdentityPrefix(
   hostId: string,
@@ -801,6 +797,7 @@ export async function readCloudEpicTasksFirstPageKeepingPages<Result>(
  */
 export function beginCloudEpicTasksNextPageRead(identity: string): () => void {
   const token = Symbol(identity);
+  const release = holdFirstPage(identity, "cursor");
   const reads =
     inFlightNextPageReadsByIdentity.get(identity) ?? new Set<symbol>();
   reads.add(token);
@@ -815,6 +812,7 @@ export function beginCloudEpicTasksNextPageRead(identity: string): () => void {
     ) {
       inFlightNextPageReadsByIdentity.delete(identity);
     }
+    release();
   };
 }
 
@@ -884,16 +882,10 @@ export function cloudEpicTasksHasPendingReopen(identity: string): boolean {
   return pendingReopenIntentByIdentity.has(identity);
 }
 
-/**
- * Whether `identity` carries an unsatisfied kept-pages reopen mark.
- */
 export function cloudEpicTasksHasPendingKeptReopen(identity: string): boolean {
   return pendingReopenIntentByIdentity.get(identity)?.kind === "kept";
 }
 
-/**
- * Whether `identity` carries an unsatisfied resetting reopen mark.
- */
 export function cloudEpicTasksHasPendingResetReopen(identity: string): boolean {
   return pendingReopenIntentByIdentity.get(identity)?.kind === "reset";
 }
@@ -1202,25 +1194,32 @@ function deletedEpicIdsScopeIdentity(
   return JSON.stringify([hostId, userId]);
 }
 
-/**
- * The identity-preserving local-home patch over every retained page of every
- * identity `matches` selects. Returns the same state object when nothing
- * changed, so a no-op patch is not a store notification.
- */
-function patchLocalHomeAcrossIdentities(
+export function patchCloudEpicTasksPages(
+  hostId: string | null,
+  userId: string,
+  patch: (page: ListTasksResponse) => ListTasksResponse,
+): void {
+  useCloudEpicTasksPagesStore.setState((state) =>
+    patchPagesAcrossIdentities(
+      state,
+      (identity) =>
+        cloudEpicTasksPageIdentityMatchesScope(identity, hostId, userId),
+      patch,
+    ),
+  );
+}
+
+function patchPagesAcrossIdentities(
   state: CloudEpicTasksPagesStoreState,
   matches: (identity: string) => boolean,
-  epicId: string,
-  localHome: boolean,
+  patch: (page: ListTasksResponse) => ListTasksResponse,
 ):
   | CloudEpicTasksPagesStoreState
   | Pick<CloudEpicTasksPagesStoreState, "pagesByIdentity"> {
   const entries = Object.entries(state.pagesByIdentity).map(
     ([identity, pages]): [string, readonly ListTasksResponse[]] => {
       if (!matches(identity)) return [identity, pages];
-      const nextPages = pages.map((page) =>
-        setEpicLocalHomeInCloudTasksResponse(page, epicId, localHome),
-      );
+      const nextPages = pages.map(patch);
       const identityChanged = nextPages.some(
         (page, index) => page !== pages[index],
       );

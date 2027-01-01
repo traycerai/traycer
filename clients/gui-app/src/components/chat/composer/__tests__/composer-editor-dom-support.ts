@@ -8,7 +8,6 @@ import { act, fireEvent } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import { Selection } from "@tiptap/pm/state";
 
-/** The editable element inside a composer's wrapper. */
 export function editableIn(wrapper: HTMLElement): HTMLElement {
   const input = wrapper.querySelector<HTMLElement>("[data-composer-editor]");
   if (input === null) throw new Error("the composer has no editor");

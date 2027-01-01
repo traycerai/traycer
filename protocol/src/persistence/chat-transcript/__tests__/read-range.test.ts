@@ -219,9 +219,7 @@ describe("sliceTranscriptRange", () => {
   });
 
   it("a span entirely past the end is empty, NOT the last row clamped back", () => {
-    // Previously this clamped `fromOrdinal` down and served row 2 while
-    // reporting `fromOrdinal: 2` - an unsolicited row under an ordinal the
-    // caller never asked for. The doc always said empty; the code did not.
+    // Clamping the start would serve a row outside the requested span.
     const result = slice(THREE_ROWS, THREE, [], {
       fromOrdinal: 10,
       toOrdinal: 20,
@@ -604,11 +602,8 @@ describe("the frame ceiling", () => {
   }
 
   it("keeps the ENCODED frame under the relay threshold for thousands of small rows", () => {
-    // The cold review's exact measurement: 4,378 small records under a 1 MiB
-    // budget produced a 1,196,401-byte frame - 148 KB past the threshold, with
-    // no oversized record anywhere in it - because the budget counted only
-    // `JSON.stringify(record)` and ignored the row ids, the separators and the
-    // envelope. This is the assertion that was missing.
+    // The relay budget includes row IDs, separators and the envelope.
+    // With many small records that overhead alone can push a frame over.
     const { rows, messages } = manySmallRows(4_378);
 
     const result = slice(rows, messages, [], {

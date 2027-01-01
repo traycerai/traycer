@@ -1,3 +1,4 @@
+import { waitingSends } from "@/lib/host/send-interest";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
@@ -609,6 +610,56 @@ describe("the active task on a phone", () => {
     window.unmount();
   });
 
+  it("lets an active chat acquire the destination after a terminal grant refusal", async () => {
+    const tab = openChatTab();
+    useEpicCanvasStore.getState().openEpicTab("other", "Other");
+    const view = await mountWindow(
+      await signedInRunnerHost(),
+      <EpicSessionControllerBridge />,
+    );
+    if (!binding) throw new Error("missing runtime");
+    const { directory } = binding;
+    const hold = waitingSends(directory).hold(directory, {
+      userId: USER_ID,
+      hostId: REMOTE_ID,
+      current: () => true,
+    });
+    const fetch = globalThis.fetch;
+    const refused = Promise.withResolvers<void>();
+    let first = true;
+    const spy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (first && url.endsWith(`/hosts/${REMOTE_ID}/attach-grant`)) {
+          first = false;
+          refused.resolve();
+          return Promise.resolve(new Response("refused", { status: 404 }));
+        }
+        return fetch(input, init);
+      });
+    try {
+      hold.observe("eligible");
+      await refused.promise;
+      await vi.waitFor(() =>
+        expect(hasOpenRemoteSession(REMOTE_ID, USER_ID)).toBe(false),
+      );
+      hold.observe("unknown");
+      hold.observe("eligible");
+      expect(hasOpenRemoteSession(REMOTE_ID, USER_ID)).toBe(false);
+      expect(grantFetches()).toBe(0);
+      act(() => useEpicCanvasStore.getState().setActiveTab(tab));
+      await vi.waitFor(() =>
+        expect(hasReadyRemoteSession(REMOTE_ID)).toBe(true),
+      );
+      expect(grantFetches()).toBe(1);
+    } finally {
+      spy.mockRestore();
+      hold.release();
+      view.unmount();
+    }
+  });
+
   it("leaves a suspended sandbox alone even when its last listing said connectable", async () => {
     sandbox = { ...sandboxFacts(null), state: "suspended" };
     openChatTab();
@@ -710,4 +761,36 @@ describe("the active task on a phone", () => {
       }
     },
   );
+});
+
+it("holds a single parked dial for two pending sends and replaces it once on attachment", async () => {
+  authority.fleet.publish(authority.identity.current().generation, null, []);
+  sandbox = { ...sandboxFacts(null), state: "creating" };
+  relay.hostAvailable = false;
+  const view = await mountWindow(await signedInRunnerHost(), null);
+  if (!binding) throw new Error("missing runtime");
+  const { directory } = binding;
+  const group = waitingSends(directory);
+  const interest = { userId: USER_ID, hostId: REMOTE_ID, current: () => true };
+  expect(grantFetches()).toBe(0);
+  const first = group.hold(directory, interest);
+  const second = group.hold(directory, { ...interest });
+  first.observe("arriving");
+  second.observe("arriving");
+  try {
+    await vi.waitFor(() => expect(relay.attachGrants).toHaveLength(1));
+    first.release();
+    second.observe("unknown");
+    second.observe("arriving");
+    await advance(31_000);
+    expect(grantFetches()).toBe(1);
+    relay.hostAvailable = true;
+    relay.sendHostAttachment("host_attached");
+    await vi.waitFor(() => expect(hasReadyRemoteSession(REMOTE_ID)).toBe(true));
+    expect(grantFetches()).toBe(2);
+  } finally {
+    first.release();
+    second.release();
+    view.unmount();
+  }
 });

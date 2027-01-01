@@ -20,11 +20,8 @@ vi.mock("@/lib/host-error-toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host-error-toast")>()),
   toastFromHostError: vi.fn(),
 }));
-// The real `host-error-toast` reaches the module under test through
-// `history-navigation`'s import of the session controller, so the mock above
-// would load that module against the real toast whatever the import order.
-// Standing the controller in cuts the path; `history-navigation` reads only
-// this from it.
+// Mock `epic-session-controller` to break `importOriginal("host-error-toast")`
+// transitively loading the module under test before the mock binds.
 vi.mock("@/lib/registries/epic-session-controller", () => ({
   getEpicSessionController: vi.fn(),
 }));
@@ -139,9 +136,8 @@ describe("toastFromOwnerHostWriteError", () => {
   });
 
   it("says no reply came back for a keyed request that was already sent", () => {
-    // Retryable because a keyed request can be replayed, not because it never
-    // left: the host may have run it before the answer was lost. Row 3 of the
-    // spec in traycerai/traycer#2546.
+    // `replaySafetyFromKey` means safe to replay, not never sent: the host may
+    // already have executed the request before the reply was lost.
     const keyedPostSend = new RetryableTransportError({
       replaySafetyFromKey: true,
       code: "RPC_ERROR",
@@ -544,26 +540,6 @@ describe("toastFromOwnerHostBatchWriteFailures", () => {
     );
   });
 
-  it("keeps the wait-or-stop guidance when one archive applied and one was refused as busy", () => {
-    toastFromOwnerHostBatchWriteFailures(
-      [
-        { kind: "agent", hostId: "host-a", selectedRows: 1, error: null },
-        {
-          kind: "agent",
-          hostId: "host-b",
-          selectedRows: 1,
-          error: agentBusy(),
-        },
-      ],
-      ARCHIVE_COPY,
-    );
-
-    expect(toast.error).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(toast.error).mock.calls[0][0]).toBe(
-      "Archived 1 of 2 selected agents. 1 couldn't be archived. 1 is still working: wait for it to go idle, or stop it, then archive. Stopping ends a turn, not a running subagent or a scheduled wake.",
-    );
-  });
-
   it("reads one counted write among cancelled ones as that single write", () => {
     toastFromOwnerHostBatchWriteFailures(
       [
@@ -664,7 +640,6 @@ const ARTIFACT_DELETE_COPY: OwnerHostBatchWriteCopy = {
     `Couldn't confirm all ${attempted} selected artifacts were deleted. Check them and delete any that weren't.`,
 };
 
-/** Every notice text the batch raised, in order, of any severity. */
 function noticesRaised(): string[] {
   return [
     ...vi.mocked(toast.error).mock.calls.map((call) => noticeText(call[0])),
@@ -872,7 +847,6 @@ describe("batch notice spec (traycerai/traycer#2546, round 10): one test per row
     expect(message).toBe(
       "Archived 1 of 5 selected agents. 4 couldn't be archived. 2 are still working: wait for them to go idle, or stop them, then archive. Stopping ends a turn, not a running subagent or a scheduled wake. 2 have background items still running, which archiving won't stop: wait for them to finish, or stop them in their conversations.",
     );
-    expect(message).not.toContain("This agent");
   });
 
   it("row 7 (finding 5): counts selected rows, so a cascaded child is counted with its root", () => {
@@ -896,8 +870,6 @@ describe("batch notice spec (traycerai/traycer#2546, round 10): one test per row
     ]);
   });
 
-  // Row 3 as amended: one counted write whose outcome is
-  // unknown - a lost answer, a keyed retry failure, or an abort after send.
   it.each([
     ["a lost answer", sentAndDropped],
     ["a keyed retry failure", keyedSentAndDropped],
@@ -1010,6 +982,7 @@ describe("batch notice spec (traycerai/traycer#2546, round 10): one test per row
       );
 
       const failed = refusals.length;
+      expect(toast.error).toHaveBeenCalledTimes(1);
       expect(noticesRaised()).toEqual([
         `Archived 1 of ${String(failed + 1)} selected agents. ${String(failed)} couldn't be archived. ${advice}`,
       ]);

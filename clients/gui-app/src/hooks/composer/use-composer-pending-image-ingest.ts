@@ -30,25 +30,9 @@
  *
  * ## Why this is a shared hook rather than four copies
  *
- * `landing-composer.tsx` grew this logic first and kept a private copy while
- * this hook was extracted, because it was the control the three new callers
- * were compared against. It is repointed here, and the copy is gone.
- *
- * The note this replaces said the two differed by "one argument (`draftId`)".
- * That was true when it was written and false by the time it was acted on:
- * hardening this hook gave it FIVE behaviours the private copy never
- * received - a deadline on the store write, a reconcile for a write that lands
- * after that deadline, the format verdict running before budget admission,
- * reservations keyed by image index rather than a running counter, and leaving
- * a format the host refuses INLINE rather than hashing it. A pasted BMP on the
- * landing composer was hashed, refused by the host's writer, and left its
- * budget reservation held.
- *
- * The general point, recorded because the next extraction will face it: a
- * duplicate left in place as a "reference" stops being one the moment its twin
- * is fixed, and nothing tells you when that happened. The claim that two copies
- * differ by one argument is a fact with a shelf life - re-derive it, do not
- * carry it forward.
+ * Share the write deadline and late-write reconciliation across composers.
+ * Keep decodable unsupported formats inline. Check format before budget
+ * admission and key paste reservations by image index.
  */
 import type { ApplyImage, ImageJob } from "@/lib/composer/composer-image-jobs";
 import { useCallback, useMemo, useRef } from "react";
@@ -81,6 +65,7 @@ import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import {
   LandingImageRootsUnreadableError,
+  LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
   reserveLandingImageBudget,
   type LandingImageBudgetReservation,
 } from "@/lib/composer/landing-image-budget";
@@ -174,9 +159,8 @@ interface PendingImageIngestOptions {
  * Not a style choice: a `try` in a hook body is syntax the React Compiler
  * does not support, so it silently drops memoization for the entire hook -
  * and this job needs `try/catch/finally` (the reservation must be released on
- * every exit, and a stalled store now rejects at a deadline). Batch 1 hit the
- * same wall and resolved it the same way: the hook stays a thin `useCallback`
- * and the control flow lives out here.
+ * every exit, including a store timeout). Keep that control flow outside
+ * the hook's thin `useCallback`.
  */
 function isPendingImageIngestOwnerCurrent(
   ownerLifetime: DraftOwnerLifetime | null,
@@ -472,22 +456,16 @@ export function useComposerPendingImageIngest(args: {
     (
       images: ReadonlyArray<PastedComposerImage>,
     ): ReadonlyArray<PastedComposerImageOutcome> => {
-      // The format verdict runs BEFORE budget admission, and that order is the
-      // fix: reserving for every decoded image charged capacity for fallback
-      // images that then started no job, so nothing ever released their
-      // handles. Repeated BMP pastes drained the 64 MiB ledger with no bytes
-      // stored, and near the cap a fallback node could consume the very
-      // reservation its storable sibling needed.
+      // Check format before reserving. Inline fallbacks start no job to release
+      // a reservation and could exhaust the 64 MiB budget for storable images.
       const plans = images.map((image) => ({
         bytes: decodeValidatedPastedImage(image),
         storable: isHostStorableImageMimeType(image.mimeType),
         fileName: image.fileName,
         mimeType: image.mimeType,
       }));
-      // Reservation per STORABLE decoded image, kept attached to that image by
-      // index rather than by a running counter - a counter advanced only for
-      // storable images and so lost the association in a mixed batch, releasing
-      // one image's handle from another image's job.
+      // Use the original index. Counting only storable images in a mixed batch
+      // could release another image's reservation.
       const reservationByIndex = new Map<
         number,
         LandingImageBudgetReservation
@@ -504,7 +482,13 @@ export function useComposerPendingImageIngest(args: {
         let reservation: LandingImageBudgetReservation | null;
         try {
           reservation = reserveLandingImageBudget(draftId, [
-            { hash: null, bytes: plan.bytes.byteLength },
+            {
+              hash: null,
+              bytes: Math.min(
+                plan.bytes.byteLength,
+                LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
+              ),
+            },
           ]);
         } catch (error) {
           if (!(error instanceof LandingImageRootsUnreadableError)) throw error;

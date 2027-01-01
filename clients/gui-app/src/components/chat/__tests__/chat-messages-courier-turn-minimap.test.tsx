@@ -71,7 +71,7 @@ describe("the turn rail in a bot's bubble view", () => {
     expect(railEntries()).toEqual(["First question", "Second question"]);
   });
 
-  it("lists another person's message in a group chat", async () => {
+  it("leaves out another person's message in a group chat", async () => {
     mount(
       scene(null, [
         userRow(0, "Is the deploy green?", 100),
@@ -86,10 +86,7 @@ describe("the turn rail in a bot's bubble view", () => {
     );
     await settle();
 
-    expect(railEntries()).toEqual([
-      "Is the deploy green?",
-      "Can you also check staging?",
-    ]);
+    expect(railEntries()).toEqual(["Is the deploy green?"]);
   });
 
   it("keeps the rail and its entries while the bot's turn still streams", async () => {
@@ -284,6 +281,23 @@ describe("the turn rail while the chat's index arrives", () => {
     expect(await markedAsTheIndexArrives(view)).toEqual(
       Array.from({ length: 6 }, () => "message-55"),
     );
+  });
+
+  it("lists an unloaded message as the viewer's, unless a teammate owns the chat", async () => {
+    const view = mount({
+      ...scene(null, loaded),
+      transcriptWindow: windowIndexedTo(ROWS),
+    });
+    await settle();
+    expect(railEntries()).toHaveLength(ROWS / 5);
+
+    view.update({ teammateChat: true });
+    await settle();
+    expect(railEntries()).toEqual([
+      "Question 45",
+      "Question 50",
+      "Question 55",
+    ]);
   });
 });
 

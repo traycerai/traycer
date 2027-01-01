@@ -81,8 +81,7 @@ vi.mock("electron-log", () => ({
   error: vi.fn(),
 }));
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 const ACTIVATION_POLL_INTERVAL_MS = 30_000;
@@ -202,21 +201,12 @@ async function createMacActivationMonitorHarness(
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-mgmt-environment-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../cli/traycer-cli");
@@ -259,7 +249,7 @@ function writeInstallRecord(
 }
 
 interface RecordedCall {
-  readonly kind: "run" | "stream";
+  readonly kind: "run" | "run-bundled" | "stream";
   readonly args: readonly string[];
 }
 
@@ -277,6 +267,10 @@ function installFakeCli(opts: {
   vi.doMock("../../cli/traycer-cli", () => ({
     runTraycerCliJson: vi.fn((args: readonly string[]) => {
       calls.push({ kind: "run", args: [...args] });
+      return Promise.resolve(opts.runResult);
+    }),
+    runBundledTraycerCliJson: vi.fn((args: readonly string[]) => {
+      calls.push({ kind: "run-bundled", args: [...args] });
       return Promise.resolve(opts.runResult);
     }),
     streamTraycerCliJson: vi.fn(
@@ -309,6 +303,7 @@ interface RecordedControllerCall {
  */
 class FakeHostController implements IpcHostController {
   readonly calls: RecordedControllerCall[] = [];
+  clearRemovalError: Error | null = null;
   // Idle by default: the maintenance install handler tests the lane before it
   // submits, so a non-null value here would refuse every install.
   lifecycleAdmissionBlock: LifecycleAdmissionBlock | null = null;
@@ -484,6 +479,10 @@ class FakeHostController implements IpcHostController {
   ): Promise<MutationOutcome<InstallVersionOk>> {
     this.calls.push({ method: "installVersion", args: [pin, force] });
     return this.installVersionResult;
+  }
+  async clearRemoval(): Promise<void> {
+    this.calls.push({ method: "clearRemoval", args: [] });
+    if (this.clearRemovalError !== null) throw this.clearRemovalError;
   }
   async registerService(): Promise<MutationOutcome<ServiceRegistrationOk>> {
     this.calls.push({ method: "registerService", args: [] });
@@ -875,6 +874,61 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       { method: "deregisterService", args: [] },
       { method: "freePortAndRestart", args: [1234, 7000] },
     ]);
+  });
+
+  it("preserves an incomplete removal result through the app-uninstall IPC", async () => {
+    installFakeCli({ runResult: {}, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    mgmt.setActiveEnvironment("production");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    bridge.options.hostController.removeTraycerResult = {
+      kind: "ok",
+      value: {
+        removedHost: false,
+        deregisteredService: false,
+        serviceRegistrationRetained: null,
+        serviceWarning: null,
+        removedLoginItem: true,
+      },
+    };
+    mgmt.registerHostManagementIpc(bridge as never);
+
+    await expect(
+      bridge.handlers.get(RunnerHostInvoke.traycerAppUninstall)!(null, null),
+    ).resolves.toEqual({
+      kind: "incomplete",
+      removedHost: false,
+      deregisteredService: false,
+      serviceRegistrationRetained: null,
+      serviceWarning: null,
+      removedLoginItem: true,
+    });
+  });
+
+  it("returns the held removal clear refusal through IPC", async () => {
+    installFakeCli({ runResult: {}, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    mgmt.setActiveEnvironment("production");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    bridge.options.hostController.clearRemovalError = new Error(
+      "Work in progress",
+    );
+    mgmt.registerHostManagementIpc(bridge as never);
+
+    await expect(
+      bridge.handlers.get(RunnerHostInvoke.traycerHostRemovalClear)!(
+        null,
+        null,
+      ),
+    ).rejects.toThrow("Work in progress");
+    expect(bridge.options.hostController.calls).toContainEqual({
+      method: "clearRemoval",
+      args: [],
+    });
   });
 
   it("returns applyStaged's committed ok outcome when its post-apply registry projection rejects", async () => {
@@ -1795,22 +1849,9 @@ describe("host-management IPC - verify-disabled normalisation for dev builds", (
   });
 });
 
-// Renderer surfaces cutover (Host Update Layer Redesign Tech Plan): the old
-// `traycerHostEnsure` handler (collapsed in from the deleted
-// `host-ensure-ipc.ts`) re-shaped `HostController.convergeReady`'s outcome
-// into a bespoke `HostEnsureResult` union (`action: "provisioned" |
-// "removed" | "host-busy"`) and rejected the invoke on a deferred/failed
-// outcome. `traycerHostConvergeReady` replaces it with a raw pass-through of
-// `MutationOutcome<ConvergeReadyOk>` - every renderer surface branches on
-// `kind` itself now, so there is no re-shaping left to pin, and "wait-never-
-// reject" means a failed/deferred outcome resolves rather than rejects. The
-// busy-outcome-triggers-a-disk-reload side effect is gone too: the old
-// mapping needed a live `version` to synthesize a plausible
-// `HostEnsureResult`; the new outcome only needs to forward `continuation`
-// and `message`, so nothing needs re-reading from disk. What every branch
-// still owned by `HostController.convergeReady` itself (reachability,
-// SMAppService registration, busy detection, readiness polling) does is
-// covered by `host-controller.test.ts`.
+// Renderers branch on the raw outcome. Failed and deferred calls resolve,
+// and busy needs no disk read to synthesize a version. HostController tests
+// cover the underlying lifecycle decisions.
 describe("host-management IPC - traycerHostConvergeReady delegates to HostController.convergeReady", () => {
   it("forwards force and returns the raw ok outcome unchanged", async () => {
     installFakeCli({ runResult: {}, streamResult: {} });
@@ -1834,7 +1875,7 @@ describe("host-management IPC - traycerHostConvergeReady delegates to HostContro
     });
     expect(bridge.options.hostController.calls).toContainEqual({
       method: "convergeReady",
-      args: [true, { kind: "background" }, "keep-installed"],
+      args: [true, { kind: "background", retry: true }, "keep-installed"],
     });
   });
 
@@ -1860,7 +1901,7 @@ describe("host-management IPC - traycerHostConvergeReady delegates to HostContro
     });
     expect(bridge.options.hostController.calls).toContainEqual({
       method: "convergeReady",
-      args: [false, { kind: "background" }, "keep-installed"],
+      args: [false, { kind: "background", retry: true }, "keep-installed"],
     });
   });
 
@@ -1914,6 +1955,37 @@ describe("host-management IPC - traycerHostConvergeReady delegates to HostContro
   });
 });
 
+describe("host-management IPC - removal check", () => {
+  it("asks the bundled CLI and leaves the host controller alone", async () => {
+    const check = {
+      kind: "running",
+      hostId: "host-1",
+      sessions: {
+        agents: [],
+        terminals: [{ taskId: null, sessionId: "t-1", name: "npm run dev" }],
+      },
+      shells: 0,
+      busy: false,
+    };
+    const fake = installFakeCli({ runResult: check, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    mgmt.registerHostManagementIpc(bridge as never);
+
+    const result = await bridge.handlers.get(
+      RunnerHostInvoke.traycerRemovalCheck,
+    )!(null, null);
+
+    expect(result).toEqual(check);
+    expect(fake.calls).toEqual([
+      { kind: "run-bundled", args: ["host", "status", "--removal-check"] },
+    ]);
+    expect(bridge.options.hostController.calls).toEqual([]);
+  });
+});
+
 describe("host-management IPC - uninstall routes resolve a deferred outcome as declined", () => {
   it.each([
     { name: "traycerHostUninstall", channel: "traycerHostUninstall" },
@@ -1947,30 +2019,7 @@ describe("host-management IPC - uninstall routes resolve a deferred outcome as d
   );
 });
 
-// Renderer surfaces cutover (Host Update Layer Redesign Tech Plan): this
-// whole describe block ("legacy progress broadcast over HostController's
-// mutation lane") pinned the caller-supplied-`operationId` attribution layer
-// - `cliOperationProgress`/`hostOperationStatusChange` events,
-// `getHostOperationStatus()`/`traycerHostOperationStatusGet`, and the
-// `*ForOperation` fake-controller overloads that carried a renderer-chosen id
-// through to progress ticks. None of it exists in production
-// `host-management-ipc.ts` anymore (`registerHostManagementIpc` no longer
-// registers those channels or exports `getHostOperationStatus`) - it's
-// superseded by `host-controller-status-broadcast.ts`, which pushes the
-// single canonical `HostControllerStatus.mutation` value (no caller-supplied
-// id) to every window.
-//
-// The "attribution" problem these tests solved (which of several concurrent
-// legacy calls does a progress tick belong to?) does not exist in the new
-// model: `HostController`'s mutation lane is exclusive - there is only ever
-// one lane-owning operation, so there is nothing to attribute between. That
-// exclusivity, and "a second concurrent submission is served (FIFO), never
-// rejected," are pinned at the source in `host-controller.test.ts` (see "two
-// concurrent applyStaged submissions both resolve - no 'Another host
-// operation' rejection" and the "P10: ... coalesce" cluster). "Status clears
-// so a retry isn't blocked" is structural in the new design too: the
-// broadcaster always re-reads `hostController.getStatus()` fresh, so a
-// settled/failed mutation is reflected as `mutation: null` on the very next
-// tick, with no separate clear-up step that could leave a wedge.
-// `host-controller-status-broadcast.test.ts` covers the broadcaster's own
-// push/poll behavior directly.
+// host-controller.test.ts covers the exclusive mutation lane, so progress
+// needs no caller ID. host-controller-status-broadcast.test.ts covers fresh
+// status reads on progress ticks. The controller clears the mutation on
+// settlement, so the broadcaster needs no separate cleanup.

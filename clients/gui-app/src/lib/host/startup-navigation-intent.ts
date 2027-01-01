@@ -17,10 +17,7 @@ import type { HistoryState } from "@tanstack/react-router";
  * shutdown. `persistent-history.ts` already refuses to PERSIST that transient
  * `/` for exactly the same reason; this is the same fact, one layer up.
  *
- * So intent is DECLARED by the navigation that has it, never inferred from
- * history traffic. Today the only declarers are the boot card's two escape
- * hatches (`Open settings`, `Configure shell…`) in `TraycerApp` - the app is
- * not mounted yet on those surfaces, so nothing else can navigate.
+ * Navigation must declare intent explicitly. History traffic cannot prove it.
  *
  * It rides in history state, which means it survives the gap between paint and
  * the bridge's subscription: the bridge can read it off the CURRENT location

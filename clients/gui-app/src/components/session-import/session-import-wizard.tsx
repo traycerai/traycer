@@ -96,9 +96,7 @@ export interface SessionImportSecondaryAction {
  * start it at different moments: the dialog when it opens, the tour when it
  * begins - several acts before this wizard is on screen.
  *
- * Both surfaces submit through the wizard's own Import button. The tour used
- * to submit through its Continue instead, which imported the default selection
- * without an explicit ask; an import now starts only when Import is pressed.
+ * Both surfaces require an explicit press of Import to submit.
  */
 export function SessionImportWizard(props: {
   readonly hostPicker: ReactNode;
@@ -120,19 +118,9 @@ export function SessionImportWizard(props: {
   const hostId = streamBinding?.hostId ?? null;
   const runStatus = useSessionImportRun(hostId).status;
   const runIdle = runStatus === "idle";
-  // No catalog warm-up here, deliberately, and the reason is worth keeping.
-  //
-  // This used to prefetch the target host's `agent.gui.listHarnesses` rows
-  // because `importPermissionModeFor` fell back to them to decide whether the
-  // host knew `auto`. That fallback is gone - a catalog row is a different
-  // method's fact - so the warm-up was paying an RPC to fill a slot nothing
-  // reads. The gate now asks `sessionImport.run`'s own line and nothing else.
-  //
-  // What warms THAT line is already on screen: `useSessionImportScan` opens a
-  // `sessionImport.scan` subscription on this same binding's client while the
-  // user is still picking rows, and a stream handshake caches a declarable
-  // version for every method in the peer's manifest - `sessionImport.run`
-  // included - so the line is warm before the Import button exists to click.
+  // The scan handshake can predict which version this binding would use
+  // for sessionImport.run. A harness catalog read cannot tell us whether
+  // the run method accepts `auto`.
   const statusQuery = useSessionImportCheckStatus(streamBinding, runIdle);
   const activeRun = statusQuery.isSuccess ? statusQuery.data.active : null;
   const canSubmit = sessionImportHostIsIdle(statusQuery);
@@ -257,8 +245,6 @@ export function SessionImportWizard(props: {
       dispatch({ kind: "windowChanged", window }),
   };
 
-  // Hoisted so the two shapes read as one choice rather than a ternary
-  // nested in a ternary.
   const scanningIndicator =
     onboarding && view.groups.length === 0 ? (
       // Nothing to read yet, so the panel is one centred card rather
@@ -482,14 +468,6 @@ interface SessionImportFilterProps {
   readonly onScanWindowChange: (window: SessionImportScanWindow) => void;
 }
 
-/**
- * Which toolbar this surface and this viewport get.
- *
- * Three shapes over ONE state: the Settings dialog's two stacked rows, the
- * tour's two rows on a pointer, and the tour's single 44pt bar on a phone. A
- * component rather than a ternary in the wizard's body, so the wizard states
- * the choice once and the branches keep their own names.
- */
 function SessionImportToolbar(
   props: SessionImportFilterProps & {
     readonly phone: boolean;
@@ -626,9 +604,6 @@ function SessionImportFilters(
  * keeps only what names the scan's SUBJECT (which machine) and gives the other
  * two jobs a control each: search expands over the bar, and everything that
  * narrows the result moves behind one "Filters" control.
- *
- * Same state, same reducer, same rows - this is presentation. The dialog never
- * reaches here (see the wizard's `phone`), so its surface is untouched.
  */
 function SessionImportPhoneToolbar(
   props: SessionImportFilterProps & {
@@ -641,7 +616,8 @@ function SessionImportPhoneToolbar(
   // Expanded on request and collapsed again on blur, but only while it is
   // EMPTY: a field the user typed into is the state of the list behind it, and
   // hiding it behind an icon would leave that state unexplained.
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [requestedOpen, setRequestedOpen] = useState(false);
+  const searchOpen = requestedOpen || query.trim().length > 0;
   return (
     <div className="onboarding-import-bar flex shrink-0 items-center gap-2">
       {props.hostPicker}
@@ -652,7 +628,7 @@ function SessionImportPhoneToolbar(
           aria-expanded={searchOpen}
           data-testid="session-import-search-toggle"
           className="onboarding-import-bar-button"
-          onClick={() => setSearchOpen(true)}
+          onClick={() => setRequestedOpen(true)}
         >
           <Search aria-hidden className="size-4" />
         </button>
@@ -663,7 +639,8 @@ function SessionImportPhoneToolbar(
           tone={tone}
           query={query}
           onQueryChange={onQueryChange}
-          onCollapse={() => setSearchOpen(false)}
+          onFocus={() => setRequestedOpen(true)}
+          onCollapse={() => setRequestedOpen(false)}
         />
       ) : null}
     </div>
@@ -683,6 +660,7 @@ function SessionImportPhoneSearch(props: {
   readonly tone: SessionImportTone;
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
+  readonly onFocus: () => void;
   readonly onCollapse: () => void;
 }) {
   const { tone, query, onQueryChange, onCollapse } = props;
@@ -710,9 +688,7 @@ function SessionImportPhoneSearch(props: {
         onKeyDown={(event) => {
           if (event.key === "Escape") onCollapse();
         }}
-        // Collapses only while EMPTY: a field the user typed into is the state
-        // of the list behind it, and folding that back behind an icon would
-        // leave a narrowed list with nothing on screen explaining it.
+        onFocus={props.onFocus}
         onBlur={() => {
           if (query.trim().length === 0) onCollapse();
         }}
@@ -1090,9 +1066,8 @@ function ProviderPill(props: {
   readonly onToggle: (harness: GuiHarnessId) => void;
 }) {
   const { provider, pending, tone, onToggle } = props;
-  // No number while the scan could still change it - a mid-scan zero means
-  // "not yet", not "nothing". Once the scan settles, 0 is the honest answer;
-  // the old "—" placeholder read as a minus control inside a clickable pill.
+  // Hide zero while scanning because more rows may arrive. Once settled,
+  // show 0 explicitly so a dash cannot be mistaken for a minus control.
   const count = pillCountLabel(provider.count, pending);
   return (
     <button
@@ -1186,10 +1161,8 @@ function SessionImportRunView(props: {
   readonly secondaryAction: SessionImportSecondaryAction | null;
 }) {
   const { tone, hostId, runStatus, secondaryAction } = props;
-  // The tour's progress and result are centred cards, so the way back lives
-  // inside the card it belongs to rather than in a bar under it - there is no
-  // surface exit to pair it with there, and a lone button on a hairline was
-  // the "floating mid-air" the redesign is answering.
+  // Keep the tour's way back inside its centred card. There is no exit
+  // action to pair it with in the footer.
   const runFinished =
     (runStatus === "complete" || runStatus === "error") &&
     tone.surface === "dialog";
@@ -1374,11 +1347,8 @@ function SessionImportOnboardingToolbar(
             placeholder="Search sessions or folders"
             data-testid="session-import-search"
             onChange={(event) => props.onQueryChange(event.target.value)}
-            // `h-11`, matching the height this act's stylesheet has always
-            // given the field: `h-8` plus a 2.75rem CSS override was the same
-            // number written twice, once wrongly. The default size variant is
-            // deliberate too - it is the 16px-on-mobile rule that stops iOS
-            // zooming a focused field, and it still resolves to 14px here.
+            // The default size uses 1rem to prevent iOS zoom on focus
+            // and switches to 0.875rem from md up.
             className="h-11 pl-10"
           />
         </div>

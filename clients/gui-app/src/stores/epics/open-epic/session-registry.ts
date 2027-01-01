@@ -138,12 +138,8 @@ function emptyCapExemptionCounts(): Record<EpicCapExemptionReason, number> {
  * hard cap would reintroduce it through a different door. Crossing this logs
  * once at `error`; nothing is dropped.
  *
- * What actually bounds the collection is the retirement set: only dirty
- * handles are retained at all, a second retention for the same
- * `(epicId, hostStamp)` merges rather than appends, and closing the tab,
- * draining, or signing out reclaims. Growing past this therefore means an
- * epic is being re-pointed repeatedly, dirty every time, with its tab never
- * closed - worth a log line, not worth deleting a user's work over.
+ * A repeated re-point can retain several dirty handles for the same epic.
+ * Count each buffer separately until it is reclaimed.
  */
 const RETAINED_UNSYNCED_SOFT_CAP = 16;
 
@@ -392,11 +388,7 @@ interface HeldBodyClaim {
   stop: () => void;
 }
 
-/**
- * What the registry holds per epic: the handle, the subscriptions that make a
- * prune-relevant change observable, and the call-scoped retention answer for
- * whichever teardown is about to happen.
- */
+/** Retention is decided per teardown for the outgoing handle. */
 interface EpicRegistrySession {
   readonly epicId: string;
   readonly handle: OpenEpicStoreHandle;
@@ -408,10 +400,6 @@ interface EpicRegistrySession {
    * the underlying session is gone.
    */
   unsubscribe: (() => void) | null;
-  /**
-   * Unsubscribe from the cross-epic agent-activity signal that gates
-   * this entry's prune eligibility.
-   */
   unsubscribeActivity: (() => void) | null;
   /**
    * Last-seen value of the store/doc fields that affect prune eligibility or
@@ -469,13 +457,9 @@ function eligibilityKeyFor(
 ): string {
   const state = handle.store.getState();
   const metaTitle = state.snapshotMeta?.epicLight?.title ?? "";
-  // `resolveUnsyncedTitle` PREFERS the live `Y.Doc` title over `metaTitle`
-  // (see below), so a key that only watched `metaTitle` could sit unchanged
-  // while the title the projection would actually show moved - a title
-  // landing in the doc on an already-dirty session bumps nothing here, no
-  // `emit()` fires, and the React-subscribed quit sheet keeps showing the
-  // bare epicId while an imperative `getUnsyncedEdits()` call already sees
-  // the real title. Reading it here too keeps the two in lockstep.
+  // The unsynced row prefers the live title. It can arrive after the epic
+  // is already dirty, so watching only metaTitle would leave the quit sheet
+  // showing the epic id until another field changed.
   const liveTitle = readLiveTitle(handle);
   // The data-loss guards and directly reported turn are in the key, or a
   // session that just became evictable would wait for an unrelated write.
@@ -496,19 +480,11 @@ function eligibilityKeyFor(
  * field the access coordinator's `holdsUnsyncedWork` reads, and the two
  * "holds unsynced work" readers must agree.
  *
- * Deliberately NOT `handle.isClean()`. That predicate also requires
- * `snapshotLoaded` and an OPEN transport, and an offline host never reads
- * `closed` - the stream client reports `reconnecting` and keeps redialing -
- * so an unmounted epic whose host went away failed the transport clause
- * forever and nothing else could dispose it (no idle TTL on this plane,
- * `retireIfDead` only runs from a mounted acquire). On the phone every
- * backgrounding kills every socket, so all five resident sessions were
- * un-evictable for the whole background period: the cap was inert exactly
- * when memory pressure was highest (2026-09-03 field report: 8 resident, iOS
- * jetsam at 2 GB). The transport says nothing about what would be LOST; the
- * three fields above do. `replaceMounted` made the same call for its own
- * gate, with the same reasoning. A never-loaded session
- * has nothing to lose either, which is why `snapshotLoaded` is not read.
+ * Transport status and snapshotLoaded do not measure work at risk. Requiring
+ * an open transport could pin offline sessions indefinitely without an idle
+ * TTL, especially under memory pressure when a phone goes into the background.
+ * A session that has never loaded a snapshot can also be evicted when the
+ * data-loss guards pass.
  */
 export function holdsNothingToLose(state: OpenEpicState): boolean {
   return (
@@ -564,13 +540,10 @@ type EpicBusyReason =
  * not count - see {@link hasActiveAgentWork}. The cap has its own bounded
  * unknown-activity grace in {@link epicCapActivityBlocker}.
  *
- * The second arm is what the transport clause used to cover by accident: an
- * outage that closes the activity stream also puts every epic transport into
- * `reconnecting`, and `openAgentActivityStream` empties `byEpic` on close -
- * so during an outage every epic reads idle. With the transport no longer in
- * the gate, an unknown plane must initially fail CLOSED. Parking keeps this
- * strict verdict for its whole lifetime; cap eviction relaxes only the
- * unknown arm after the profile's grace, with data-loss guards still in force.
+ * On close the activity stream can clear its map, making every epic look
+ * idle during an outage. With any session host to check, unknown activity
+ * blocks parking. Cap eviction relaxes that check only after the profile's
+ * grace period, with the data-loss guards still in force.
  *
  * The third arm bounds WHICH epics an answering plane can speak for. The union
  * is built by the serving host, so it can prove an epic idle only for a
@@ -583,13 +556,6 @@ type EpicBusyReason =
  * about THIS renderer's socket to that host, not about whether the ACTIVITY
  * union (a separate stream, to whichever host is currently serving it) can
  * see it, so it is not read here at all.
- *
- * This is the real fix for the gap an earlier revision of this gate left
- * open and documented: an OPEN-transport session on another host used to be
- * evicted on a narrow union's silence, because `hasActiveAgentWork` has
- * always read the plane's map with no per-session host to check it against.
- * `OpenEpicStoreHandle.hostId` closes that - every session's own host is now
- * checked, open transport or not.
  */
 function epicBusyReason(
   epicId: string,
@@ -687,9 +653,8 @@ function epicCapExemptionReason(
  *
  * The dependency has to run this way round: `lib/registries/chat-session-registry.ts`
  * imports `lib/epics/epic-parking.ts`, which imports THIS module, so importing
- * the chat registry here would close a cycle - and a cycle through a module
- * with import-time subscriptions is how ten unrelated suites died at module
- * load last round. The downstream module registers the probe instead.
+ * the chat registry here would create a cycle through import-time
+ * subscriptions. The downstream module registers the probe instead.
  *
  * Absent probe answers "no chat state", which is the correct reading anywhere
  * the chat plane is not wired up at all (tests).
@@ -723,14 +688,9 @@ export interface UnsyncedEditsEntry {
    * to drain through. An unreadable body needs a compatible seed. An owed
    * paste holds the picture bytes in memory until the host commits them.
    *
-   * ON THE WIRE DELIBERATELY, and this is the moment the note that used to sit
-   * on `UnsyncedRow` reserved for it: "if a main-side consumer ever genuinely
-   * needs durability, that is the moment to extend the wire contract
-   * deliberately, with the parser and the merge updated together." The
-   * consumer arrived - `requestAppUpdateInstall` has to know about work in
-   * ANOTHER WINDOW, because `installUpdate()` restarts the whole app and the
-   * update quit deliberately bypasses the unsynced-edits interception. A
-   * per-renderer registry cannot see it; only main's per-window map can.
+   * requestAppUpdateInstall needs durability on the wire. An update
+   * restarts the entire app and skips the ordinary quit prompt. Check
+   * main's per-window map for unsyncable work before installing.
    *
    * The three sites that rebuild this object literally therefore move
    * together, and each drops the field silently if it does not:
@@ -844,18 +804,6 @@ function carryIntoSuccessor(
   successorState.carryProvisionalRecords(shown.chats, shown.recordStandIns);
 }
 
-/**
- * Registry lifecycle:
- *   - `acquire(epicId, factory)` returns the existing handle or constructs a
- *     new one via `factory(epicId)`; recency is bumped on every call so the
- *     most-recently-interacted Epic stays alive.
- *   - `release(epicId, retainedBuffers, dirtyLiveHandle)` ends that entry (tab
- *     closed): disposed, or retained as an unsynced buffer when it is dirty
- *     and the caller named an identity to retain it under.
- *   - `prune()` is run after every acquire; it disposes the least-recently
- *     used clean/inactive entries until size <= maxLive, skipping dirty or
- *     active entries.
- */
 type RegistryBodyDestination = BodyProgressDestination<
   RendererBodyCutRef,
   BodyTarget,
@@ -914,6 +862,10 @@ export interface CanvasEditsOwner {
   readonly discardUnsentEdits: () => void;
 }
 
+/**
+ * Mounted acquisition updates recency and prunes eligible warm sessions.
+ * Release can retain dirty work under the identity supplied by the caller.
+ */
 export class OpenEpicSessionRegistry {
   private readonly environment: RendererRuntimeEnvironment =
     createRendererRuntimeEnvironment();
@@ -944,19 +896,7 @@ export class OpenEpicSessionRegistry {
    */
   private cachedUnsynced: ReadonlyArray<UnsyncedEditsEntry> = [];
   private cachedKey: string = "";
-  /**
-   * Dirty sessions preserved across a host re-point, by epic. Parallel to the
-   * registry's entries and deliberately NOT reachable through them: a retained
-   * buffer has no mounted tab and must never be handed back by
-   * `get`/`peek`/`acquire`, or a re-point would adopt the corpse of the session
-   * it just replaced.
-   *
-   * `prune()` cannot reach these and must not: MRU eviction exists to reclaim
-   * idle *clean* sessions, and every entry here is dirty by construction.
-   * Reclamation is `release` (tab closed - the user has answered the close
-   * confirmation), `drainUnsyncedEdits` (the user discarded), and
-   * `disposeAll` (sign-out).
-   */
+  /** Body work by epic and artifact that can outlive a live session. */
   private readonly bodyProgress = new Map<
     string,
     Map<string, RegistryBodyProgress>
@@ -997,6 +937,11 @@ export class OpenEpicSessionRegistry {
    */
   private keepsHeldBodiesOnRetire = false;
   private readonly heldBodyRestores = new Map<string, HeldBodyRestoreState>();
+  /**
+   * Keep detached dirty handles outside the live registry. Acquisition must
+   * never return a replaced handle and warm eviction must never discard it.
+   * Release retained work on coverage, explicit discard or registry disposal.
+   */
   private readonly retained = new Map<string, RetainedUnsyncedBuffer[]>();
   private readonly closing = new Map<string, () => void>();
   private retainedCount: number = 0;
@@ -1036,7 +981,6 @@ export class OpenEpicSessionRegistry {
       policy: {
         // The cap grace is scheduled here; shared idle-TTL eviction stays off.
         idleTtlMs: null,
-        // A getter, read on every cap walk - see `maxLive`.
         get maxWarm(): number {
           return typeof options.maxLive === "function"
             ? options.maxLive()
@@ -1099,10 +1043,8 @@ export class OpenEpicSessionRegistry {
             session.handle,
             transportCloseTriggerForCause(cause),
           );
-          // Same teardown for every route out of the registry, retention
-          // included: the entry's subscriptions close over it and call
-          // `prune()`/`emit()`, and it is no longer registered for either to be
-          // about.
+          // Stop the session and activity subscriptions when the entry
+          // leaves the registry, even if its handle is retained.
           unsubscribeSession(session);
           // Desktop ownership belongs to the tab/Epic, not to one transient
           // transport during that tab's lifetime, so a re-point deliberately
@@ -2260,25 +2202,14 @@ export class OpenEpicSessionRegistry {
   /**
    * Every live session handle, in no particular order and WITHOUT touching
    * MRU ordering.
-   *
-   * Added for the agent-activity host fan-out (`s5-parity-gaps` gap 1): the
-   * hosts whose activity a user can actually see are the hosts their open
-   * epics are bound to, and that set is only knowable from here. Passive, so
-   * it must not make an epic count as recently used - the same reason
-   * `peek()` exists.
+   * Activity subscribers can inspect open epics without changing which
+   * sessions the cap evicts.
    */
   liveHandles(): readonly OpenEpicStoreHandle[] {
     return this.sessions.list().map((session) => session.handle);
   }
 
-  /**
-   * How many separate buffers are retained for an epic.
-   *
-   * A test seam, and a necessary one: the projection deliberately merges every
-   * retention for an epic into ONE row, so "merged into the existing buffer"
-   * and "kept as a second buffer" are indistinguishable through the public
-   * read path - which is the entire question the merge rules turn on.
-   */
+  /** Count individual buffers because the public projection groups by epic. */
   retainedCountForTests(epicId: string): number {
     return this.retained.get(epicId)?.length ?? 0;
   }
@@ -2338,13 +2269,8 @@ export class OpenEpicSessionRegistry {
     factory: (epicId: string) => OpenEpicStoreHandle,
   ): OpenEpicStoreHandle {
     return this.sessions.transact(() => {
-      // THE SEAM, and the reason the check is here rather than at a caller.
-      // This is the one line in production that hands a mounted handle out, so
-      // it is the only place that can promise the handle it returns has a
-      // runtime behind it. A guard at the caller covers the path that caller
-      // takes; a fresh surface with no prior session takes none of them and
-      // would adopt a handle whose worker is gone - the identical defect, one
-      // path over, which is exactly what a fix on ONE path to a state costs.
+      // Guard every mounted acquisition here. A new surface has no previous
+      // session to check and could otherwise adopt a dead worker.
       this.closing.get(epicId)?.();
       this.retireIfDead(epicId);
       const handle = this.sessions.acquire(epicId, EPIC_SESSION_SCOPE, () =>
@@ -2363,23 +2289,11 @@ export class OpenEpicSessionRegistry {
    * Drop the mounted handle for `epicId` when its RUNTIME is gone, so the
    * acquire that follows builds a replacement.
    *
-   * Distinct from every neighbour here, and each difference is the dead
-   * runtime. `releaseMounted` drops a mount reference and leaves the session
-   * WARM - the worst answer for this case, since the next surface to open the
-   * epic would adopt the corpse. `release(…, "keep", …)` would offer to retain
-   * its unsynced edits, and there is nothing to retain: those edits live in a
-   * worker that is no longer answering. `replaceMounted` needs a successor, and this path has
-   * none - the caller's factory builds it a line later.
-   *
-   * A surviving surface's mounted REFERENCE goes with the entry, and that is
-   * the established behaviour rather than a new hazard: `attach` does exactly
-   * this on a scope mismatch, for the same reason (a session that must not be
-   * handed out is torn down and rebuilt at demand 1), and `dropDemand` guards
-   * the underflow a later stray release would otherwise cause.
-   *
-   * PRIVATE, and it has one caller. It was briefly public with the provider
-   * calling it, which is what left the corpse window open - two owners of one
-   * decision, neither covering the path the other did not.
+   * A dead worker cannot supply its edits. Keeping its session warm or
+   * retaining it would leave an unusable handle. Discard before the caller's
+   * factory builds the replacement. This also drops surviving surfaces' mount
+   * references. Demand starts again at one and dropDemand guards against
+   * underflow on a stale release.
    */
   private retireIfDead(epicId: string): void {
     const entry = this.sessions.peekEntry(epicId);
@@ -2389,8 +2303,6 @@ export class OpenEpicSessionRegistry {
     // test would answer "the only copy" about a document nothing can read.
     entry.session.pendingRetention = null;
     attributeEpicSessionTransportClose(entry.session.handle, "retry-rebuild");
-    // Its restores ended with the worker and gave their records back: the
-    // session that replaces it takes them as a first open does.
     this.sessions.discard(epicId, "released");
   }
 
@@ -2467,20 +2379,9 @@ export class OpenEpicSessionRegistry {
   /**
    * Whether this epic's live session may be PARKED right now.
    *
-   * THE CAP'S OWN TWO GATES, read through the same two predicates the prune
-   * walk passes to the shared registry (`isEvictable` / `hasActiveWork`) - not
-   * a third opinion about eligibility. Plan C states the rule in one line: "a
-   * tab with unsynced edits or an in-progress action is not parked. The
-   * renderer's own prune already skips dirty and active entries; parking uses
-   * the same eligibility." Two predicates for one question is how the
-   * projection and `epicHasUnsyncedEdits` drifted apart three methods down, and
-   * that drift discarded work.
-   *
-   * An epic with no live entry answers `true`: there is nothing holding a
-   * subscription, so there is nothing for a park to refuse. The caller uses
-   * that to publish the parked signal anyway - the gates it feeds (the record
-   * polls, the chat tiles) must go quiet whether or not a session happened to
-   * be resident at the moment the window elapsed.
+   * Check unsynced work and activity across the epic and its chats before
+   * releasing either. Even without a resident session, parking signals the
+   * record polls and chat tiles to go quiet.
    *
    * Deliberately NOT consulting demand, and that is load-bearing rather than an
    * omission: parking is what happens to an OPEN TAB nobody is looking at, and
@@ -2491,22 +2392,12 @@ export class OpenEpicSessionRegistry {
    * demand-must-be-zero check would refuse the second.
    */
   canPark(epicId: string): boolean {
-    // THE GATE THAT IS NOT ABOUT THE SESSION, and it goes first because it is
-    // the cheapest and the least conditional: an editor inside the subtree this
-    // park would UNMOUNT is holding text that exists nowhere else
-    // (`lib/epics/epic-draft-guard.ts`). A comment composer writes nothing
-    // outside its Tiptap instance until Submit, and a chat inline edit lives in
-    // the tile's own reducer, so both leave the epic store perfectly clean and
-    // every other gate here reads yes. Plan C's contract is that a parked tab
-    // keeps its UI state, and losing typed text is the loudest way to break it.
-    //
-    // It protects what is MOUNTED, which is the whole of what it can protect: a
-    // surface the retention cap already unmounted has lost that text before any
-    // park is considered. See the boundary section in `epic-draft-guard.ts`.
-    //
-    // `lib/epics/epic-parking.ts` watches this signal too, so a park refused
-    // for a draft re-attempts the moment the draft is submitted or cleared,
-    // rather than waiting for a fresh hide edge that may never come.
+    // Check drafts first because the lookup is cheap and independent of
+    // session state. A mounted composer or inline chat edit may hold
+    // the only copy of typed text even when the store is clean. This cannot
+    // protect editors already unmounted by the retention cap.
+    // epic-parking.ts watches the draft signal to retry on submit or clear
+    // without waiting for another hide event.
     if (epicHoldsUnsavedDraft(epicId)) return false;
     if (this.bodyProgress.has(epicId)) return false;
     if (this.unsentCanvases(epicId).length > 0) return false;
@@ -2526,14 +2417,9 @@ export class OpenEpicSessionRegistry {
       if (!holdsNothingToLose(handle.store.getState())) return false;
       hostIds.add(handle.hostId);
     }
-    // A MISSING ENTRY IS NOT A YES, and used to be: this returned true the
-    // moment the epic had no session, which skipped the busy check and the
-    // coverage check wholesale. An epic pruned from the warm pool routinely
-    // still has chats under their own 10-minute TTL, so the early yes let a
-    // park force-dispose live chats for an epic with a working agent, and let
-    // it do so while the activity plane was unanswered. With no session and no
-    // chats there genuinely is nothing to lose or release, which is the only
-    // case that still short-circuits.
+    // Chats can outlive a pruned session under their own 10-minute TTL.
+    // Check activity coverage for their hosts too. With no host to check,
+    // a known active turn still blocks parking.
     if (hostIds.size === 0) return !hasActiveAgentWork(epicId);
     return !epicIsBusyAcrossHosts(epicId, hostIds);
   }
@@ -2542,44 +2428,21 @@ export class OpenEpicSessionRegistry {
    * Release this epic's session because nothing is watching it, leaving its
    * tabs open. Answers whether the epic is now subscription-free.
    *
-   * MOUNTED OR WARM, and the name says only `park` for that reason. The entry
-   * is read through `peekEntry`, which answers for a session at any demand, so
-   * this reaches the warm session of a tab whose surface the retention pool
-   * unmounted just as it reaches a mounted one. That case is not incidental -
-   * it is up to `maxLiveEpics` sessions holding `epic.subscribe` for tabs with
-   * no surface at all, and a version of this keyed on a mounted provider could
-   * not see any of them.
+   * A warm session can keep subscriptions after its surface unmounts.
+   * Discard mounted and warm entries alike so the handle is disposed.
+   * Releasing one mount alone can leave the session warm.
    *
-   * `discard` minus the tab close, which is the shape plan C names: the stream,
-   * the runtime worker and everything the session owns (its artifact rooms and
-   * their body leases included, since they belong to the worker) end here, and
-   * the ENTRY leaves the registry so nothing hands the handle back. What a tab
-   * close would additionally do - reclaim the retained unsynced buffers, and
-   * announce the desktop ownership release - is exactly what a park must not
-   * do; the first is unreachable because a dirty epic never gets here, and the
-   * second is refused through `pendingPark`.
-   *
-   * `releaseMounted` is not this. It drops one mount reference and leaves the
-   * session WARM, which keeps the stream open and the epic visible-leased on
-   * the host - the state parking exists to end.
-   *
-   * Re-acquisition on show is the provider's, through `acquireMounted`, which
-   * builds a fresh handle because this one is gone. Nothing here has to arrange
-   * that: a park is indistinguishable from a cold open on the way back, with
-   * the existing establishing presentation used after a host reconnect.
+   * Keep retained buffers and use pendingPark to preserve the open tab's
+   * desktop ownership. When the tab returns, the session controller can
+   * acquire a fresh handle.
    */
   park(epicId: string): boolean {
     return this.sessions.transact(() => {
-      // The verdict FIRST, unconditionally. Reading the entry first and
-      // answering `true` for a missing one skipped the verdict entirely for
-      // exactly the epics that still had chats to lose - see `canPark`.
+      // Check chat-only state before returning for a missing epic entry.
       if (!this.canPark(epicId)) return false;
       const entry = this.sessions.peekEntry(epicId);
       if (entry === null) return true;
-      // Stated rather than defaulted, as `retireIfDead` states it: a park only
-      // ever runs on a session with nothing to lose, so there is no retention
-      // question to answer and a stale answer from an earlier call must not be
-      // the one that gets read.
+      // A park has no live edits to retain. Clear any earlier decision.
       entry.session.pendingRetention = null;
       entry.session.pendingPark = true;
       attributeEpicSessionTransportClose(entry.session.handle, "park");
@@ -3051,9 +2914,7 @@ export class OpenEpicSessionRegistry {
     if (this.retainedCount <= RETAINED_UNSYNCED_SOFT_CAP) return;
     if (this.retainedSoftCapLogged) return;
     this.retainedSoftCapLogged = true;
-    // Logged, never enforced. Dropping one of these would destroy unsynced
-    // edits the user was never offered a decision about, which is the defect
-    // the retention exists to fix.
+    // Enforcing this cap would discard edits without a user decision.
     appLogger.error(
       "[open-epic-session-registry] retained unsynced buffers above soft cap",
       {
@@ -3137,11 +2998,8 @@ export class OpenEpicSessionRegistry {
         this.sessions.notify();
       });
     };
-    // Subscribe to the underlying store so prune-relevant changes trigger a
-    // registry-level emit. Per-keystroke `projection.revision` bumps fire
-    // the subscription too; gate on an "eligibility key" so the
-    // steady-typing hot path doesn't re-run the MRU prune walk or re-emit
-    // the unsynced-edits snapshot to every React subscriber per character.
+    // Skip pruning and notification while the eligibility key and the
+    // start of the unknown-activity period both stay unchanged.
     // Test fakes don't always hand back a full zustand store, so guard on
     // the method existing before calling.
     const maybeSubscribe = handle.store.subscribe;
@@ -3180,28 +3038,16 @@ export class OpenEpicSessionRegistry {
    *     (`"discard"`), while an owner-identity rotation is not
    *     (`"keep"` - see below).
    *
-   * A rotation is only ever detected on ONE host, and the retained buffers can
-   * belong to others. Destroying them here would delete a buffer for host A
-   * because host B rotated - no decision, no log, and strictly more
-   * destructive than the cross-identity MERGE `findMergeTarget` refuses three
-   * methods up on the grounds that the result has no owner it could honestly
-   * flush to.
+   * A rotation on one host must leave other hosts' buffers intact. The
+   * user has made no decision to discard them.
    *
    * `dirtyLiveHandle` is the identity to RETAIN the live entry under when it
    * holds unsynced edits, or `null` to destroy it with them.
    *
-   * It exists because `"keep"` used to mean only "spare the buffers already
-   * retained", while the LIVE handle - the one actually holding the user's
-   * unsynced edits - was disposed either way. On an involuntary path that is
-   * exactly the silent loss the flag's own doc says it prevents: an
-   * owner-identity rotation leaves `userId` unchanged, so a dirty session was
-   * destroyed with no confirmation and no retention, and the edits were gone.
-   *
-   * Retention here follows the rule `replaceMounted` already follows for a
-   * re-point - never destroy a session holding unsynced edits - and produces
-   * the same kind of buffer: transport detached, reachable through the
-   * unsynced-edits projection, merged into an existing retention only on
-   * positive proof of the same epic, host and owner identity.
+   * Owner rotation can leave userId unchanged. Keeping existing buffers
+   * alone would lose the dirty live handle without confirmation. As with
+   * replaceMounted, retention detaches its transport and exposes its work
+   * through the unsynced projection as part of the epic's row.
    *
    * `null` is a DECISION, not a default, which is why it is a required
    * argument: a caller that has shown the user a decision (`"discard"`), or
@@ -3610,10 +3456,7 @@ export class OpenEpicSessionRegistry {
     this.retained.clear();
     this.retainedCount = 0;
     this.retainedSoftCapLogged = false;
-    // Fences every merge currently in flight. Those sources are in neither
-    // collection above, so the two loops cannot reach them; without this a
-    // late refusal or rejection re-appends a PREVIOUS identity's handle into
-    // the registry this method just emptied.
+    // Ignore pending draft purges from before sign-out or account change.
     this.disposalGeneration += 1;
     this.sessions.notify();
   }
@@ -3775,20 +3618,10 @@ export class OpenEpicSessionRegistry {
    * discard-confirmation gate.
    */
   hasUnsyncedEdits(epicId: string): boolean {
-    // A real projection of the shared walk, not a parallel implementation.
-    // This used to do its own entries + retained lookup, which agreed with
-    // `collectUnsyncedRows` only by maintenance - and the comment above that
-    // method already asserted the enforcement that did not exist. Two
-    // independent traversals of this fact is exactly what let the projection
-    // and `epicHasUnsyncedEdits` drift apart before, and that drift discarded
-    // work without asking.
-    //
-    // Deliberately NOT routed through `getUnsyncedEdits()`: that memoizes on a
-    // cache key built by joining every row's wire fields, which is a LIST
-    // identity. A per-epic boolean must not depend on a string
-    // that changes when an unrelated epic's title does. The walk is bounded by
-    // `maxLive` (5) plus retentions and this is a gate on a user gesture, so it
-    // stays unmemoized rather than borrowing an invalidation it does not fit.
+    // Share the walk to keep discard confirmation aligned with the list.
+    // Exit mode also counts owed writes and can omit journaled body work.
+    // A per-epic check on a user gesture need not depend on the list cache
+    // key, which changes with unrelated titles.
     return this.collectUnsyncedRows(false).some((row) => row.epicId === epicId);
   }
 
@@ -3798,18 +3631,10 @@ export class OpenEpicSessionRegistry {
 
   getUnsyncedEdits(): ReadonlyArray<UnsyncedEditsEntry> {
     const out = this.collectUnsyncedRows(true);
-    // EVERY wire field is in the key. `unsyncable` was missing once: a dirty
-    // live session re-pointed into a retained buffer with a clean replacement
-    // leaves `queueSize` / `isDirty` / `title` unchanged while `unsyncable`
-    // flips to true, so the memo kept serving the row as syncable - to the
-    // lifecycle push AND to the fresh cross-window snapshot - and an app-update
-    // install could restart Desktop past the discard confirmation and destroy
-    // the retained document.
-    // JSON.stringify, not a hand-joined delimiter: `title` is user-controlled
-    // (an Epic's name), so a `:`/`|`-joined template lets a crafted title
-    // collide two distinct row lists onto the same string and serve one a
-    // stale cached array. JSON.stringify escapes every field it serializes,
-    // so two DIFFERENT row lists can never produce the same key.
+    // Include every wire field. Retention can flip only unsyncable, and a
+    // stale value could bypass discard confirmation on update and lose work.
+    // Encode the rows as JSON because user titles can contain delimiters
+    // and make different lists share a hand-joined key.
     const cacheKey = JSON.stringify(out);
     if (cacheKey === this.cachedKey) {
       return this.cachedUnsynced;

@@ -1,3 +1,5 @@
+import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
+import { useSendInterest } from "@/hooks/host/use-send-interest";
 import { withListTrigger } from "@/lib/list-reads";
 import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
 import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
@@ -222,7 +224,10 @@ import {
 } from "@/lib/chat/opencode-line";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { openChatClone } from "@/lib/chats/chat-clone-registry";
-import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
+import {
+  chatModelPickerSurfaceKey,
+  openActiveModelPickerForHarness,
+} from "@/lib/commands/active-model-picker-registry";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import {
   confirmAttachmentsByHash,
@@ -1285,6 +1290,46 @@ function PendingMessageReturnDriver(props: {
   return null;
 }
 
+function ownsNewTask(send: PendingSandboxSend | null): boolean {
+  return (
+    !!send?.epicConfirmed &&
+    send.request.kind === "chat" &&
+    !send.ended &&
+    !send.stopRequested &&
+    !send.delivery &&
+    send.dispatch?.status !== "uncertain"
+  );
+}
+
+function canOpenTask(stage: StagedSandbox | null): stage is StagedSandbox {
+  return (
+    stage?.failure === null &&
+    stage.target.configuration.kind !== "team" &&
+    (stage.phase === "creating" || stage.phase === "handoff")
+  );
+}
+
+function useDestinationTask(
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+) {
+  const hostId = stage?.createdHostId ?? null;
+  const stamp = setup.useSetupAfter((rows) => {
+    const admission = rows.get(hostId ?? "");
+    return admission?.proof && admission.report?.id === stage?.createdSandboxId
+      ? (admission.stamp ?? null)
+      : null;
+  });
+  const current = ownsNewTask(send) && canOpenTask(stage) && stamp !== null;
+  usePendingTaskStatus({
+    epicId: send?.epicId ?? null,
+    userId: send?.userId ?? null,
+    hostId: current ? hostId : null,
+    waiting: !send?.dispatch && stage?.phase === "creating",
+    admission: stamp,
+  });
+}
+
 function ActivePendingSendDriver(props: { readonly id: string }): ReactNode {
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
@@ -1292,6 +1337,7 @@ function ActivePendingSendDriver(props: { readonly id: string }): ReactNode {
   const surfaceKey = pendingSendSurfaceKey(props.id);
   const observedStage = useStagedSandbox(surfaceKey);
   const stage = observedStage ?? send?.stopStage ?? null;
+  useDestinationTask(send, stage);
   usePendingSendRecovery(props.id, send, stage);
   usePendingStagedRun(send, stage, surfaceKey);
   const dispatch = send?.dispatch ?? null;
@@ -2170,6 +2216,7 @@ interface PendingSandboxRowFacts {
   readonly readSequence: number | null;
   readonly row: SandboxSummary | null;
   readonly issuingRow: SandboxSummary | null;
+  readonly waitingRow: SandboxSummary | null;
   readonly observation: PendingSandboxObservation;
   readonly known: boolean;
   readonly ready: boolean;
@@ -2316,6 +2363,9 @@ function usePendingSandboxRowFacts(
   const known = identityMatches && !(row && stale && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
+    // A stale Awake can keep a verified connection, but can never admit
+    // setup, start another dial, or supply account or delivery evidence.
+    waitingRow: identityMatches ? row : null,
     readSequence: sequence,
     refetch,
     readNow,
@@ -2343,7 +2393,10 @@ function pendingSandboxRowProjection(
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
   identityMatches: boolean,
-): Omit<PendingSandboxRowFacts, "refetch" | "readNow" | "readSequence"> {
+): Omit<
+  PendingSandboxRowFacts,
+  "refetch" | "readNow" | "readSequence" | "waitingRow"
+> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
     send === null
@@ -2560,6 +2613,60 @@ function useOpeningScope(
   };
 }
 
+function awaitingDestination(send: PendingSandboxSend | null): boolean {
+  return (
+    send !== null &&
+    send.delivery === null &&
+    !send.dispatch &&
+    !send.stopRequested &&
+    !send.ended &&
+    !send.returnRequested
+  );
+}
+
+function destinationObservation(
+  hostId: string | null,
+  facts: PendingSandboxRowFacts,
+) {
+  if (facts.waitingRow && !canWatchDestination(facts.waitingRow))
+    return "blocked";
+  const target = facts.row;
+  if (!target) return "unknown";
+  if (target.hostId !== hostId || !canWatchDestination(target))
+    return "blocked";
+  return target.phase === "attaching" ? "arriving" : "eligible";
+}
+
+function useWaitingDestination(
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+  sandboxId: string | null,
+  facts: PendingSandboxRowFacts,
+): void {
+  const waiting =
+    awaitingDestination(send) &&
+    stage?.failure === null &&
+    sandboxId !== null &&
+    sandboxId === stage.createdSandboxId;
+  const hostId =
+    waiting && stage.phase === "creating" ? stage.createdHostId : null;
+  const userId = send?.userId ?? null;
+  const observation = destinationObservation(hostId, facts);
+  useSendInterest({ hostId, userId, sendId: send?.id ?? null, observation });
+}
+
+function canWatchDestination(target: SandboxSummary): boolean {
+  return (
+    !target.capacityWait &&
+    !target.rateLimit &&
+    !target.frozen &&
+    (target.state === "creating" ||
+      target.state === "starting" ||
+      target.state === "resuming" ||
+      target.state === "awake")
+  );
+}
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -2573,13 +2680,14 @@ function useWatchedSandboxRow(
   readonly opening: PendingOpeningScope | null;
   readonly rowState: HostSandboxState | null;
 } {
-  const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
+  const stage = useStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
   const row = usePendingSandboxRowFacts(
     sandboxId,
     send?.userId ?? null,
     stage?.createdHostId ?? null,
     send === null ? null : send.id,
   );
+  useWaitingDestination(send, stage, sandboxId, row);
   const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
   const { stamp, proof } = useAdmission(row.row);
@@ -6316,10 +6424,20 @@ function pendingMessageRemedies(
   if (request.kind !== "message") return otherwise;
   return {
     onChooseModel: () => {
-      void returnPendingSandboxMessage(send.id, false, true).catch(
+      void returnPendingSandboxMessage(send.id, false, true).then(
+        (returned) => {
+          if (returned.kind === "chat" && returned.chatId === request.chatId) {
+            openActiveModelPickerForHarness(
+              "traycer",
+              chatModelPickerSurfaceKey({
+                epicId: send.epicId,
+                chatId: returned.chatId,
+              }),
+            );
+          }
+        },
         () => undefined,
       );
-      openActiveModelPickerForHarness("traycer", null);
     },
     onChooseAnotherHost: () => {
       // Another host is the person's choice: a draft keeps no sandbox.

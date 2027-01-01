@@ -33,7 +33,6 @@ afterEach(() => {
   restoreCanvasProperty("toDataURL", ownToDataUrl);
 });
 
-/** A 2d context that records each `drawImage`, and a canvas PNG of `PNG`. */
 function recordBlits(): Blit[] {
   const blits: Blit[] = [];
   Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {

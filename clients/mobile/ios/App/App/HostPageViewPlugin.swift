@@ -161,12 +161,16 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
         onConnection(call) { $0.endOutbound() }
     }
 
-    /// Ends the open view (sign-out); its open call then resolves.
+    /// A refusal targets one view. Sign-out also cancels any pending open.
     @objc func close(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            if let pending = self.pending { HostPageViewPlugin.resolveUnopened(pending) }
-            self.pending = nil
-            self.closeCurrent(reason: "closed")
+            if let target = call.getString("viewId") {
+                if self.current?.id == target { self.closeCurrent(reason: "host-closed") }
+            } else {
+                if let pending = self.pending { HostPageViewPlugin.resolveUnopened(pending) }
+                self.pending = nil
+                self.closeCurrent(reason: "closed")
+            }
             call.resolve()
         }
     }
@@ -295,7 +299,14 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
         view.proxy.close { [weak self] in
             guard let self, self.current === view else { return }
             self.current = nil
-            let result: [String: Any] = ["viewId": view.id, "reason": reason]
+            var result: [String: Any] = ["viewId": view.id, "reason": reason]
+            if reason == "first-load-failed" {
+                result["reason"] = "failed"
+                result["firstLoadFailed"] = true
+            } else if reason == "host-closed" {
+                result["reason"] = "closed"
+                result["closedByRequest"] = true
+            }
             self.notifyListeners("viewClosed", data: result)
             view.call.resolve(result)
             self.launchPending()
@@ -333,8 +344,13 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
     private let onClose: (String) -> Void
     private var webView: WKWebView?
     private var closed = false
-    /// The first document load has finished or failed.
-    private var firstLoadSettled = false
+    private enum FirstDocument {
+        case provisional
+        case receiving(WKNavigation)
+        case settled
+    }
+    private var firstDocument = FirstDocument.provisional
+    private var openingNavigation: WKNavigation?
 
     init(url: URL, proxy: HostPageProxy, port: UInt16, onClose: @escaping (String) -> Void) {
         self.url = url
@@ -374,7 +390,7 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
         webView.navigationDelegate = self
         view.addSubview(webView)
         self.webView = webView
-        webView.load(URLRequest(url: url))
+        openingNavigation = webView.load(URLRequest(url: url))
     }
 
     /// A navigation the page starts to an IP-literal loopback or unspecified
@@ -405,26 +421,51 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        navigationFailed(error)
+        navigationFailed(navigation, error)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        navigationFailed(error)
+        navigationFailed(navigation, error)
+    }
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        openingNavigation = nil
     }
 
     // A failed first load closes the view. Later failures belong to the page.
-    private func navigationFailed(_ error: Error) {
-        // A navigation the page replaced is not a verdict on the first load.
+    private func navigationFailed(_ navigation: WKNavigation?, _ error: Error) {
+        guard !closed else { return }
         let failure = error as NSError
-        guard !closed, !firstLoadSettled,
-              !(failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled)
-        else { return }
-        firstLoadSettled = true
-        close(reason: "failed")
+        let cancelled = failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled
+        switch firstDocument {
+        case .provisional:
+            guard !cancelled else { return }
+            let original = navigation != nil && navigation === openingNavigation
+            close(reason: original ? "first-load-failed" : "failed")
+        case .receiving(let document):
+            guard navigation === document else { return }
+            firstDocument = .settled
+            if !cancelled { close(reason: "failed") }
+        case .settled:
+            return
+        }
+    }
+
+    // Commit starts content delivery. Until it finishes, a broken response
+    // can still leave this document incomplete. A later link owns its errors.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        openingNavigation = nil
+        if case .provisional = firstDocument, let navigation {
+            firstDocument = .receiving(navigation)
+        } else {
+            firstDocument = .settled
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        firstLoadSettled = true
+        if case .receiving(let document) = firstDocument, navigation !== document { return }
+        firstDocument = .settled
+        openingNavigation = nil
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

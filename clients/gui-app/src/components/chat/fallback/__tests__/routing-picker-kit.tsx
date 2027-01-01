@@ -22,21 +22,9 @@ import {
   pendingFallback,
 } from "./fallback-fixtures";
 
-/**
- * Shared doubles for the routing chooser's suites.
- *
- * `vi.mock` factories cannot be shared, but the STATE and the module bodies
- * they return can: each suite mocks the same modules with
- * `vi.mock(path, async () => (await import("./routing-picker-kit")).xModule())`
- * and drives one `kit` object. The chooser mounts the real model picker, so
- * the doubles below stand in for exactly the host-backed reads that picker and
- * the chooser make - the catalog, the providers list,
- * the listing, the hold and the two verbs - and nothing else.
- *
- * Every double records the CLIENT it was handed. The client here is a sentinel
- * keyed by the host id it was resolved for, so a suite can prove a read went
- * through the tab's host and not the app-wide one.
- */
+// Each suite registers its own vi.mock factories. Share the module bodies
+// and state here so the real picker can run against host doubles. Client
+// IDs distinguish the tab's host from the app-wide default.
 
 export const EPIC_ID = "epic-routing";
 export const CHAT_ID = "chat-routing";
@@ -160,9 +148,8 @@ const CLAUDE_MODELS: ReadonlyArray<ModelOption> = [
     slug: "claude-opus-4",
     label: "Claude Opus 4",
   }),
-  // The one model that advertises efforts AND a default: on it a raw "" effort
-  // derives to "high", which is what the effort-match tests need to be able to
-  // tell apart from a committed null.
+  // Haiku defaults an empty effort to high so the tests can distinguish
+  // it from a committed null.
   model({
     harnessId: "claude",
     slug: "claude-haiku-4",
@@ -187,8 +174,6 @@ const CODEX_MODELS: ReadonlyArray<ModelOption> = [
     ],
   }),
   model({ harnessId: "codex", slug: "gpt-4.1", label: "GPT-4.1" }),
-  // Speed-tier fixtures: one model advertising Fast only, two advertising
-  // Fast and Ultrafast, for the routing speed-notice tests.
   model({
     harnessId: "codex",
     slug: "gpt-6-sol",
@@ -233,11 +218,9 @@ export const CURSOR_HARNESS: HarnessOption = {
   modes: ["gui"],
 };
 
-// The Max Mode fixture, Cursor only (the label is gated on the harness). It
-// offers Fast and the catalog lists it Max-only ONLY with Fast on, so the
-// routing chooser's pre-send label is decided by the tuple Switch would send
-// (the inherited Fast tier). Surfaced only when `kit.withCursor` is set, so no
-// other suite's rail, tabs or rows change.
+// Cursor requires Max Mode only with Fast here. The pre-send label must
+// reflect the inherited tier. Opt in via kit.withCursor to keep other
+// suites' rails and rows stable.
 const CURSOR_MODELS: ReadonlyArray<ModelOption> = [
   model({
     harnessId: "cursor",
@@ -265,26 +248,21 @@ interface CatalogCall {
 }
 
 export const kit = {
-  // Adds the Cursor harness and its Max Mode model to the catalog.
   withCursor: false,
   // The Codex row says the host never runs its Auto judge on it.
   codexNeverJudges: false,
   // Every read returns fresh arrays (and fresh catalog entries) each call.
   unstableCatalog: false,
-  // Every `client` a host-backed read was handed, and whether it was enabled.
   catalogCalls: [] as CatalogCall[],
   fallbackCatalogueCalls: [] as Array<{
     readonly harnessIds: ReadonlyArray<string | null>;
     readonly enabled: boolean;
   }>,
   modelRequests: [] as Array<{
-    readonly harnessId: string;
     readonly workingDirectory: string | null;
-    readonly enabled: boolean;
   }>,
   providerCalls: [] as Array<string | null>,
   labelCalls: [] as Array<string | null>,
-  // The listing.
   listCalls: [] as Array<{
     readonly clientId: string | null;
     readonly enabled: boolean;
@@ -297,7 +275,6 @@ export const kit = {
   lease: null as FallbackChoiceLease | null,
   hold: vi.fn<(traversalId: string) => void>(),
   release: vi.fn<() => void>(),
-  // The verbs.
   mutations: [] as MutationCall[],
   mutationResult: { outcome: "applied", detail: null } as {
     readonly outcome: string;
@@ -310,11 +287,9 @@ export const kit = {
   mutationFails: false,
   deferResponses: false,
   pendingResponses: [] as Array<() => void>,
-  // What the two publishers received.
   confirmed: new Array<unknown>(),
   unattended: new Array<unknown>(),
   toast: vi.fn<(message: string) => void>(),
-  // The providers list.
   providers: [] as ProviderCliState[],
   // Every `refetch` the listing's query was asked for: one per open.
   refetchCalls: 0,
@@ -405,7 +380,6 @@ export function providerCliState(input: {
   };
 }
 
-/** The pending traversal this suite's countdown entry is drawn from. */
 export function countdownPending(input: {
   readonly state: PendingFallback["state"];
   readonly revision: number;
@@ -464,7 +438,6 @@ function idOf(client: KitClient | null): string | null {
   return client === null ? null : client.id;
 }
 
-/** `@/hooks/host/use-host-client-for-host-id`. */
 export function hostClientModule() {
   return {
     useHostClientForHostId: (hostId: string | null): KitClient =>
@@ -473,7 +446,6 @@ export function hostClientModule() {
   };
 }
 
-/** `@/hooks/harnesses/use-gui-harness-catalog`. */
 function modelsOf(harnessId: string): ReadonlyArray<ModelOption> {
   if (harnessId === "claude") return CLAUDE_MODELS;
   if (harnessId === "cursor") return CURSOR_MODELS;
@@ -539,9 +511,7 @@ export function catalogModule() {
       activity: { readonly enabled: boolean },
     ) => {
       kit.modelRequests.push({
-        harnessId,
         workingDirectory,
-        enabled: activity.enabled,
       });
       kit.catalogCalls.push({
         hook: "models",
@@ -588,7 +558,6 @@ export function catalogModule() {
   };
 }
 
-/** `@/hooks/providers/use-providers-list-query`. */
 export function providersListModule() {
   const read = (client: KitClient | null, enabled: boolean) => {
     kit.providerCalls.push(idOf(client));
@@ -611,7 +580,6 @@ export function providersListModule() {
   };
 }
 
-/** The picker's other host-backed reads, all inert. */
 export function providersEnsurePackModule() {
   return { useProvidersEnsurePackForClient: () => ({ mutate: vi.fn() }) };
 }
@@ -692,11 +660,7 @@ export function hostDirectoryListModule() {
   };
 }
 
-/**
- * `@/hooks/rate-limits/use-profile-usage-comparison`: the picker's OWN account
- * dropdown reads it, and the chooser does not - so it stands in with no
- * entries, the way the picker's suite stubs it, and nothing here asserts on it.
- */
+// The picker's account dropdown reads usage. An empty map suffices here.
 export function usageComparisonModule() {
   return {
     useProfileUsageComparison: (args: {
@@ -705,7 +669,6 @@ export function usageComparisonModule() {
   };
 }
 
-/** `@/components/chat/fallback/use-fallback-targets`. */
 export function listTargetsModule() {
   return {
     useFallbackListTargets: (
@@ -734,7 +697,6 @@ export function listTargetsModule() {
   };
 }
 
-/** `@/components/chat/fallback/use-fallback-choice-lease`, hand-driven. */
 export function leaseModule() {
   return {
     useFallbackChoiceLease: () => ({
@@ -746,10 +708,8 @@ export function leaseModule() {
 }
 
 /**
- * `@/hooks/host/use-host-scoped-mutation`: records every send with the client
- * it was made on, holds `isPending` in real state, and delivers the answer to
- * BOTH the hook-level and the per-call `onSuccess` - the conservative shape,
- * which lets a suite catch a reporting channel that speaks twice.
+ * Keep isPending in React state and call both success handlers so tests
+ * can detect duplicate reports for a single send.
  */
 export function hostScopedMutationModule() {
   return {
@@ -815,7 +775,6 @@ export function hostScopedMutationModule() {
   };
 }
 
-/** `@/lib/registries/chat-session-registry`, over the {@link session} store. */
 export function registryModule<T extends object>(actual: T) {
   return {
     ...actual,
@@ -823,7 +782,6 @@ export function registryModule<T extends object>(actual: T) {
   };
 }
 
-/** `@/components/chat/fallback/fallback-identity`: routing identity/catalogue resolvers. */
 export function identityModule<T extends object>(actual: T) {
   return {
     ...actual,
@@ -866,7 +824,6 @@ export function identityModule<T extends object>(actual: T) {
   };
 }
 
-/** `@/stores/tabs/use-system-tab-modal`. */
 export function systemTabModalModule() {
   return {
     useSystemTabModalActions: () => ({ openSettings: kit.openSettings }),

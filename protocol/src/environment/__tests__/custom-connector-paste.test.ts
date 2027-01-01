@@ -44,7 +44,6 @@ describe("reading a paste", () => {
 });
 
 describe("reading a settings file", () => {
-  /** The words of each command it holds, or the address of a web server. */
   function servers(text: string) {
     return readPaste(text).servers.map(({ kind, address }) =>
       kind === "command" ? commandWords(address) : address,

@@ -185,7 +185,6 @@ function openDraft(): void {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
 }
 
-/** The run settings the draft made at the first edit keeps. */
 function draftSettings(served: boolean): ChatRunSettings | null {
   const draftId = useLandingDraftStore.getState().activeDraftId;
   if (draftId === null) throw new Error("the first edit made no draft");

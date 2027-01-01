@@ -29,9 +29,12 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { EnvironmentAvatarSheets } from "@/components/settings/environment/environment-avatar-sheets";
-import { TeamGuide } from "@/components/settings/environment/team-guide";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import {
+  PersonalAvatarSheets,
+  EnvironmentAvatarSheets,
+} from "@/components/settings/environment/environment-avatar-sheets";
+import { TeamGuide } from "@/components/settings/environment/team-guide";
 
 const SAVE_DEBOUNCE_MS = 600;
 
@@ -115,15 +118,22 @@ export function AgentSelectionGuideSection() {
   // Keyed by configuration: a draft or a write's outcome stays with the
   // configuration it was made in.
   const configurationKey = useConfigurationKey();
-  return source.kind === "pool" ? (
+  const pick = useEnvironmentPick();
+  const cloud = source.kind === "pool";
+  return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1">
-        <TeamGuide key={configurationKey} />
+        {cloud ? (
+          <TeamGuide key={configurationKey} />
+        ) : (
+          <HostAgentSelectionGuideSection />
+        )}
       </div>
-      <EnvironmentAvatarSheets key={configurationKey} />
+      {cloud ? <EnvironmentAvatarSheets key={configurationKey} /> : null}
+      {!cloud && pick.kind === "personal" && (
+        <PersonalAvatarSheets key={configurationKey} />
+      )}
     </div>
-  ) : (
-    <HostAgentSelectionGuideSection />
   );
 }
 
@@ -149,15 +159,11 @@ function HostAgentSelectionGuideSection() {
       ? { ...realBinding, hostClient: scope.client, hostId: scope.hostId }
       : null;
 
-  // ONE gate, wrapping everything that talks to the scoped host — including
-  // the guide query, which lives in the content component so it sits INSIDE
-  // the boundary. This section used to also early-return before mounting the
-  // content, because a mounted query hook under a non-usable scope fired
-  // against the ambient host and cached ITS guide here. The gate now holds
-  // non-usable children in a hidden `<Activity>`, which tears subscriptions
-  // down — the query cannot fire — while preserving the editor's state, so a
-  // transient same-host disconnect inside the save debounce no longer
-  // discards what was typed.
+  // ONE gate wraps everything that talks to the scoped host, including the
+  // guide query inside the content component. Holding non-usable children in
+  // a hidden `<Activity>` tears subscriptions down — so the query cannot fire
+  // against the ambient host — while preserving editor state across a
+  // transient same-host disconnect inside the save debounce.
   const content = <AgentSelectionGuideSectionInner scope={scope} />;
   return (
     <div className="h-full min-h-0 p-5">
@@ -244,7 +250,6 @@ function AgentSelectionGuideSectionInner(props: { readonly scope: HostScope }) {
   return body;
 }
 
-/** Heading + description for the states that render no editor surface. */
 function AgentSelectionGuideMessage(props: { readonly children: ReactNode }) {
   return (
     <section
@@ -398,8 +403,7 @@ function AgentsGuideEditor(props: {
 
   const isAtDefault = state.value === generatedDefaultContent;
   const isDirty = state.value !== state.savedContent;
-  // A failed save/reset leaves the editor dirty; surface that as an error
-  // rather than a spinner that would otherwise run forever.
+  // Show an error if edits stay dirty after a failed save or reset.
   const hasError = state.saveError && isDirty;
   const isSaving =
     !hasError && (state.saveInFlight || state.resetInFlight || isDirty);

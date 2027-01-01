@@ -167,7 +167,6 @@ it("refuses a carried delete whose cascade changed in an earlier write awaiting 
       status: "fulfilled",
       value: { commandId: moveId, state: "committed" },
     });
-    // The guard-removed run reaches the ordinary delete stamp and sends.
     expect(upstreamSends).toEqual([]);
     expect({
       sends: successorSends,

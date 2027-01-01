@@ -15,8 +15,7 @@ import {
  * A once-per-person notice's memory: which (viewer, subject) pairs have seen
  * it, valued by when. Machine-local, capped (oldest out), written one mark
  * at a time so another window's marks survive, and following other windows'
- * writes. The shape the mirror line's store has
- * (`composer-mirror-line-seen-store.ts`), for the notices after it.
+ * writes.
  */
 export type SeenRecord = Readonly<Record<string, number>>;
 
@@ -78,7 +77,6 @@ function unionSeen(
   );
 }
 
-// The store's type is zustand's own persisted-store type, inferred.
 export function createKeyedSeenStore(storageKey: string, cap: number) {
   const store = create<KeyedSeenState>()(
     persist(

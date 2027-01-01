@@ -181,7 +181,6 @@ describe("createEpicSessionHandle construction rollback", () => {
       thrown = error;
     }
 
-    // The exact thrown VALUE, not a message match.
     expect(thrown).toBe(storeConstructionFailure);
 
     expect(disposeTracking.count).toBe(1);

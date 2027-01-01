@@ -1,3 +1,7 @@
+import { windowsProcessStartIdentityMicros } from "@traycer/protocol/host/lifecycle";
+import { HOST_STOP_NOT_CONFIRMED_MESSAGE } from "../../host/teardown-process-evidence";
+import { removalRecordsClear } from "../../host/windows-restart-incumbent";
+import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
 import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
@@ -7,6 +11,7 @@ import { isSandboxHostDataDir } from "@traycer/protocol/config/crash-report-spoo
 import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import type { WindowsAncestryRefusal } from "../windows-handoff-tags";
 import { windowsSystemPath } from "../windows-system-path";
 import {
   mkdir,
@@ -26,6 +31,7 @@ import { guardedHostStop } from "../guarded-host-stop";
 import {
   CLI_INVOCATION_TXN_POLL_MS,
   CLI_INVOCATION_TXN_WAIT_MS,
+  didServiceRegistrationCommit,
   markRegistrationCommitted,
   runServiceRegistrationWithInvocationRecord,
 } from "../cli-invocation-record";
@@ -34,6 +40,7 @@ import {
   atServiceSpawnEdge,
   atServiceSpawnEdgeReporting,
   publishWindowsSuccessorSpawnGrant,
+  recordWindowsRestartTimeout,
   refusedSpawnEdgeError,
   type RefusedSpawnEdgeReport,
   withdrawServiceSpawnEdge,
@@ -60,8 +67,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import {
-  HOST_CAPABILITY_HOST_START_ADOPTION_V2,
-  HOST_CAPABILITY_HOST_START_RETRY,
+  HOST_CAPABILITY_HOST_START_FINDS_ADOPTION,
   HOST_CAPABILITY_SERVICE_LABEL,
 } from "../../host/capabilities";
 import {
@@ -113,6 +119,7 @@ import { serviceLabelFor, windowsTaskName, type ServiceLabel } from "../label";
 import {
   PROCESS_TIMEOUT_KILL_GRACE_MS,
   ProcessRunError,
+  ProcessTimeoutError,
   runCommand,
   runCommandForBytes,
   type RunBytesResult,
@@ -166,10 +173,9 @@ import type {
   UninstallServiceOptions,
 } from "../index";
 
-// Windows service controller - per-user Scheduled Task. Per the Tech
-// Plan we never elevate; if a future change ever needed admin we'd
-// fall back to user-only and surface a doctor message rather than
-// prompting for UAC.
+// Use a per-user Scheduled Task. Never prompt for UAC here. Keep logon
+// tasks at least privilege and surface permission problems for diagnosis.
+// A boot task can request HighestAvailable explicitly.
 
 // Pluggable runner shape kept consistent with macOS so tests can exercise the
 // controller without touching schtasks or the PowerShell scan and kill.
@@ -195,7 +201,6 @@ export function epochMicrosNow(): number {
   return Date.now() * 1000;
 }
 
-/** Seams the kill loop needs from the outside world. */
 export interface WindowsControllerDeps {
   /**
    * The current time in MICROSECONDS since the Unix epoch - the unit
@@ -283,6 +288,7 @@ export function createWindowsController(
           await readWindowsServiceTaskOwnership(label),
         );
         const state = await readRegisteredTaskStartState(
+          "start",
           windowsTaskName(label),
           definition,
           run,
@@ -395,7 +401,6 @@ const defaultStartEvidenceDeps: WindowsStartEvidenceDeps = {
 
 let startEvidenceDeps: WindowsStartEvidenceDeps = defaultStartEvidenceDeps;
 
-/** Test-only override for the start-verification evidence seams. */
 export function setWindowsStartEvidenceDepsForTests(
   deps: WindowsStartEvidenceDeps | null,
 ): void {
@@ -440,7 +445,6 @@ const defaultTaskInstallDeps: WindowsTaskInstallDeps = {
 
 let taskInstallDeps: WindowsTaskInstallDeps = defaultTaskInstallDeps;
 
-/** Test-only replacement for task-definition filesystem staging. */
 export function setWindowsTaskInstallDepsForTests(
   deps: WindowsTaskInstallDeps | null,
 ): void {
@@ -460,13 +464,9 @@ async function installService(
   // `/Create` reads again once the definition is staged, immediately before
   // the verb (`createGatedTask`), and the definition follows that read.
   //
-  // The caller's SID is read ONCE, here, in front of everything, and every
-  // ownership read this install makes uses that answer: the gate's, the
-  // confirm-reads after the install edge, and the `/Run` gate's. So no read
-  // after the edge spends the grant's clock on a `whoami`
-  // (`WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS` counts none). A read that failed
-  // stays failed for this install, and a task that is present then refuses as
-  // unconfirmed.
+  // Read the caller's SID before the install edge for /Create, its confirm
+  // reads and /Run. Only the one-time recovery of an old launcher can need
+  // another whoami, at the independent /End ownership check.
   const callerSid = taskUserSidReader(WINDOWS_CALLER_SID_TIMEOUT_MS);
   if (options.windowsBootRunLevel !== null && callerSid === null) {
     throw cliError({
@@ -496,10 +496,7 @@ async function installService(
     // refresh just the same - nothing staged, no `/Create`, no install edge -
     // and then starts the host anyway, because the bytes a swap just put in
     // place still have to come up and `/Run` changes no definition
-    // (`gateWindowsTaskRun`, which reads again for itself). Refusing both is
-    // what left a machine whose definition read timed out mid-update with the
-    // registration reported as applied, no `/Run` issued, and the update's
-    // verify leg failing for a start nobody had requested.
+    // (`gateWindowsTaskRun`, which reads again for itself).
     //
     // The exception is the explicit repair (`traycer host service install`),
     // whose whole deliverable IS the definition write: it must not report
@@ -557,12 +554,9 @@ async function installService(
     task.kind === "caller" &&
     taskXmlEnabledState(task.xml).kind === "disabled" &&
     !isExplicitRegistrationRepair();
-  // The Task XML `<UserId>`, resolved BEFORE the install edge from the SID
-  // read above: that read is a synchronous `whoami` with a 10s timeout, and
-  // after the edge it ran on the grant's clock, ending the install's lease 10s
-  // past the documented bound (`spawn-edge-bounds.ts`) - the Linux install's
-  // `enable-linger` moved in front of its edge for the same reason. An account
-  // nothing can name now refuses before anything is published or written.
+  // Resolve UserId before publishing the grant or staging files. The
+  // synchronous whoami read can take 10 s, outside the install lease
+  // budget (spawn-edge-bounds.ts). Refuse if the account cannot be named.
   const userId = resolveTaskUserIdFrom(callerSid);
   // The install edge: the grant is published here, in front of the first
   // write - staging writes the persistent VBS launcher an existing task runs -
@@ -692,8 +686,7 @@ async function installService(
     // and a launcher without a task is an orphan, so it is removed. On a
     // re-register the failed `/Create /F` left the EXISTING task registered,
     // still running this very path, so its previous bytes are restored -
-    // removing them (as this rollback once did unconditionally) broke that
-    // task's next logon start, `/Run` and restart-on-failure alike.
+    // removing them would break logon, /Run and restart-on-failure.
     const restoreFailure = await restorePreviousLauncher(
       launcherPath,
       previousLauncher,
@@ -738,18 +731,41 @@ async function installService(
   // callers never baseline after it and mistake IgnoreNew's suppressed second
   // run for a failed repair. Its edge was published at the install edge, so
   // it cannot refuse here unless the gate's first read found the task
-  // disabled and the write found it enabled. Its gate read uses this
-  // install's SID, like every other read after the edge.
-  await runTaskAndVerifyStart(
-    options.label,
-    run,
-    null,
-    ownershipDeps,
-    null,
-    null,
-    undefined,
-    options.windowsStartAfterStop === true ? "after-stop" : "immediate",
-  );
+  // disabled and the write found it enabled.
+  const launch = (mode: "immediate" | "after-stop") =>
+    runTaskAndVerifyStart(
+      options.label,
+      run,
+      null,
+      ownershipDeps,
+      null,
+      null,
+      undefined,
+      mode,
+    );
+  try {
+    await launch(
+      options.windowsStartAfterStop === true ? "after-stop" : "immediate",
+    );
+  } catch (cause) {
+    // CLI 2.0.0 could leave cmd.exe waiting for a key when policy blocked
+    // the nonce read. Replacing the script doesn't release IgnoreNew while
+    // that task is running. Only the install replacing that script retries.
+    if (
+      isServiceMutationAuthorityError(cause) ||
+      !didServiceRegistrationCommit(cause) ||
+      !previousLauncher?.toString("utf16le").includes("host-start-nonce-")
+    ) {
+      throw cause;
+    }
+    try {
+      await endOwnedTask(options.label, run, WINDOWS_SCHTASKS_END_TIMEOUT_MS);
+      await launch("after-stop");
+    } catch (retryError) {
+      // The first /Run can still produce a child that needs the lease.
+      throw markRegistrationCommitted(retryError);
+    }
+  }
 }
 
 async function prepareUnattendedHostSwap(
@@ -988,8 +1004,7 @@ async function readPreviousLauncher(
 
 // Undo the launcher write of an install that failed before `/Create`
 // succeeded: restore its previous bytes, or remove it when there were none.
-// Returns why that failed, or `null`. Never swallowed - the caller's error
-// names it - and an authority loss is thrown as itself.
+// Returns a failure reason or null. Authority loss propagates as an error.
 async function restorePreviousLauncher(
   launcherPath: string,
   previousLauncher: Buffer | null,
@@ -1018,21 +1033,10 @@ function launcherRestoreFailed(
     : `Restoring the launcher it overwrote failed too (${restoreFailure}), so the task still registered as ${taskName} now points at a launcher it may not be able to use. Run 'traycer host service install' again.`;
 }
 
-// The report for a start that follows this controller's own stop - `restart`
-// ends its `/End` + kill ladder here, and `relaunchAfterRestart` is only ever
-// called after that same ladder ran (`stopForRestart`, or the install
-// lifecycle's pre-swap `stop` on the aborted-swap path). The ladder kills the
-// host, and the stop intent announced before it keeps the supervisor the kill
-// leaves behind from relaunching one (`withStopIntent`), so a refusal here
-// leaves the host stopped by this command's own hand - where, before the
-// grant moved to the edge, a refused publication came first and left it
-// running.
-//
-// It says what THIS command did, not that the host stays down: the task
-// carries `RestartOnFailure`, and whether Task Scheduler counts a killed
-// launcher tree as a failure is an OS semantic nothing here can pin down (see
-// the launcher's own note on exit 75), so the scheduler may bring the host
-// back within a minute through ordinary admission.
+// A refused relaunch after this command stops the host does not prove
+// it stays down. Stop intent suppresses the supervisor, but Task Scheduler
+// may treat the killed launcher as a failure. Where RestartOnFailure is
+// enabled, it can retry at one-minute intervals through ordinary admission.
 /**
  * What `/Run` can start, read as the relaunch and the strict stop read it: a
  * task the run gate permits, that is there, and that a known `disabled` or
@@ -1062,6 +1066,7 @@ async function readRelaunchRegistration(
     return { registration: { kind: "none" }, notOwned: null };
   }
   const state = await readRegisteredTaskStartState(
+    "start",
     windowsTaskName(label),
     createHash("sha256").update(xml, "utf8").digest("hex"),
     run,
@@ -1129,57 +1134,184 @@ async function removeStagedTaskDefinition(
   }
 }
 
+type RemovalTask =
+  | PermittedWindowsTask
+  | Pick<
+      Extract<WindowsTaskOwnership, { kind: "not-owned" }>,
+      "kind" | "reason"
+    >;
+
+async function windowsRemovalIdle(
+  label: ServiceLabel,
+  run: ProcessRunner,
+  owner: RemovalTask,
+  explain: ((message: string) => void) | null,
+): Promise<boolean> {
+  // Send paths over stdin. A scanner whose argv contains the install
+  // paths would itself appear to be a live host. A partial table that
+  // cannot even see this caller cannot prove absence.
+  const { rows } = await readSlotProcessTable(
+    [hostHomeDir(label.environment)],
+    run,
+    "removal",
+  );
+  if (rows === null || !rows.some((row) => row.processId === process.pid))
+    return false;
+  if (rows.some((row) => row.slot && row.processId !== process.pid)) {
+    explain?.(
+      "Close any programs viewing Traycer's host log or pid.json, then try again.",
+    );
+    return false;
+  }
+  if (owner.kind === "not-owned" && owner.reason !== "other-owner")
+    return false;
+  if (owner.kind === "caller") {
+    const state = await readRegisteredTaskStartState(
+      "removal",
+      windowsTaskName(label),
+      createHash("sha256").update(owner.xml, "utf8").digest("hex"),
+      run,
+      WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+    );
+    if (state !== "ready" && state !== "disabled") return false;
+  }
+  return removalRecordsClear(label.environment);
+}
+
+export async function windowsServiceRunsCurrentCli(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const owner = await readWindowsServiceTaskOwnership(label);
+  if (owner.kind !== "caller") return false;
+  const task = await recognizeWindowsTaskAction(label, owner.xml);
+  if (!task) return false;
+  if (task.kind === "direct")
+    return sameWindowsPath(task.action.command, process.execPath);
+  return launcherRunsInvocation(
+    await readPreviousLauncher(
+      hiddenHostLauncherPath(label),
+      windowsTaskName(label),
+    ),
+    { command: process.execPath, args: [] },
+  );
+}
+
+export async function windowsCrashAncestryKnown(
+  label: ServiceLabel,
+  supervisor: number,
+): Promise<boolean> {
+  const { rows } = await readSlotProcessTable(
+    [hostHomeDir(label.environment)],
+    runCommand,
+    "removal",
+  );
+  return (
+    rows !== null &&
+    rows.some((row) => row.processId === process.pid) &&
+    rows.some((row) => row.processId === supervisor) &&
+    !rows.some(
+      (row) =>
+        row.claimedParentProcessId === supervisor &&
+        row.parentProcessId !== supervisor,
+    )
+  );
+}
+
+export async function windowsRemovalSlotEmpty(
+  label: ServiceLabel,
+  explain: ((message: string) => void) | null,
+): Promise<boolean> {
+  return windowsRemovalIdle(
+    label,
+    runCommand,
+    await readWindowsServiceTaskOwnership(label),
+    explain,
+  );
+}
+
+export async function forceWindowsRemovalTarget(
+  label: ServiceLabel,
+  pid: number,
+  identity: string,
+  verify: () => Promise<void>,
+): Promise<void> {
+  const rootCreated = windowsProcessStartIdentityMicros(identity);
+  if (rootCreated === null || pid === process.pid)
+    throw new Error("Could not identify the running host.");
+  await withServiceMutationAuthority(verify, () =>
+    killVerifiedProcessTree(
+      label,
+      runCommand,
+      { now: epochMicrosNow },
+      {
+        rootPid: pid,
+        removalRootCreated: rootCreated,
+        excludedPids: new Set([process.pid]),
+        seedSlotMatches: false,
+      },
+      async (command, args, options) => {
+        await verifyServiceMutationAuthority();
+        return runCommand(command, args, options);
+      },
+    ),
+  );
+}
+
 async function uninstallService(
   options: UninstallServiceOptions,
   run: ProcessRunner,
   deps: WindowsControllerDeps,
 ): Promise<void> {
-  // A task another user owns is never ended, deleted or emptied out of its
-  // folder here: each of those three verbs asks the ownership gate on its own
-  // read and is skipped when it is not this account's task. Everything else
-  // this uninstall does is the caller's own and still runs - the stand-down
-  // ask and the sweep reach only this account's host (`callerOnlyKillScope`),
-  // and the launcher and `pid.json` live under this account's profile. A
-  // command whose only effect would be the write (`host service uninstall`)
-  // refuses before it gets here (`readServiceRegistrationOwnership`).
-  //
-  // Asked first, as a stop is (`askHostToStandDown`), and never beside a host
-  // started in a terminal: that host is not the service's to stop.
-  if (
-    options.leaveForegroundRun === null &&
-    !(options.force === true && isWindowsHostStopWorker())
-  ) {
-    await askHostToStandDown(
-      options.label,
-      run,
-      { purpose: "shutdown", operation: "uninstall" },
-      null,
-    );
-  }
-  // Ends only the task's own instance, which a supervisor started in a
-  // terminal never is.
-  await endOwnedTask(options.label, run, 30_000);
-  // Reap the orphaned host tree so the host doesn't keep running (and serving
-  // its port) after the task is deleted. Not beside a host started in a
-  // terminal: the slot match finds it by its install path and would end it,
-  // and the service has no host of its own there to reap
-  // (`UninstallServiceOptions.leaveForegroundRun`). macOS and Linux reach no
-  // host process on this path either way.
-  if (options.leaveForegroundRun === null) {
-    await killVerifiedProcessTree(
-      options.label,
-      run,
-      deps,
-      callerOnlyKillScope(),
-      null,
-    );
+  // Service-only disable retains its own shutdown policy. A host removal
+  // must never end a task instance or sweep processes by path. Neither
+  // operation can be bound to the publisher that agreed to stop.
+  const removal = options.removalStopped === true || options.force === true;
+  if (!removal) {
+    if (options.leaveForegroundRun === null) {
+      await askHostToStandDown(
+        options.label,
+        run,
+        { purpose: "shutdown", operation: "uninstall" },
+        null,
+      );
+    }
+    await endOwnedTask(options.label, run, 30_000);
+    if (options.leaveForegroundRun === null) {
+      await killVerifiedProcessTree(
+        options.label,
+        run,
+        deps,
+        callerOnlyKillScope(),
+        null,
+      );
+    }
   }
   const remove = await gateWindowsTaskVerb(
     options.label,
     "delete",
     taskOwnershipDeps(options.label),
   );
-  if (remove.kind === "permitted") {
+  if (removal) {
+    const owner: RemovalTask =
+      remove.kind === "permitted"
+        ? remove.task
+        : { kind: remove.kind, reason: remove.reason };
+    if (!(await windowsRemovalIdle(options.label, run, owner, null))) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        message:
+          "Could not confirm that the host and its Windows task stopped. Try again.",
+        details: { serviceDeregistrationRequested: false },
+        exitCode: 1,
+      });
+    }
+    options.onRemovalStarted?.();
+  }
+  // A task appearing since an absence check has never been authorized.
+  if (
+    remove.kind === "permitted" &&
+    (!removal || remove.task.kind === "caller")
+  ) {
     const result = await remove.exec(run, {
       env: undefined,
       cwd: undefined,
@@ -1189,7 +1321,7 @@ async function uninstallService(
     if (
       result.exitCode !== 0 &&
       remove.task.kind === "caller" &&
-      taskUsesUnattendedRegistration(remove.task.xml) &&
+      (removal || taskUsesUnattendedRegistration(remove.task.xml)) &&
       !(await readWindowsServiceTaskAbsent(options.label))
     ) {
       throw cliError({
@@ -1203,7 +1335,10 @@ async function uninstallService(
         exitCode: 1,
       });
     }
-  } else if (remove.probe === "unrecognized-action") {
+  } else if (
+    remove.kind === "not-owned" &&
+    remove.probe === "unrecognized-action"
+  ) {
     throw remove.error;
   }
   await verifyServiceMutationAuthority();
@@ -1230,12 +1365,14 @@ async function uninstallService(
         if (isServiceMutationAuthorityError(cause)) throw cause;
       });
   }
+  // Checked removal leaves the publication to the installer's final
+  // revalidated purge. Service-only disable can still need cleanup here.
   // Same rationale as stopService: a host the sweep killed skips its
   // graceful pid.json cleanup, and metadata surviving an uninstall reads as
   // a crashed (rather than removed) host to anything that finds it later.
   // Beside a host started in a terminal nothing was killed, and `pid.json`
   // is that live host's.
-  if (options.leaveForegroundRun === null) {
+  if (!removal && options.leaveForegroundRun === null) {
     await verifyServiceMutationAuthority();
     await removeHostPidMetadata(options.label.environment);
   }
@@ -1266,22 +1403,19 @@ async function statusService(label: ServiceLabel): Promise<ServiceStatus> {
     // stored image is corrupt, which only a re-registration repairs. Any
     // other failure (access denied, this query's timeout, a Task Scheduler
     // that is not running, schtasks not launching) says nothing about the
-    // task, and reading it as "not installed" sent `host ensure` down the
-    // register path, whose `/Create /F` replaced a task that exists and every
-    // setting on it - re-enabling one the user had disabled.
+    // task. Treating it as absent risks replacing an existing task with
+    // /Create /F and re-enabling one the user disabled.
     //
     // schtasks words "no such task" in the system's language, so on a
     // non-English Windows the text checks cannot recognise one. Task
     // Scheduler's own answer is a code (see `scheduledTaskProvedAbsent`), asked
     // only for a failure the text did not name so an English query pays
-    // nothing for it. Without it the install's pre-swap status read threw on a
-    // machine with no registration yet, and `host ensure` failed there.
+    // nothing for it.
     //
     // Another account's task, hidden from this one, fails the query too ("The
     // system cannot find the path specified."), and neither the text nor Task
     // Scheduler's code says absent; it is no registration of this account's,
-    // like the other-owner task below. Without this a non-admin's install
-    // beside another user's task failed its pre-swap status read.
+    // like the other-owner task below.
     if (!(err instanceof ProcessRunError)) throw err;
     if (await taskHiddenProbe(taskName)) {
       logOtherOwnersTask(label);
@@ -1303,8 +1437,7 @@ async function statusService(label: ServiceLabel): Promise<ServiceStatus> {
   // The task name is machine-global, so a task that exists may be another
   // user's. One whose principal names another account is no registration of
   // THIS account's: reported `not-installed`, so nothing reads that user's
-  // task as this account's stopped service (`host ensure` once `/Run` it, then
-  // re-registered it under this account's SID). What a write does with it is
+  // task as this account's stopped service. What a write does with it is
   // the gate's decision, not this read's. A principal that could not be
   // confirmed either way keeps the answer this probe always gave - a read
   // does not fail closed; every write still does.
@@ -1388,7 +1521,11 @@ async function askHostToStandDown(
   onHostAddressed: (() => void) | null,
 ): Promise<WindowsShutdownGrant | null> {
   const logger = createCliLogger(label.environment);
-  const table = await scanSlotProcessTable(label, run, null);
+  const { rows: table } = await readSlotProcessTable(
+    hostHomeDir(label.environment),
+    run,
+    null,
+  );
   const holdForSweep =
     table === null || slotProcessIsAncestorOf(table, process.pid);
   const transferredUninstall =
@@ -1583,33 +1720,46 @@ function slotProcessIsAncestorOf(
   return ancestorsOf(pid, parents).some((ancestor) => slot.has(ancestor));
 }
 
+type AncestryCause = WindowsAncestryRefusal["ancestryCause"];
+
+type WindowsStopTarget = {
+  readonly callerStartIdentity: string | null;
+  readonly slotObserved: boolean;
+} & (
+  | {
+      readonly ancestry: "direct" | "indirect" | "none";
+      readonly ancestryCause?: never;
+    }
+  | {
+      readonly ancestry: "unknown" | "slot-parent";
+      readonly ancestryCause: AncestryCause;
+    }
+);
+
 export async function windowsHostStopTarget(
   label: ServiceLabel,
   pid: number,
   run: ProcessRunner,
   diagnostics: ILogger | null,
-): Promise<{
-  readonly ancestry: WindowsHostAncestry;
-  readonly callerStartIdentity: string | null;
-  readonly slotObserved: boolean;
-} | null> {
+): Promise<WindowsStopTarget | null> {
   const metadata = await readHostPidMetadata(label.environment);
   const read = await readSlotProcessTable(
     hostHomeDir(label.environment),
     run,
     pid,
   );
-  const table = read.rows;
-  if (table === null)
+  if (read.rows === null) {
     diagnostics?.debug("Windows hand-off classification", {
       scan: "unavailable",
     });
-  if (table === null)
     return {
       ancestry: "unknown",
+      ancestryCause: read.failure,
       callerStartIdentity: null,
       slotObserved: metadata !== null && !publishedHostProcessGone(metadata),
     };
+  }
+  const table = read.rows;
   const rows = new Map(table.map((row) => [row.processId, row]));
   const parents = new Map(
     table.map((row) => [
@@ -1654,11 +1804,18 @@ export async function windowsHostStopTarget(
   if (slot.length === 0) {
     return metadata === null || publishedHostProcessGone(metadata)
       ? null
-      : { ancestry: "unknown", callerStartIdentity, slotObserved: true };
+      : {
+          ancestry: "unknown",
+          ancestryCause:
+            hostIndex !== -1 ? "identity-unconfirmed" : "no-slot-row",
+          callerStartIdentity,
+          slotObserved: true,
+        };
   }
   if (!hostConfirmed && parent?.slot === true)
     return {
       ancestry: "slot-parent",
+      ancestryCause: hostIndex !== -1 ? "identity-unconfirmed" : "slot-parent",
       callerStartIdentity,
       slotObserved: true,
     };
@@ -1669,15 +1826,20 @@ export async function windowsHostStopTarget(
     (oldest, row) => Math.min(oldest, row.created),
     oldestPublished,
   );
-  const outside =
-    hostIndex === -1 &&
-    caller !== undefined &&
-    hasNoWindowsSlotAncestor(caller, rows, oldestSlot);
-  return {
-    ancestry: outside ? "none" : "unknown",
-    callerStartIdentity,
-    slotObserved: true,
-  };
+  const ancestryCause =
+    hostIndex !== -1
+      ? "identity-unconfirmed"
+      : caller === undefined
+        ? "caller-missing"
+        : windowsSlotAncestryObstacle(caller, rows, oldestSlot);
+  return ancestryCause === null
+    ? { ancestry: "none", callerStartIdentity, slotObserved: true }
+    : {
+        ancestry: "unknown",
+        ancestryCause,
+        callerStartIdentity,
+        slotObserved: true,
+      };
 }
 
 function olderScannedParent(
@@ -1704,6 +1866,8 @@ export async function windowsDataMoveStopTarget(
   run: ProcessRunner,
 ): Promise<{
   readonly ancestry: WindowsHostAncestry;
+  // Move refusals are separate from the single-host ancestry report.
+  readonly ancestryCause?: never;
   readonly callerStartIdentity: string | null;
   readonly slotObserved: boolean;
 }> {
@@ -1786,25 +1950,30 @@ function handoffSlotAncestry(
     (oldest, row) => Math.min(oldest, row.created),
     Infinity,
   );
-  return hasNoWindowsSlotAncestor(caller, rows, oldestSlot)
+  return windowsSlotAncestryObstacle(caller, rows, oldestSlot) === null
     ? "outside-slot"
     : null;
 }
 
-function hasNoWindowsSlotAncestor(
+/** Null only when the whole walk proves independence from the slot. */
+function windowsSlotAncestryObstacle(
   start: WindowsProcessTableRow,
   rows: ReadonlyMap<number, WindowsProcessTableRow>,
   oldestSlot: number,
-): boolean {
+): AncestryCause | null {
   let child = start;
   while (child.claimedParentProcessId !== 0) {
     const parent = olderScannedParent(child, rows);
-    if (parent === undefined || parent.slot) return false;
+    if (parent === undefined)
+      return rows.has(child.claimedParentProcessId)
+        ? "invalid-edge"
+        : "missing-parent";
+    if (parent.slot) return "slot-ancestor";
     // An ancestor older than every slot process cannot descend from any of them.
-    if (parent.created < oldestSlot) return true;
+    if (parent.created < oldestSlot) return null;
     child = parent;
   }
-  return child.parentProcessId === 0;
+  return child.parentProcessId === 0 ? null : "invalid-edge";
 }
 
 function onceOnly(callback: (() => void) | null): (() => void) | null {
@@ -1824,15 +1993,10 @@ function onceOnly(callback: (() => void) | null): (() => void) | null {
 // exe path/command line - that covers the recorded pid.json host too, when it
 // is genuinely still the host.
 //
-// There is no unverified fallback. An unreadable scan used to degrade to
-// `taskkill` on the pid.json pid, which is both weaker than it looks (Windows
-// may have recycled that pid for an unrelated process) and, worse, silent: the
-// caller went on to delete the pid metadata and report the host stopped while
-// descendants the fallback never enumerated kept running and kept the install
-// dir open. Every exit below therefore either PROVES the slot is empty with a
-// scan or throws. Refusing before anything is killed is the safer half of that
-// trade: a stop that cannot be verified leaves the tree whole for the next
-// attempt instead of half torn down.
+// Verify an empty slot by scanning or throw. A pid.json PID can be
+// recycled, and a PID alone cannot identify descendants still holding
+// the install directory open. Refuse an unreadable initial scan before
+// disturbing the tree so a later attempt can still identify it.
 //
 // NEVER a tree kill (`taskkill /T`). This CLI is routinely a CHILD of the host
 // it is stopping - a maintenance RPC, the reconciler, or a person's command in
@@ -1884,9 +2048,8 @@ function onceOnly(callback: (() => void) | null): (() => void) | null {
 // Known and deliberately not mechanised: `TerminateProcess` is asynchronous -
 // the confirming scan can briefly still list a pid the previous round killed.
 // The bound absorbs one such round (that pid is gone by the next scan and the
-// loop converges normally). If the live Windows run shows this flaking, the
-// lever is a short settle before the re-scan, NOT a wider bound: more rounds
-// would only spend more time re-killing the same pids.
+// loop converges normally). If a settle is needed, wait briefly before the
+// next scan. Extra rounds can target a process still exiting.
 //
 // ONE implementation for every caller, told apart only by `scope`
 // (`WindowsTreeKillScope`): `stopService` and the install swap's escalation
@@ -1905,13 +2068,17 @@ async function killVerifiedProcessTree(
   runKill: ProcessRunner | null,
 ): Promise<void> {
   // The root's identity, fixed at its first sighting: the creation time the
-  // first scan that placed it recorded. A pid is only a name, and a root that
+  // first scan that placed it recorded, or the birth from the published
+  // identity in a forced removal. A pid is only a name, and a root that
   // exits mid-loop can hand its number on; later rounds seed the root only
   // while the row still carries this birth. Unplaced (`null`) until a scan
   // shows the root as a VALIDATED child of an excluded process - the edge the
   // scan itself vouches for (`PARENT_EDGE_VALIDATION_SCRIPT_LINES`) is what
   // proves the row is the process the caller spawned.
-  let rootCreated: number | null = null;
+  // Only removal starts with a published identity. Other stops can learn a
+  // birth on the first scan without changing their scan policy mid-loop.
+  const removal = scope.removalRootCreated !== undefined;
+  let rootCreated: number | null = scope.removalRootCreated ?? null;
   // What earlier rounds placed in the host's tree - killed, or spared as one of
   // this CLI's own ancestors - with the age each had when it was seen. The
   // loop's memory: once a parent is dead the table can no longer prove its
@@ -1974,23 +2141,34 @@ async function killVerifiedProcessTree(
     // it. That is the safe direction: an empty window refuses every claim on
     // that pid rather than admitting one it cannot support.
     const seenAliveAt = deps.now();
-    const table = await scanSlotProcessTable(label, run, null);
+    const home = hostHomeDir(label.environment);
+    const scan = await readSlotProcessTable(
+      removal ? [home] : home,
+      run,
+      removal ? "removal" : null,
+    );
     await reportFailedKillsStillRunning(failedKills, label, run);
     failedKills = [];
-    if (table === null) {
+    if (scan.rows === null) {
       // Before the first kill this refuses to start; after one it refuses to
       // claim the tree came down. Both are the same statement - we cannot see
       // the slot, so we cannot say what is in it - and neither may be softened
       // into a success the caller would act on by purging pid.json.
       throw cliError({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-        message:
-          `could not enumerate the ${label.id} host process tree: the PowerShell process scan failed or timed out. ` +
-          "Refusing to report the host stopped. Retry, or end the Traycer host processes from Task Manager.",
-        details: { label: label.id, killRoundsCompleted: round },
+        message: removal
+          ? HOST_STOP_NOT_CONFIRMED_MESSAGE
+          : `could not enumerate the ${label.id} host process tree: the PowerShell process scan failed or timed out. ` +
+            "Refusing to report the host stopped. Retry, or end the Traycer host processes from Task Manager.",
+        details: {
+          label: label.id,
+          killRoundsCompleted: round,
+          ...(removal ? { failure: scan.failure } : {}),
+        },
         exitCode: 1,
       });
     }
+    const table = scan.rows;
     // The kill boundary, and the only place a pid has to be POSITIVE: the scan
     // and its algebra work over an unfiltered table that includes pid 0, and
     // `isKillableProcessId` is what keeps 0 - and our own pid - out of an argv.
@@ -2030,17 +2208,9 @@ async function killVerifiedProcessTree(
       // names them - them and everything under them, since a subtree hanging
       // off an undecided process is exactly as undecided as its root.
       if (unattributed.length > 0) {
-        // "Run the command again" was the wrong advice and is deliberately
-        // gone, for the opposite of the obvious reason: a rerun would very
-        // likely SUCCEED, and that success would prove nothing. This memory
-        // is invocation-local; a fresh stop starts with no victims and no
-        // suspects, so the same orphan arrives as an ordinary process with a
-        // parent nobody remembers, and with no slot match left the loop
-        // converges around it. The rerun cannot certify the orphan as
-        // unrelated, it can only forget the question. Ending the named
-        // processes is what actually changes the answer, and it is the one
-        // instruction that also works when they turn out to be strangers
-        // wearing recycled pids.
+        // A retry forgets victims and suspects. It can succeed without
+        // proving that an orphan is unrelated. The named processes must
+        // be resolved even if their PIDs turn out to have been reused.
         throw cliError({
           code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
           message:
@@ -2052,11 +2222,8 @@ async function killVerifiedProcessTree(
           exitCode: 1,
         });
       }
-      // Converged, and the only success: a scan taken AFTER the previous
-      // round's kills found nothing left in this slot and nothing undecided.
-      // Round 0 reaches here whenever there was never anything to kill, which
-      // is the ordinary stop of a host that already exited - one scan, no
-      // kills.
+      // Success requires a clean scan after the last kill, or a clean
+      // initial scan when the host has already exited.
       return;
     }
     // Out of kill passes with the slot still occupied. Falling through here
@@ -2184,6 +2351,8 @@ async function killVerifiedProcessTree(
  */
 export interface WindowsTreeKillScope {
   readonly rootPid: number | null;
+  /** An explicit removal is bound to the published birth, even on scan one. */
+  readonly removalRootCreated?: number;
   readonly excludedPids: ReadonlySet<number>;
   readonly seedSlotMatches: boolean;
 }
@@ -2252,14 +2421,13 @@ export interface WindowsKillOutcome {
 
 // How many targets one kill script carries. The script travels on
 // `powershell.exe`'s command line, which `CreateProcessW` caps at 32,767
-// characters, and the previous per-pid `taskkill` had no aggregate limit to
-// inherit. Measured on the script text: a target costs 59 characters with
+// characters. Measured on the script text, a target costs 59 characters with
 // its separator at a ten-digit pid and a sixteen-digit age, the fixed body
 // is 1,126, so 250 targets are 15,874 - under half the cap, with the
 // `powershell.exe -NoProfile -NonInteractive -Command` prefix and Node's
 // quoting adding some 50 more. Every realistic round is one script; a slot
 // with more processes than this issues several, in order, under the round's
-// single deadline (`killProcessIdentities`). Codex P2 on #1762.
+// single deadline (`killProcessIdentities`).
 export const WINDOWS_KILL_TARGETS_PER_SCRIPT = 250;
 
 // The whole round's kill, in the caller's order: one PowerShell script per
@@ -2318,10 +2486,7 @@ async function killProcessIdentities(
 // terminating throws a `Win32Exception` (TerminateProcess answers
 // STATUS_PROCESS_IS_TERMINATING as access denied), and killing a client hands
 // its console host exactly that state - it starts to exit on its own once its
-// last client is gone, while the script is still on its way to it. Seen on
-// Windows Server 2022: a `host restart` whose round reported
-// `failed: Win32Exception` for one of five targets completed with no survivor
-// refusal, so no later round selected that pid, and nothing held it later.
+// last client is gone, while the script is still on its way to it.
 // The host's own tree kill gates its WARN the same way
 // (`windowsFailedStillRunning` in traycer-host).
 interface WindowsFailedKill {
@@ -2851,6 +3016,7 @@ async function runTaskAndVerifyStart(
     while (Date.now() < deadline) {
       if (await successorObserved()) return;
       const state = await readRegisteredTaskStartState(
+        "start",
         taskName,
         definition,
         run,
@@ -2937,23 +3103,22 @@ async function runTaskAndVerifyStart(
     throw markRegistrationCommitted(cause);
   }
   const lastRunResult = await readTaskLastRunResult(taskName, run);
-  throw cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      lastRunResult === null
-        ? `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms`
-        : `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms (Last Run Result: ${lastRunResult})`,
-    details: {
-      task: taskName,
-      lastRunResult,
-      verifyTimeoutMs,
-      // Same post-registration classification as the `/Run` failure above:
-      // the task exists and the scheduler accepted the run; only the spawn
-      // evidence is missing.
-      registrationCommitted: true,
-    },
-    exitCode: 1,
-  });
+  const timeout = cliError(
+    WindowsStartEvidenceTimeout,
+    taskName,
+    lastRunResult,
+    verifyTimeoutMs,
+  );
+  // Only the restart facade has no registration or recovery work remaining
+  // after this call. A positive acknowledgement can complete that spawn.
+  if (
+    stopped !== undefined &&
+    demandTask.kind === "caller" &&
+    demandTask.xml !== null &&
+    taskXmlEnabledState(demandTask.xml).kind === "enabled"
+  )
+    recordWindowsRestartTimeout(timeout);
+  throw timeout;
 }
 
 async function demandWindowsTaskStart(
@@ -2994,9 +3159,8 @@ async function demandWindowsTaskStart(
     }
     // Except a task its owner disabled in Task Scheduler: it refuses this
     // `/Run` and its logon trigger does not fire, so no child is coming.
-    // Marked committed, the lease waited its whole acknowledgement window for
-    // that child and the start was retried into the same refusal - about
-    // 100 s on a real host before the disabled-task refusal reached anyone.
+    // Marking it committed would wait for an acknowledgement that cannot
+    // arrive and retry the same refusal.
     // Answered from the gate's own definition read - one for this verb - and
     // carried as `registrationDisabled`, so the caller deciding what to do
     // about the refusal does not query again either.
@@ -3042,6 +3206,7 @@ type RegisteredTaskStartState =
   | "unknown";
 
 async function readRegisteredTaskStartState(
+  purpose: "start" | "removal",
   taskName: string,
   definition: string,
   run: ProcessRunner,
@@ -3055,7 +3220,11 @@ async function readRegisteredTaskStartState(
   // ownership or IgnoreNew cannot authorize /Run after a task replacement.
   const script = [
     ...readExactWindowsTaskScript(taskName, definition),
-    "if (-not $task.Definition.Settings.AllowDemandStart) { [Console]::Out.Write('demand-disabled'); exit 0 }",
+    ...(purpose === "start"
+      ? [
+          "if (-not $task.Definition.Settings.AllowDemandStart) { [Console]::Out.Write('demand-disabled'); exit 0 }",
+        ]
+      : []),
     "[Console]::Out.Write([int]$task.State)",
   ].join("\n");
   try {
@@ -3093,6 +3262,7 @@ export async function windowsHandoffTaskInactive(
   run: ProcessRunner,
 ): Promise<boolean> {
   const state = await readRegisteredTaskStartState(
+    "start",
     windowsHandoffTaskName(id),
     createHash("sha256").update(xml, "utf8").digest("hex"),
     run,
@@ -3213,9 +3383,6 @@ async function retireWindowsTaskPredecessors(
  * `<Enabled>` is whatever the XML it holds says.
  */
 function startedRegistrationDisabled(task: StartedWindowsTask): boolean | null {
-  // No task at all is not a disabled one, and never was: `/Run` fails here
-  // because the task is absent, which `registrationDisabled: false` says
-  // correctly and this call has always said.
   if (task.kind === "absent") return false;
   if (task.xml === null) return null;
   return taskXmlEnabledState(task.xml).kind === "disabled";
@@ -3373,24 +3540,14 @@ export function windowsFailureClass(cause: unknown): string {
   return "operation-failed";
 }
 
-// Returns null (rather than an empty list) when the scan could not run at
-// all, so the caller can distinguish "verified: nothing to kill" from
-// "unknown: PowerShell unavailable".
-async function scanSlotProcessTable(
-  label: ServiceLabel,
-  run: ProcessRunner,
-  callerPid: number | null,
-): Promise<readonly ScannedWindowsProcessTableRow[] | null> {
-  return (
-    await readSlotProcessTable(hostHomeDir(label.environment), run, callerPid)
-  ).rows;
-}
-
 async function readSlotProcessTable(
   hostHomes: string | readonly string[],
   run: ProcessRunner,
-  callerPid: number | null,
-): Promise<{ readonly rows: readonly ScannedWindowsProcessTableRow[] | null }> {
+  callerPid: number | null | "removal",
+): Promise<
+  | { readonly rows: readonly ScannedWindowsProcessTableRow[] }
+  | { readonly rows: null; readonly failure: AncestryCause }
+> {
   try {
     const result = await run(
       "powershell.exe",
@@ -3410,10 +3567,24 @@ async function readSlotProcessTable(
           : { stdin: JSON.stringify(hostHomes.flatMap(slotHostProcessPaths)) }),
       },
     );
-    return { rows: parseProcessTableJson(result.stdout).rows };
+    const { rows } =
+      callerPid === "removal" && (result.timedOut || result.exitCode !== 0)
+        ? { rows: null }
+        : parseProcessTableJson(result.stdout);
+    if (rows !== null) return { rows };
+    if (result.timedOut) return { rows, failure: "scan-timeout" };
+    if (result.exitCode !== 0) return { rows, failure: "scan-failed" };
+    return {
+      rows,
+      failure: result.stdout.trim() === "" ? "scan-empty" : "scan-invalid",
+    };
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
-    return { rows: null };
+    return {
+      rows: null,
+      failure:
+        cause instanceof ProcessTimeoutError ? "scan-timeout" : "scan-failed",
+    };
   }
 }
 
@@ -3439,20 +3610,16 @@ const SLOT_MATCH_SCRIPT_LINES: readonly string[] = [
  * ONE pass over the UNFILTERED process table, projected to what the kill set is
  * computed from: the pid, its parent, and whether the row matches this slot.
  *
- * Unfiltered is the point. The old scan excluded this process before the
- * projection ran and returned bare pids, so it could not answer the only
- * question that matters here - which of the slot's processes are ABOVE this CLI
- * rather than beside it. Parent ids and slot matches now come from the same
- * snapshot, which is what bounds pid reuse between the two reads.
+ * Include the CLI to identify its ancestors among the slot's processes.
+ * Read parents and slot matches in one snapshot to limit PID reuse.
  *
  * The script knows nothing about who we are: no `$excluded`, and emphatically
  * no `$PID` - PowerShell is this CLI's own child, so its `$PID` is not the CLI
  * and using it as "self" spares the wrong branch of the tree. Self-identity is
  * `computeWindowsHostKillSet`'s input, applied to the table in-process.
  *
- * Command lines are matched inside the script and never leave it: they can name
- * arbitrary user data, and the caller needs three fields per row, not a copy of
- * the machine's process table.
+ * Match command lines inside the script. They may contain arbitrary user
+ * data and must never leave it.
  *
  * PARENT IDS ARE VALIDATED HERE, against `CreationDate` from this same read.
  * Windows does not clear `ParentProcessId` when the parent exits - the row keeps
@@ -3467,10 +3634,14 @@ const SLOT_MATCH_SCRIPT_LINES: readonly string[] = [
  */
 function buildSlotProcessTableScanScript(
   hostHomes: string | readonly string[],
-  callerPid: number | null,
+  request: number | null | "removal",
 ): string {
+  const callerPid = request === "removal" ? null : request;
   return [
-    "$ErrorActionPreference = 'SilentlyContinue'",
+    // A non-terminating CIM error could leave a partial table.
+    request === "removal"
+      ? "$ErrorActionPreference = 'Stop'"
+      : "$ErrorActionPreference = 'SilentlyContinue'",
     // A move can cover enough source slots to exceed the Windows argv limit.
     typeof hostHomes === "string"
       ? `$hostPaths = @(${powershellStringArray(slotHostProcessPaths(hostHomes))})`
@@ -3634,7 +3805,6 @@ function powershellStringArray(values: readonly string[]): string {
   return values.map((value) => powershellSingleQuoted(value)).join(", ");
 }
 
-// One row of the scanned process table.
 export interface WindowsProcessTableRow {
   // 0 is a real, expected row: `Get-CimInstance Win32_Process` reports the
   // System Idle Process, and the scan is deliberately unfiltered.
@@ -3678,8 +3848,7 @@ type ScannedWindowsProcessTableRow = WindowsProcessTableRow & {
  * it reads as "this process has no parent", which spares nothing and kills a
  * branch that should have been spared. `null` makes `killVerifiedProcessTree`
  * refuse: before its first kill it refuses to start, after one it refuses to
- * report the tree down. There is no weaker path to fall back to - the
- * pid.json `taskkill` that used to be one was removed for being unverified.
+ * report the tree down. An unverified PID cannot substitute for a scan.
  * Empty output is `null` for the same reason: a real Win32_Process scan is
  * never empty, so nothing on stdout means the scan did not run.
  */
@@ -3975,8 +4144,6 @@ export function computeWindowsTreeKillSet(
 /**
  * What a round's scan says to do, split by what it can PROVE.
  *
- * `kill` is the ordinary answer.
- *
  * `protectedAncestors` is the CLI's own non-slot ancestors that this scan has
  * placed in the host's tree - a shell the host spawned to run the CLI. They are
  * never killed, and they are remembered with the same lifetime window as a
@@ -4011,14 +4178,9 @@ export interface WindowsHostKillSet {
  * belonged to that process.
  *
  * `seenAliveAt` is the clock sampled once per round, in epoch microseconds,
- * BEFORE the scan that selects the round's victims runs. Before the scan, not
- * before the kill, and the difference is the whole soundness argument: the scan
- * observes the victim alive at some instant AFTER the sample, so the pid was
- * still the victim's at the sampled instant. Sampling before the kill proves
- * nothing of the sort - the victim can exit on its own between the scan and the
- * kill, its pid be reused, and the replacement fork a child, all before the
- * clock is read, and that child's birth then falls inside a window it has no
- * business being in.
+ * BEFORE the scan. See the clock read in killVerifiedProcessTree for
+ * why a later sample could attribute a replacement process's children
+ * to the victim.
  */
 export interface WindowsKillVictim {
   readonly created: number;
@@ -4126,8 +4288,6 @@ const CLAIM_STRENGTH: Readonly<Record<CarryOverClaim, number>> = {
   seed: 2,
 };
 
-// "seed" outranks "unattributed" outranks "none": a proof beats an open
-// question beats the absence of one.
 function strongerClaim(
   left: CarryOverClaim,
   right: CarryOverClaim,
@@ -4137,12 +4297,9 @@ function strongerClaim(
 
 // A claim on a pid this loop killed, decided by a LIFETIME WINDOW.
 //
-// The question is lineage, and lineage is a claim about the past: which
-// incarnation of this pid created this row. An earlier version of this code
-// tried to answer it by inspecting the pid's CURRENT holder, which cannot work
-// - a pid reused and vacated between two scans leaves no trace in the table, so
-// a stranger forked by that intermediate holder arrives looking exactly like the
-// victim's own child.
+// Which incarnation of the PID created this row? Its current holder
+// cannot tell us. An intermediate holder can fork and exit between
+// scans, leaving a child that looks like the victim's.
 //
 // The window does answer it, provided the upper bound is honest. Pid reuse is
 // sequential: from `victim.created` until the victim died, that pid was the
@@ -4487,10 +4644,7 @@ interface TaskExecAction {
 //     commands/host-start.ts for that form.
 //
 // Passing a cmd.exe line through this function produces a line cmd cannot
-// resolve, which fails silently as a non-zero exit. The capability probes below
-// run the CLI directly for that reason. The one cmd.exe line in this file is
-// the launcher's nonce read, which needs a redirect; see
-// `buildHiddenHostLauncher`.
+// resolve, which fails silently as a non-zero exit.
 function quoteWindowsArg(arg: string): string {
   const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
   return `"${escaped}"`;
@@ -4532,7 +4686,7 @@ function sandboxReserveRelease(label: ServiceLabel): string[] {
     .map(quoteWindowsArg)
     .join(" ");
   return [
-    "Dim availableBytes",
+    "Dim availableBytes, fileSystem",
     "On Error Resume Next",
     'Set fileSystem = CreateObject("Scripting.FileSystemObject")',
     'availableBytes = CDbl(fileSystem.GetDrive("C:").AvailableSpace)',
@@ -4548,31 +4702,29 @@ function sandboxReserveRelease(label: ServiceLabel): string[] {
  * The Scheduled Task's hidden launcher.
  *
  * The Task definition outlives the CLI binary it points at, so the launcher
- * asks that binary whether it understands the identity flag before passing
- * it. The probe is `host capabilities --has service-label` run DIRECTLY via
- * `shell.Run` - same argv quoting as the line right beside it, no `cmd.exe`
- * hop and no `findstr` pipe:
+ * asks that binary which capabilities it understands via direct `shell.Run`
+ * exit-code probes (no `cmd.exe` hop, no `shell.Exec` console flash, and no
+ * output file):
  *
- *   * the previous form wrapped a cmd.exe line with `quoteWindowsArg`, whose
- *     `\"` escaping cmd.exe does not honour - cmd could never resolve the
- *     command token, the probe always returned non-zero, and the task started
- *     the host UNLABELLED on every login, permanently and silently;
- *   * an exit code needs no output parsing, so there is no help-text layout
- *     and no `findstr` availability to depend on.
+ *   * when `host-start-finds-adoption` is present (`>= 2.0.0`), the CLI reads
+ *     and claims the published v2 start-adoption grant itself via
+ *     `--find-adoption-nonce`, appending `--launcher-retry` on the first two
+ *     laps in the exact flag order `scripts/cli-sea-choice.cjs` expects;
+ *   * when an older CLI occupies the slot, it falls back to probing
+ *     `service-label` and starting labelled without `cmd.exe`, or unlabelled
+ *     when even that probe fails.
  *
  * `shell.Run` raises a VBScript runtime error (rather than returning a code)
- * when the image cannot be launched at all, so the probe is wrapped in
- * `On Error Resume Next`: any failure to even ask degrades to the unlabelled
- * start, never to an aborted script that leaves the machine hostless.
+ * when the image cannot be launched at all, so each probe is wrapped in
+ * `On Error Resume Next`: any failure to ask degrades to the fallback start,
+ * never to an aborted script that leaves the machine hostless. The initial
+ * `commandLine = "<cli> host start"` line is kept first in the loop so that
+ * definition readers (`launcherRunsInvocation`), CLI 2.0.0's included, continue
+ * to identify the registered invocation.
  *
- * The adoption nonce is the one probe whose stdout the launcher reads, and it
- * reads it from a file. `shell.Exec` is the only `WScript.Shell` call with a
- * stdout stream, and it takes no window style: from `wscript.exe`, which has no
- * console, it opens a visible console window on every task-managed start. So
- * this line is a hidden `shell.Run` of `cmd.exe` with a redirect, which needs
- * no change to the CLI it runs, however old that slot is. It is in cmd.exe's
- * plain `"` dialect, and the file sits beside this launcher, under the user's
- * own install home, for as long as the read takes.
+ * CLIs 1.3 to 1.5 know start grants but not `--find-adoption-nonce`. One of
+ * those in the slot, which takes a forced downgrade, starts without claiming:
+ * its supervisor refuses while a grant is live and starts once that is gone.
  */
 function buildHiddenHostLauncher(
   cli: CliInvocation,
@@ -4587,6 +4739,19 @@ function buildHiddenHostLauncher(
     quoteWindowsArg("--service-label"),
     quoteWindowsArg(label.id),
   ].join(" ");
+  const findsAdoptionCommandLine = [
+    labelledCommandLine,
+    quoteWindowsArg("--find-adoption-nonce"),
+  ].join(" ");
+  const findsAdoptionProbe = [
+    ...invocation,
+    "host",
+    "capabilities",
+    "--has",
+    HOST_CAPABILITY_HOST_START_FINDS_ADOPTION,
+  ]
+    .map(quoteWindowsArg)
+    .join(" ");
   const capabilityProbe = [
     ...invocation,
     "host",
@@ -4596,111 +4761,40 @@ function buildHiddenHostLauncher(
   ]
     .map(quoteWindowsArg)
     .join(" ");
-  const adoptionNonceProbe = [
-    ...invocation,
-    "host",
-    "adoption-nonce",
-    "--service-label",
-    label.id,
-  ]
-    .map((arg) => `"${arg}"`)
-    .join(" ");
-  const adoptionNonceRedirectStart = `${quoteWindowsArg(windowsSystemPath("cmd.exe"))} /d /s /c "${adoptionNonceProbe} > `;
-  const adoptionCapabilityProbe = [
-    ...invocation,
-    "host",
-    "capabilities",
-    "--has",
-    HOST_CAPABILITY_HOST_START_ADOPTION_V2,
-  ]
-    .map(quoteWindowsArg)
-    .join(" ");
-  const retryCapabilityProbe = [
-    ...invocation,
-    "host",
-    "capabilities",
-    "--has",
-    HOST_CAPABILITY_HOST_START_RETRY,
-  ]
-    .map(quoteWindowsArg)
-    .join(" ");
   return [
     "Option Explicit",
     "Dim shell",
     "Dim exitCode",
     "Dim commandLine",
+    "Dim findsAdoptionStatus",
     "Dim probeStatus",
-    "Dim adoptionCapabilityStatus",
-    "Dim retryCapabilityStatus",
     "Dim retryAllowed",
-    "Dim fileSystem",
-    "Dim nonceFile",
-    "Dim nonceStatus",
-    "Dim nonceStream",
-    "Dim adoptionNonce",
-    "Dim noncePattern",
     "Dim attempts",
     'Set shell = CreateObject("WScript.Shell")',
     ...sandboxReserveRelease(label),
     "attempts = 0",
     "Do",
-    'nonceFile = ""',
-    "Set nonceStream = Nothing",
-    'adoptionNonce = ""',
     "retryAllowed = False",
     `commandLine = ${quoteVbsString(commandLine)}`,
     "On Error Resume Next",
-    `probeStatus = shell.Run(${quoteVbsString(capabilityProbe)}, 0, True)`,
-    "If Err.Number <> 0 Then probeStatus = 1",
+    `findsAdoptionStatus = shell.Run(${quoteVbsString(findsAdoptionProbe)}, 0, True)`,
+    "If Err.Number <> 0 Then findsAdoptionStatus = 1",
     "Err.Clear",
     "On Error Goto 0",
-    "If probeStatus = 0 Then",
-    "  On Error Resume Next",
-    `  adoptionCapabilityStatus = shell.Run(${quoteVbsString(adoptionCapabilityProbe)}, 0, True)`,
-    "  If Err.Number <> 0 Then adoptionCapabilityStatus = 1",
-    "  Err.Clear",
-    "  If adoptionCapabilityStatus = 0 Then",
-    '    Set fileSystem = CreateObject("Scripting.FileSystemObject")',
-    '    nonceFile = fileSystem.BuildPath(fileSystem.GetParentFolderName(WScript.ScriptFullName), "host-start-nonce-" & fileSystem.GetTempName)',
-    '    If Err.Number = 0 And nonceFile <> "" Then',
-    `    nonceStatus = shell.Run(${quoteVbsString(adoptionNonceRedirectStart)} & Chr(34) & nonceFile & Chr(34) & " 2>NUL" & Chr(34), 0, True)`,
-    "    If Err.Number = 0 And nonceStatus = 0 Then",
-    "      Set nonceStream = fileSystem.OpenTextFile(nonceFile, 1)",
-    "      If Err.Number = 0 Then",
-    // The CLI prints the nonce with a trailing newline. VBScript `Trim`
-    // strips SPACES only, and a VBScript RegExp `$` (no Multiline) does not
-    // match before a trailing LF, so `Trim(...)` alone left a 37-char string
-    // the pattern below rejected: every task-managed start ran `host start`
-    // WITHOUT `--adoption-nonce`, the supervisor refused the still-valid
-    // grant until it expired (~60 s), and install / restart / update all
-    // reported failure while the host came up a minute later. Strip CR and
-    // LF explicitly; `$(...)` does this for free on the POSIX launchers.
-    '      adoptionNonce = Trim(Replace(Replace(nonceStream.ReadAll, vbCr, ""), vbLf, ""))',
-    "      nonceStream.Close",
-    "      End If",
-    "    End If",
-    "    fileSystem.DeleteFile nonceFile, True",
-    "    End If",
+    "If findsAdoptionStatus = 0 Then",
+    `  commandLine = ${quoteVbsString(findsAdoptionCommandLine)}`,
+    "  If attempts < 2 Then",
+    '    commandLine = commandLine & " --launcher-retry"',
+    "    retryAllowed = True",
     "  End If",
+    "Else",
+    "  On Error Resume Next",
+    `  probeStatus = shell.Run(${quoteVbsString(capabilityProbe)}, 0, True)`,
+    "  If Err.Number <> 0 Then probeStatus = 1",
     "  Err.Clear",
     "  On Error Goto 0",
-    "  Set noncePattern = New RegExp",
-    '  noncePattern.Pattern = "^[0-9A-Fa-f-]{36}$"',
-    "  If noncePattern.Test(adoptionNonce) Then",
-    `    commandLine = ${quoteVbsString(labelledCommandLine)} & " --adoption-nonce " & Chr(34) & adoptionNonce & Chr(34)`,
-    "  Else",
+    "  If probeStatus = 0 Then",
     `    commandLine = ${quoteVbsString(labelledCommandLine)}`,
-    "    If attempts < 2 Then",
-    "    On Error Resume Next",
-    `    retryCapabilityStatus = shell.Run(${quoteVbsString(retryCapabilityProbe)}, 0, True)`,
-    "    If Err.Number <> 0 Then retryCapabilityStatus = 1",
-    "    Err.Clear",
-    "    On Error Goto 0",
-    "    If retryCapabilityStatus = 0 Then",
-    '      commandLine = commandLine & " --launcher-retry"',
-    "      retryAllowed = True",
-    "    End If",
-    "    End If",
     "  End If",
     "End If",
     // Exit 75 is the CLI's restart-into-refreshed-slot signal (see
@@ -4714,7 +4808,7 @@ function buildHiddenHostLauncher(
     // reports itself current on the very next run, so a second 75 in a row
     // means the refresh is NOT converging and looping on it would burn a
     // ~100 MB copy per lap with the host never up. Exit 80 also retries so the
-    // launcher can read a nonce published after the previous invocation.
+    // next lap can claim a start grant published after the previous run.
     "  exitCode = shell.Run(commandLine, 0, True)",
     "  attempts = attempts + 1",
     "Loop While (exitCode = 75 Or (exitCode = 80 And retryAllowed)) And attempts < 3",
@@ -4792,11 +4886,7 @@ function buildTaskXmlForUser(
   // `Priority: 4` (Normal band) instead of Task Scheduler's default 7 (Below
   // Normal CPU + Low I/O priority) - the host does latency-sensitive RPC work
   // and its priority class is inherited by every child it spawns (git,
-  // provider CLIs), so the throttled band starved the whole app. Windows
-  // counterpart of the macOS LaunchAgent `ProcessType: Interactive` fix in
-  // platforms/macos.ts (that one landed in two steps - Background->Standard,
-  // then Standard->Interactive once `Standard` turned out to be launchd's
-  // throttled default rather than an unthrottled middle band).
+  // provider CLIs), so throttling would affect the whole app.
   return buildTaskDefinition({
     action: buildTaskAction(options.label),
     description: options.label.displayName,
@@ -4994,17 +5084,10 @@ ${trigger}
 // workgroup machine sets it to the machine name, but an OpenSSH session
 // sets it to `WORKGROUP`, and schtasks rejects `WORKGROUP\<name>` from
 // EVERY session ("No mapping between account names and security IDs was
-// done") - so a registration run over ssh swapped the host's bytes and then
-// failed. Measured on the Windows VM: the SID from `whoami /user` is
-// identical in both sessions, schtasks accepts it from both, the task it
-// stores carries the
-// same `<UserId>` pair as the task Traycer registers interactively (SID
-// principal, `<machine>\<name>` logon trigger - schtasks canonicalises every
-// accepted form to that pair), and it runs in the console session. It is
-// also account-type independent: the token's SID is what
-// schtasks resolves every name to, so a Microsoft-account sign-in needs no
-// name at all (the old `TODO(microsoft-account-sid)`; not measured on an
-// MSA-linked account, since no lane has one).
+// done"). The SID from whoami /user works in both sessions. schtasks
+// stores the SID as principal and the machine-qualified name as logon
+// trigger. The task ran in the console session in both cases. Microsoft
+// account sign-in should also require no name, but has not been verified.
 function resolveTaskUserId(): string {
   return resolveTaskUserIdFrom(
     taskUserSidReader(WINDOWS_CALLER_SID_TIMEOUT_MS),
@@ -5018,10 +5101,9 @@ function resolveTaskUserIdFrom(callerSid: string | null): string {
 }
 
 /**
- * The SID of the account this process runs as, from `whoami /user`, or `null`
- * when it cannot be read (not Windows, `whoami` missing or refused, output
- * not in the expected shape). Spawned once per process at most: see
- * {@link readCurrentUserSidMemoised}.
+ * Timeout for reading the caller's SID with `whoami /user`. Only successful
+ * reads are cached. A missing command, refusal, malformed output or a
+ * non-Windows platform yields `null`.
  */
 const WINDOWS_CALLER_SID_TIMEOUT_MS = 10_000;
 
@@ -5329,7 +5411,6 @@ const defaultWindowsDefinitionDeps: WindowsDefinitionDeps = {
 
 let windowsDefinitionDeps: WindowsDefinitionDeps = defaultWindowsDefinitionDeps;
 
-/** Test-only replacement for the task query and CLI resolution seams. */
 export function setWindowsDefinitionDepsForTests(
   deps: WindowsDefinitionDeps | null,
 ): void {
@@ -5842,9 +5923,8 @@ function redefinedTaskXml(xml: string, action: TaskExecAction): string {
 }
 
 /**
- * Read-only: what a refresh would find. One read-only `schtasks /Query` and
- * one file read; the CLI invocation is PREDICTED, so nothing is staged,
- * copied or spawned (`WindowsDefinitionDeps.predictCli`).
+ * Read the task XML through Task Scheduler's Schedule.Service COM API.
+ * Predict the CLI invocation without staging, copying or launching it.
  */
 export async function inspectWindowsServiceDefinition(
   label: ServiceLabel,

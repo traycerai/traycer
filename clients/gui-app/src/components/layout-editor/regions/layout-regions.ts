@@ -41,20 +41,9 @@ import { TRACY_TAB_REGION } from "@/components/layout-editor/regions/top-bar-reg
 import type { RegionId } from "@/lib/layout/region-id";
 
 /**
- * Every region the editor can address, said once (resolves O-2).
- *
- * This is the one declarative registry (L-03), and it feeds five callers: the
- * docked inspector's section renderer, the full-width Layout tab in Settings,
- * the index grouped by surface, the filter, and the quick verbs and search
- * entries.
- *
- * An index rather than a table: each surface states its own regions in its own
- * file, and this map is where the regions are joined so a caller holding
- * an id can look one up. A region missing from here is a compile error, which is
- * what keeps the five per-surface files from drifting into a partial registry.
- *
- * The copy in those files is final (L-33, L-52) and matches the prototype
- * (L-45).
+ * The inspector, Settings, search and quick actions share this index of
+ * per-surface definitions. Key it by RegionId so missing regions fail
+ * to compile.
  */
 export const LAYOUT_REGIONS: {
   readonly [K in RegionId]: LayoutRegion<K>;

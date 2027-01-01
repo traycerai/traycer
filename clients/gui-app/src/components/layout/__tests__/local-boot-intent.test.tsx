@@ -412,20 +412,9 @@ describe("local-boot intent", () => {
   });
 
   it("the AUTHORITY's ensure reaches host management - the port is not a stub", async () => {
-    // The counterpart to the negative arm above, and the pin for a fidelity
-    // property that is otherwise invisible. `MockRunnerHost` composes the
-    // authority's `LocalHostEnsurePort`, and an earlier version of it answered
-    // `ok` directly instead of routing to `convergeReady` the way the real
-    // `createDesktopLocalHostEnsurePort` does. That satisfied the engine while
-    // making the provisioning unobservable to anything watching the
-    // controller: an ensure that "succeeded" without the host ever being asked
-    // to converge. Nothing failed, because no test looked.
-    //
-    // Here the local host EXISTS in the fleet and has never been dialed, which
-    // is exactly when D14 wants it, so the authority requests the ensure and
-    // it must arrive at management. The remote-only test above is the
-    // negative arm of the same mechanism: derivation that does NOT want local
-    // must leave the controller alone.
+    // `MockRunnerHost`'s `LocalHostEnsurePort` must route to `convergeReady`
+    // rather than returning OK directly. With an existing, undialed local host,
+    // the authority must reach management (unlike the remote-only case above).
     const spy = buildManagementSpy();
 
     mountRealChain(spy.management, "running", false);
@@ -436,22 +425,10 @@ describe("local-boot intent", () => {
   });
 
   it("does NOT provision a first-ever start from the RENDERER - that actor moved to main", async () => {
-    // THE ACTOR MOVED, and this test moved with it. It used to assert that
-    // the renderer ran the ensure and drew the install card, because
-    // the local-host gate fired a once-per-mount `convergeReady`. P1.3
-    // retired that - two process actors for one host is what made the ∅
-    // definition undecidable - so the renderer must now install NOTHING, and
-    // asserting otherwise would be pinning the defect the retirement removed.
-    //
-    // First install did not disappear with it: it is
-    // `armLocalHostBootOnSignIn` in the desktop's launch reconciler
-    // (`electron-main/startup/host-launch-converge.ts`), sign-in gated,
-    // removal-sentinel gated and retrying, and it is proven THERE - in the
-    // process that actually performs it - by that module's own suite. This
-    // chain does not mount main, so a renderer test asserting a main-process
-    // action could only ever be theatre. What is genuinely this layer's to
-    // promise is that it does not act, and does not lie about the host while
-    // it waits.
+    // Only main provisions a first install (`armLocalHostBootOnSignIn` in
+    // `electron-main/startup/host-launch-converge.ts`, gated by sign-in and the
+    // removal sentinel). This tree excludes main, so test that the renderer
+    // waits and reports the host accurately.
     const spy = buildManagementSpy();
 
     mountRealChain(spy.management, "first-install", false);

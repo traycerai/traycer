@@ -226,7 +226,6 @@ describe("TraycerSubscriptionSection", () => {
 
   it("renders the personal subscription by default", () => {
     render(<TraycerSubscriptionSection />);
-    // Plan bucket: 30 consumed of 100 total (extension's consumed/total wording).
     expect(screen.getByText("$30.00 / $100.00")).toBeDefined();
   });
 
@@ -237,7 +236,6 @@ describe("TraycerSubscriptionSection", () => {
         .getState()
         .setAccountContext({ type: "TEAM", teamId: "team-1" });
     });
-    // Plan bucket: 100 consumed of 500 total.
     expect(screen.getByText("$100.00 / $500.00")).toBeDefined();
   });
 

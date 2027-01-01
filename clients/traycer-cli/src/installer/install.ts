@@ -1,4 +1,9 @@
 import {
+  missingRuntimeFile,
+  requiredRuntimeFiles,
+  type RuntimeFiles,
+} from "./runtime-files";
+import {
   verifyBundledHostArchive,
   type BundledHostDescriptor,
 } from "./bundled-descriptor";
@@ -98,18 +103,10 @@ import {
   reconcileHostStageWithAttempt,
 } from "./stage-reconcile";
 
-// Host installer - verify-before-replace per the Tech Plan.
-//
-// Flow:
-//   1. Resolve the source: registry version (NP-4) OR local file path.
-//   2. Stage the archive into a sibling staging dir (same volume as the
-//      install dir so the final swap is atomic).
-//   3. Verify checksum + minisign signature (NP-4 fills the chain;
-//      NP-2 does sha256 only, signature recorded as `local-file`).
-//   4. Extract into the staging dir.
-//   5. Resolve the executable.
-//   6. Atomically swap the staging dir into place at <installDir>.
-//   7. Write the install record.
+// Verify before replacing. Check registry downloads against their checksum
+// and signature, verify bundled archives, and hash unsigned local files.
+// Extract on the same volume and resolve the executable. Write `install.json`
+// inside the staged tree before renaming it so bytes and record land together.
 //
 // If swap-stage fails, the previous install is untouched. If swap
 // succeeds but the new host never reaches readiness, the new host
@@ -173,6 +170,11 @@ export type InstallSourceArg =
 //     callers that manage the OS service themselves.
 export interface InstallHostLifecycle {
   readonly bytesOnly?: true;
+  /**
+   * A cooperative Mac stop promises a restart. Check the data format before
+   * making that promise as well as after the host has stopped.
+   */
+  readonly macRestartAroundSwap?: true;
   readonly beforeSwap: () => Promise<void>;
   /** May veto placement after the stop and final floor check. */
   readonly confirmSwap?: () => Promise<void>;
@@ -321,8 +323,7 @@ export async function installHost(
     onProgress: opts.onProgress,
     recordVersionOverride: opts.recordVersionOverride,
     verifyMutationCapability: legacyMutationVerifier,
-    // Test-only convenience wrapper (see the comment above): no attempt
-    // record to advance, so nothing observes the verified-bytes barrier.
+    // This test wrapper advances no attempt and records no version hold.
     beforeExtract: async () => {},
   });
   const { record, previous } = await commitHostInstallSource({
@@ -334,7 +335,6 @@ export async function installHost(
     verifyMutationCapability: legacyMutationVerifier,
     onWillSwap: null,
     storeFormatFloor: opts.storeFormatFloor,
-    // Legacy/test convenience path: records no version hold.
     onSwapCommitted: null,
   });
   logger.info("Host install completed", {
@@ -346,6 +346,8 @@ export async function installHost(
 }
 
 export interface StagedHostInstallSource {
+  /** A repair reserves its replacement ID before downloading. */
+  readonly repairInstallId?: string;
   readonly stagingDir: string;
   readonly archivePath: string;
   readonly archiveIsTemporary: boolean;
@@ -697,18 +699,33 @@ export async function commitHostInstallSource(
   const logger = createCliLogger(opts.environment);
   let swapped = false;
   try {
+    const runtimeFiles = await requiredRuntimeFiles(
+      opts.staged.executablePath,
+      {
+        platform: currentInstallPlatform(),
+        arch: currentInstallArch(),
+        version: opts.staged.version,
+        runtimeVersion: opts.staged.runtimeVersion,
+      },
+    );
     if (opts.freshWindowsSlot) {
       await assertAbsentWindowsInstallTarget(opts.environment);
     } else {
+      // Reconciliation can discard every earlier install when the current
+      // executable matches, even if its runtime is missing files.
+      await checkRuntime(runtimeFiles, opts.staged);
       await reconcileHostStageWithAttempt(
         opts.environment,
         opts.verifyMutationCapability,
+        "newest-whole",
       );
     }
     const { record, previous } = await commitInstallFromSource({
       freshWindowsSlot: opts.freshWindowsSlot,
       environment: opts.environment,
       sourceDir: opts.staged.stagingDir,
+      runtimeFiles,
+      repairInstallId: opts.staged.repairInstallId,
       executablePath: opts.staged.executablePath,
       executableSha256: opts.staged.executableSha256,
       version: opts.staged.version,
@@ -735,10 +752,12 @@ export async function commitHostInstallSource(
       await reconcileHostStageWithAttempt(
         opts.environment,
         opts.verifyMutationCapability,
+        "newest-whole",
       );
     }
 
-    // The record itself; see `apply.ts` for why a literal is not equivalent.
+    // Encode the committed record directly so the generation matches relaunch
+    // admission and parked claims as identity fields change.
     const installGeneration = encodeInstallGeneration(record);
 
     logger.info("Host install commit completed", {
@@ -854,6 +873,11 @@ export type HostInstallCommitObserver = (info: {
 }) => Promise<void>;
 
 export interface CommitInstallFromSourceOptions {
+  /** Reuse the requirements captured before reconciliation through the last rename. */
+  readonly runtimeFiles?: RuntimeFiles;
+  readonly repairInstallId?: string;
+  /** Apply alone owns a reusable stage. Invalidate it only for definite loss. */
+  readonly onMissingRuntime?: () => Promise<void>;
   readonly freshWindowsSlot: boolean;
   readonly environment: Environment;
   // A pre-staged tree ready to become `install/` wholesale - either a
@@ -927,12 +951,8 @@ export interface CommitInstallFromSourceResult {
   readonly previous: HostInstallRecord | null;
 }
 
-// The reusable stop -> swap -> start tail: everything from "a verified,
-// pre-staged source tree exists" through "the new install is committed and
-// the service is running again". Shared between `installHost` (which stages
-// and extracts its own source first) and `host apply`'s core (ticket 2's
-// B1, which promotes the already-extracted `staged/` tree with no
-// extraction step of its own).
+// Install and apply share the stop, swap and start sequence. Apply promotes
+// the verified stage without extracting it again.
 //
 // `install.json` is materialized INSIDE `sourceDir` before the commit
 // rename below - the record then moves atomically WITH the bytes in one
@@ -986,9 +1006,8 @@ async function confirmSwapAfterStopOrRestore(
     // out its timeout - or the bounded wait for the service manager to settle
     // - is host downtime an upgrade must not pay. Inside the try because the
     // probe shells out to the service manager - a spawn failure, a timeout, or
-    // a revoked mutation capability all throw - and a throw outside it skipped
-    // the restore and left the machine hostless for a reason that has nothing
-    // to do with the floor.
+    // a revoked mutation capability can throw. Keep the probe inside the
+    // try so a failure triggers a restart attempt when a lifecycle exists.
     await assertStoreFormatFloorAfterStop({
       environment: opts.environment,
       targetIdentity: operands.targetIdentity,
@@ -1032,6 +1051,22 @@ async function confirmSwapAfterStopOrRestore(
       }
     }
     throw refusal;
+  }
+}
+
+async function checkRuntime(
+  files: RuntimeFiles,
+  opts: Pick<CommitInstallFromSourceOptions, "version" | "onMissingRuntime">,
+): Promise<void> {
+  const missing = await missingRuntimeFile(files);
+  if (missing !== null) {
+    await opts.onMissingRuntime?.();
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message: `Host ${opts.version} is incomplete. Missing required file or directory: ${missing}.`,
+      details: { version: opts.version },
+      exitCode: 1,
+    });
   }
 }
 
@@ -1134,7 +1169,7 @@ export async function commitInstallFromSource(
   const executableSha256 =
     opts.executableSha256 ?? (await hashFileSha256(opts.executablePath, null));
   const record: HostInstallRecord = {
-    installId: randomUUID(),
+    installId: opts.repairInstallId ?? randomUUID(),
     version: opts.version,
     runtimeVersion: opts.runtimeVersion,
     platform: currentInstallPlatform(),
@@ -1167,6 +1202,11 @@ export async function commitInstallFromSource(
   // thrown where it happens.
   let hookFailure: unknown = null;
 
+  const runtimeFiles =
+    opts.runtimeFiles ??
+    (await requiredRuntimeFiles(opts.executablePath, record));
+  await checkRuntime(runtimeFiles, opts);
+
   // Stop the OS service immediately before the swap, never earlier:
   // verify-before-replace means we must not disturb the running host if
   // staging or verification would have failed.
@@ -1186,6 +1226,9 @@ export async function commitInstallFromSource(
       environment: opts.environment,
       version: record.version,
     });
+    if (opts.lifecycle.macRestartAroundSwap === true) {
+      await confirmSwapAfterStopOrRestore(opts, floorOperands, logger);
+    }
     await opts.lifecycle.beforeSwap();
   }
 
@@ -1203,26 +1246,13 @@ export async function commitInstallFromSource(
     // reaches here, which is the whole point of the barrier sitting on this
     // side of the call. Nothing has moved yet: the swap is next.
     //
-    // CAPTURED, not thrown (CodeRabbit T6). The caller's hook is a durable
-    // BOOKKEEPING write - `writer.phaseWrite("applying")` for the update arms
-    // - and `commit` throws `E_HOST_INSTALL_RECORD_INVALID` for every
-    // non-`committed` outcome: another actor bumping the generation between
-    // the claim and this write, a record that has become unreadable, a
-    // durability error after the rename, or the marker mirror throwing after
-    // the record already committed. Nothing above this catches. Throwing here
-    // therefore left the machine STOPPED, on the OLD bytes, because a write
-    // about the work was refused - the placed bytes never even placed. Placed
-    // bytes must never leave the host down over bookkeeping, so the swap and
-    // the restart below run, and the error is surfaced afterwards with its
-    // own code and message.
+    // Defer errors from the durable `applying` write. A rejected record
+    // update or a failure after it commits (such as a marker mirror error)
+    // must not strand the stopped host on old bytes. Attempt the swap and
+    // restart before surfacing the original error.
     //
-    // What the record then says is a DESIGNED consequence, not drift: this
-    // segment restarted the host having never written `applying`, so
-    // `canReachVerifying`'s `resume-apply` rule (a segment may claim a
-    // verification only for work it actually did) refuses the completion, and
-    // the run ends `superseded` / `failed` with the host RUNNING on the new
-    // bytes. The exit stays non-zero. The matrix rows observe those phases -
-    // this paragraph is why they read the way they do.
+    // A successful restart does not erase a failed `applying` write. The
+    // update can still exit with an error after the new bytes land.
     try {
       await opts.lifecycle.beforeSwapCommit();
     } catch (err) {
@@ -1269,15 +1299,53 @@ export async function commitInstallFromSource(
             });
           }
         };
-  await atomicSwap({
-    freshWindowsSlot: opts.freshWindowsSlot,
-    environment: opts.environment,
-    stagingDir: opts.sourceDir,
-    swapLockRecovery:
-      opts.lifecycle === null ? null : opts.lifecycle.swapLockRecovery,
-    verifyMutationCapability,
-    onSwappedIn,
-  });
+  let runtimeRefused = false;
+  try {
+    await atomicSwap({
+      freshWindowsSlot: opts.freshWindowsSlot,
+      environment: opts.environment,
+      stagingDir: opts.sourceDir,
+      verifyRuntime: async () => {
+        try {
+          await checkRuntime(runtimeFiles, opts);
+        } catch (error) {
+          runtimeRefused = true;
+          throw error;
+        }
+      },
+      swapLockRecovery:
+        opts.lifecycle === null ? null : opts.lifecycle.swapLockRecovery,
+      verifyMutationCapability,
+      onSwappedIn,
+    });
+  } catch (cause) {
+    // A file lost during the stop or a rename retry can leave the old
+    // install either untouched or rolled back. Restart only that install.
+    if (
+      !opts.lifecycle ||
+      (!runtimeRefused && !opts.lifecycle.macRestartAroundSwap) ||
+      isLostMutationAuthority(cause)
+    )
+      throw cause;
+    const installed = await readHostInstallRecord(opts.environment).catch(
+      () => null,
+    );
+    if (installed?.installId !== record.installId) {
+      if (previous !== null && installed?.installId === previous.installId) {
+        await opts.lifecycle
+          .restartAfterAbortedSwap()
+          .catch((error: unknown) => {
+            logger.warn("Host install could not restart the restored host", {
+              errorMessage: errorFromUnknown(error).message,
+            });
+          });
+      }
+      throw cause;
+    }
+    // The rename committed before cleanup failed. Run the same start
+    // barrier as a clean swap before reporting the original failure.
+    hookFailure ??= cause;
+  }
   opts.onCommitted();
   logger.info("Host install atomic swap completed", {
     environment: opts.environment,
@@ -1295,11 +1363,8 @@ export async function commitInstallFromSource(
   // host stays in place and Doctor surfaces the non-readiness. The hook is
   // responsible for swallowing start errors if it wants the caller to
   // report success.
-  //
-  // Both barriers are lifecycle members, so the `lifecycle: null` path
-  // (`host apply --no-service`) reaches neither - it stops nothing and
-  // starts nothing, so there is no stop-succeeded or pre-relaunch moment to
-  // observe.
+  // A null lifecycle (`host apply --no-service`) skips both barriers because
+  // there is no stop or relaunch to observe.
   if (opts.lifecycle !== null) {
     await verifyMutationCapability();
     opts.onProgress({
@@ -1328,27 +1393,17 @@ export async function commitInstallFromSource(
     }
   }
 
-  // Surfaced verbatim - never swallowed, never replaced by a summary of it.
-  // By here the bytes are committed and the host has been asked to come back.
+  // Rethrow the first hook failure unchanged after the restart attempt.
   if (hookFailure !== null) throw hookFailure;
 
   return { record, previous };
 }
 
-// Sweep `<target>.old-*` siblings left behind by atomicSwap if the CLI crashed
-// between a successful rename-aside and the fire-and-forget invalidation.
-// Called from the uninstaller (for both `install/` and, with `staged.json`,
-// `staged/`) and from `stage-reconcile.ts`. Layered invalidation
-// (rename-to-`.dead-*` sibling -> sidecar-unlink -> recursive removal ->
-// accept-and-log residual) shared with `stage-reconcile.ts`'s identical
-// `staged.old-*` handling via `aside-dirs.ts` - see that module's doc comment
-// for the failure-mode rationale (a single "unlink sidecar, then best-effort
-// rm" pass could leave a fully intact, restorable aside behind if both steps
-// failed on the same directory). `sidecarFilename` must match `target`'s own
-// record file (`install.json` for `install/`, `staged.json` for `staged/`) -
-// layer 2's unlink targets it by name, so the wrong name silently skips
-// straight to layer 3 instead of actually invalidating the record. Best effort
-// - a failed sweep never aborts the surrounding operation.
+// Uninstall and reconciliation sweep `<target>.old-*` after interrupted swaps.
+// Use layered invalidation (`aside-dirs.ts`) so a failed deletion is less
+// likely to leave a restorable copy. The unlink step needs the target's own
+// sidecar (`install.json` or `staged.json`). Cleanup is best effort, but a
+// failed ownership check must propagate.
 export async function sweepOldTrash(
   target: string,
   sidecarFilename: string,
@@ -1728,6 +1783,7 @@ function swapLockFailureSuffix(
 }
 
 interface AtomicSwapOptions {
+  readonly verifyRuntime: () => Promise<void>;
   readonly freshWindowsSlot: boolean;
   readonly environment: Environment;
   readonly stagingDir: string;
@@ -1806,6 +1862,7 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
     maxTotalMs: SWAP_RENAME_MAX_TOTAL_MS,
     verifyBeforeAttempt: async (): Promise<void> => {
       await opts.verifyMutationCapability();
+      await opts.verifyRuntime();
       if (opts.freshWindowsSlot) {
         await assertFreshWindowsInstallSlot(opts.environment);
       }
@@ -1832,11 +1889,8 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
       await flushRename(dirname(target));
     } catch (cause) {
       if (isLostMutationAuthority(cause)) throw cause;
-      // Nothing has moved: the previous install is intact, only the update
-      // is blocked. Wrap the raw fs error (historically surfaced verbatim
-      // as "EBUSY: resource busy or locked, rename ...") and name the
-      // processes still holding the install dir so the report identifies
-      // the culprit instead of a bare errno.
+      // Name any holders we can identify so a generic rename error
+      // gives the operator something to check.
       const holders = await collectSwapLockHolders(
         opts.swapLockRecovery,
         logger,
@@ -1949,15 +2003,8 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
   }
   if (!opts.freshWindowsSlot) {
     // `trash`, and any earlier install the entry left alone.
-    // Layered invalidation (rename-to-`.dead-*` -> sidecar-unlink ->
-    // recursive-rm -> accept-and-log), not a plain `rm`: mirrors
-    // `download-stage.ts`'s `replaceStagedDir`, which creates and discards
-    // asides via this identical explicit-replace shape. A bare `rm` that
-    // failed on every retry (e.g. a lingering Windows handle) would leave
-    // `trash` as a fully intact, restorable `install.old-*` copy -
-    // exactly the residual `sweepOldTrash` above exists to heal, so a
-    // failed deletion here must not be more recoverable than one caught by
-    // the next sweep.
+    // Use the same layered invalidation as the next sweep. A Windows handle
+    // can block a plain removal and leave an obsolete install restorable.
     await opts.verifyMutationCapability();
     await invalidateOldAsides(
       target,

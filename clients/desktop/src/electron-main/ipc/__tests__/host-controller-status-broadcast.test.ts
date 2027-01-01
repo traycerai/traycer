@@ -142,11 +142,7 @@ class FakeHost {
   }
 }
 
-// `localAttempt` is a second REQUIRED parameter (no optional params - see
-// CLAUDE.md's type-safety rules) so every existing call site must say
-// explicitly what it means by "no local attempt" rather than leaning on a
-// default. The D13 pins that need a live/parked/interrupted record use
-// `fakeLocalAttempt` below instead.
+// Require explicit null when there is no local attempt.
 function fakeStatus(
   download: HostControllerStatus["download"],
   localAttempt: LocalAttemptFacts | null,
@@ -190,13 +186,7 @@ function fakeLocalAttempt(
   };
 }
 
-// The broadcaster only exercises `readTimedStatus`, `statusInputFiles`,
-// `onStatusInputsChanged`, `onMutationProgress`, and optionally
-// `onMutationStatus` (`hasMutationStatus` feature-detects it at runtime);
-// every other `IpcHostController` member is stubbed to throw so the fake stays
-// honestly typed without asserting. `emitProgress`/`emitMutationStatus`/
-// `emitStatusInputsChanged` drive the module under test the same way
-// `HostController`'s real observers would.
+// Drive the broadcaster through the same observers as the real controller.
 type FakeHostController = IpcHostController & {
   status: HostControllerStatus;
   getStatusError: Error | null;
@@ -336,11 +326,7 @@ function fakeHostController(withMutationStatus: boolean): FakeHostController {
   if (!withMutationStatus) {
     return base;
   }
-  const withStatusObserver: FakeHostController & {
-    onMutationStatus(
-      listener: (status: MutationLaneStatus | null) => void,
-    ): () => void;
-  } = {
+  const withStatusObserver = {
     ...base,
     onMutationStatus(
       listener: (status: MutationLaneStatus | null) => void,
@@ -617,13 +603,6 @@ describe("registerHostControllerStatusBroadcast", () => {
     ]);
   });
 
-  it("registers without throwing when the controller does not expose onMutationStatus", () => {
-    const hostController = fakeHostController(false);
-    const bridge = fakeBridge(hostController);
-
-    expect(() => registerHostControllerStatusBroadcast(bridge)).not.toThrow();
-  });
-
   it("delivers the same ticks to in-process listeners registered via onHostControllerStatusBroadcast", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
@@ -887,7 +866,6 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
   it.each([
     {
       flip: "refuses the connection",
-      url: HOST_URL,
       before: (): void => {},
       reachableBefore: true,
       after: (): void => {
@@ -897,7 +875,6 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
     },
     {
       flip: "stops responding within the timeout",
-      url: HOST_URL,
       before: (): void => {},
       reachableBefore: true,
       after: (): void => {
@@ -907,7 +884,6 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
     },
     {
       flip: "answers again",
-      url: HOST_URL,
       before: (): void => {
         probeStub.answer = "refused";
       },
@@ -919,11 +895,11 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
     },
   ])(
     "re-reads once when the published host $flip, with no file changed",
-    async ({ url, before, reachableBefore, after, reachableAfter }) => {
+    async ({ before, reachableBefore, after, reachableAfter }) => {
       const hostController = fakeHostController(false);
       publishReachable(hostController, reachableBefore);
       const bridge = fakeBridge(hostController);
-      bridge.host.snapshot = snapshotAt(url);
+      bridge.host.snapshot = snapshotAt(HOST_URL);
       before();
       registerHostControllerStatusBroadcast(bridge);
       await runFirstCheck();
@@ -1457,7 +1433,7 @@ describe("registerHostControllerStatusBroadcast: what the old poll would have ca
     await vi.advanceTimersByTimeAsync(0);
     const named = hostController.readCount();
 
-    // Synchronous, so the 430,000 checks in between never get to settle.
+    // Advance synchronously so intervening checks cannot settle.
     vi.advanceTimersByTime(maxTimerDelayMs - 1);
     await vi.advanceTimersByTimeAsync(0);
     expect(hostController.readCount()).toBe(named);
@@ -1688,12 +1664,8 @@ describe("registerHostControllerStatusBroadcast: immediate triggers and the dead
   );
 });
 
-// D13: `localAttempt.liveness === "live"` is the fast poll's second trigger,
-// independent of the download lane - the host-down window where no
-// `host.status` answers and this poll is the renderer's only source of
-// phase movement. Ablation (c) - keying the fast poll on the download leg
-// only - reddens `B1` below: a `live` record with `download: null` would
-// be read no faster than the change check.
+// A live local attempt triggers fast polling even without a download.
+// While the host is down, polling is the renderer's source of phase changes.
 describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -1704,7 +1676,6 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     vi.useRealTimers();
   });
 
-  // B1: a live active record alone (no download) engages the 750ms cadence.
   it("starts active polling for a live local attempt with no download in flight", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
@@ -1730,8 +1701,7 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     expect(bridge.fanOutCalls.length).toBeGreaterThan(afterFirstTick + 1);
   });
 
-  // B2: a parked record is never `live` (D13: parked is not probed), so no
-  // timer re-reads it.
+  // Parked attempts are never probed for liveness.
   it("neither polls nor re-reads on unchanged checks for a parked local attempt", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
@@ -1800,8 +1770,6 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     expect(hostController.readCount()).toBe(afterNotLive);
   });
 
-  // B4: an advance (`sequence` moving forward) re-arms the fast cadence even
-  // after the window has already dropped it to idle.
   it("re-arms the 750ms cadence when the attempt advances after the window expired", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);

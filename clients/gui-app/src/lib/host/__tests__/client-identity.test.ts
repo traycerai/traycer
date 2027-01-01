@@ -9,9 +9,7 @@ import { setMobileApp } from "@/lib/mobile-app";
 /**
  * The GUI's first-party identity, pinned at its single source.
  *
- * The value itself is one object literal, so the interesting assertions are
- * about where its members come FROM. Two of them have already been proposed
- * as "simplifications" and both would be silent regressions:
+ * Guard against two silent regressions.
  *
  *  - deriving the epoch from the app version (a backport carries a low SemVer
  *    and a current epoch, so the two cannot be one field), and

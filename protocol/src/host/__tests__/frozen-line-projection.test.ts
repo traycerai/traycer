@@ -215,7 +215,6 @@ describe("projectOntoFrozenLine", () => {
     const wide = z.object({ items: z.array(z.enum(["a", "b"])) });
     const value = { items: ["a", "b"] };
 
-    // The narrow arm alone does lose "b" - so the fixture really is the trap.
     expect(projectOntoFrozenLine(narrow, value)).toEqual({ items: ["a"] });
 
     for (const union of [z.union([narrow, wide]), z.union([wide, narrow])]) {
@@ -226,9 +225,6 @@ describe("projectOntoFrozenLine", () => {
   });
 
   it("scores arms by what SURVIVES when every arm needs repair", () => {
-    // The test above never reaches the scoring branch: `wide` matches
-    // unchanged, so the identity short-circuit fires first. Here BOTH arms have
-    // to drop something, which is the only way the comparison runs at all.
     const three = z.object({ items: z.array(z.enum(["a", "b", "c"])) });
     const one = z.object({ items: z.array(z.enum(["a"])) });
     const value = { items: ["a", "b", "c", "d"] };
@@ -263,12 +259,8 @@ describe("projectOntoFrozenLine", () => {
   });
 
   it("lets an arm needing NO repair compete, rather than win outright", () => {
-    // The identity short-circuit used to return `value` the moment any arm
-    // accepted it unchanged, on the reasoning that "identity means the value
-    // already belongs to it". That is the same mistake as scoring the arm
-    // instead of the union: belonging to SOME arm says nothing about what
-    // first-match resolution of the UNREPAIRED value retains - and it threw
-    // away a better candidate the loop had already computed.
+    // armQ accepts the input but strips extra. Repairing armP preserves
+    // two elements through the union instead of one.
     const armP = z.object({
       items: z.array(z.enum(["a"])),
       extra: z.array(z.enum(["x"])),
@@ -277,8 +269,6 @@ describe("projectOntoFrozenLine", () => {
     const union = z.union([armP, armQ]);
     const value = { items: ["a"], extra: ["x", "y"] };
 
-    // armQ accepts `value` untouched, so the short-circuit would have fired
-    // here and served one element. armP's repair survives the union with two.
     const served = union.safeParse(projectOntoFrozenLine(union, value));
     expect(served.success).toBe(true);
     if (!served.success) return;
@@ -298,10 +288,6 @@ describe("projectOntoFrozenLine", () => {
   });
 
   it("copies an already-acceptable value when a repair strictly outscores it", () => {
-    // The documented exception to identity, pinned rather than just described.
-    // The test above is a TIE by construction - both arms score 1 - so it only
-    // covers the easy half. Here a repaired candidate strictly wins, and a
-    // value the union already accepted comes back rebuilt.
     const armA = z.object({
       items: z.array(z.enum(["a"])),
       extra: z.array(z.enum(["x"])),
@@ -310,7 +296,6 @@ describe("projectOntoFrozenLine", () => {
     const union = z.union([armA, armB]);
     const clean = { items: ["a", "b"], extra: ["x", "x"] };
 
-    // The union accepts it untouched - so this is NOT a repair of broken input.
     expect(union.safeParse(clean).success).toBe(true);
     expect(union.parse(clean)).toEqual({ items: ["a", "b"] });
 
@@ -326,20 +311,9 @@ describe("projectOntoFrozenLine", () => {
   });
 
   it("is scored on what the UNION resolves to, not on the arm that won", () => {
-    // Every union test above asserts on the PROJECTION. That is the wrong end
-    // of the pipe: the caller re-parses through the same union, and a union
-    // resolves FIRST-MATCH-WINS in declaration order - so the arm that wins the
-    // score is not necessarily the arm that serves the value.
-    //
-    // Scoring `arm.safeParse(...)` made this concretely worse than picking an
-    // arm at random would have:
-    //
-    //   projection chose  {items:["a"], extra:[...]}   (armB, scored 4 vs 2)
-    //   union.parse gave  {items:["a"]}                 (armA matched FIRST)
-    //   armA alone gave   {items:["a","b"]}             (strictly better)
-    //
-    // Asserting through the final parse is the only framing that can see it,
-    // which is why this test exists rather than another projection assertion.
+    // Score the union's first match after reparsing. Scoring arms alone
+    // would favor armB 4 to 2, but armA matches its projection first and
+    // strips extra, serving just one element instead of two.
     const armA = z.object({ items: z.array(z.enum(["a", "b"])) });
     const armB = z.object({
       items: z.array(z.enum(["a"])),
@@ -376,13 +350,11 @@ describe("projectOntoFrozenLine", () => {
       allUnrepresentable,
     );
 
-    // A PARTIAL drop is still the right thing - the survivors are real.
+    // Keep partial results when real scopes survive.
     expect(
       projectOntoFrozenLine(schema, { scopes: ["known", "future-a"] }),
     ).toEqual({ scopes: ["known"] });
 
-    // And an array that was already empty stays empty rather than being
-    // mistaken for one this rule has to protect.
     expect(projectOntoFrozenLine(schema, { scopes: [] })).toEqual({
       scopes: [],
     });
@@ -397,14 +369,13 @@ describe("projectOntoFrozenLine", () => {
       supportedTabs: ["general", "mcp", "modelProviders"],
     };
 
-    // CONTROL: the reparse alone. One unknown member costs the peer every tab.
+    // Without projection the unknown tab triggers the whole fallback.
     expect(
       providerNativeCapabilitiesSchemaV70Preimage
         .catch(DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE)
         .parse(grown).supportedTabs,
     ).toEqual(["general", "env", "usage"]);
 
-    // With the projection the peer keeps the tabs its own build understands.
     const projected = projectOntoFrozenLine(
       providerNativeCapabilitiesSchemaV70Preimage,
       grown,
@@ -486,22 +457,8 @@ describe("providers.list downgrade keeps what a frozen line CAN represent", () =
   });
 
   it("survives the v7.0 enabled-profiles PRE-PASS, which parses live first", () => {
-    // Raised in review, and a reasonable-looking reading: the v7.0 bridge runs
-    // `parseProviderStateWithEnabledProfiles` BEFORE the projection, that
-    // pre-pass parses with a schema whose `sharedWithProviders` is
-    // `z.array(providerIdSchema).catch([])`, and a `.catch([])` upstream of the
-    // projection would hand it an already-emptied array - nothing left to keep.
-    //
-    // It does not happen, and the reason is worth stating because the reading
-    // error is the easy one to make: the pre-pass parses with the LIVE schema,
-    // and "newer than v7.0" is not "unknown to live". `antigravity` is in the
-    // live enum, so the live `.catch([])` never fires; only the frozen v7.0
-    // enum refuses it, and by then the projection is the thing doing the
-    // refusing. The pre-pass is inert here BY CONSTRUCTION - it shares its
-    // schema with the head parse that already gated this value.
-    //
-    // v8.0 is the control: same assertion, no pre-pass at all. If the pre-pass
-    // were the hazard, these two would disagree.
+    // The v7.0 pre-pass uses the live schema, which accepts both IDs here.
+    // This array survives .catch([]). The v8.0 control skips the pre-pass.
     const shared = ["claude-code", "antigravity"];
     const state = {
       ...providerState("claude-code"),
@@ -516,10 +473,7 @@ describe("providers.list downgrade keeps what a frozen line CAN represent", () =
       },
     };
 
-    // The precondition the whole argument rests on: live accepts BOTH ids, so
-    // the pre-pass has nothing to catch. Asserted, not assumed - if a future
-    // edit narrows the live enum this test must fail loudly rather than pass
-    // for a new reason.
+    // Check both ids so a narrower live enum cannot mask a regression.
     expect(
       providerCliStateSchema.parse(state).managedVersions?.sharedWithProviders,
     ).toEqual(shared);
@@ -535,12 +489,8 @@ describe("providers.list downgrade keeps what a frozen line CAN represent", () =
   });
 
   it("is ARMED only by a pin, and today that is one provider leaf and one native error code - proven, not assumed", () => {
-    // This test replaced one that "rescued" a grown `denySources` member. That
-    // test was vacuous, and the reason is the whole precondition of this
-    // mechanism: the host parses the resolver result against the CANONICAL
-    // (head) schema and 500s on failure BEFORE any downgrade runs
-    // (`traycer-host/src/transport/rpc/handler.ts`, `canonicalResultParse`). So
-    // a value only ever reaches the projection if the head already accepted it.
+    // The host returns a 500 if canonicalResultParse fails
+    // before downgrade, so projection can only repair head-valid values.
     const unreachable = {
       providers: [],
       native: nativeMcpResultWithDenySources(["user", "future-source"]),
@@ -568,11 +518,7 @@ describe("providers.list downgrade keeps what a frozen line CAN represent", () =
       "native|1.code",
     ]);
 
-    // 9.1 and 9.2 carried pins byte-identical to live by design, which armed
-    // nothing until the live enum moved. `commandcode` moved it, so both are
-    // now strictly narrower than the head on the same three leaves as 7.0 (they
-    // share the frozen native error vocabulary): the mechanism is armed on the
-    // released 9.x lines, which is what the freeze exists to make possible.
+    // Adding commandcode made the provider id pins narrower on 9.1 and 9.2.
     for (const frozen of [
       providersListResponseSchemaV91,
       providersListResponseSchemaV92,

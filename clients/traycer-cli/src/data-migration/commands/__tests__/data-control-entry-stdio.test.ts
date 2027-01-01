@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../../scripts/test-home";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -96,8 +97,7 @@ function removePaths(paths: readonly string[]): void {
 
 describe("runDataControlEntry when the stdout reader closed first", () => {
   let home = "";
-  let previousHome: string | undefined;
-  let previousUserProfile: string | undefined;
+  let restoreHome: (() => void) | undefined;
   let stdoutWrite: PropertyDescriptor | undefined;
   let stderrWrite: PropertyDescriptor | undefined;
   let stderrText = "";
@@ -123,10 +123,7 @@ describe("runDataControlEntry when the stdout reader closed first", () => {
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "traycer-data-stdio-"));
-    previousHome = process.env.HOME;
-    previousUserProfile = process.env.USERPROFILE;
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
+    restoreHome = useHome(home);
     exitMock.codes = [];
     stderrText = "";
     for (const event of FATAL_EVENTS) {
@@ -174,10 +171,7 @@ describe("runDataControlEntry when the stdout reader closed first", () => {
         .slice(listenerCounts.get(event) ?? 0);
       for (const listener of added) process.off(event, listener);
     }
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = previousUserProfile;
+    restoreHome?.();
     rmSync(home, { recursive: true, force: true });
   });
 

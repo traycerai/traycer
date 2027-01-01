@@ -5,6 +5,7 @@
  * through the real router, tab navigation controller and route bridge, with
  * the same hydration signal the desktop bridge gives the app.
  */
+import { waitForRouterIdle } from "@/__tests__/wait-for-router-idle";
 import { useEffect, useState } from "react";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
@@ -569,7 +570,7 @@ describe("useSystemPageBecomesModal", () => {
           expect(router.state.location.pathname).toBe(epicPath);
         });
         await act(async () => {
-          await router.latestLoadPromise;
+          await waitForRouterIdle(router);
         });
 
         expect(router.state.location.search).toMatchObject({
@@ -593,7 +594,7 @@ describe("useSystemPageBecomesModal", () => {
         expect(router.state.location.pathname).toBe(epicPath);
       });
       await act(async () => {
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
@@ -614,7 +615,7 @@ describe("useSystemPageBecomesModal", () => {
         });
       });
       await act(async () => {
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.search).not.toHaveProperty("historyOverlay");
@@ -633,7 +634,7 @@ describe("useSystemPageBecomesModal", () => {
         expect(router.state.location.pathname).toBe(epicPath);
       });
       await act(async () => {
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.search).not.toHaveProperty(
@@ -652,7 +653,7 @@ describe("useSystemPageBecomesModal", () => {
         expect(router.state.location.pathname).toBe(epicPath);
       });
       await act(async () => {
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.search).not.toHaveProperty(
@@ -671,7 +672,7 @@ describe("useSystemPageBecomesModal", () => {
         expect(router.state.location.pathname).toBe(epicPath);
       });
       await act(async () => {
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.search).not.toHaveProperty(

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,35 +12,11 @@ import {
   vi,
 } from "vitest";
 import type { CommandContext } from "../../runner/runner";
-// Type-only, erased before `vi.hoisted` runs - annotating the fixture with
-// the PRODUCER's contract, matching `host-free-port-and-restart.test.ts`'s
-// own pattern for this exact mock.
+// Use the producer's type without loading a module before vi.hoisted.
 import type { KillConflictingPortOwnerResult } from "../../host/free-port-kill";
 
-// `host free-port-and-restart`'s sibling guard to
-// `host-restart-foreground.test.ts` - see that file's header for the full
-// rationale (missing foreground-run guard, HOME isolation approach, and why
-// an extra `lifecycleOrigin` field is a behavioral, not a compile-time, red
-// here since `vitest.config.ts` never enables `test.typecheck`).
-//
-// `HostFreePortAndRestartArgs` (`../host-free-port-and-restart.ts`) does not
-// have a `lifecycleOrigin` field on current, unmodified production bytes -
-// verified by reading the file.
-//
-// The `--pid` kill path this command drives is `killConflictingPortOwner`
-// (`../../host/free-port-kill.ts`), mocked below exactly as
-// `host-free-port-and-restart.test.ts` already does, so the mechanism
-// assertions below are real assertions against the actual production wiring
-// rather than a stand-in.
-//
-// Assertion shape (a later correction, round 3): every desktop-origin case
-// asserts the FIXED (post-guard) expected mechanism values FIRST - the kill
-// path and the controller must never be touched - and only THEN asserts the
-// refusal code. This is what keeps these tests conventional red-now/
-// green-after-the-fix tests: on head the mechanism assertion is the one that
-// fails (the kill/restart WAS reached), and once the guard lands, that same
-// assertion passes and the refusal assertion (already written against the
-// target behavior) passes too, with nothing left to flip.
+// Desktop must refuse a live foreground run before signaling a PID or
+// touching the service. Check those effects before the refusal code.
 
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
@@ -149,8 +126,7 @@ vi.mock("../../host/incumbent-check", async (importOriginal) => {
 
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -255,8 +231,7 @@ beforeEach(async () => {
     join(tmpdir(), "traycer-host-free-port-and-restart-fg-test-"),
   );
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
@@ -269,31 +244,13 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("host free-port-and-restart - foreground-run guard", () => {
-  // `host free-port-and-restart` carrying
-  // `lifecycleOrigin: "desktop"` over a live foreground run must reject
-  // E_HOST_NOT_SERVICE_RUN, never signalling the (fake) pid and never
-  // restarting.
-  //
-  // A VALID pid+port pair (`port: 45_678`) is used (rather than pairing the
-  // fake pid with `port: null`) so the command's PRE-EXISTING
-  // `--pid requires --port` argument-shape validation
-  // (`(args.pid === null) !== (args.port === null)`) does not intercept
-  // first - this exercises the guard's actual intended mechanism, the kill
-  // path, rather than a different, already-existing validation error.
+  // Supply a valid port with the PID so argument validation cannot
+  // reject the command before it reaches the foreground guard.
   it("rejects E_HOST_NOT_SERVICE_RUN over a live foreground run with lifecycleOrigin 'desktop' and a valid pid+port, never signalling the pid or restarting", async () => {
     await writeLiveForegroundRun();
 
@@ -317,10 +274,6 @@ describe("host free-port-and-restart - foreground-run guard", () => {
     });
   });
 
-  // The PLAIN free-port-and-restart form (no
-  // `--pid`/`--port` at all, so the argument-shape validation never fires
-  // either way) with `lifecycleOrigin: "desktop"` over the same live
-  // foreground run.
   it("rejects E_HOST_NOT_SERVICE_RUN over a live foreground run with lifecycleOrigin 'desktop' and no --pid/--port, never restarting", async () => {
     await writeLiveForegroundRun();
 
@@ -370,13 +323,8 @@ describe("host free-port-and-restart - foreground-run guard", () => {
     });
   });
 
-  // With no `lifecycleOrigin` field at all (the
-  // only reachable shape on current `HostFreePortAndRestartArgs`), a bare
-  // free-port-and-restart (no `--pid`/`--port`, so the argument-shape
-  // validation above never fires) over the same live foreground run still
-  // reaches the controller and restarts today. This must PASS on current
-  // code, proving the live-foreground fixture itself is not what fails tests
-  // that DO assert a rejection.
+  // The same foreground fixture must allow a terminal restart. This
+  // rules out a fixture that rejects every caller.
   it("(control) with lifecycleOrigin 'terminal' and no --pid/--port, the same live foreground run still restarts via the controller today", async () => {
     await writeLiveForegroundRun();
 

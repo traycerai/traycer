@@ -61,8 +61,7 @@ export function tileChatIdentity(
 /**
  * Every open tile across every pane, in tree order, as
  * `{ paneId, instanceId, ref }`. InstanceIds with no resolved payload are
- * skipped. Read-only - the Phase-2 "Switch tab" sheet and the current-tile bar
- * list from this.
+ * skipped.
  */
 export function flattenMobileTiles(
   canvas: EpicCanvasState,

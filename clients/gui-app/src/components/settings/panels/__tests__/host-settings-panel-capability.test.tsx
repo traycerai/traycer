@@ -18,19 +18,9 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 
 /**
- * Overview owns three capabilities that do NOT travel over the scoped host's
- * RPC, and the redesign lost two of them by gating the whole page on
- * dialability:
- *
- *   - update policy is an account write (`PATCH /api/v3/hosts/:id`) the host
- *     applies on its next check-in. It needs no route to the machine, and
- *     `MyHostsList` — deleted by this branch — used to expose it.
- *   - the local service console runs over the CLI bridge, and is the recovery
- *     surface for a host that is DOWN.
- *   - only snapshots / Remove Traycer are host RPC.
- *
- * These cases pin the split, because the whole settings suite passed while it
- * was wrong.
+ * Update policy is an account write (`PATCH /api/v3/hosts/:id`) applied on
+ * check-in. The local CLI console can recover a down host. Neither needs a
+ * route to the host, unlike snapshots and version listings.
  */
 
 vi.mock("sonner", () => ({
@@ -122,16 +112,10 @@ describe("Overview capability split without host management", () => {
 
     renderOverview({ host, hostId: host.hostId, status: "unreachable" });
 
-    // The regression: the page-wide gate replaced this, so a registered host
-    // with no current route had no update-policy UI anywhere in the app.
-    //
-    // On the Updates tab now — the policy is a preference, not an answer —
-    // but still PRESENT without a route, which is the whole claim.
+    // The Updates tab must expose the account preference during an outage.
     await selectHostOverviewTab("updates");
-    expect(
-      screen.getByRole("switch", { name: "Turn on auto-update" }),
-    ).not.toBeNull();
-    // ...while the genuinely RPC-dependent ROW stays gated: the snapshots row
+    screen.getByRole("switch", { name: "Turn on auto-update" });
+    // The snapshots row needs host RPC and stays gated. It
     // lives on the Data tab, which keeps it mounted but concealed through the
     // outage (so a pending confirm survives a blip) and says why in one line.
     // Data has to be visited for this to be a real assertion rather than
@@ -139,14 +123,12 @@ describe("Overview capability split without host management", () => {
     await selectHostOverviewTab("data");
     const clearRow = screen.queryByTestId("settings-clear-file-edit-snapshots");
     expect(clearRow === null || isConcealed(clearRow)).toBe(true);
-    expect(
-      screen.getByText(
-        "These live on Studio Linux's disk, so they need a connection to it.",
-      ),
-    ).not.toBeNull();
+    screen.getByText(
+      "These live on Studio Linux's disk, so they need a connection to it.",
+    );
     // Host details keeps what the account knows and drops what the host says.
     await selectHostOverviewTab("overview");
-    expect(screen.getByTestId("host-overview-about-host-id")).not.toBeNull();
+    screen.getByTestId("host-overview-about-host-id");
     expect(
       screen.queryByTestId("host-overview-installation-missing"),
     ).toBeNull();
@@ -165,15 +147,8 @@ describe("Overview capability split without host management", () => {
 
     renderOverview({ host, hostId: host.hostId, status: "unreachable" });
 
-    // The two tests this replaces pinned a free-text "Update to version…"
-    // popover: shown for `current`/`available`/`required`/`failed`, withheld
-    // while a `desiredVersion` write was already draining toward the host so a
-    // second one could not retarget it mid-flight.
-    //
-    // That control is gone. Choosing a version now means choosing one the HOST
-    // listed, over `host.update.check`, so it needs a route and correctly has
-    // none here — and the mid-flight guard moved to `HostVersionRows`, where an
-    // install in flight freezes every row rather than one state hiding an input.
+    // Version choices require `host.update.check` over a live route.
+    // `HostVersionRows` freezes every row while an install is in flight.
     //
     // The trade is deliberate and this is the assertion that states its cost:
     // an unreachable host can no longer be pinned to a version at all.
@@ -186,9 +161,7 @@ describe("Overview capability split without host management", () => {
     expect(screen.queryByTestId("host-overview-updates")).toBeNull();
     // What survives the outage, and the whole reason this card is not gated as
     // a unit: the standing policy is an account write and needs no host.
-    expect(
-      screen.getByRole("switch", { name: "Turn on auto-update" }),
-    ).not.toBeNull();
+    screen.getByRole("switch", { name: "Turn on auto-update" });
   });
 
   it("says nothing at all about a vanished host", async () => {
@@ -208,7 +181,7 @@ describe("Overview capability split without host management", () => {
       vanishedHostId: "host-remote",
     });
 
-    expect(screen.getByTestId("host-scope-vanished")).not.toBeNull();
+    screen.getByTestId("host-scope-vanished");
     expect(
       screen.queryByRole("switch", { name: "Turn on auto-update" }),
     ).toBeNull();

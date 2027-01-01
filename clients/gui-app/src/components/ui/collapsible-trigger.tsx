@@ -4,19 +4,15 @@ import { Collapsible as CollapsiblePrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 
-// Radix ships this trigger unstyled, so until `shadcn/no-restyle` counted them
-// all 17 call sites dressed it by hand - and 8 of them wrote the SAME focus
-// ring. A disclosure control has to show focus wherever it is, so that ring
-// and the transition it fades over are the base, not a variant.
+// Radix supplies no styling. Every disclosure needs a visible focus ring,
+// so the base includes it and the color transition.
 //
 //   - `panel` — the header strip of a chat dock panel: a full-width row with a
-//     hover fill. Five call sites had this character for character.
+//     hover fill.
 //   - `quiet` — a disclosure inside running text (an activity group, a
 //     resolved interview): no box, a muted label that comes up to foreground
-//     on hover and on focus. `px-1`, not the `pr-1` two of its three call
-//     sites happened to carry: the inset is symmetric because the hover fill
-//     is, and a glyph touching the left edge of a rounded fill reads as a
-//     clipping bug.
+//     on hover and on focus. Symmetric `px-1` keeps the glyph clear of
+//     both rounded edges so it doesn't look clipped.
 const collapsibleTriggerVariants = cva(
   "gap-2 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
   {

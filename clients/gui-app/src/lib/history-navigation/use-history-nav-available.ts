@@ -16,10 +16,8 @@ import { isMobileApp } from "@/lib/mobile-app";
  * does not open, and mouse buttons that do not exist. Chrome added here would
  * be chrome nobody on that shell can use.
  *
- * So the gesture asks nothing of this predicate. It walks the same stack
- * through the same `goBack` / `goForward`, and those already no-op on a history
- * with no controller - which is what keeps the phone's swipe and the desktop's
- * arrows one implementation rather than two answers to "go back".
+ * Gestures bypass this predicate and share goBack and goForward with the
+ * desktop arrows. Without a controller, both use plain history.
  *
  * Stated once, here, because the predicate has three call sites that cannot see
  * each other: this hook, the keybinding router adapter (which the palette reads

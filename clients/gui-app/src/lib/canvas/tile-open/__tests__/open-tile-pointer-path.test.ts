@@ -1,11 +1,7 @@
 /**
- * The open a person's click makes, end to end through the real seam: a palette
- * opener leaf (`openerExistingLeaf`), `openTileWithNavigation`, the real
- * planner and the real canvas store with a real pane. Nothing is mocked.
- *
- * The seam mints the id of a tile it opens into a pane and marks THAT id as
- * requested; a tile mounted under any other id would read as restored and
- * never start the sandbox wake or the agent the open asked for.
+ * Run the palette's opener leaf through the planner and canvas store. The
+ * requested id must match the mounted tile or it looks restored and skips the
+ * sandbox wake or agent start.
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { openerExistingLeaf } from "@/lib/commands/sources/open/open-leaf";
@@ -45,7 +41,6 @@ interface Task {
   readonly ctx: CommandContext;
 }
 
-/** A task tab whose canvas holds one pane with a spec in it, and the context the palette opens into it with. */
 function taskTab(epicId: string): Task {
   const canvas = useEpicCanvasStore.getState();
   const tabId = canvas.openEpicTab(epicId, epicId);
@@ -71,7 +66,6 @@ function taskTab(epicId: string): Task {
   };
 }
 
-/** The instance ids of the row's tile on a tab's canvas. */
 function rowTilesOn(tabId: string): ReadonlyArray<string> {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   return Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((ref) =>

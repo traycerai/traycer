@@ -17,10 +17,6 @@ import {
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 
-/**
- * The Environment dropdown's model and the `environment.status` of each
- * computer it reads (`isEnvironmentComputer`).
- */
 export function useEnvironmentStatusModel(scope: HostScope): {
   readonly picker: EnvironmentPickerModel;
   readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;

@@ -81,7 +81,6 @@ export function thoughtClockDuration(durationMs: number): string {
   return formatClockDuration(Math.max(1, Math.round(durationMs / 1000)));
 }
 
-/** The label of a turn's activity, from its steps in order. */
 export function activitySummaryOf(
   steps: ReadonlyArray<ActivitySummaryStep>,
 ): string {

@@ -122,7 +122,6 @@ export interface ReviewPosition {
   readonly latestAt: number;
 }
 
-/** Builds a {@link ReviewPosition} from the skill's waiting changes, falling back to `fallbackAt` if already settled. */
 export function reviewPositionOf(
   skill: ListedSkill,
   fallbackAt: number,
@@ -195,7 +194,6 @@ function reviewOfRow(
       };
 }
 
-/** What an ask reads of the page's list: the list, and how its reads stand. */
 export type AskedList = Pick<
   QueryState<SkillList | null>,
   | "data"
@@ -304,7 +302,6 @@ export function openOnceClosed(
     : { kind: "skill", skillId };
 }
 
-/** What a write on the open selection is keyed by. */
 export function selectedWriteId(
   open: OpenOverList | null,
   environmentId: string,

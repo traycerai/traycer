@@ -115,10 +115,10 @@ vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return {
     ...actual,
-    homedir: () => home.path ?? actual.homedir(),
+    homedir: () => home.path ?? actual.homedir(), // home-use homedir read fallback before the mock home is set
     userInfo: () => {
       const info = actual.userInfo();
-      return { ...info, homedir: home.path ?? info.homedir };
+      return { ...info, homedir: home.path ?? info.homedir }; // home-use homedir read fallback before the mock home is set
     },
   };
 });
@@ -893,7 +893,7 @@ describe("a staged update whose running host refuses the claim", () => {
   ] as const;
 
   it.each(refusals)(
-    "$denied ends the real apply failed with its sentence after one @1.3 claim",
+    "$denied ends the real apply failed with its sentence after one @1.4 claim",
     async ({ denied, code, message }) => {
       computerAt(TODAYS_LIST);
       const incumbent = door;
@@ -923,11 +923,12 @@ describe("a staged update whose running host refuses the claim", () => {
       expect(incumbent.claimShutdowns).toHaveLength(1);
       const claim = incumbent.claimShutdowns[0];
       if (claim === undefined) throw new Error("expected the shutdown claim");
-      expect(claim.schemaVersion).toEqual({ major: 1, minor: 3 });
+      expect(claim.schemaVersion).toEqual({ major: 1, minor: 4 });
       expect(claim.params).toMatchObject({
         intent: "restart",
         restartCause: "update",
       });
+      expect(claim.params).not.toHaveProperty("purpose", "removal");
       expect(computer.relaunch).not.toHaveBeenCalled();
 
       const recorded = await readUpdateAttemptRecord(hostHome);
@@ -1038,8 +1039,8 @@ describe("a staged update whose running host refuses the claim", () => {
 // host directory under that home, so the child must be given that same slot.
 function statusProcessEnv(homePath: string): { [key: string]: string } {
   const env: { [key: string]: string } = {
-    HOME: homePath,
-    USERPROFILE: homePath,
+    HOME: homePath, // home-use HOME child status subprocess
+    USERPROFILE: homePath, // home-use USERPROFILE child status subprocess
     PATH: process.env.PATH ?? "/usr/bin:/bin",
   };
   const slot = process.env.DEV_DESKTOP_SLOT;

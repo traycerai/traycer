@@ -17,21 +17,8 @@ export interface PressStartActivation {
  * Activation that fires on PRESS rather than on click, for the window
  * narrator's `Open settings`.
  *
- * WHY THIS EXISTS - measured, not theorised. The narrator's card is replaced
- * whenever the authority's verdict changes, with no input from the person. A CDP
- * capture of a real press on an `Open settings` button whose surface was
- * replaced mid-press recorded:
- *
- *   pointerdown -> the button
- *   mousedown   -> the button
- *   mouseup     -> the tree that replaced it, 198ms later
- *   (no click event at all)
- *
- * Chromium emitted NO click, because the pressed element had been removed from
- * the document before release. `onClick` therefore never ran, the navigation
- * never happened, and the user saw an unchanged screen - the whole reported bug.
- * The button's lifetime on that machine was ~300-500ms per launch, so
- * a press only has to be slightly late to straddle a hand-off.
+ * A verdict change can replace the narrator card between pointerdown
+ * and release. Chromium can then omit the click on the removed button.
  *
  * Do not "fix" this back to a plain `onClick`, and do not try to hold the
  * surface still while a pointer is down: pointer capture does not survive the

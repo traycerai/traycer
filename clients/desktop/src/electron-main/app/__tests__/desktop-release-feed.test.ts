@@ -502,20 +502,6 @@ describe("validateDesktopReleaseManifest", () => {
 
     expect(result).toEqual({ ok: true });
   });
-
-  it("accepts a fully valid manifest", () => {
-    const result = validateDesktopReleaseManifest(
-      validManifest,
-      "latest-mac.yml",
-      manifestUrl,
-      manifestCandidate,
-      null,
-      "23.5.0",
-      false,
-    );
-
-    expect(result).toEqual({ ok: true });
-  });
 });
 
 describe("validateDesktopReleaseManifest macOS architecture filtering", () => {

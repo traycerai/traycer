@@ -2,7 +2,6 @@ import type { BrowserViewNativeTabCapability } from "@traycer-clients/shared/pla
 
 type ActivationState = "provisioning" | "failed" | "provisioned" | "accepted";
 
-/** Owns the legal lifecycle transitions of one host-owned Electron guest. */
 export class NativeBrowserViewLifecycle {
   private readonly provisioning =
     Promise.withResolvers<BrowserViewNativeTabCapability>();

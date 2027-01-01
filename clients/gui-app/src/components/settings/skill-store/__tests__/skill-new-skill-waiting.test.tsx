@@ -148,18 +148,14 @@ describe("the review of a new skill waiting for approval", () => {
 
     const review = await openReview(user);
 
-    expect(
-      within(review).getByRole("heading", { name: "pr-review" }),
-    ).toBeTruthy();
+    within(review).getByRole("heading", { name: "pr-review" });
     expect(within(review).getByText("New skill from Scribe")).toBeTruthy();
     expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
     expect(within(review).queryByText(/^Change from/)).toBeNull();
     expect(within(review).queryByText("Now")).toBeNull();
     expect(within(review).queryByText("Proposed")).toBeNull();
     expect(within(review).queryByTestId("diff-patch")).toBeNull();
-    expect(
-      await within(review).findByText(/Read the whole diff first/),
-    ).toBeTruthy();
+    await within(review).findByText(/Read the whole diff first/);
     const text = review.textContent;
     const descriptionAt = text.indexOf(
       "Review a pull request before it merges.",
@@ -184,12 +180,8 @@ describe("the review of a new skill waiting for approval", () => {
     const choice = labeledModeSelectOf(review, "Mode");
     expect(modeValue(choice)).toBe("Supervised");
     expect(choice.hasAttribute("disabled")).toBe(false);
-    expect(
-      within(review).getByRole("button", { name: "Decline" }),
-    ).toBeTruthy();
-    expect(
-      within(review).getByRole("button", { name: "Approve" }),
-    ).toBeTruthy();
+    within(review).getByRole("button", { name: "Decline" });
+    within(review).getByRole("button", { name: "Approve" });
     expect(
       within(review).queryByText("Waiting for an admin of Acme."),
     ).toBeNull();
@@ -324,7 +316,6 @@ describe("the review of a new skill waiting for approval", () => {
     const status = within(review).getByText("Loading skill change");
     expect(status.getAttribute("role")).toBe("status");
     const body = review.querySelector('[aria-busy="true"]');
-    expect(body).toBeInstanceOf(HTMLElement);
     if (!(body instanceof HTMLElement)) {
       throw new Error("expected a busy review body");
     }
@@ -340,7 +331,6 @@ describe("the review of a new skill waiting for approval", () => {
     ).toBeNull();
     expect(within(review).queryByText(/Read the whole diff first/)).toBeNull();
     const footer = review.querySelector('[data-slot="dialog-footer"]');
-    expect(footer).toBeInstanceOf(HTMLElement);
     if (!(footer instanceof HTMLElement)) {
       throw new Error("expected the review footer to remain mounted");
     }
@@ -351,23 +341,17 @@ describe("the review of a new skill waiting for approval", () => {
 
     release();
 
-    expect(
-      await within(review).findByText(/Read the whole diff first/),
-    ).toBeTruthy();
+    await within(review).findByText(/Read the whole diff first/);
     expect(body.getAttribute("aria-busy")).toBe("false");
     // The same line, said empty once read.
     expect(status.isConnected).toBe(true);
     expect(status.textContent).toBe("");
-    expect(
-      within(review).getByText("Review a pull request before it merges."),
-    ).toBeTruthy();
+    within(review).getByText("Review a pull request before it merges.");
     expect(within(review).getByText("Why: Tightened the steps.")).toBeTruthy();
     expect(within(review).getByText("Who gets it")).toBeTruthy();
     expect(within(review).getByText("All of Acme")).toBeTruthy();
     expect(within(review).getByRole("combobox", { name: "Mode" })).toBeTruthy();
-    expect(
-      within(review).getByRole("button", { name: "SKILL.md" }),
-    ).toBeTruthy();
+    within(review).getByRole("button", { name: "SKILL.md" });
     expect(footer.isConnected).toBe(true);
     await waitFor(() => {
       expect(decision("Approve").hasAttribute("disabled")).toBe(false);
@@ -392,9 +376,7 @@ describe("the review of a new skill waiting for approval", () => {
     });
     const user = userEvent.setup();
     const review = await openReview(user);
-    expect(
-      await within(review).findByText(/Read the whole diff first/),
-    ).toBeTruthy();
+    await within(review).findByText(/Read the whole diff first/);
     await waitFor(() => {
       expect(
         within(review)
@@ -412,9 +394,7 @@ describe("the review of a new skill waiting for approval", () => {
 
     const again = await openReview(user);
 
-    expect(
-      await within(again).findByText("Couldn't read this skill."),
-    ).toBeTruthy();
+    await within(again).findByText("Couldn't read this skill.");
     expect(within(again).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(
       within(again)
@@ -482,11 +462,9 @@ describe("the review of a new skill waiting for approval", () => {
     const review = await openReview(user);
 
     expect(within(review).getByText("New skill from Scribe")).toBeTruthy();
-    expect(
-      await within(review).findByText(
-        "Agents in Acme already use it. Declining takes it away from them.",
-      ),
-    ).toBeTruthy();
+    await within(review).findByText(
+      "Agents in Acme already use it. Declining takes it away from them.",
+    );
     expect(within(review).queryByText("Now")).toBeNull();
     expect(
       within(review).getByRole("combobox", { name: "Mode" }).textContent,

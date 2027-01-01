@@ -142,6 +142,7 @@ function warmTask(): void {
 const TEAM_BOT = "team-bot";
 const TEAM_ORPHAN = "team-orphan";
 const TEAM_THREAD = "team-thread";
+const TEAM_WORKER = "team-worker";
 const TEAM_CREATED_HERE = "team-created-here";
 const TEAM_PARENT = "team-parent";
 
@@ -151,7 +152,7 @@ function teamRecord(
   chatId: string,
   parentChatId: string | null,
   options: {
-    readonly chatKind?: "bot" | "thread";
+    readonly chatKind?: "agent" | "bot" | "thread";
     readonly threadOf?: string;
     readonly firstMessageAt?: number;
     readonly parentKind?: ChatParentKind;
@@ -179,6 +180,10 @@ function teamCensusRecords(
       chatKind: "thread",
       threadOf: TEAM_ORPHAN,
       firstMessageAt: 2,
+      parentKind: "chat",
+    }),
+    teamRecord(TEAM_WORKER, TEAM_ORPHAN, {
+      chatKind: "agent",
       parentKind: "chat",
     }),
     teamRecord(TEAM_CREATED_HERE, null, {}),
@@ -234,6 +239,7 @@ async function captureTeamRows(): Promise<{
   readonly threadIds: ReadonlyArray<string | undefined>;
   readonly botMenu: boolean;
   readonly offersNewThread: ReadonlyArray<boolean>;
+  readonly workerIds: ReadonlyArray<string>;
 }> {
   const ids = [TEAM_BOT, TEAM_ORPHAN, TEAM_CREATED_HERE];
   return {
@@ -250,6 +256,9 @@ async function captureTeamRows(): Promise<{
       await offersNewThread(TEAM_ORPHAN),
       await offersNewThread(TEAM_CREATED_HERE),
     ],
+    workerIds: screen
+      .queryAllByTestId("task-panel-worker-row")
+      .map((row) => row.getAttribute("data-chat-id") ?? ""),
   };
 }
 
@@ -389,14 +398,12 @@ afterEach(() => {
   useDesktopDialogStore.setState(useDesktopDialogStore.getInitialState(), true);
 });
 
-async function searchTeamOrphan() {
+async function searchTeam(query: string, resultName: RegExp) {
   const user = userEvent.setup();
   const input = screen.getByTestId("task-panel-bots-search-input");
-  await user.type(input, "Team team-orphan");
+  await user.type(input, query);
   const results = await screen.findByRole("region", { name: "Results" });
-  const title = within(results).getByRole("button", {
-    name: /^Bot:\s*Team team-orphan/,
-  });
+  const title = within(results).getByRole("button", { name: resultName });
   const found = {
     kind: title.closest("li")?.dataset.resultKind,
     text: title.textContent,
@@ -410,6 +417,7 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     coolAllEpics();
     warmTeamCensusTask();
     useTaskPanelStore.getState().setThreadFilter("tab-1", "all");
+    useTaskPanelStore.getState().setShowWorkers("tab-1", true);
     noteChatCreatedHere(TEAM_CREATED_HERE);
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
     renderBotsTab();
@@ -425,6 +433,7 @@ describe("the task panel's Bots list while chats carry a reason", () => {
       uncheckedChatIds: teamUnchecked([
         TEAM_BOT,
         TEAM_ORPHAN,
+        TEAM_WORKER,
         TEAM_CREATED_HERE,
       ]),
       setAsideChatIds: [],
@@ -433,17 +442,22 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     setResult(oldFrame);
     const oldState = await captureTeamRows();
 
-    const oldSearch = await searchTeamOrphan();
+    const oldSearch = await searchTeam(
+      "Team team-orphan",
+      /^Bot:\s*Team team-orphan/,
+    );
+    const oldWorkerSearch = await searchTeam(
+      "Team team-worker",
+      /Team team-worker/,
+    );
 
     // The new host frame omits the synthetic team entries.
-    cleanup();
     setResult({
       runId: 0,
       outcome: "done",
       uncheckedChatIds: [],
       setAsideChatIds: [],
     });
-    renderBotsTab();
     const newState = await captureTeamRows();
 
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -478,7 +492,14 @@ describe("the task panel's Bots list while chats carry a reason", () => {
       recordsBeforeStandInChanges,
     );
 
-    const newSearch = await searchTeamOrphan();
+    const newSearch = await searchTeam(
+      "Team team-orphan",
+      /^Bot:\s*Team team-orphan/,
+    );
+    const newWorkerSearch = await searchTeam(
+      "Team team-worker",
+      /Team team-worker/,
+    );
 
     setResult({
       runId: 0,
@@ -510,6 +531,7 @@ describe("the task panel's Bots list while chats carry a reason", () => {
         rows: [TEAM_BOT, TEAM_CREATED_HERE, TEAM_ORPHAN],
         powers: ["unchecked", "unchecked", "unchecked"],
         threadIds: [TEAM_THREAD],
+        workerIds: [TEAM_WORKER],
         botMenu: true,
         offersNewThread: [false, false],
       },
@@ -517,6 +539,7 @@ describe("the task panel's Bots list while chats carry a reason", () => {
         rows: [TEAM_BOT, TEAM_CREATED_HERE, TEAM_ORPHAN],
         powers: ["unknown", "unknown", "full"],
         threadIds: [TEAM_THREAD],
+        workerIds: [TEAM_WORKER],
         botMenu: true,
         offersNewThread: [false, false],
       },
@@ -528,6 +551,8 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     expect([oldSearch.kind, newSearch.kind]).toEqual(["bot", "bot"]);
     expect(oldSearch.text).toContain("Couldn't be checked");
     expect(newSearch.text).not.toContain("Not ready yet");
+    expect(oldWorkerSearch.kind).toBe("agent");
+    expect(newWorkerSearch.kind).toBe("agent");
     expect(afterParent).toContain(TEAM_PARENT);
     expect(afterParent).not.toContain(TEAM_ORPHAN);
     expect(afterParent).toContain(TEAM_BOT);

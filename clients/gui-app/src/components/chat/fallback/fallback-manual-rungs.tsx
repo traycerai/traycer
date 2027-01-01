@@ -80,15 +80,9 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
  * host named, and let `chat.fallback.runManualRung` answer with a refusal the
  * card then states for the rest.
  *
- * That list used to carry a fourth item - "no traversal holds dispatch" - and
- * this component genuinely needed no gating of its own while it held. It does
- * not hold any more: the host defines the field during a `hold` too, so
- * `ManualRungActions` below carries the one gate that costs us, and its comment
- * says why the row cannot simply share the field.
- *
- * That also answers "hides them once a later turn exists": a later turn means
- * the host stops defining the value, and the affordances clear. There is no
- * hiding logic here to get wrong.
+ * The host may name an attempt during a `hold`. While the composer shows
+ * its routing card, that card owns the actions. A later turn clears the
+ * previous attempt's actions.
  *
  * ## Two rules that read as defensive and are not
  *
@@ -148,10 +142,7 @@ function ManualRungActions({
   // While the composer draws a routing card, THAT card owns the routing
   // conversation, and this row must not offer a second copy of it.
   //
-  // The host defines `lastFailedAttempt` during a `hold` as well - the field
-  // no longer means "no traversal holds dispatch" - so without this gate the
-  // row came back on beside the countdown: a filled `Switch to…` here, above a
-  // countdown offering its own. And this one is the leaseless one. The
+  // A `hold` can still have `lastFailedAttempt`. Only the
   // countdown's picker takes the choice lease that freezes the window; a pick
   // made here does not, so the user opens the picker, the window expires under
   // the popover, routing commits, and the pick is refused. That race is
@@ -203,10 +194,7 @@ type ChatActSlice = Pick<
  * reason as `useChatLastFailedAttempt`'s `emptySlice`, and the same answer a
  * closed session gives: nothing may be dispatched.
  *
- * Unreachable in practice, because a chat with no session also has no
- * `lastFailedAttempt` and the gate above this component has already returned
- * `null`. It exists so the hook below is unconditional rather than because the
- * state is expected.
+ * The fallback store lets the action hook run unconditionally.
  */
 const noSessionActSlice = create<ChatActSlice>()(() => ({
   access: null,
@@ -229,11 +217,7 @@ type FallbackActionStanding = "act" | "reconnecting" | "viewer";
  * Whether this chat would accept a fallback action right now - the ACT
  * CAPABILITY, read off the chat's own session.
  *
- * The card's affordances dispatch `chat.fallback.runManualRung`, a plain unary
- * RPC, and nothing on the client refused it: the buttons were gated on
- * `runManualRung.isPending` and on nothing else, so a VIEWER of someone else's
- * chat - or its owner while the chat stream is down - could fire a retry, a
- * wait, or a whole provider switch straight out of durable transcript.
+ * Stream gates cannot protect the unary `chat.fallback.runManualRung` RPC.
  *
  * `ErrorSegment` is durable transcript rendered from a message list, so nothing
  * upstream of it knows the chat's access at all - which is exactly why the
@@ -295,10 +279,9 @@ function useChatPersistedSettings(input: {
  * switch leads and the wait is its alternative; after anything
  * else Retry leads.
  *
- * Whether the switch is OFFERED is the host's `eligibleRungs` alone, and a
- * missing one is not explained here: "Switch to…" opens the full model picker,
- * so the host admits it whenever the chat has settings (clutter cuts,
- * 2026-09-27).
+ * Offering the full model picker also requires the host's switch rung,
+ * a failed tuple or saved settings to seed it, and a refusal state that
+ * leaves switching available. See `failedTurnSwitchOffered`.
  */
 function switchLeadsFor(attempt: LastFailedAttempt): boolean {
   return (
@@ -329,21 +312,10 @@ function orderedManualActions(input: {
  *
  * ## Why this is a THIRD component
  *
- * The same reason the file already gives for the first split, applied to the
- * gates above: *"gating with an early `return null` inside one component would
- * not do"*. That doc was written about the host hooks; it is just as true of
- * the reporting state and the refusal note, and this component exists because
- * the second gate was originally the early return it warns against.
- *
- * The error row is NOT a stable surface for a delayed answer. `ErrorSegment`
- * renders `FallbackManualRungActions` for any row carrying a `turnId`, and
- * nothing about that changes when the attempt does - so a gate above turning
- * `false` used to leave this component **mounted and rendering nothing**, with
- * the per-render layout effect in `useFallbackOutcomeReporting` still
- * republishing "an inline surface answers" on every null render. A refusal then
- * arriving after the frame that removed the row (which is what
- * `attempt_not_latest` MEANS) deferred to an inline note that was no longer
- * rendering, and was delivered **nowhere**.
+ * `ErrorSegment` can stay mounted after the attempt changes. Returning null
+ * would keep the layout effect in `useFallbackOutcomeReporting` claiming an
+ * inline surface on every render. A late refusal such as `attempt_not_latest`
+ * would then reach neither the vanished row nor the announcer.
  *
  * Splitting is what fixes it, rather than a cleverer predicate: unmounting runs
  * the reporting hook's cleanup, and releases this card's hold on the refusal -
@@ -484,11 +456,7 @@ function ManualRungAffordances({
       wait: waitUntil !== null && leaves.wait,
     },
   });
-  // Whether the RETRY is the request in flight, as opposed to a wait sent
-  // from the same hook. Without it a press got no answer at all: the button
-  // greyed for a moment, the affordances then vanished when the host stopped
-  // naming this attempt, and the next thing on screen was an identical error
-  // card - a sequence of correct steps that reads as a dead button.
+  // Retry and wait share one mutation but need separate progress feedback.
   const inFlightRung = runManualRung.isPending
     ? runManualRung.variables.rung
     : null;
@@ -706,10 +674,8 @@ function PendingDots() {
  * have, since both fields are optional and a button reading "Wait until
  * undefined" is worse than no button.
  *
- * The host now keeps the two in step - it restates the boundary its verdict
- * was decided against onto `failure` - and this second gate is where they were
- * seen apart: a Codex usage limit is stamped before its post-limit probe
- * answers, so it arrived `eligible` with no time and drew no button at all.
+ * A Codex usage limit can predate its post-limit probe. The host restates
+ * on `failure` the time boundary it used to decide eligibility.
  */
 function waitUntilLabel(
   attempt: LastFailedAttempt,

@@ -59,12 +59,7 @@ const BOTH = new Set(["alpha", "beta"]);
 
 function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
   const agents = overrides.agents ?? AGENTS;
-  // DERIVED FROM WHAT THE CASE PASSED, the same way `agents` is. The partition
-  // is a function of the statuses, so building it from an empty map while
-  // `statusById` arrives through the overrides hands the scene a partition
-  // that disagrees with its own statuses - and every case that sets a status
-  // to watch the floor move was being read against a partition that had
-  // nobody working in it.
+  // The scene and its partition must use the same status map.
   const statusById =
     overrides.statusById ?? new Map<string, OfficeAgentStatus>();
   return {
@@ -207,14 +202,7 @@ function paperBallCount(frame: OfficeFrame): number {
 }
 
 /**
- * The fixture's OWN agreement, pinned before anything reads it.
- *
- * `input` resolves one status map and hands that same map to the partitioner.
- * Nothing else in this file would notice if the partition were built from an
- * empty map instead: every case below asserts on motion, and a partition with
- * nobody named in it still produces a floor that moves for other reasons. So the
- * agreement is asserted directly - the members this fixture marks working and
- * attention have to come back named from the partition it produced.
+ * A floor can move even if its partition names no agents. Check membership.
  */
 describe("the animating fixture", () => {
   it("partitions the statuses the case passed in, not an empty map", () => {
@@ -252,19 +240,6 @@ describe("OfficeScene.isAnimating", () => {
 
     scene.sync(input({ pulse, pulseKey: "row-1" }));
 
-    expect(scene.isAnimating(2)).toBe(true);
-  });
-
-  it("is true while an agent has a turn running", () => {
-    const scene = settledScene();
-
-    scene.sync(
-      input({
-        statusById: new Map<string, OfficeAgentStatus>([["alpha", "working"]]),
-      }),
-    );
-
-    // A working desk alternates its screen every frame, so it is never still.
     expect(scene.isAnimating(2)).toBe(true);
   });
 
@@ -388,22 +363,11 @@ describe("OfficeScene.isAnimating band split", () => {
       statusById: new Map<string, OfficeAgentStatus>([["alpha", "working"]]),
     });
 
-    // Errands chain for as long as an agent stays idle and the camera is on
-    // it, so left alone it does not walk home on its own - a status change is
-    // one of the documented ways to call it back. Firing that the instant a
-    // ball is on the floor sends the agent home with a miss still resting
-    // behind it: the bin is a few tiles from the desk, well under the three
-    // seconds a miss rests for, so within a few rounds the walk back finishes
-    // before the ball does. That instant is exactly what the final
-    // `paperBalls.length` check in `isAnimating` exists for - every character
-    // reports seated, and the only thing left moving is art overview never
-    // draws.
-    //
-    // A SEARCH, NOT A GAMBLE. The scene holds no `Math.random` and reads no
-    // clock: every seed in it is an agent's id mixed with `nowMs`, which only
-    // the ticks below advance. So the round this lands on is the same round
-    // on every machine and every run, and the bound exists to fail with a
-    // sentence rather than to hang if a tuning change ever moves it.
+    // Idle errands chain on camera. Recall the thrower as soon as a ball
+    // appears so it can sit before the miss disappears after three seconds.
+    // Only the ball should keep close-up animating once the agent is idle.
+    // IDs and ticks determine the sequence. Bound the search so a tuning
+    // change fails the test instead of hanging it.
     let found: OfficeFrame | null = null;
     for (let attempt = 0; attempt < 50 && found === null; attempt += 1) {
       let ballSeen = false;

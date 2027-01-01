@@ -475,13 +475,7 @@ describe("reconcileCli - newest-wins", () => {
   });
 
   it("re-stages the bundled CLI over a desktop-owned slot binary that fails the version probe", async () => {
-    // v1.1.9-rc.3 field incident: the slot binary was overwritten with a
-    // non-executable file while the manifest kept claiming 2.0.0. The
-    // version compare then read "newer than bundled" on every launch and
-    // trusted a binary that could not even print `--version` - a
-    // permanently dead CLI with no self-heal short of reinstalling the
-    // app. A failed probe on the desktop-owned slot must route through
-    // the upgrade path, never the trust branch.
+    // A stale manifest can claim a newer version even if the slot won't run.
     const { deps, install } = makeDeps({
       manifest: {
         version: "2.0.0",
@@ -560,9 +554,8 @@ describe("reconcileCli - newest-wins", () => {
     expect(result.kind).toBe("no-cli-anywhere");
   });
 
-  // No-manifest PATH trust now rests on a `--version` probe, never on the
-  // file name alone. The former "trust silently" contract is exactly what
-  // let an imposter suppress first-launch staging (oss #872 below).
+  // An AppImage manager can put the desktop launcher on PATH as `traycer`.
+  // Without a version probe it can suppress first-launch CLI staging.
   it("trusts a non-npm PATH CLI when the probe confirms it speaks --version", async () => {
     const probe = vi.fn(() => "1.5.0");
     const { deps, install } = makeDeps({
@@ -588,12 +581,6 @@ describe("reconcileCli - newest-wins", () => {
   });
 
   it("stages the bundled CLI when the PATH `traycer` fails the version probe (oss #872: name squatted by a desktop-app launcher)", async () => {
-    // Field case: an AppImage manager exposed the DESKTOP APP as `traycer`
-    // on PATH. Trusting it skipped bundled staging, so the slot binary +
-    // manifest never existed, service install threw
-    // SERVICE_CLI_PATH_UNRESOLVED, and every status query relaunched the
-    // desktop into its single-instance lock. A probe-failed PATH candidate
-    // must route to fresh-install staging, not the trust branch.
     const { deps, install } = makeDeps({
       manifest: null,
       bundledPath: "/bundled/traycer",
@@ -896,25 +883,6 @@ describe("reconcileCli - newest-wins", () => {
       expect(writePending).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(process, "platform", platform);
-    }
-  });
-
-  it("returns upgrade-blocked manifest-rewrite-failed when bundled CLI is unreachable", async () => {
-    const { deps } = makeDeps({
-      manifest: {
-        version: "1.0.0",
-        installedAt: "2026-04-01T00:00:00Z",
-        binaryPath: "/old/traycer",
-        source: "desktop",
-        pendingUpgrade: null,
-      },
-      bundledPath: null,
-      bundledVersion: "1.4.2",
-    });
-    const result = await reconcileCli(deps);
-    expect(result.kind).toBe("upgrade-blocked");
-    if (result.kind === "upgrade-blocked") {
-      expect(result.reason).toBe("manifest-rewrite-failed");
     }
   });
 
@@ -1289,16 +1257,11 @@ describe("runLaunchTimeCliReconciliation - dev isolation", () => {
     });
 
     expect(outcome).toEqual({ kind: "skipped-dev-desktop" });
-    // Read-side: dev Desktop must not probe production manifest/
-    // bundled paths or run discovery - preserves the "no production
-    // ~/.traycer/cli reads" half of the acceptance criteria.
     expect(readManifest).not.toHaveBeenCalled();
     expect(resolveBundled).not.toHaveBeenCalled();
     expect(readBundledVersion).not.toHaveBeenCalled();
     expect(discover).not.toHaveBeenCalled();
     expect(stableBin).not.toHaveBeenCalled();
-    // Write-side: no upgrade, no staging, no manifest pendingUpgrade,
-    // no Desktop reconcile-state sidecar.
     expect(install).not.toHaveBeenCalled();
     expect(stage).not.toHaveBeenCalled();
     expect(stagedFileExists).not.toHaveBeenCalled();

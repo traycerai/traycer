@@ -115,15 +115,9 @@ describe("hostAppVersionFromDirectoryEntry", () => {
 });
 
 /**
- * `hostIsBehindClient` exists separately from `describeVersionSkew` because
- * that function's job is to produce copy for a failure ALREADY attributed to
- * a skew - its fallback branch warns and defaults to host-update copy for
- * versions it cannot compare, which is the right behavior for a caller that
- * has already decided something is wrong, and the wrong one for a caller that
- * is merely wondering whether an update would help. A surface with no
- * handshake verdict (the chat tile's stalled-load pane) must get a plain
- * `false` on unparsable or missing versions, never a warning and an update
- * offer aimed at a host that may be perfectly current.
+ * describeVersionSkew assumes diagnosed skew and can warn and suggest a host
+ * update. Without a verdict, missing or unparseable versions must yield false
+ * without warning or offering an update.
  */
 describe("hostIsBehindClient", () => {
   it("is true when the host version is older than the client", () => {

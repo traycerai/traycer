@@ -182,16 +182,10 @@ function approvalExpired(): CliError {
  * sign-in take a deliberate keystroke. Prompt and echo go to stderr so a piped
  * stdout carries only the command's own output.
  *
- * With a deadline, the prompt is two lines - the claim's remaining window
- * above the question - and it is readline that redraws them once a second,
- * through `setPrompt` + `prompt(true)`, which repaints the whole prompt and
- * the answer typed so far with the cursor where it was. Writing the clock to
- * the stream directly would land on readline's own line and walk over the
- * question, or over a half-typed answer, on a prompt whose whole point is
- * being read carefully. The redraw is only asked for where readline will
- * repaint (a terminal that is not `TERM=dumb`): anywhere else readline prints
- * the prompt again per tick instead, and the first line then simply states
- * the window once.
+ * Let readline redraw the countdown once a second with prompt(true) to
+ * preserve the cursor and partially typed answer. Direct writes could
+ * overwrite either line. Without a TTY or with TERM=dumb, show the window
+ * once because readline would append a new prompt on each tick.
  */
 async function askApproval(
   ctx: CommandContext,
@@ -225,16 +219,8 @@ async function askApproval(
         }, 1_000);
   try {
     const answer = await new Promise<string>((resolve) => {
-      // Registered BEFORE `question`, not after: stdin can already be at EOF
-      // when the prompt goes up (a piped or closed input), in which case the
-      // close lands during `question` itself and a listener attached on the
-      // next line would never hear it - the flow then waits forever on an
-      // answer that can no longer come.
-      //
-      // Ctrl-D ends the stream without ever answering, and `question`'s
-      // callback never fires. Closing is not a yes, so it resolves to the same
-      // empty answer a bare newline gives and the default-to-NO rule below
-      // does the rest.
+      // Register before question(), which can close synchronously at EOF.
+      // Ctrl-D skips the answer callback. Treat it as the default refusal.
       rl.once("close", () => {
         resolve("");
       });

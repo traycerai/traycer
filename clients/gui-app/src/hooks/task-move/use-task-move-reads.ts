@@ -1,4 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { subscribeLiveChatSessions } from "@/hooks/epic/use-epic-activity-status";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { useQueryClient } from "@tanstack/react-query";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
@@ -168,7 +177,7 @@ export function useTaskMoveReads(
     () => activeTurnIdsOf(activityTiers),
     [activityTiers],
   );
-  const runningShellChatIds = runningManagedShellChatIds(target.taskId);
+  const runningShellChatIds = useRunningManagedShellChatIds(target.taskId);
 
   const inputs: MoveInputs = {
     direction,
@@ -201,21 +210,32 @@ export function useTaskMoveReads(
   };
 }
 
-function runningManagedShellChatIds(taskId: string): ReadonlySet<string> {
-  const running = new Set<string>();
-  for (const handle of getChatSessionRegistry().listHandles()) {
-    if (handle.epicId !== taskId) continue;
-    const hasShell = handle.store
-      .getState()
-      .managedCommands.some(
-        (command) =>
-          command.status.state === "running" ||
-          command.starting === true ||
-          command.stopPending === true,
-      );
-    if (hasShell) running.add(handle.chatId);
-  }
-  return running;
+function hasManagedShell(state: ChatSessionState): boolean {
+  return state.managedCommands.some(
+    (command) =>
+      command.status.state === "running" ||
+      command.starting === true ||
+      command.stopPending === true,
+  );
+}
+
+function useRunningManagedShellChatIds(taskId: string): ReadonlySet<string> {
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      subscribeLiveChatSessions(taskId, "all", hasManagedShell, onChange),
+    [taskId],
+  );
+  const ids = useSyncExternalStore(subscribe, () =>
+    getChatSessionRegistry()
+      .listHandles()
+      .filter(
+        (handle) =>
+          handle.epicId === taskId && hasManagedShell(handle.store.getState()),
+      )
+      .map((handle) => handle.chatId)
+      .join("\n"),
+  );
+  return useMemo(() => new Set(ids === "" ? [] : ids.split("\n")), [ids]);
 }
 
 function useComputersNotInPersonal(

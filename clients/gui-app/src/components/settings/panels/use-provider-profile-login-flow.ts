@@ -374,16 +374,13 @@ const CODE_PASTE_RESTART_LIMIT_MESSAGES: Record<CodePasteRestartCause, string> =
  *  rolling kill timer while still bounding call frequency during sustained
  *  typing. */
 const CODE_PASTE_TOUCH_THROTTLE_MS = 45_000;
-const CODE_PASTE_KEEPALIVE_INTERVAL_MS = 60_000;
+const LOGIN_KEEPALIVE_INTERVAL_MS = 60_000;
 
 type AwaitLoginResult = ResponseOfMethod<
   HostRpcRegistry,
   "providers.awaitLogin"
 >;
 
-/** What a settled `providers.awaitLogin` response means for the current
- *  attempt - computed by the pure classifiers below, acted on by
- *  `beginLogin`'s success handler. */
 type AwaitLoginResolution =
   | {
       readonly kind: "authenticated";
@@ -495,6 +492,13 @@ function classifyAwaitResultForAttempt(
       );
 }
 
+function targetRefusalOf(
+  target: ProviderLoginTarget | null,
+  answer: ProviderStartLoginAnswer,
+): ProviderLoginTargetRefusal | null {
+  return target === null ? null : (answer.targetRefusal ?? null);
+}
+
 /**
  * Why a final `providers.startLogin` answer is not a started sign-in, or null
  * when it is one.
@@ -547,10 +551,6 @@ export type ProviderProfileLoginFlowCodePastePhase =
   | "submitting"
   | "verifying";
 
-/**
- * What a sign-in the host has, with no row to use, says: its account is not
- * ready yet, or the list records it removed.
- */
 export function resultWithoutRow(
   flowState: ProviderProfileLoginFlowState,
 ): string | null {
@@ -626,9 +626,12 @@ interface UseProviderProfileLoginFlowInput {
   readonly existingProfileId: string | null;
   readonly listedEnvironmentId?: string | null;
   readonly retainAwaitOnUnmount?: boolean;
+  /** The caller holds the start back: what the computer supports or the team
+   *  allows is unanswered, or says no. The target is then judged at the press,
+   *  and nothing asks the host for a start: not a rejected code, and not an
+   *  attempt still waiting for the provider to download or come up. */
+  readonly startHeld?: boolean;
   readonly onAmbientAuthenticated?: () => void;
-  /** Source of the `codePaste` capability gate - see
-   *  `ProviderProfileLoginFlowCodePaste.enabled`. */
   readonly loginCapability: ProviderLoginCapability | null;
   readonly startLogin: StartLoginMutation;
   readonly awaitLogin: AwaitLoginMutation;
@@ -640,8 +643,7 @@ interface UseProviderProfileLoginFlowInput {
    *  from a press, and only when the previous attempt ended on a failed
    *  install that a retry can move. */
   readonly ensurePack: EnsurePackMutation;
-  /** Copy for the two failure edges - distinct per mode to match each
-   *  dialog's existing wording. */
+  /** Each dialog supplies its own wording for the two failure cases. */
   readonly failureMessages: {
     readonly notStarted: string;
     readonly notFinished: string;
@@ -655,7 +657,6 @@ interface UseProviderProfileLoginFlowInput {
 export interface ProviderProfileLoginFlow {
   readonly mode: ProviderProfileLoginFlowMode;
   readonly state: ProviderProfileLoginFlowState;
-  /** Either of the flow's own mutations in flight. */
   readonly busy: boolean;
   /** `providers.startLogin` specifically - the "queued behind another
    *  sign-in" wording only applies while this request, not `awaitLogin`,
@@ -674,6 +675,8 @@ export interface ProviderProfileLoginFlow {
     readonly antigravityMethod?: AntigravityLoginMethod | null;
   }) => void;
   readonly cancel: () => void;
+  /** A dismissed dialog gives up its hold even during a code exchange. */
+  readonly releaseOnClose: () => void;
   /** Never starts a sign-in. */
   readonly retryListRead: () => void;
   readonly listRereadPending: boolean;
@@ -693,32 +696,10 @@ export interface ProviderProfileLoginFlow {
 }
 
 /**
- * Shared OAuth login-flow state machine (multi-profile UX overhaul):
- * owns the start -> starting -> waiting -> identity | failed transitions,
- * including cancellation before `startLogin` returns, and the three provider
- * login mutations shared by the add-profile dialog, the inline Settings
- * reauth panel, and the in-chat reauth banner's ambient OAuth reconnect.
- *
- * The banner's OAuth reconnect passes `mode: "reauth"` with
- * `existingProfileId: null` (the ambient, no-profile-picker identity that
- * predates per-profile management) - `beginLogin` runs the full
- * waiting/code-paste machinery against it exactly like a known-profile
- * reauth, but success is judged differently (see `settleAttempt`): the
- * ambient case has no profile row to check, only the re-probed top-level
- * `state.auth.status`, and a successful resolution returns straight to
- * `start` instead of `identity` - the caller's own live subscription (the
- * reauth gate) reacts to the re-probed auth status on its own, matching
- * the ambient flow's pre-code-paste `onSettled` behavior.
- *
- * Also owns the code-paste sub-flow within `waiting`:
- * submitting a pasted code, a throttled keepalive, and bounded
- * auto-restart when the host reports the submitted code was rejected or the
- * login child already died. This never introduces a new top-level state -
- * the paste field is always visible within `waiting`.
- * `settleAttempt` is the two-sided join
- * that decides what a `waiting` attempt resolves to once `awaitLogin` and
- * `submitLoginCode` have both had a chance to weigh in - see its own doc
- * comment for the exact rules.
+ * Share OAuth start, early cancellation, code paste, keepalive and bounded
+ * restarts across profile setup and reauthentication. Ambient reauth checks
+ * the re-probed top-level auth status instead of a profile row. On success
+ * it returns to start so the banner can react (see `settleAttempt`).
  *
  * Callers render their own UI per `state.kind`; profile naming/coloring stays
  * outside this machine. Callers remain conditionally mounted so closing
@@ -766,7 +747,9 @@ export function useProviderDestinationLoginFlow(
     onFailed,
   } = input;
   const [state, setState] = useState<ProviderProfileLoginFlowState>(() =>
-    target !== null && !providerLoginDestinationSupported(targetClient)
+    target !== null &&
+    input.startHeld !== true &&
+    !providerLoginDestinationSupported(targetClient)
       ? { kind: "target-refused", targetRefusal: "unsupported-computer" }
       : { kind: "start" },
   );
@@ -839,11 +822,8 @@ export function useProviderDestinationLoginFlow(
   // the host's login stops waiting for that login too.
   const awaitAbortRef = useRef<AbortController | null>(null);
   const attemptProfileRef = useRef<string | null>(null);
-  // Two-sided settlement join for the current attempt (see `settleAttempt`'s
-  // doc comment): `awaitLogin` and `submitLoginCode` can resolve in either
-  // order, so each side latches its own verdict into one of these refs and
-  // calls the shared arbiter - never acts unilaterally. Reset per attempt in
-  // `beginLogin`, never compared across attempts.
+  // Either side can finish first. Reset both verdicts per attempt and
+  // let settleAttempt decide once it has the evidence it needs.
   const awaitOutcomeRef = useRef<"authenticated" | "notAuthenticated" | null>(
     null,
   );
@@ -877,6 +857,7 @@ export function useProviderDestinationLoginFlow(
     readonly shareSkillsAndPlugins: boolean;
     readonly antigravityMethod?: AntigravityLoginMethod | null;
   }>({ label: null, shareSkillsAndPlugins: false });
+  const startHeldRef = useRef(false);
   // Forwarding ref breaks the `restart` <-> `beginLogin` cycle: `restart`
   // must be declared before `beginLogin` (which depends on it), so it can't
   // reference `beginLogin` directly.
@@ -1132,16 +1113,16 @@ export function useProviderDestinationLoginFlow(
     [mode, onFailed, providerId, releaseEndedAttempt],
   );
 
-  /**
-   * Auto-restart entry point, invoked from `settleAttempt` (the
-   * `codeRejected` case) or directly from `beginLogin`'s `awaitLogin`
-   * `onSuccess` (the `codeRejected` fast path, which is unconditional and
-   * does not wait on anything else).
-   */
+  // A rejected code restarts directly. An expired session goes through
+  // settleAttempt so an authenticated result can still win.
   const restart = useCallback(
     (cause: CodePasteRestartCause): void => {
       if (cancelRequestedRef.current) {
         finishCancellation(null);
+        return;
+      }
+      if (startHeldRef.current) {
+        fail(failureMessages.notFinished, "authentication", null, false);
         return;
       }
       if (restartCountRef.current >= CODE_PASTE_RESTART_CAP) {
@@ -1155,7 +1136,7 @@ export function useProviderDestinationLoginFlow(
         false,
       );
     },
-    [fail, finishCancellation],
+    [fail, failureMessages, finishCancellation],
   );
 
   /**
@@ -1168,20 +1149,11 @@ export function useProviderDestinationLoginFlow(
    * verdict (whichever side resolves second) always gets a chance to settle
    * the attempt instead of being silently dropped.
    *
-   * - `awaitOutcomeRef` unset: `awaitLogin` hasn't resolved yet - nothing to
-   *   decide regardless of `submitOutcomeRef`.
-   * - `"authenticated"`: terminal success, always - resolves immediately and
-   *   ignores `submitOutcomeRef` entirely (this is
-   *   the host's re-probed auth status, explicitly checked in `beginLogin`,
-   *   never just "a profile row is present" - `providers.list` keeps rows
-   *   for signed-out profiles too).
-   * - `"notAuthenticated"`: only a `submitOutcomeRef` of `"noActiveLogin"`
-   *   triggers the bounded restart; `"pending"` waits for that submit to
-   *   resolve before deciding anything; `"accepted"` or `"none"` (no
-   *   code-paste submit is relevant to this outcome) lands on the ordinary
-   *   not-finished path - `failed` for a profile-aware flow, a quiet
-   *   `start` for the ambient banner reconnect (matching its pre-code-paste
-   *   `onSettled` behavior).
+   * Wait for awaitLogin. A signed-out profile can still have a row, so
+   * require confirmed authentication, which wins even during submission.
+   * If unauthenticated, wait for a pending submission. Only noActiveLogin
+   * triggers a restart here. Other outcomes reset ambient reauth to start
+   * or fail the profile dialog.
    */
   const settleAttempt = useCallback(
     (thisAttemptId: number): void => {
@@ -1262,8 +1234,7 @@ export function useProviderDestinationLoginFlow(
         return;
       }
       if (outcome.kind === "failed") {
-        // Today's failed state, whole: its release retires only the answer
-        // the computer keeps for this sign-in, which undid nothing.
+        // On failure, release this attempt's holder if it has one.
         fail(
           outcome.message ?? failureMessages.notFinished,
           "authentication",
@@ -1311,7 +1282,6 @@ export function useProviderDestinationLoginFlow(
       retryPackFirst: boolean,
     ): void => {
       lastStartOptionsRef.current = options;
-      // A fresh attempt supersedes any pending ambient re-poll tick.
       clearRepollTimer();
       attemptIdRef.current += 1;
       const thisAttemptId = attemptIdRef.current;
@@ -1344,22 +1314,18 @@ export function useProviderDestinationLoginFlow(
         cancelRequested: false,
         progress: { kind: "opening" },
       });
-      // The outcome travels on `mutateAsync`'s promise, never on per-`mutate`
-      // callbacks. The Settings reauth panel starts this from a MOUNT effect,
-      // and under StrictMode (every dev build) that effect's setup -> cleanup
-      // -> setup unsubscribes the mutation's observer in between: TanStack
-      // then detaches the observer from the mutation already in flight and
-      // never re-attaches it. Its per-`mutate` callbacks are dropped and its
-      // `isPending` stays true for good, while the hook's own `onError` toast
-      // still fires - the dialog sat on "Opening the sign-in page…" under a
-      // "Couldn't start the sign-in flow" toast. The promise is the mutation's
-      // own `execute()`, which settles whatever its observer is doing.
-      //
-      // Per-`mutate` callbacks were also dropped once the caller unmounted,
-      // and a superseded attempt never heard its answer; the guard below keeps
-      // both of those, so an answer nobody is waiting for still stops here.
+      // StrictMode can detach the observer during the reauth mount effect,
+      // dropping per-mutate callbacks and leaving isPending stuck. The
+      // mutateAsync promise still settles. Ignore its answer after unmount
+      // or when a new attempt has superseded this one.
       const startAbandoned = (): boolean =>
         attemptIdRef.current !== thisAttemptId || unmountedRef.current;
+      // Stopped before the host was asked, so it holds nothing to release.
+      const endUnaskedStart = (): void => {
+        if (cancelRequestedRef.current) reportCancellation();
+        else if (!unmountedRef.current)
+          fail(failureMessages.notStarted, "authentication", null, false);
+      };
       // One question is not always the whole start: the host answers
       // `pending` while the provider's pack downloads or its login child is
       // still coming up, and the same question asked again attaches to that
@@ -1415,13 +1381,20 @@ export function useProviderDestinationLoginFlow(
             progress,
           });
         },
-        shouldStop: () => startAbandoned() || cancelRequestedRef.current,
+        shouldStop: () =>
+          startAbandoned() ||
+          cancelRequestedRef.current ||
+          startHeldRef.current,
         wait: waitForProviderLoginStart,
       }).then(
         (data) => {
           // A newer attempt asks the same question and attaches to the same
           // login, so whatever this answer holds is that attempt's now.
           if (attemptIdRef.current !== thisAttemptId) return;
+          if (data === null) {
+            endUnaskedStart();
+            return;
+          }
           // Address a validated destination by the handle the host opened.
           const nextProfileId = loginHandle(
             mode,
@@ -1463,8 +1436,7 @@ export function useProviderDestinationLoginFlow(
               "providers.startLogin",
             ),
           });
-          const targetRefusal =
-            target === null ? null : (data.targetRefusal ?? null);
+          const targetRefusal = targetRefusalOf(target, data);
           if (targetRefusal !== null) {
             setState({ kind: "target-refused", targetRefusal });
             return;
@@ -1492,14 +1464,10 @@ export function useProviderDestinationLoginFlow(
             kind: "waiting",
             profileId: nextProfileId,
             url: data.url,
-            // Test doubles (and a body that skipped 1.2 parse) omit the
-            // field; treat missing as "no device code" so the paste field
-            // still renders for Claude.
+            // Treat a missing device code as null so Claude can show paste.
             userCode: data.userCode ?? null,
           });
-          // Per-attempt budget for the ambient `authPending` re-poll (see
-          // the constant's doc comment). Scoped to this attempt's closure -
-          // an auto-restart mints a fresh attempt with a fresh budget.
+          // Each restart gets a fresh ambient authPending polling budget.
           let authPendingRepolls = 0;
           let lastSeenReaderCount: number | null = null;
           let awaitProfileId = nextProfileId;
@@ -1772,6 +1740,7 @@ export function useProviderDestinationLoginFlow(
   // from inside async mutation callbacks, well after the first commit.
   useEffect(() => {
     beginLoginRef.current = beginLogin;
+    startHeldRef.current = input.startHeld === true;
     settleOwedReleasesRef.current = settleOwedReleases;
     releaseLeaveOnUnmountRef.current = () => {
       if (
@@ -1945,6 +1914,11 @@ export function useProviderDestinationLoginFlow(
     state,
   ]);
 
+  const releaseOnClose = useCallback((): void => {
+    if (state.kind === "waiting") cancelProfile(state.profileId);
+    else if (state.kind === "starting") cancel();
+  }, [cancel, cancelProfile, state]);
+
   const submitCode = useCallback(
     (code: string): void => {
       // `state.profileId` may be `null` in the ambient reauth case - the
@@ -2000,34 +1974,22 @@ export function useProviderDestinationLoginFlow(
       attemptPasteEvidence?.version ?? null,
     );
 
-  // Keep the provider child alive throughout the browser-approval leg. Users
-  // may spend several minutes in account pickers or 2FA before interacting
-  // with the fallback field; field-only touches would let the host's rolling
-  // deadline expire first. The host's hard cap still bounds an abandoned but
-  // open flow, while leaving `waiting` synchronously clears this interval.
+  // A second view can join with less than one interval left on the child.
   useEffect(() => {
-    if (state.kind !== "waiting" || !codePasteEnabled) return;
-    const intervalId = window.setInterval(
-      touch,
-      CODE_PASTE_KEEPALIVE_INTERVAL_MS,
-    );
+    if (state.kind !== "waiting" || waitingForReaders) return;
+    touch();
+    const intervalId = window.setInterval(touch, LOGIN_KEEPALIVE_INTERVAL_MS);
     return () => window.clearInterval(intervalId);
-  }, [codePasteEnabled, state.kind, touch]);
+  }, [state.kind, touch, waitingForReaders]);
 
-  // Render-facing status comes directly from the submit mutation. A successful
-  // relay remains in the checking phase while this top-level flow is still in
-  // `waiting`; `awaitLogin` moves the flow away from that state when the real
-  // exchange settles. `reset()` keeps prior attempts from leaking forward.
+  // Keep verifying an accepted code while waiting for the exchange,
+  // except when waiting for readers.
   let codePastePhase: ProviderProfileLoginFlowCodePastePhase = "idle";
   if (submitLoginCode.isPending) codePastePhase = "submitting";
   else if (commitPending) codePastePhase = "verifying";
 
-  // The start leg's pending flag is `starting`, never `startLogin.isPending`.
-  // `beginLogin` enters `starting` right before `mutateAsync`, and only that
-  // promise's answer leaves it (or a known-profile reauth cancel, which
-  // unmounts its panel with it). Where the observer was detached (see
-  // `beginLogin`), `isPending` instead stays true forever: it would pin the
-  // step on "Opening the sign-in page…" and keep Retry disabled.
+  // Use starting for the start leg. StrictMode can leave the observer's
+  // isPending stuck and disable Retry (see beginLogin).
   return {
     mode,
     state,
@@ -2039,6 +2001,7 @@ export function useProviderDestinationLoginFlow(
         : null,
     start,
     cancel,
+    releaseOnClose,
     retryListRead,
     listRereadPending,
     cancelPending: cancelLogin.isPending,

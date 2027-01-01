@@ -30,6 +30,7 @@ import {
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
+  setPhoneStagingBuild,
   setRetentionProfile,
   waitForAppFonts,
 } from "@traycer-clients/gui-app";
@@ -269,6 +270,7 @@ function bootstrap(): void {
   // desktop side of that loop is a nonsense offer.
   setMobileApp(Capacitor.isNativePlatform());
   setArtifactSharingDogfoodEnvironment(config.environment);
+  setPhoneStagingBuild(config.environment === "staging");
   // MEMORY, not product: the installed app runs under iOS's 2 GB WebContent
   // ceiling, so it keeps fewer hidden tabs mounted and fewer epic / chat /
   // terminal sessions warm than the desktop does. Gated on the same native
@@ -374,12 +376,10 @@ function bootstrap(): void {
 /**
  * The rest of bootstrap, after the one thing the OS must be asked.
  *
- * `supportsDirectDownload()` is a plugin call, so the host cannot be built in
- * the same tick as the synchronous setup above. The ordering that matters is
- * unchanged: `pushRegistration.start` still runs after the host exists and
- * still before the first render, so a cold-start notification tap is captured
- * before the GUI mounts. What moved is that BOTH now happen one microtask
- * later than they used to, and on Android after a bounded device probe.
+ * Await supportsDirectDownload before building the host. Only Android
+ * needs a bounded device probe. Start push registration after constructing
+ * the host and before the first render so cold-start taps are captured
+ * before the GUI mounts.
  */
 async function mount(input: {
   readonly pushRegistration: MobilePushRegistration | null;

@@ -93,7 +93,6 @@ const host = vi.hoisted(() => ({
   /** What the editor holds when it is not the default text; `null` is `TYPED`. */
   content: null as JsonContent | null,
   installEditor: null as (() => void) | null,
-  /** Draw the body's `header` slot (the ideas row); off, the body draws none. */
   renderHeader: false,
   /** The words `insertDictatedText` was asked to put in the box, in order. */
   dictated: [] as Array<string>,
@@ -152,7 +151,6 @@ const host = vi.hoisted(() => ({
     }
   >(),
   createDispatchHostIds: [] as Array<string | null>,
-  /** Draws the real composer, editor and all, in place of the stub. */
   realBody: false,
 }));
 
@@ -232,7 +230,6 @@ export function setComposerPlacementFollowsEffective(follows: boolean): void {
   host.placementFollowsEffective = follows;
 }
 
-/** The host the mounted composer is placed on: what it handed `ComposerBody`. */
 export function composerPlacedHostId(): string | null {
   return host.composerHostId;
 }
@@ -314,6 +311,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertPlainText: () => undefined,
     insertDictatedText: (text) => {
       host.dictated.push(text);
@@ -404,11 +402,26 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
         props.editorRef.current = editorHandle();
       };
       if (host.realBody) return React.createElement(actual.ComposerBody, props);
+      const onSubmit =
+        host.observeSubmit === null
+          ? props.onSubmit
+          : () => {
+              const forward: () => unknown = props.onSubmit;
+              const observer = host.observeSubmit;
+              let value: unknown;
+              try {
+                value = forward();
+              } catch (error: unknown) {
+                observer?.({ kind: "threw", error });
+                return;
+              }
+              observer?.({ kind: "returned", value });
+            };
       const send = host.useRealSend
         ? React.createElement(ComposerSendButton, {
             canSubmit: props.canSubmit,
             attachmentPending: props.attachmentPending,
-            onSubmit: props.onSubmit,
+            onSubmit,
             activeTurnStatus: null,
             stopDisabled: true,
             onStopTurn: null,
@@ -419,21 +432,7 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
             {
               type: "button",
               disabled: props.isSubmitting || !props.canSubmit,
-              onClick:
-                host.observeSubmit === null
-                  ? props.onSubmit
-                  : () => {
-                      const forward: () => unknown = props.onSubmit;
-                      const observer = host.observeSubmit;
-                      let value: unknown;
-                      try {
-                        value = forward();
-                      } catch (error: unknown) {
-                        observer?.({ kind: "threw", error });
-                        return;
-                      }
-                      observer?.({ kind: "returned", value });
-                    },
+              onClick: onSubmit,
             },
             "Submit landing",
           );
@@ -621,7 +620,6 @@ vi.mock("@/components/chat/composer/use-profile-eligibility-gate", () => ({
 vi.mock("@/components/chat/composer/provider-reauth-banner", () => ({
   ProviderReauthBanner: () => null,
 }));
-/** Whether the person is speaking into the composer. */
 export const useDictationSession = create<{ readonly open: boolean }>(() => ({
   open: false,
 }));
@@ -995,10 +993,6 @@ export function payloadProfileId(
   throw new Error(`epic.create payload ${path.join(".")} is not a profile id`);
 }
 
-/**
- * How the composer gets its settings: none, its draft's shell, or its draft's
- * shell inside the draft surface the app wraps it in.
- */
 type ComposerMount = "plain" | "focus-row" | "draft-shell" | "draft-surface";
 
 function composerElement(
@@ -1111,7 +1105,6 @@ export function typeComposerContent(): void {
   });
 }
 
-/** The person changes what the box holds to `content`, after it was typed. */
 export function editComposerContent(content: JsonContent): void {
   const editContent = host.editContent;
   if (editContent === null) throw new Error("the composer did not mount");

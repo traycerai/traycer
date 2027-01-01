@@ -3,7 +3,7 @@ import { File } from "@pierre/diffs";
 import { Editor } from "@pierre/diffs/edit";
 
 /**
- * Real, unmocked `@pierre/diffs@1.3.1` proof for the empty-workspace-file
+ * Real, unmocked `@pierre/diffs` proof for the empty-workspace-file
  * activation affordance's core assumption: `splitFileContents` (the
  * library's own line-splitting helper) returns zero lines for an empty
  * string, so `<File>` in read mode paints no clickable line/token at all -
@@ -47,8 +47,7 @@ beforeAll(() => {
   });
   originalPostMessage = window.postMessage.bind(window);
   const realPostMessage = originalPostMessage;
-  window.postMessage = ((message: unknown) =>
-    realPostMessage(message, "*")) as typeof window.postMessage;
+  window.postMessage = (message: unknown) => realPostMessage(message, "*");
 });
 
 afterAll(() => {
@@ -70,15 +69,16 @@ function makeContainer(): HTMLDivElement {
 
 describe("empty-file editor attach (real @pierre/diffs library)", () => {
   it("attaches a real, edit-accepting editor for a fully empty file", async () => {
-    const instance = new File({}, undefined, true);
+    const instance = new File({ useTokenTransformer: true });
     instance.hydrate({
       file: { name: "empty.txt", contents: "" },
       fileContainer: makeContainer(),
     });
 
-    const editor = new Editor<undefined>({});
+    const attached = Promise.withResolvers<void>();
+    const editor = new Editor("file", { onAttach: () => attached.resolve() });
     const detach = editor.edit(instance);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await attached.promise;
 
     // Attach succeeded: the editor accepts an edit at the origin caret
     // instead of throwing "Editor is not attached".
@@ -99,19 +99,21 @@ describe("empty-file editor attach (real @pierre/diffs library)", () => {
 
   it("typing the first character into a previously-empty file reports the new content through onChange", async () => {
     const changes: string[] = [];
-    const instance = new File({}, undefined, true);
+    const instance = new File({ useTokenTransformer: true });
     instance.hydrate({
       file: { name: "empty.txt", contents: "" },
       fileContainer: makeContainer(),
     });
 
-    const editor = new Editor<undefined>({
-      onChange: (changedFile) => {
-        changes.push(changedFile.contents);
+    const attached = Promise.withResolvers<void>();
+    const editor = new Editor("file", {
+      onAttach: () => attached.resolve(),
+      onChange: ({ file }) => {
+        changes.push(file.contents);
       },
     });
     const detach = editor.edit(instance);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await attached.promise;
 
     editor.applyEdits([
       {

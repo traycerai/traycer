@@ -19,16 +19,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: "24.20.0"
+          node-version: "24.24.0"
       - run: bun install --frozen-lockfile
       - name: Fuzz every seed
         working-directory: protocol
@@ -44,18 +44,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: "24.20.0"
+          node-version: "24.24.0"
       - run: bun install --frozen-lockfile
       - name: Run the measurements
         working-directory: clients/gui-app

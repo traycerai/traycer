@@ -230,7 +230,6 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       stampedKey(ACCT_A, CHAT_KEY),
       stampedKey(ACCT_B, CHAT_KEY),
     ]);
-    expect(rawCanvas[CHAT_KEY]).toBeUndefined();
   });
 
   it("retains the last durable rows after an owner write is refused", async ({
@@ -573,7 +572,6 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       const capturedSelectionHandlerA = result.current.handleSelectionChange;
       const lateSelection = { from: 4, to: 4 } as const;
 
-      // Switch to Account B and give B its own draft, selection, and canvas annotation at ADDRESS.
       act(() => {
         signInVerified(authMod.useAuthStore, ACCT_B, EMAIL_B);
         composerMod.useComposerDraftStore
@@ -588,7 +586,6 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       // actually reaches its write path (capturedDocHandler -> handleDocumentChange).
       fakeEditor.setContent(pendingContent, { from: 1, to: 1 });
 
-      // Invoke all 3 captured Account A callbacks AFTER Account B is bound.
       act(() => {
         const rewrote = handleWithSettle.rewriteImageAttachmentHashById(
           "img-a-1",
@@ -635,7 +632,6 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       });
       const restoredA = composerMod.readStoredComposerDraftContent(ADDRESS);
       expect(restoredA).toEqual(typed("draft from A"));
-      expect(JSON.stringify(restoredA)).not.toContain("f".repeat(64));
       expect(canvasMod.readWindowCanvasAnnotations()[CHAT_KEY]).toEqual([annA]);
 
       // Same-account control: while Account A stays bound, A's fresh callbacks apply cleanly.

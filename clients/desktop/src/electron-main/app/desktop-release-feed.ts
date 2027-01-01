@@ -164,10 +164,7 @@ export function projectDesktopRelease(
   // following from, rather than a local substring test: a tag this projection
   // accepts as an RC is one the selector may later have to place on a release
   // line, and two definitions of "is this an RC" is how the two would drift.
-  // EQUIVALENT, not a behavior change - the tag regex above already admits only
-  // `X.Y.Z` and `X.Y.Z-rc.N` with strict SemVer numerics, so both spellings
-  // accept exactly the same set here. The point is that there is now one
-  // definition rather than two. Every staging release is a prerelease.
+  // Every staging release is a prerelease.
   const isReleaseCandidate =
     releaseChannel === "staging" ? true : isCanonicalReleaseCandidate(version);
   // Reject inconsistent metadata rather than trusting the tag: a stable tag
@@ -221,7 +218,7 @@ export type DesktopReleaseManifestValidation =
 // requirement, `checkIfUpdateSupported`'s `minimumSystemVersion` gate,
 // `MacUpdater.filterFilesForArch`'s architecture filter) so an unusable
 // candidate is rejected up front and discovery falls back to an older applicable
-// release (cold-review finding 4).
+// release.
 //
 // Architecture applicability is enforced exactly where electron-updater enforces
 // it: on macOS via `MacUpdater.filterFilesForArch` (an x64 Mac drops every
@@ -403,11 +400,7 @@ export function readCompatibilityEpoch(value: unknown): number | null {
     return null;
   }
   const candidate: unknown = value["compatibilityEpoch"];
-  // SCALAR VALIDITY comes from the protocol package, which is where the host's
-  // own admission gate reads it from. Re-deriving "positive safe integer" here
-  // is how the desktop and the CLI drifted into two copies of one rule; the
-  // record-field extraction above is the only part that is genuinely local to
-  // this carrier shape.
+  // Share the protocol’s positive safe integer rule with host admission.
   return typeof candidate === "number" && isValidCompatibilityEpoch(candidate)
     ? candidate
     : null;

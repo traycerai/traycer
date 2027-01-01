@@ -84,8 +84,6 @@ function installSupportReportSizeGuard(): void {
  */
 export function initCrashReporter(): void {
   const dsn = config.sentryDsn;
-  // Sentry environment label = the build's environment (dev / staging /
-  // production).
   const environment = config.environment;
   const hasDsn = typeof dsn === "string" && dsn.length > 0;
 
@@ -113,13 +111,9 @@ export function initCrashReporter(): void {
     environment,
     release: app.getVersion(),
     tracesSampleRate: sampleRate,
-    // ERROR sample rate, distinct from the trace rate above, which
-    // never applied to events. It was absent - i.e. 100% - and one machine
-    // in an error storm can spend the whole org's DSN quota, which is how a
-    // user's bug report earns a 429 it had nothing to do with (the RCA's
-    // four `sentry rejected the report { statusCode: 429 }` lines). Kept at
-    // 1.0 outside production, where volume is a handful of events and every
-    // one of them is being looked at deliberately.
+    // Sample errors separately from traces so a storm is less likely to exhaust
+    // the shared DSN quota for user reports. Outside production, sample at 100%
+    // to review low-volume errors.
     //
     // It cannot drop a bug report, which is the thing to check before
     // believing this is safe: core gates sampling on `isErrorEvent`, i.e.
@@ -176,7 +170,9 @@ export function initCrashReporter(): void {
   });
   installSupportReportSizeGuard();
   installSentryRateLimitObserver();
-  markSentryEnabled();
+  markSentryEnabled((message, context) => {
+    SentryElectron.captureMessage(message, context);
+  });
   log.info("[crash-reporter] sentry initialized", { environment });
 }
 

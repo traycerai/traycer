@@ -799,6 +799,9 @@
  */
 .tc-editor-prose .is-editor-empty:first-child::before,
 [data-composer-editor].is-editor-empty::before,
+[data-composer-editor]
+  [data-composer-attached-quote]
+  + .is-empty:last-child::before,
 [data-composer-editor] .is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   color: var(--color-muted-foreground, hsl(0 0% 45%));
@@ -825,12 +828,21 @@
   float: left;
 }
 
+/* On a card above the text (`AttachedPrQuoteExtension`). */
+[data-composer-editor] [data-composer-attached-quote] {
+  display: none;
+}
+
 [data-composer-editor].is-editor-empty,
+[data-composer-editor] [data-composer-attached-quote] + .is-empty:last-child,
 [data-composer-editor] .is-editor-empty:first-child {
   position: relative;
 }
 
 [data-composer-editor].is-editor-empty::before,
+[data-composer-editor]
+  [data-composer-attached-quote]
+  + .is-empty:last-child::before,
 [data-composer-editor] .is-editor-empty:first-child::before {
   position: absolute;
   inset-inline: 0;

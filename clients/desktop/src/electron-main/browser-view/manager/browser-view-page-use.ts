@@ -3,7 +3,6 @@ import type { BrowserViewEntry } from "./browser-view-entry";
 
 interface PageUse {
   lastInputAt: number;
-  /** Fires once the use may have ended. */
   timer: NodeJS.Timeout;
 }
 

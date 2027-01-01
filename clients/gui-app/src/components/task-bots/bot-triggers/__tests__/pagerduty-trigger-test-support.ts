@@ -193,7 +193,6 @@ function isRefused(triggers: Triggers): boolean {
   return triggers.length === 0 || differ || repeated || tooMany;
 }
 
-/** The one write of `op`, with its place. */
 export async function sentWrite(
   server: Server,
   op: "bindings.create" | "bindings.update",
@@ -209,7 +208,6 @@ export async function tick(user: UserEvent, name: string): Promise<void> {
   await user.click(screen.getByRole("checkbox", { name }));
 }
 
-/** Opens the list of services. */
 export async function openServices(user: UserEvent): Promise<void> {
   await user.click(placeControl("pagerduty"));
   await screen.findByRole("listbox", { name: "services" });

@@ -1172,7 +1172,6 @@ describe("a trailing hard break is dropped (traycer#1563)", () => {
  * sits behind `> `, and the kept space must still be written.
  */
 describe("an empty list item marker inside a quote keeps its space (traycer#1563)", () => {
-  const PLACEHOLDER = /[\uFDD0-\uFDEF\uE000-\uF8FF]/u;
   const emptyTask: JsonContent = {
     type: "taskList",
     content: [
@@ -1231,14 +1230,12 @@ describe("an empty list item marker inside a quote keeps its space (traycer#1563
   it.each(rows)("%s", (_name, block, expectedMd) => {
     const md1 = serialize(fragmentOf({ type: "doc", content: [block] }));
     expect(md1).toBe(expectedMd);
-    expect(md1).not.toMatch(PLACEHOLDER);
 
     const json1 = parseJson(md1);
     expect(typesOf(json1)).toContain("blockquote");
     const fragment1 = fragmentOf(json1);
     const md2 = serialize(fragment1);
     expect(md2).toBe(md1);
-    expect(md2).not.toMatch(PLACEHOLDER);
     const fragment2 = fragmentOf(parseJson(md2));
     expect(proseMirrorJsonOf(fragment2)).toEqual(proseMirrorJsonOf(fragment1));
   });
@@ -2029,7 +2026,6 @@ describe("a multiline unresolved image label is the reader's call (traycer#1563)
     it("is read with the carriage return gone from the alt", () => {
       const read = readImage("![a\r\nb](images/missing.png)");
       expect(read).toEqual({ alt: "a\nb", src: "images/missing.png" });
-      expect(read?.alt.includes("\r")).toBe(false);
     });
 
     it("escapes a fallback text node holding CRLF, which is not the text the reader reads, and then settles on the image", () => {

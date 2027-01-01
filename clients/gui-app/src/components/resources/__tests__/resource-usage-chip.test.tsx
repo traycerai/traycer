@@ -249,9 +249,9 @@ describe("ResourceUsageChip", () => {
         className={undefined}
       />,
     );
-    const chip = screen.getByLabelText(
-      "Resource usage: 6.3% CPU (1.0 of 16 cores), 357 MB RSS, 3 processes",
-    );
+    const chip = screen.getByRole("img", {
+      name: "Resource usage: 6.3% CPU (1.0 of 16 cores), 357 MB RSS, 3 processes",
+    });
     expect(chip.textContent).toBe("6.3%");
     expect(chip.querySelector('[data-metric="memory"]')).toBeNull();
   });
@@ -429,7 +429,6 @@ describe("OwnerResourceChip", () => {
       />,
     );
 
-    // Absent snapshot -> nothing rendered (unknown, not zero).
     expect(screen.queryByLabelText(/Resource usage/)).toBeNull();
 
     act(() => {
@@ -440,9 +439,7 @@ describe("OwnerResourceChip", () => {
       );
     });
 
-    expect(
-      screen.getByLabelText(/Resource usage: 0\.75% CPU \(0\.1 of 16 cores\)/),
-    ).not.toBeNull();
+    screen.getByLabelText(/Resource usage: 0\.75% CPU \(0\.1 of 16 cores\)/);
   });
 
   it("stays absent for an owner with no snapshot even when others are tracked", () => {
@@ -503,9 +500,7 @@ describe("OwnerResourceChip", () => {
         }),
       );
     });
-    expect(
-      screen.getByLabelText(/Resource usage: 5\.5% CPU \(0\.9 of 16 cores\)/),
-    ).not.toBeNull();
+    screen.getByLabelText(/Resource usage: 5\.5% CPU \(0\.9 of 16 cores\)/);
     expect(screen.queryByLabelText(/Resource usage: 0\.75% CPU/)).toBeNull();
   });
 
@@ -590,7 +585,6 @@ describe("OwnerResourceChip", () => {
       "Resource usage: CPU unavailable: This host doesn't report how many processors it has, so there is no total to take a CPU share of., 357 MB RSS, 3 processes",
     );
     expect(chip.textContent).toBe("—·357 MB RSS·3 procs");
-    expect(chip.textContent).not.toContain("100");
   });
 });
 
@@ -615,11 +609,9 @@ describe("EpicResourceChip", () => {
         .onSnapshot(projection({ epic: epicAggregate({ cpuPercent: 40 }) }));
     });
 
-    expect(
-      screen.getByLabelText(
-        /Task resource usage: 2\.5% CPU \(0\.4 of 16 cores\)/,
-      ),
-    ).not.toBeNull();
+    screen.getByLabelText(
+      /Task resource usage: 2\.5% CPU \(0\.4 of 16 cores\)/,
+    );
   });
 
   it("shows a dash for an epic on a host that sent no processor count", () => {
@@ -648,11 +640,6 @@ describe("EpicResourceChip", () => {
   });
 });
 
-// The overlay/ghost technique (`registersHotspot`, the Customize session, the
-// hotspot proxy) is gone: the component is now a plain gate over
-// `OwnerResourceChip`, so its own coverage is just the null-owner short
-// circuit plus the delegation - `OwnerResourceChip`'s own suite above owns
-// everything about the reading itself.
 describe("NavigatorResourceHotspotChip", () => {
   it("renders nothing when there is no owner", () => {
     const { container } = render(
@@ -687,6 +674,6 @@ describe("NavigatorResourceHotspotChip", () => {
           projection({ owners: [owner("terminal", "s1", { cpuPercent: 12 })] }),
         );
     });
-    expect(screen.getByLabelText(/Resource usage: 0\.75% CPU/)).not.toBeNull();
+    screen.getByLabelText(/Resource usage: 0\.75% CPU/);
   });
 });

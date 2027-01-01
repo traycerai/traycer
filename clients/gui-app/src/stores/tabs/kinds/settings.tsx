@@ -24,10 +24,8 @@ const settingsSurface = lazy(() =>
 // phones there is no two-pane modal, so opening a section navigates straight
 // to its route.
 export function settingsRouteOptions(section: SettingsSectionId) {
-  // Every section id has a `src/routes/settings.<id>.tsx` route, so the path
-  // IS the id — a per-section `case` was sixteen lines restating that. The
-  // template literal keeps the union of literal route strings TanStack needs,
-  // and an id added without its route file fails to type-check here.
+  // Each section id names its route file. Preserve the literal union so
+  // TanStack can catch missing routes.
   return { to: `${SETTINGS_PATH_PREFIX}/${section}` } as const;
 }
 
@@ -112,11 +110,7 @@ export function settingsSectionPath(section: SettingsSectionId): string {
  * Whether `pathname` is a Settings route, which is what makes a Settings
  * surface showing it the OWNER of the route: it then draws that route's
  * section in preference to its remembered path (`SettingsSurface`).
- *
- * The surface that reads the rule and the mover that has to respect it share
- * this one spelling of it. Two spellings is how they came apart: a mover that
- * only remembered the path moved every presentation except the one owning the
- * route, which is the one it was most likely to be moving.
+ * Use the remembered path only when the current route is outside Settings.
  */
 export function settingsOwnsPath(pathname: string): boolean {
   return pathname.startsWith(SETTINGS_PATH_PREFIX);

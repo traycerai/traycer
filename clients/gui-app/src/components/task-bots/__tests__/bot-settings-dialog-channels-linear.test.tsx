@@ -86,9 +86,7 @@ describe("Linear's changes in the bot's settings window", () => {
       expect(sent(server)).toEqual([write(["team:engineering"])]),
     );
     await writesSettled();
-    expect(
-      await screen.findByRole("button", { name: "Teams Engineering" }),
-    ).not.toBeNull();
+    await screen.findByRole("button", { name: "Teams Engineering" });
     await pickTeam(user, list, "Design");
 
     await waitFor(() =>
@@ -97,9 +95,7 @@ describe("Linear's changes in the bot's settings window", () => {
         write(["team:engineering", "team:design"]),
       ]),
     );
-    expect(
-      await screen.findByRole("button", { name: "Teams 2 teams" }),
-    ).not.toBeNull();
+    await screen.findByRole("button", { name: "Teams 2 teams" });
     expect(opsOf(server, "linear-app.change")).toEqual([]);
   });
 

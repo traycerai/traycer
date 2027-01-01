@@ -9,14 +9,6 @@ import { useEffect, useState } from "react";
  * the key re-arms the budget from zero, because a different key is a
  * different wait.
  *
- * The elapsed KEY is stored rather than a boolean, which is what makes the
- * re-arm free and correct: on the render where the key changes, the stored
- * key no longer matches and this answers `false` immediately, with no reset
- * effect and no window where a stale `true` describes a fresh wait. A boolean
- * plus a reset effect would report the previous wait's verdict for exactly
- * one commit - long enough to flash a terminal state over a load that had
- * just started.
- *
  * Deliberately one `setTimeout` and not a poll: the answer changes once.
  */
 export function useLoadDeadline(key: string | null, budgetMs: number): boolean {

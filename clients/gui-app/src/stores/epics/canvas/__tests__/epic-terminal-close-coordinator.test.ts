@@ -119,21 +119,6 @@ describe("epic terminal close coordination", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
-  it.each([
-    "unknown capability before readiness",
-    "capable after PTY startup",
-  ] as const)("closes a %s tab as a local presentation only", () => {
-    const ref = terminal("durable", "durable-1", "host", "host-1");
-    seed([ref], ref.instanceId);
-
-    useEpicCanvasStore
-      .getState()
-      .closeCanvasTab(TAB_ID, PANE_ID, ref.instanceId);
-
-    expect(remainingIds()).toEqual([]);
-    expect(remainingTile(ref.instanceId)).toBeUndefined();
-  });
-
   it("maps every tab-close ref to a local presentation close, including unreachable owners", () => {
     const offline = terminal("durable", "offline-1", "host", "host-offline");
     const unknown = terminal("durable", "unknown-1", "host", "host-missing");

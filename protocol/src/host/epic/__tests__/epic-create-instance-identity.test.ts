@@ -98,12 +98,8 @@ describe("epic.create instance identity", () => {
   });
 });
 
-/**
- * Shape-level pins on the leaf, per the tech plan's Verification section:
- * these are the PRIMARY defence (over the reference-identity pins above),
- * because the freeze this ticket relies on is that the released instances
- * never gain the new keys, not merely that they keep their names.
- */
+// Identity alone cannot detect new fields added to a released schema.
+// Check the leaf shapes too.
 describe("epic.create@1.2 leaf freeze - shape pins on the released instances", () => {
   it("createEpicRequestSchema.shape.chat is still the existing createEpicChatSeedSchema instance, unwrapped twice", () => {
     // The prior describe block already pins `versions[0].contract.requestSchema`
@@ -142,11 +138,6 @@ describe("epic.create@1.2 leaf freeze - shape pins on the released instances", (
   });
 });
 
-/**
- * `epic.createChat` has no instance pin today; add one alongside the
- * `epic.create` pin above, per-minor request/response instances plus the
- * V12 leaf unwrap.
- */
 describe("epic.createChat instance identity", () => {
   it("pins each minor's request schema to its canonical instance", () => {
     const line = hostRpcRegistry["epic.createChat"][1];

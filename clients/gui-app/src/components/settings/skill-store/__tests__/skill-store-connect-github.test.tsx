@@ -42,10 +42,12 @@ import {
   openAddSkillDialog,
   submitRepoInput,
 } from "./skill-repository-import-test-support";
+import { encoder, makeFile } from "./add-skill-test-support";
 import {
   SkillStoreShell,
   SIGNED_IN_USER,
   answered,
+  dropFiles,
   mountSkillsPage,
   unmountSkillsPage,
 } from "./skill-store-test-support";
@@ -336,6 +338,15 @@ describe("Connect GitHub from an unreadable private repository", () => {
     );
     const user = userEvent.setup();
     const adminDialog = await openAddSkillDialog(user);
+
+    dropFiles(adminDialog, [
+      makeFile("notes.txt", encoder.encode("not a skill")),
+    ]);
+    expect(
+      await within(adminDialog).findByText(
+        "notes.txt is not a skill. It needs a SKILL.md with a name and a description.",
+      ),
+    ).toBeTruthy();
 
     await submitRepoInput(user, adminDialog, "acme/private-skills");
 

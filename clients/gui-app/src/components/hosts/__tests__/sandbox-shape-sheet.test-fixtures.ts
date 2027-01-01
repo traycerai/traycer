@@ -33,7 +33,6 @@ import { expect } from "vitest";
 export const NO_DESKTOP_ON_WINDOWS = "No desktop or Computer Use on Windows.";
 export const GROWS_LINE = "Grows to 16 vCPU · 64 GB";
 
-/** A Size option's text: the size, what it grows to or its disk, and its price. */
 export function sizeOption(
   size: string,
   detail: string | null,
@@ -57,7 +56,6 @@ export function expectPeriod(label: string, value: string, unit: string): void {
   ).toBe(unit);
 }
 
-/** The figure in one cell of the cost strip. */
 export function costValue(label: "Awake" | "Asleep" | "Paid from"): Element {
   const strip = screen.getByRole("group", { name: "What it costs" });
   const value = within(strip).getByText(label).nextElementSibling;
@@ -65,7 +63,6 @@ export function costValue(label: "Awake" | "Asleep" | "Paid from"): Element {
   return value;
 }
 
-/** A cost cell's label, figure and note, as one string. */
 export function costCell(label: "Awake" | "Asleep" | "Paid from"): string {
   return costValue(label).parentElement?.textContent ?? "";
 }

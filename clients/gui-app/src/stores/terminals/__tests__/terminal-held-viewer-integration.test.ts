@@ -303,7 +303,7 @@ describe("terminal viewer intent through the registry lease, over the real strea
   });
 
   // Hosts below @1.7 cannot parse a `viewer` frame: intent changes keep
-  // reopening the stream. Green on the base and after, by design.
+  // reopening the stream.
   describe.each([
     { label: "terminal.subscribe@1.6", negotiated: V16 },
     { label: "an unknown negotiated version", negotiated: null },

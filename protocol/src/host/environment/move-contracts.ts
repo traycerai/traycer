@@ -396,7 +396,6 @@ export const environmentMovePlanUpgradeV12ToV20 = defineUpgradePath<
   },
 });
 
-/** What every `environmentMoveItemChoiceKey` starts with. */
 const ITEM_CHOICE_PREFIX = "item:";
 
 /**

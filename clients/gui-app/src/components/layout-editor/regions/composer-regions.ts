@@ -94,10 +94,7 @@ const REASONING_CONTROL_EXAMPLES: ReadonlyArray<StyleExample<"model">> = [
   { id: "list", label: "List", patch: { reasoningControl: "list" } },
 ];
 
-/**
- * Flat first: it is the shipped default (L-88 overturned). Drawn by the
- * Composer area's Toolbar style row.
- */
+/** Flat comes first as the shipped default for Composer toolbar style. */
 export const TOOLBAR_STYLE_EXAMPLES: ReadonlyArray<StyleExample<"model">> = [
   { id: "flat", label: "Flat", patch: { toolbarStyle: "flat" } },
   { id: "bordered", label: "Bordered", patch: { toolbarStyle: "bordered" } },

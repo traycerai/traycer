@@ -1356,7 +1356,6 @@ const AWK_EXPRESSION_KEYWORDS = new Set([
  * postfix `++`/`--`) and opens a regular expression anywhere else.
  */
 function awkExitsEarly(text) {
-  // A backslash before a newline continues the line.
   const program = text.replaceAll("\\\n", "");
   let code = "";
   let regexAllowed = true;
@@ -2451,8 +2450,6 @@ describe("an early-exit reader never reads a streaming producer through a pipe u
     expect(findingsInWorkflow(workflow)).toEqual([]);
   });
 
-  // A job with a default-shell step: `strategy` lines, its `runs-on`, the
-  // step's `if:` (or none) and its script.
   const defaultShellJob = (strategy, runsOn, condition, script) =>
     [
       "on: push",

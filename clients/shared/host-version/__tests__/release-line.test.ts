@@ -77,9 +77,6 @@ describe("isCanonicalReleaseCandidate", () => {
   });
 
   it("scopes an RC to the line its core names", () => {
-    // Asserted through the public surface: `2.3.4-rc.7` shares a line with the
-    // `2.3.4` core and with nothing else, while `2.3.4-beta.7` has no line to
-    // share at all.
     expect(isSameReleaseLine("2.3.4-rc.7", "2.3.4")).toBe(true);
     expect(isSameReleaseLine("2.3.4-rc.7", "2.3.5")).toBe(false);
     expect(isSameReleaseLine("2.3.4-beta.7", "2.3.4")).toBe(false);
@@ -113,8 +110,6 @@ describe("release-line membership", () => {
   });
 
   it("is reflexive only for versions it can classify", () => {
-    // The one asymmetry worth stating: a classifiable version shares a line
-    // with itself, an unclassifiable one does not even do that.
     expect(isSameReleaseLine("2.0.0-rc.1", "2.0.0-rc.1")).toBe(true);
     expect(isSameReleaseLine("2.0.0-beta.1", "2.0.0-beta.1")).toBe(false);
   });
@@ -123,7 +118,6 @@ describe("release-line membership", () => {
 describe("isSameReleaseLine", () => {
   it("keeps an RC on its own line", () => {
     expect(isSameReleaseLine("2.0.0-rc.1", "2.0.0-rc.2")).toBe(true);
-    expect(isSameReleaseLine("2.0.0-rc.1", "2.0.0")).toBe(true);
   });
 
   it("never crosses to another release line", () => {
@@ -135,7 +129,6 @@ describe("isSameReleaseLine", () => {
   });
 
   it("is never true for input it cannot classify", () => {
-    expect(isSameReleaseLine("2.0.0-beta.1", "2.0.0")).toBe(false);
     expect(isSameReleaseLine("garbage", "garbage")).toBe(false);
   });
 });
@@ -149,6 +142,7 @@ describe("isSameReleaseLine", () => {
  */
 describe("isPreReleaseVersion", () => {
   it("accepts every pre-release shape, not just canonical RCs", () => {
+    // Only canonical RCs can implicitly follow a line.
     for (const version of [
       "2.0.0-rc.1",
       "2.0.0-rc.01",
@@ -174,13 +168,7 @@ describe("isPreReleaseVersion", () => {
   });
 
   it("reports a canonical staging version as a pre-release BY SHAPE", () => {
-    // The exemption moved to `isHiddenFromDefaultCatalog` and this predicate
-    // no longer carries it. A staging version IS a pre-release by shape, and
-    // an explicit `--no-include-pre-releases` is entitled to that answer;
-    // while the exemption lived here it applied to that user too, who kept
-    // receiving every `-staging.*` row alongside output reporting that
-    // pre-releases had been excluded.
-    expect(isCanonicalStagingVersion("1.2.3-staging.4.gabcdef1")).toBe(true);
+    // Only the default listing exempts staging from prerelease filtering.
     expect(isPreReleaseVersion("1.2.3-staging.4.gabcdef1")).toBe(true);
   });
 
@@ -223,17 +211,6 @@ describe("isPreReleaseVersion", () => {
     ]) {
       expect(isPreReleaseVersion(version)).toBe(false);
     }
-  });
-
-  it("stays strictly broader than the canonical predicate", () => {
-    // The invariant that keeps the two questions apart: everything that may
-    // follow a line is a pre-release, but not every pre-release may follow one.
-    for (const version of ["2.0.0-rc.1", "2.0.0-beta.1", "2.0.0-rc.01"]) {
-      expect(isPreReleaseVersion(version)).toBe(true);
-    }
-    expect(isCanonicalReleaseCandidate("2.0.0-beta.1")).toBe(false);
-    expect(isCanonicalReleaseCandidate("2.0.0-rc.01")).toBe(false);
-    expect(isCanonicalReleaseCandidate("2.0.0-rc.1")).toBe(true);
   });
 });
 

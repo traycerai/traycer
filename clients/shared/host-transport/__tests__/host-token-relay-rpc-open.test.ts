@@ -40,6 +40,12 @@ import type {
   StreamWebSocketLike,
 } from "../ws-stream-factory";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const USER_ID = "user-relay-open";
 const SIGN_IN_TOKEN = "sign-in-relay-open";
 const WAIT = { timeout: 10_000, interval: 50 } as const;

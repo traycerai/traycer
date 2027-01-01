@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { STABLE_VERSION_PATTERN } from "@traycer-clients/shared/host-version/release-line";
 import {
   compareHostVersions,
   isValidHostVersion,
@@ -145,7 +146,9 @@ export function runStagedHostApplyWithAttempt(
   apply: RunStagedHostApply,
 ): Promise<ApplyHostOutcome> {
   return desktopStaged === null
-    ? withCliUpdateContender(options, (capability) => apply(capability, false))
+    ? withCliUpdateContender(options, (capability) =>
+        apply(capability, false, false),
+      )
     : runDesktopStagedApply(options, desktopStaged, apply);
 }
 
@@ -153,25 +156,20 @@ export async function deferDesktopActivation(
   environment: Environment,
   expected: HostUpdateAttemptIdentity,
   installGeneration: string,
+  mode: "activate" | "automatic-apply",
 ): Promise<"cancelled" | "moved"> {
   const outcome = await retireLocalActivationPark(
     environment,
     expected,
     installGeneration,
+    mode,
   );
   return outcome?.kind === "committed" ? "cancelled" : "moved";
 }
 
-// `traycer host update`, on the schema-v2 attempt executor (Plan D1).
-//
-// The command file is a thin shell: argument parsing, the
-// `LegacyHostUpdateResult` projection and the human summary. EVERYTHING that
-// decides, writes or actuates lives here, because every arm shares one
-// selector, one record writer and one ACK exit, and a half-cutover would
-// leave `host update` writing records for some arms and coarse markers for
-// others.
-//
-// Shape (CLI wiring, "Shape"):
+// The schema-v2 executor owns decisions, writes and service actions so all
+// arms share one selector, record writer and ACK settlement. The command
+// parses arguments, formats `LegacyHostUpdateResult` and renders the summary.
 //
 //   plan   - ADVISORY, intent-shaped, no lock, no record. `install` resolves
 //            the registry; `activate` reads local evidence only; `continue`
@@ -185,13 +183,11 @@ export async function deferDesktopActivation(
 //   ACK    - stamped on EVERY exit, `claimed` from the executor's own
 //            acknowledgement boundary and `no-attempt {reason}` otherwise.
 //
-// The coarse `update-progress.json` marker is DUAL-WRITTEN for one release
-// (Plan D10) by `mirrorMarker` below, driven by record writes rather than by
-// arm callbacks. Its rules are the legacy command's, ported function by
-// function; the host still returns the marker over the record while one is
-// present, so that mapping is what every 1.2.x and 1.3 host shows.
+// Mirror record writes to `update-progress.json` for one compatibility
+// release. Older hosts can display this coarse marker in preference
+// to the attempt record.
 
-/** The bound intents an argv option may carry (Plan D16). `install` is absent. */
+/** Only `activate` and `continue` can bind an attempt on argv. */
 export type HostUpdateBoundIntent = "activate" | "continue";
 
 export interface HostUpdateOriginBindingArgs {
@@ -199,39 +195,11 @@ export interface HostUpdateOriginBindingArgs {
   readonly startIdentity: string | null;
 }
 
-// EVERY EXIT OF THIS FILE AND ITS SHELL, and what each stamps (Plan D7).
-// Fourteen in total; twelve are `runHostUpdate`'s. All of them funnel through
-// ONE once-only settlement (`createDispatchSettlement`), so where two are
-// reached in sequence the FIRST wins and the second is not even called.
-//
-//  1. throw, illegal `--ack-nonce`      - no ACK is possible: the correlation
-//                                         is already lost, and a nonce this
-//                                         build rejects cannot be one the
-//                                         resolver minted.
-//  2. throw, explicitly empty target    - `refused-e-invalid-argument`
-//  3. throw, illegal bound-intent pair  - `refused-e-invalid-argument`
-//  4. throw from the advisory plan      - `refused-<code>` / `refused-unexpected`
-//  5. throw from the selector           - `refused-e-host-not-installed`, and
-//                                         `refused-unexpected` for its I/O
-//  6. throw from an arm after the claim - `claimed` (stamped at the boundary)
-//  7. `E_HOST_BUSY` park after a claim  - `claimed`
-//  8. return, executed                  - `claimed`
-//  9. return, released                  - `no-attempt {reason}`
-// 10. throw, rejected segment           - `no-attempt {segment's own reason}`,
-//                                         then `E_HOST_UPDATE_ATTEMPT_ACTIVE`
-// 11. throw, projection cannot backfill - the release's reason, already stamped
-// 12. throw/return, terminalized        - `recovered-complete` / `-failed`
-//                                         (unreachable under `reselect`)
-// 13. shell returns the legacy payload  - whatever this file stamped
-// 14. shell rethrows                    - whatever this file stamped
-//
-// Exits 2 and 3 are why BOTH argument checks live here rather than at the
-// registration site or in the command body. Commander ACCEPTS these arguments
-// - an empty `--release=` and a `--intent` with no `--expect-attempt` are both
-// well-formed argv, not the unknown-option exit an old parser takes - so a
-// refusal thrown before the stamper exists leaves a dispatching host waiting
-// to its deadline and reporting `dispatch-indeterminate`, for a refusal this
-// CLI knew instantly.
+// The first settlement wins, even if projection later throws. A rejected
+// nonce cannot come from our resolver and leaves no correlation for an ACK.
+// Commander accepts empty targets and unpaired intent flags. Validate after
+// installing the stamper so the dispatcher gets a refusal instead of timing
+// out with `dispatch-indeterminate`.
 
 /** Everything the run decides from, all of it from ARGV or the process env. */
 export interface HostUpdateRunArgs {
@@ -344,14 +312,9 @@ export interface HostUpdateRunOutcome {
    */
   readonly foreignRuntimeVersion: string | null;
   /**
-   * What a live host was serving when this run finished, or `null` when NO
-   * host is running (Linux E6L, Q5 defect 3).
-   *
-   * Only a release populates it, and only because a release is the one exit
-   * that reports on a host it did not touch. `legacy.version` is the INSTALLED
-   * version, so "host stays at 1.4.3" was true about the bytes and false about
-   * the machine: it read as reassurance over a box with nothing running. The
-   * running state is a different fact and now travels as one.
+   * Only a release reports the live version here. It can leave the host
+   * stopped (`null`) even when `legacy.version` names installed bytes.
+   * Executed arms report through their own result and leave this `null`.
    */
   readonly runningVersion: string | null;
   /**
@@ -363,7 +326,7 @@ export interface HostUpdateRunOutcome {
    * the catalog version while its runtime stamp does not (the runtime-stamp
    * domain in `classifyActivationAgainst` reads that as debt). The shell
    * renders the two differently, and inferring the first from version
-   * equality mislabels the second (traycer#2208 review).
+   * equality mislabels the second.
    */
   readonly startedStoppedHost: boolean;
 }
@@ -388,51 +351,22 @@ const CONTENDER_POLL_INTERVAL_MS = 100;
  */
 const LOCK_WAIT_POLL_INTERVAL_MS = 1_000;
 
-/** The evidence loop's own budget, matching the health probe it replaces. */
-// Shared with the supervisor's start admission, which sizes its wait against
-// this. See `host/update-budget.ts` for why they must not drift.
+// The supervisor sizes its admission wait from VERIFY_BUDGET_MS in
+// update-budget.ts so it can outlast a healthy verify leg.
 const VERIFY_POLL_INTERVAL_MS = 500;
 /**
- * Consecutive authenticated-RPC refusals that end the verify leg early (Q19).
- *
- * TWO, and the second one is doing real work rather than being caution. The
- * messenger under this call revalidates a bearer and retries once, so a single
- * `UNAUTHORIZED` can be the tail of a rotation this run is about to win, and
- * stopping on it would turn a self-healing case into a reported failure. Two
- * readings a poll apart cost 500 ms.
- *
- * Not more than two: each extra reading buys nothing - a host that has refused
- * twice across a poll has decided - and pays for it in the exact seconds this
- * ticket exists to stop burning.
+ * A refusal can still reflect credential rotation, even after a retry. Before
+ * the target is healthy, stop on a second consecutive refusal a poll later
+ * (500 ms by default).
  */
 const VERIFY_REFUSAL_STREAK_TO_STOP = 2;
 
 /**
- * The budget when the post-swap service start ITSELF errored (Mac item 6,
- * Q6/F-mac-1).
- *
- * The full budget exists to absorb a start that is slow but PROCEEDING. A start
- * the service manager refused - `E_SERVICE_CONTROL_FAILED` returned 65 ms after
- * the swap - is not proceeding. But it is not over either, and the wait is
- * DERIVED from why:
- *
- *  - Something else starts the host. Prompt: nothing is waiting on a
- *    supervisor handshake.
- *  - **The manager reported failure and relaunches it anyway.** On macOS this
- *    is `KeepAlive{SuccessfulExit:false}` and it is NOT prompt - launchd paces
- *    respawns by `ThrottleInterval`, the same interval every caller here
- *    already avoids `kickstart -k` for. The host cannot legally reappear before
- *    it elapses.
- *
- * So the floor is the throttle interval, and the budget is that plus a margin
- * for the process to come up and answer once it is permitted to. A budget AT
- * the interval would expire at the exact moment the host first becomes
- * possible, which is the worst place a deadline can sit - it would report a
- * failure precisely against the slowest legitimate recovery, on the platform
- * the defect was found on.
- *
- * Derived rather than written down twice: the interval is exported from the
- * plist that sets it, so the two cannot drift.
+ * Reserve the full wait for a start still in progress. After a start error
+ * another actor could start the host promptly, but launchd can also relaunch
+ * it under `KeepAlive{SuccessfulExit:false}`. That respawn is throttled.
+ * Use the plist's `ThrottleInterval` to avoid drift and allow extra time
+ * for startup and a reply once launchd permits the respawn.
  */
 const VERIFY_START_ERROR_MARGIN_MS = 8_000;
 const VERIFY_BUDGET_AFTER_START_ERROR_MS =
@@ -524,18 +458,10 @@ export async function runHostUpdate(
   const mirror = createMarkerMirror(environment, logger);
   const writerRef: { current: AttemptRecordWriter | null } = { current: null };
   const onProgress = (info: ProgressInfo): void => {
-    // Deliberately NOT a disturbance seam (#1752 rounds 10/11, cold review B
-    // C2). The `service-stop` and `swap` labels are emitted by
-    // `commitInstallFromSource` BEFORE the lifecycle's status and authority
-    // checks, so a refusal in those checks - a capability denied, a service
-    // controller that will not answer - arrives with the label already
-    // printed and NOTHING stopped. Marking `disturbed` from the label made
-    // that refusal overwrite a live displaced writer's `updating` marker with
-    // this run's `failed`, which is the marker theft round 10 removed. The
-    // flag now has exactly three sources, all of them reports FROM the
-    // actuator that is about to act: `onWillDisruptHost` on the apply and
-    // downgrade arms, and the pre-stop callback inside
-    // `stopHostForRestartWithAttempt` on the activation arm.
+    // `service-stop` and `swap` precede status and authority checks that
+    // can still refuse. Marking disturbance here could overwrite a live
+    // writer's marker on refusal. Only the actuators' pre-stop or pre-swap
+    // callbacks may mark disturbance, including the activation pre-stop.
     writerRef.current?.progress(downloadTick(info));
     args.onProgress(info);
   };
@@ -553,17 +479,13 @@ export async function runHostUpdate(
     activationStartedStoppedHost: false,
   };
 
-  // The ONE settlement point every exit in the table above funnels through.
-  // The stamper is idempotent too, but that only makes the second WRITE a
-  // no-op; this makes the second CALL one, which is what "exactly once" has to
-  // mean for an exit that decides its reason from what the first one already
-  // answered (exits 10→11 are precisely that sequence).
+  // An exit can settle before projection throws. Guard the call itself
+  // so the error path cannot ask the stamper for a second decision.
   const settlement = createDispatchSettlement(ack, logger);
   // The two settlements below record the public command's outcome and any
   // activation the Desktop handoff actually performed or parked.
   try {
-    // Inside the try, so exits 2 and 3 answer their dispatcher like every
-    // other refusal. Nothing has been read or written at this point.
+    // Validate inside the try so argument refusals reach the dispatcher.
     refuseEmptyVersionRequest(args.versionRequest);
     const intent: "install" | HostUpdateBoundIntent =
       parseBoundIntent(args.intent, args.expectAttempt) ?? "install";
@@ -835,13 +757,8 @@ export async function runHostUpdate(
  * Say who holds the update lock, then wait out the same bounded budget the
  * lock acquisition has.
  *
- * Why it waits at all rather than exiting: a loser used to queue for this
- * budget inside the acquisition, and a short holder - a `host ensure` at app
- * launch, a restart - frees the lock well inside it, so the update still runs.
- * What changes is that the wait happens here, in front of the work, after a
- * word, and not behind a plan that had already spent its minutes. Only a
- * holder that needs longer than the budget is refused; the plan's own time no
- * longer counts toward it.
+ * Wait out short holders such as `host ensure` before planning and check again
+ * afterward. Planning time does not consume either wait budget.
  *
  * Read-only on purpose: a holder that died reads as `no-holder`, and breaking
  * its lock stays the acquisition's job. The final observation also lets
@@ -1038,16 +955,8 @@ export function triggerFromEnvironment(
  * all arrive as `""`, and treating that as "resolve latest" would silently
  * update a machine the caller meant to pin.
  *
- * It lives HERE, and not at the registration site where it used to, for the
- * same reason the bound-intent parse does: Commander ACCEPTS these arguments -
- * this is not the unknown-option exit an old parser takes - so a refusal
- * thrown before the dispatch-ACK settlement exists leaves a host that passed a
- * nonce waiting to its deadline and reporting `dispatch-indeterminate`, for a
- * refusal the CLI knew instantly. The error and its message are unchanged;
- * only the side of the settlement it is thrown on has moved.
- *
- * Returns nothing: on the far side of it `versionRequest` is either `null` or
- * a non-empty string, which is what every reader downstream assumes.
+ * Check after ACK setup so the dispatcher learns of the refusal without
+ * waiting for a timeout. Downstream readers expect null or a nonempty version.
  */
 function refuseEmptyVersionRequest(versionRequest: string | null): void {
   if (versionRequest === null || versionRequest.length > 0) return;
@@ -1187,9 +1096,8 @@ function refusedAckReason(err: unknown): string {
 /**
  * What the plan and the selector learned, carried between them and the arm.
  *
- * `debtReading` is the reading the SELECTOR took under the lock, and the busy
- * gate keys on it: the legacy activation arm gates on `debt` only, because a
- * host that is gone has no live work to protect.
+ * The selector distinguishes debt from an absent host under the lock.
+ * An absent host has no live work for the busy gate to protect.
  */
 interface SelectionFacts {
   /** The install record the selector read under the lock, for the backfill. */
@@ -1203,12 +1111,9 @@ interface SelectionFacts {
   planActivationReading: ActivationReading | null;
   /**
    * The non-release string a live host was publishing when an arm decided to
-   * leave it alone (D-51). The one fact in here written by an ARM rather than
-   * the selector, and it is here because this is the run-scoped channel
-   * `projectSegment` already receives: the attempt record has nowhere to put
-   * it (a `superseded` write carries no `error` by D-46's design), and the
-   * operator has to be told which build was running and that nothing was
-   * activated.
+   * leave it alone. A `superseded` record carries no error, so pass the
+   * version to `projectSegment` here to report which build stayed live
+   * without activation.
    */
   foreignRuntimeVersion: string | null;
   /**
@@ -1434,30 +1339,8 @@ async function resolvePlan(
 }
 
 /**
- * The park's own shape decides whether a `continue` may reach the registry.
- *
- * Read from the CONTINUATION first and the stage second. Stage presence alone
- * cannot answer this: an activation park normally has no stage - its bytes are
- * already installed - so a stage-only test says "needs a transfer" for the one
- * continuation that needs nothing, and an offline `continue` on an activation
- * park then fails in the plan, before selection, on a run that could have
- * completed with no network at all.
- *
- * Advisory, like the whole plan: it reads pre-lock and the selector decides
- * again under the lock. A record that is not the one this intent names, or one
- * this read cannot make sense of, needs no transfer - the selector will refuse
- * it anyway, and reaching the registry to discover that would be worse.
- */
-/**
- * The target a bound `continue` works toward (Q10, Linux E6L recovery matrix).
- *
- * It comes from THE RECORD, because the record is what a bound `continue` is
- * bound to: `--expect-attempt` already names the attempt, and that attempt
- * already carries the only target it may legally resume. Demanding `--version`
- * on top asked the caller to re-supply a fact the CLI was about to read anyway
- * - `parkNeedsTransfer` opens the same file three lines below - and the
- * refusal fired in plan resolution, before any record was read, so a recovery
- * that had everything it needed exited 1 `E_INVALID_ARGUMENT`.
+ * `--expect-attempt` identifies the record whose target `continue` must
+ * resume. The caller need not supply `--version` again.
  *
  * An explicit `--version` is still honoured, and is checked rather than
  * trusted: a caller who names a version that is not this attempt's target has
@@ -1467,19 +1350,10 @@ async function resolvePlan(
  *
  * ## This guard is the ONLY layer, which is why it is here
  *
- * It would be tempting to call it the earlier of two refusals, on the grounds
- * that `decideAttemptClaim` refuses an identity-bound request whose target
- * disagrees. It does not, because **the core never sees `--version` on this
- * path**: `selectBoundResume` reaches `resumeSelection`, which builds the claim
- * with `targetVersion: record.targetVersion`, so
- * `request.targetVersion === current.targetVersion` by construction and no
- * mismatch branch can fire (cold review, Q10).
- *
- * There was a second layer before this, just not that one: `--version X`
- * against a record at Y resumed Y and then tripped the activation arm's
- * installed-version mismatch - a refusal phrased about installed versions
- * rather than about having named the wrong attempt. Refusing here is not
- * duplication; it is the only place that can say what actually went wrong.
+ * Check here because `resumeSelection` builds the claim from the record's
+ * target. `decideAttemptClaim` never sees the explicit version and cannot
+ * detect a mismatch. A later installed-version error would obscure which
+ * attempt the caller meant.
  */
 async function boundContinueTarget(args: HostUpdateRunArgs): Promise<string> {
   const { environment } = args;
@@ -1522,6 +1396,12 @@ async function boundContinueTarget(args: HostUpdateRunArgs): Promise<string> {
   });
 }
 
+/**
+ * Check the continuation before the stage. Activation already has installed
+ * bytes and must work offline even without a stage. Skip registry access
+ * for missing, unreadable or unrelated records and let the locked selector
+ * decide whether the attempt can resume.
+ */
 async function parkNeedsTransfer(
   environment: Environment,
   expectAttempt: string | null,
@@ -1833,10 +1713,8 @@ async function checkInterruptedUpdate(
 /**
  * The `start` a fresh `install` run claims.
  *
- * The activation-debt arm is decided AGAIN here, under the lock, exactly as
- * the legacy `activateInstalledAndProjectLegacy` does inside its contender:
- * both halves of a debt can move while a run waits for admission, and a host
- * that is already current owes nothing, busy or not.
+ * Recheck activation under the lock. Both sides of the debt can move
+ * during admission, and an up-to-date host owes nothing even when busy.
  */
 async function startSelection(
   input: SelectClaimInput,
@@ -1847,9 +1725,8 @@ async function startSelection(
     throw hostNotInstalled(args.environment);
   if (plan.plan.kind === "activate") return selectDebtStart(input);
   if (plan.plan.kind === "no-op") {
-    // Read under the lock for the shell's backfill, and throw the way the
-    // legacy `applyAndProjectLegacy` does when the record is GONE: the shell
-    // must never report "already up to date" for a host with no install.
+    // Read the install record under lock for backfill. A missing record
+    // must fail before we report the host as up to date.
     await readInstalledUnderLock(args.environment, selection);
     return {
       kind: "release",
@@ -1880,10 +1757,8 @@ async function startSelection(
 }
 
 /**
- * The activation-debt `start`, decided from TWO reads under the lock - the
- * install record (`requireInstalled`'s rule) and then `readActivationState` -
- * exactly the pair the legacy arm takes inside its contender and before its
- * busy gate.
+ * Under the lock, require an installed record, then read activation state
+ * before the busy gate.
  *
  * A cleared debt must stay a RELEASE and never become a `start` that parks or
  * completes: a `start` here writes `preparing` and then `restarting` or
@@ -1981,10 +1856,6 @@ function resumeSelection(
   };
 }
 
-/**
- * `activate` / `continue`: a bound intent resumes exactly the park it names,
- * or it releases with the reason the ACK reports. It never starts anything.
- */
 /**
  * The dispatcher's observed attempt position, parsed from argv.
  *
@@ -2096,10 +1967,8 @@ async function refuseUpdateOrigin(
 /**
  * Both flags or neither, positive integers, and only on a bound verb.
  *
- * Refused HERE rather than by Commander, per the argv convention at the option
- * site: the parser accepts any string, and a value rejected out there escapes
- * before the dispatch-ACK settlement exists, leaving a host that passed
- * `--ack-nonce` waiting to its deadline for a refusal this CLI knew instantly.
+ * Commander accepts any string. Reject malformed identities after ACK
+ * setup so the dispatcher receives the refusal.
  *
  * ABSENCE IS NOT AN ERROR, and that is the compatibility mechanism rather than
  * a leniency: a dispatcher that predates these flags sends neither, and gets
@@ -2174,6 +2043,7 @@ function parseBoundIdentityComponent(
   return value;
 }
 
+/** Bound intents can resume the named attempt but never start a new one. */
 async function selectBoundResume(
   input: SelectClaimInput,
   record: HostUpdateAttemptRecord | null,
@@ -2188,9 +2058,6 @@ async function selectBoundResume(
       reason: "refused-attempt-gone",
     };
   }
-  // PRESENT, NAMED, AND MOVED - a third answer this binding site could not
-  // give before (P1 window B).
-  //
   // `refused-attempt-moved` is deliberately not folded into
   // `refused-attempt-gone` above. The attempt is here and it is the one the
   // dispatcher named; what changed is its position, so the two need different
@@ -2220,32 +2087,12 @@ async function selectBoundResume(
     };
   }
   if (record.execution !== "parked") {
-    // PRESENT, and therefore not GONE (Linux E6L, Q5 defect 2).
-    //
-    // An ACTIVE record under this exact id is an interrupted attempt whose
-    // holder is dead - proven, not assumed, but NOT by this file (cold review
-    // B): mutation spans are taken and released per arm, so mere acquisition
-    // ordering would not exclude a live holder. Two layers do. The executor
-    // lock `withCliAttemptExecutor` is held across the whole segment, so a
-    // live holder still owns it and this run never reaches selection
-    // (`host/update-contender.ts:136`); and `decideAttemptRecovery`
-    // independently refuses `holder-not-proven-absent` unless the holder reads
-    // `recovery-lock-held` (`shared/host-update/transition.ts:356`). That is
-    // the RECOVERABLE case, and it is the only shape a crashed `host update`
-    // leaves behind.
-    //
-    // Releasing `refused-attempt-gone` here said the opposite of what is on
-    // disk, and said it to the two readers who act on it: the dispatching
-    // host projects it as "there is nothing to continue", and the
-    // level-triggered reconciler stops naming an attempt it is told does not
-    // exist. On a CLI-only install that is a permanent outage - the record
-    // sits at `restarting` indefinitely, and the recovery that would fix it
-    // is exactly what this verb was dispatched to run.
-    //
-    // So it claims, and the CORE decides: an active record is
-    // `requires-recovery`, and the recovery arm reconciles it from lock-scoped
-    // evidence. Holder disposition and record presence are different
-    // questions, and only the first one was ever asked here.
+    // An active record can be interrupted. Per-arm mutation locks alone
+    // cannot exclude a live holder. The outer executor lock spans the
+    // segment and `decideAttemptRecovery` independently requires
+    // `recovery-lock-held`. Let recovery assess the evidence.
+    // Reporting the attempt gone would tell the host there is nothing to
+    // continue and stop the reconciler from requesting recovery.
     return interruptedResume(input, record, intent);
   }
   if (intent === "activate" && record.phase !== "waiting-to-activate") {
@@ -2613,33 +2460,11 @@ class AttemptRecordWriter {
   }
 
   /**
-   * `claimRefresh` is REQUIRED, and that is the point (Q12).
-   *
-   * It used to be hard-coded `null` here, which silently made every advance a
-   * carry-the-prior-baseline write - including `applying -> restarting`, the
-   * one advance that crosses a change of installed bytes. The swap has just
-   * replaced the install tree, so a baseline describing the pre-swap install
-   * survives as the record's account of "what was installed when this attempt
-   * was authorized", and a later reader comparing against it is comparing
-   * against a world that no longer exists.
-   *
-   * Stale in the GENERATION specifically. A re-install of the same version
-   * mints a new install id, so the baseline's version may still read
-   * correctly while its generation does not name the live install; do not
-   * read this as "the version is always wrong after a swap".
-   *
-   * Making the parameter required rather than defaulted means each of the
-   * call sites below states which it is. Eight of the ten genuinely carry -
-   * they advance within one installed state and have nothing new to say - and
-   * that is now visible instead of inherited. Only the two arms that actually
-   * swap refresh. (The count read "six of the nine" and was simply
-   * miscounted; it is ten sites on BOTH lineages, so this is a correction
-   * rather than something the merge moved. Both branches caught it
-   * independently.)
-   *
-   * A `null` here is NOT evidence that nothing changed: `generationWrittenBySwap`
-   * also returns `null` when the install record cannot be read, which is why
-   * a fresh baseline is not an invariant of post-Q12 records. See its docblock.
+   * Require an explicit choice. Pass `null` to carry the baseline within
+   * one install state. On `applying` → `restarting` after a swap, refresh
+   * the generation even for a same-version reinstall, which mints a new id.
+   * A missing install record also yields a null refresh, so null does not
+   * prove the install stayed unchanged.
    */
   async phaseWrite(
     phase: HostUpdateAttemptPhase,
@@ -2658,10 +2483,7 @@ class AttemptRecordWriter {
     //
     // `commit` runs inside this writer's serialized queue, so a park or fail
     // issued from there enqueues BEHIND the very commit that issued it and
-    // the run deadlocks. The pin found that as a hang rather than a wrong
-    // answer, which is the second time this round a test located a defect by
-    // not terminating. Here the queue is already drained, so the abort's own
-    // write is an ordinary one.
+    // the run deadlocks.
     await this.abortOnConcurrentLegacyUpdater(phase);
   }
 
@@ -2698,21 +2520,11 @@ class AttemptRecordWriter {
   }
 
   /**
-   * The attempt's target was OUTGROWN, not lost: another actor committed (and
-   * possibly activated) a newer artifact while this run held its claim, so the
-   * request this attempt carries is superseded and nothing went wrong (D-46,
-   * #1752 round 14).
-   *
-   * A non-failure terminal, and deliberately the phase the record model
-   * already has: `superseded` is a legal successor of every active phase, it
-   * carries NO `error`, and both GUI legs already read it the way this needs -
-   * the live projection maps it to `idle`, the record leg drops it, so nothing
-   * renders a red "Update to X failed" over a host serving Y. Stamping
-   * `failed` here is exactly what round 14 removed: nothing failed, and the
-   * CLI clears a `failed` only when its target is the running version, so it
-   * would stand until some later update happened to do work. A current host
-   * stops reporting it once it runs a newer version; an older host only once
-   * it runs that target.
+   * Another actor can deliver or outgrow the target. `superseded` is legal
+   * from every active phase and carries no error. The GUI projects it as
+   * idle or drops the record. A spurious failure can persist because the
+   * CLI and older hosts need the exact target running to clear it, while
+   * current hosts can suppress it on a newer version.
    *
    * Carries the same `held` identity discipline as every other advance - it
    * goes through `barrier` and the segment's own closure - so a segment whose
@@ -2790,10 +2602,7 @@ class AttemptRecordWriter {
    *
    * Re-entrancy needs no guard, and that is a property of WHERE this runs
    * rather than luck: only `phaseWrite` calls it, and the park/fail it issues
-   * go through `barrier`/`commit`, which do not. An earlier cut ran this
-   * inside `commit` and did need a latch - deleting that latch now changes
-   * no test, which is the definition of documentation rather than a guard, so
-   * it is gone.
+   * go through `barrier`/`commit`, which do not.
    */
   private async abortOnConcurrentLegacyUpdater(
     phase: HostUpdateAttemptPhase,
@@ -2916,14 +2725,10 @@ async function runArm(input: RunArmInput): Promise<LegacyHostUpdateResult> {
 /**
  * The terminal this arm's error deserves.
  *
- * Two terminals, one rule (#1752 round 14, D-46). A refusal because a NEWER
- * host is installed than the version this run was asked for -
- * `E_HOST_UPDATE_NOT_NEWER`, from the promote-time discard or from
- * `installedVersionMismatch`'s newer arm - is a SUPERSEDED request, not a
- * failure: another actor delivered something newer and nothing was wrong. Any
- * other error - an OLDER or non-release record under an explicit request, a
- * lost download, a changed stage - names something that DID go wrong and is
- * stamped `failed` as before.
+ * A promote-time discard or a newer installed version can raise
+ * `E_HOST_UPDATE_NOT_NEWER`. Supersede that request. Other mismatches,
+ * including older or non-release installs, and lost downloads or changed
+ * stages warrant failure.
  *
  * Pre-disruption only. Past the stop the host's state is this run's doing:
  * whatever it then finds installed, the run left a host mid-flight and that is
@@ -2936,23 +2741,11 @@ async function writeFailure(
   disturbed: boolean,
 ): Promise<void> {
   const phase = writer.phase;
-  // Q11's third terminal, and the only one that is NO terminal at all: the
-  // completion write was refused over a host verified healthy at the target.
-  // This has to be caught HERE and not only at the throw site, because the
-  // writer never settled - the refused write was the executor's, not the
-  // writer's - so without this arm the generic path below stamps `failed` and
-  // undoes the whole fix one frame up the stack. Leaving the record where the
-  // verify loop had it IS the answer; see the throw site for who concludes it.
-  //
-  // WHAT THIS GUARD ASSUMES, stated because it is not visible from here (cold
-  // review B). The rule is "over a host verified HEALTHY at the target"; the
-  // test is an error CODE. Those coincide only because the code is built in
-  // ONE place, `recordNotConcluded`, which `verifyUnderClaim` reaches only
-  // after it has seen the host healthy at the target. A second throw from a
-  // path that has not verified health - a refused write at `applying`, say -
-  // would inherit the carve-out silently and leave an active record with
-  // nothing stamped and no one reconciling it. Adding one means re-deriving
-  // this, not reusing it.
+  // The executor's refused completion leaves the writer unsettled. Keep
+  // the record available for recovery instead of recording a false failure.
+  // This code is safe to exempt only because `recordNotConcluded` is its
+  // sole source and requires verified health at the target. Reusing it
+  // before verification could strand an active record.
   if (
     err instanceof CliError &&
     err.code === CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED
@@ -2987,8 +2780,8 @@ async function writeFailure(
 /**
  * Identity re-validation under the lock, before the first actuator.
  *
- * The `installedVersion` + `installGeneration` comparison is NEW: today's
- * activation path compares versions only. A mismatch is written
+ * Compare both version and generation. After accounting for this attempt's
+ * own swap and explicit request mismatches, a remaining mismatch is written
  * `failed {install-changed}` WITHOUT touching bytes - terminal, never a
  * refusal, because a same-target park admits only a resume and a refusal
  * would leave a park nothing can start over while a level-triggered
@@ -3017,16 +2810,10 @@ async function revalidateInstallIdentity(
   ) {
     return live;
   }
-  // Held to the REQUEST before it is called a changed install (#1752 round
-  // 14). This is the site rounds 14's "the record moved while waiting for the
-  // lock" reaches on the executor: the claim's baseline named the request, and
-  // a record another actor moved ABOVE it is that request OUTGROWN, not a
-  // corrupted handoff. Thrown rather than written, so `writeFailure` ends the
-  // attempt `superseded` with the marker withdrawn - a `failed {install-
-  // changed}` naming 2.0.0 over a host at 3.0.0 is exactly the red banner
-  // round 14 removed, and a host that reports a failure until it runs that
-  // exact target never clears it. An implicit request has nothing to be
-  // outgrown and keeps the terminal below.
+  // Compare against an explicit request first. If another actor installed
+  // a higher version, throw so `writeFailure` can supersede the attempt
+  // and withdraw its marker. An implicit request has no version to outgrow
+  // and falls through to `install-changed`.
   if (live !== null) {
     const outgrown = installedVersionMismatch(
       requestedVersion(input.args),
@@ -3059,60 +2846,24 @@ async function revalidateInstallIdentity(
  *
  * ## The seam this closes (Linux E6L, Q5)
  *
- * An update to 1.4.3 reached `restarting` - the install dir already swapped
- * to 1.4.3 by this very attempt - and the CLI was then killed. The recovery
- * run reads the record, whose claim baseline still names the PRE-swap install
- * (1.4.2, refreshed only by parks), finds 1.4.3 on disk, and calls the
- * attempt's own successful swap "the installed host changed while attempt
- * <id> was waiting". The record terminalizes, the host is left DOWN because
- * nothing relaunched it, and every later `host update --version 1.4.3` hits
- * the same refusal - a state only `--allow-downgrade` could reset.
- *
- * Two correct halves, wrong at the join. `recoveryContinuation` had just
- * certified, from attested lock-scoped evidence, that the installed leg
- * verifies at this record's own `targetVersion`; this function then read the
- * same install record as evidence of a stranger.
+ * A crash after the swap can leave the pre-swap baseline at `restarting`.
+ * Calling that a foreign install would terminalize the attempt and leave
+ * the host down despite `recoveryContinuation` verifying the installed
+ * target under the lock.
  *
  * ## Q12 moved the baseline, and this clause did NOT retire with it
  *
- * READ THIS BEFORE DELETING ANYTHING HERE. Q12 refreshes the claim baseline at
- * the one advance that crosses a change of installed bytes: `afterSwap` writes
- * `restarting` carrying `generationWrittenBySwap`. So a record written by a
- * post-Q12 CLI normally reaches `revalidateInstallIdentity` with a baseline
- * that ALREADY names the swapped install, the primary equality check passes
- * outright, and execution never arrives here at all.
- *
- * Which makes this look like dead code, and it is not. Two constituencies
- * still route through it, and the second one never goes away:
- *
- *  1. Records written BEFORE Q12 and still in flight - a CLI upgraded between
- *     the crash and the recovery reads a `restarting` record whose baseline is
- *     the pre-swap one. Transitional, and it does expire.
- *  2. Post-Q12 records whose swap-time refresh FAILED. `generationWrittenBySwap`
- *     returns `null` when `readHostInstallRecord` is unreadable at `afterSwap`,
- *     `refreshedClaimBaseline` turns a `null` refresh into "carry the prior
- *     baseline unchanged", and the record is written at `restarting` with the
- *     PRE-swap baseline - the exact shape this clause forgives. Permanent, not
- *     retiring: it is the fail-open branch of a read that can always fail.
- *
- * Q12's own docblock reaches the same conclusion from its end and says so at
- * `generationWrittenBySwap`: the two records are INDISTINGUISHABLE on disk, so
- * no reader can separate "Q12 ran and could not read" from "Q12 never ran".
- * That is the sharper statement of why (2) is permanent - not merely that the
- * read can fail, but that nothing downstream can ever detect that it did.
+ * `afterSwap` normally refreshes the generation at `restarting`, so the
+ * primary equality check succeeds. Older records can still carry the
+ * pre-swap baseline. A missing install record at refresh time produces
+ * the same result because `generationWrittenBySwap` returns `null`.
+ * This fallback remains necessary even when all writers support refresh.
  *
  * ## The trap, stated because nothing red will state it for you
  *
- * With the suite as it stands, deleting these three conditions reddens EXACTLY
- * ONE test - the one written for case (2), which blacks the install record out
- * across `afterSwap` on purpose. Every other fixture seeds a readable record,
- * takes the refreshed baseline, and passes the equality check above without
- * ever calling this function. Measured, not assumed: the clause was deleted
- * and the file re-run - 1 failed, 200 passed of 201, and the one failure is
- * that pin.
- *
- * So a green suite after deleting this is not evidence that it is unused. It
- * is evidence that the one pin holding it was deleted along with it.
+ * Keep the `update-run.test.ts` recovery case with an unreadable install
+ * record across `afterSwap`. Readable fixtures can pass the primary check
+ * without exercising this fallback.
  *
  * ## Why the CONTINUATION is the carrier, and not the phase
  *
@@ -3195,12 +2946,8 @@ async function revalidateInstallIdentity(
  * that predates the swap would not be a second check; it would be a refusal
  * of the first one.
  *
- * The wedged Linux box says the same thing from disk rather than from
- * reasoning: `install.json` had already moved to the generation the 1.4.3
- * swap minted (`id:f55134a3-…`), while the record's claim baseline still
- * named the 1.4.2 generation it replaced (`id:4950d09a-…`). The generation
- * this attempt's own swap wrote survives in exactly one place - the install
- * record - which is the same place a foreign installer overwrites.
+ * The install record alone retains the new generation when refresh fails,
+ * and a foreign installer can overwrite it.
  */
 function installedByThisAttempt(
   record: HostUpdateAttemptRecord,
@@ -3393,9 +3140,8 @@ async function resumedApplyArm(
     // Safe to reach with a foreign stage present, and the reason is
     // structural: the downgrade installer stages into an owner-tokened temp
     // dir and commits from there, so its private download never PROMOTES
-    // into the shared stage and an eligible newer stage survives it (review
-    // B probe: 2.0.0 over 3.0.0 with 4.0.0 staged keeps the stage id,
-    // sidecar and bytes). The ordinary commit-time reconciliation still runs
+    // into the shared stage. An eligible newer stage keeps its id, sidecar
+    // and bytes. The ordinary commit-time reconciliation still runs
     // (`reconcileHostStageWithAttempt`) and may remove a stale or invalid
     // stage - that is the reconcile rule's decision, not a transfer over it.
     await writer.phaseWrite("downloading", null);
@@ -3596,13 +3342,6 @@ async function applyArm(
             // cooperative stop, so a denial there must still park from
             // `preparing`, and the coarse marker is record-driven now.
             onWillCommitStaged: null,
-            // The disruption boundary, and the ONLY one on this arm: reported
-            // by the ACTUATORS (the lifecycle's pre-stop check and the commit's
-            // pre-swap check), never inferred from the `service-stop` / `swap`
-            // progress lines, which precede both and precede the authority
-            // checks that can still refuse (#1752 rounds 10/11, cold review B
-            // C2). The progress-derived rule that used to shadow this callback
-            // is gone; nothing else marks the flag here.
             onWillDisruptHost: () => input.mirror.markDisturbed(),
             hooks: {
               beforeSwapCommit: () => writer.phaseWrite("applying", null),
@@ -3660,11 +3399,8 @@ async function applyArm(
     // different name only because a pinned fingerprint is checked first
     // (`installer/apply.ts`: the fingerprint test precedes the no-stage
     // answer, so a consumed stage never reaches `no-op` when this attempt
-    // pinned one). Cold review B, C3: every resumed park pins a fingerprint,
-    // so before this branch existed the whole D-46 / D-47 / D-47b settlement
-    // was unreachable in production for the case it was written for - a stage
-    // another actor consumed and committed - and all three answers came out
-    // as `failed` / `E_UNEXPECTED` instead.
+    // pinned one). Route a consumed pinned stage through the same settlement
+    // so we check whether another actor committed it.
     if (outcome.actualStageFingerprint === null) {
       return settleDeliveredByAnotherActor(
         input,
@@ -3695,14 +3431,8 @@ async function applyArm(
 }
 
 /**
- * The three arms that find the REQUESTED work already done by ANOTHER ACTOR -
- * a stage consumed under the lock, a downgrade whose version is already
- * installed, an explicit download discarded because the record reached its
- * version during the transfer - settle here, and settle identically (#1752
- * round 14's `activateCommittedByAnotherActor`, one closure for all three).
- *
- * Three answers, checked in the order that makes each impossible to mistake
- * for the next:
+ * A consumed stage, a downgrade already installed and an explicit download
+ * discarded at its target all need the same checks, in order.
  *
  *  1. **The record is not the request.** Every reading that NAMES a record is
  *     held to an explicit request. A record another actor moved ABOVE it is a
@@ -3733,18 +3463,11 @@ async function applyArm(
  *     idle, offers the same restart from its activation-debt leg. Only the
  *     terminal user's exit code is non-zero, and it names the restart.
  *
- * Answer 3's condition is "the install record IS the target", which also
- * catches the corner where the target is installed AND running but this
- * segment may not write the verification (`canReachVerifying`): delivered is
- * delivered, and a `failed` there would be the same red-over-finished-work
- * that D-46 removed. That corner takes the same `superseded` record and
- * **exits 0** (D-47b) - the run DID observe the live host serving the
- * requested string under its own lock, which is the same evidence answer 2
- * acts on; what it cannot do is WRITE `complete` from a continuation that
- * never wrote `applying`, and a record-shape limit is not a missing
- * verification. Answer 4 - the fallthrough - is the genuinely bad world: no
- * install record, or a record at a version nobody asked for. That one is
- * still `failed {stage-missing}`.
+ * Before disruption, a running target can also be `superseded` if the
+ * continuation lacks the `applying` or `restarting` write required for
+ * verification. The locked reading still proves delivery, so exit 0.
+ * A missing install or an unresolved delivery after the request check
+ * fails with `stage-missing`.
  */
 async function settleDeliveredByAnotherActor(
   input: RunArmInput,
@@ -3757,16 +3480,9 @@ async function settleDeliveredByAnotherActor(
     args.environment,
     "host-update-settle",
   );
-  // ONE coherent observation, taken under the SAME lock a writer that could
-  // move the record has to hold, with the terminal decided inside it (cold
-  // review B, C1). Before this, the reading and the record the projection
-  // returned were two unlocked reads: a competing installer committing 3.0.0
-  // between them let an explicit `--version 2.0.0` exit 0 reporting 3.0.0 -
-  // the exact "a request for X is never answered with Y" rule this ticket
-  // exists to enforce, defeated inside the arm that enforces it. The lock is
-  // taken here rather than held from the caller because the actuators release
-  // theirs before answering: `applyHostWithAttempt` returns after its own
-  // span, so there is nothing to inherit and nothing to re-enter.
+  // Actuators release their mutation lock before returning. Reacquire it
+  // to decide settlement and capture the projection from one observation,
+  // so a concurrent install cannot answer a request for X with Y.
   const settled = await withCliAttemptMutation(
     input.capability,
     contenderOptions,
@@ -3802,22 +3518,9 @@ async function settleDeliveredByAnotherActor(
       // someone else's success.
       if (reading.installedVersion === target && !input.mirror.disturbed) {
         await writer.supersede();
-        // D-51: a live host publishing a NON-RELEASE string is outside the
-        // activation domain. The catalog-domain rule #1752 rounds 9-16 settled
-        // is that this command does not reason about a developer's build - and
-        // it certainly does not stop one to install over it. So the claim ends
-        // quietly: no restart owed, no remedy to name, exit 0, and the string
-        // it left running carried out to the operator. `E_HOST_NOT_RUNNING`
-        // would be false twice over - the host IS running, and there is
-        // nothing for `traycer host restart` to fix.
-        //
-        // This is the ONLY place the foreign string is recorded (recheck E1).
-        // `reading` is the observation this lock span took, the same one the
-        // terminal write above was decided from, so the sentence the operator
-        // reads and the record they can inspect describe one world. Four of
-        // the five routes into this closure never touch the activation arm at
-        // all, and the fifth - the arm's own cleared-debt continuation - hands
-        // its decision to this read on purpose.
+        // Leave a `foreign-runtime` host running and exit 0 without suggesting
+        // a restart. Report the non-release version from this same locked
+        // reading.
         if (reading.kind === "foreign-runtime") {
           input.selection.foreignRuntimeVersion = reading.runningVersion;
           args.logger.info(
@@ -3833,16 +3536,9 @@ async function settleDeliveredByAnotherActor(
         if (reading.kind !== "activated") {
           return { kind: "restart-owed", reading };
         }
-        // D-47b: the request is delivered AND RUNNING, and only the RECORD
-        // stands in the way - a `resume-apply` continuation that never wrote
-        // `applying` may not write `complete`. That is a record-shape limit,
-        // not a missing verification: this run read the live host UNDER THIS
-        // LOCK and saw it serving the requested string, which is the same
-        // evidence the exit-0 answer above acts on. A non-zero exit for a host
-        // that runs exactly what was asked would be a lie in the other
-        // direction from the RCA's finding 3. `superseded` is the honest
-        // record - someone else finished this - and the run reports the no-op
-        // it truthfully is, projecting the record it just validated.
+        // The locked reading confirms the requested version is running.
+        // Only the continuation's phase rules prevent `complete`, so keep
+        // `superseded` and report a successful no-op from this same record.
         args.logger.info(
           "Host update was delivered by another actor: the requested version is installed and running",
           {
@@ -3920,10 +3616,8 @@ type DeliverySettlement =
  * What the terminal user is told when another actor delivered the request but
  * the host is NOT running it.
  *
- * NON-ZERO, deliberately: exit 0 for "the host does not run what you asked
- * for" is the RCA's finding-3 class. The RECORD is `superseded` all the same
- * (D-47) - the exit code addresses the person who typed the command, the
- * record addresses the GUI, and they answer different questions.
+ * Exit nonzero because the caller still needs a restart. The GUI sees
+ * `superseded` because the install succeeded elsewhere.
  *
  * `E_HOST_NOT_RUNNING`, chosen because it is what is literally true and
  * because the remedy is a restart: the debt is durable (it is the disagreement
@@ -3986,16 +3680,10 @@ function canReachVerifying(
   //    restarted, and this segment must not report a verification for another
   //    actor's activation. It takes the `superseded` answer instead.
   //
-  // A generic `isLegalPhaseTransition(writer.phase, "verifying")` guard stood
-  // here briefly and was removed as UNPINNABLE rather than left standing
-  // unpinned (recheck D3): every route into the settlement is at `preparing`
-  // or later - the claim's own `initialPhase` is `preparing` for every
-  // resume and for the activation start, and the two arms born at
-  // `downloading` reach it only after `beforeExtract` has written
-  // `preparing` - so the generic rule never decides anything the two rules
-  // below do not already decide. If a future arm can settle from
-  // `downloading` or from a park, restore the guard AND pin it; the
-  // reachability argument, not the guard, is what makes this safe.
+  // Settlement starts at `preparing` or later. Resumes and activation
+  // start there, and downloads pass through `beforeExtract` first. If an
+  // arm can settle from `downloading` or a park, add and test a general
+  // phase transition guard before relying on the continuation rules.
   //
   // `input.claim.record.continuation` rather than the writer's for the same
   // reason: the only advances that change a writer's continuation are parks
@@ -4037,10 +3725,6 @@ async function downgradeArm(
         // The coarse marker is record-driven here as on the apply arm, so
         // there is nothing to take over at this hook. See the field's doc.
         onBeforeCommit: async () => {},
-        // The actuator-reported disruption boundary, the same one the apply
-        // arm threads (#1752 rounds 10/11): the lifecycle's pre-stop check and
-        // the commit's pre-swap check, never the progress lines that precede
-        // both.
         onWillDisruptHost: () => input.mirror.markDisturbed(),
         beforeExtract: () => writer.phaseWrite("preparing", null),
         hooks: {
@@ -4069,20 +3753,11 @@ async function downgradeArm(
     throw err;
   }
   if (outcome.outcome === "no-op") {
-    // Another actor installed the requested version while this run staged its
-    // private source; the installer re-derived that under its own mutation
-    // lock, before the busy gate and before any barrier, and discarded the
-    // source rather than committing identical bytes and restarting the host
-    // for nothing (#1752 round 14).
-    //
-    // What remains is the question a consumed stage asks - is the committed
-    // record RUNNING? - and the executor answers it the same way, and for the
-    // same structural reason: it cannot re-enter the activation arm
-    // mid-attempt (a `waiting-to-activate` park may be BORN only from an
-    // `applying` write, so a busy gate there would have no legal park). The
-    // record is held to the request first, so a record another actor moved
-    // ABOVE this downgrade target ends the attempt `superseded` with the
-    // marker withdrawn rather than `failed`.
+    // The installer matched the requested version under lock and skipped
+    // the busy gate and swap barriers, discarding its source. Check whether
+    // the target is running. Activation here could need a park without
+    // the required `applying` write. A higher installed version supersedes
+    // the explicit request and withdraws the marker.
     return settleDeliveredByAnotherActor(
       input,
       writer,
@@ -4099,9 +3774,8 @@ async function downgradeArm(
 }
 
 /**
- * The activation arm: bytes are already committed, so this is the stop →
- * relaunch pair `host restart` drives, under the same busy gate the legacy
- * arm runs, and ONLY when the selector's under-lock reading was `debt`.
+ * The bytes are committed. Recheck activation under the arm's lock before
+ * deciding whether to restart the host.
  */
 async function activationArm(
   input: RunArmInput,
@@ -4144,15 +3818,9 @@ async function activationArm(
     }
     installed = underLock;
     selection.installedUnderLock = underLock;
-    // ...and the RUNNING half of the same reading, under the same lock (cold
-    // review B, C4). Re-reading only `install.json` here left the DEBT half
-    // decided by the selector, several seconds and a different lock earlier:
-    // a service-manager start that finishes in that gap - no competing
-    // installer needed - left this arm gating and restarting a host that was
-    // ALREADY serving the target, or parking `waiting-to-activate` over it on
-    // a busy refusal. Main re-reads the whole activation state inside this
-    // same lock (`591a7966a:commands/host-update.ts:1478`) and returns
-    // without gate or stop when the debt has cleared; this is that read.
+    // A service start can finish between selection and this lock without
+    // changing the install record. Recheck the live host before gating,
+    // parking or restarting a host that may already serve the target.
     const readingUnderLock = await classifyActivationAgainst(
       args.environment,
       underLock,
@@ -4162,27 +3830,10 @@ async function activationArm(
       // moment this arm decided to replace it.
       selection.underLockRunningVersion = readingUnderLock.runningVersion;
     }
-    // MAIN's predicate, not a paraphrase of it (cold review B recheck, D2).
-    // Only `debt` and `no-live-host` are this command's to act on; every
-    // other reading is a no-op, and `selectDebtStart` 1,400 lines above uses
-    // exactly this test with exactly this comment. The first port returned
-    // early on `activated` alone and gated on `kind !== "no-live-host"`,
-    // which is the same thing for the two readings the SELECTOR can produce -
-    // and wrong for `foreign-runtime`, which only became reachable here when
-    // C4 made the arm take its own reading under its own lock. It sent the
-    // busy gate, a stop and a relaunch at a host running a developer's build.
-    //
-    // What this branch does NOT do is record the foreign string (recheck E1).
-    // It is read under THIS lock and the operator is told under the NEXT one:
-    // `restarted` is still false here, so every reading that lands in this
-    // branch continues into `settleDeliveredByAnotherActor` below, which
-    // re-reads the activation state under its own lock and writes the fact
-    // from THAT reading. Capturing it here as well was the C1 shape in
-    // miniature - a fact from lock A rendered beside a decision from lock B.
-    // If the host went back to a release build in the gap, the settlement
-    // answers `delivered-and-running` and says nothing, and a value written
-    // here would have survived to tell the operator about a build that is no
-    // longer running.
+    // As in `selectDebtStart`, act only on `debt` or `no-live-host`.
+    // Leave `foreign-runtime` hosts alone. Delegate version reporting to
+    // `settleDeliveredByAnotherActor`, whose locked reading determines
+    // the outcome. The host can switch builds between these locks.
     if (
       readingUnderLock.kind !== "debt" &&
       readingUnderLock.kind !== "no-live-host"
@@ -4243,22 +3894,10 @@ async function activationArm(
       // generation could be recorded and `generationWrittenBySwap` would be
       // a lie about where the value came from.
       //
-      // The baseline reaching this arm has exactly ONE origin:
-      // `parkForActivation`'s `readClaimRefresh`. The recovery resume does
-      // not add a second - `resumedRecord` (`transition.ts:874`) spreads
-      // `...record` and never touches `claim`, so a resume INHERITS whatever
-      // the park wrote. (An earlier version of this comment said both births
-      // refresh; cold review B checked and they do not.) The Desktop verify
-      // handoff creates none either, and says so at its own `claim: null`:
-      // it defers to the executor's recovery park, which is this same
-      // `parkForActivation`.
-      //
-      // That single origin is sound by construction rather than by ordering
-      // luck: `readClaimRefresh` reads the install record LIVE under the
-      // lock, so whatever it records describes the install as it actually is
-      // at park time - it does not matter whether the park happened before or
-      // after any swap. Carrying preserves that read instead of re-deriving
-      // the same answer from the same file.
+      // `parkForActivation` refreshes the baseline under lock when it can read
+      // the install record. `resumedRecord` inherits the claim. Desktop
+      // verification passes `claim: null` and relies on the executor's
+      // recovery park.
       await writer.phaseWrite("restarting", null);
       await relaunchHostAfterRestartWithAttempt(
         input.capability,
@@ -4421,9 +4060,8 @@ async function parkForActivation(
  * INSIDE the install directory (`hostInstallRecordPath` joins
  * `hostInstallDir`), so it moves with the tree rather than being rewritten
  * beside it, and there is no window in which the directory is the target's
- * while the record is still the old one. **Citation, not a pin here** - it is
- * a property of `installer/install.ts`, and nothing in this file would redden
- * if the record were moved out of the install directory.
+ * while the record is still the old one. This assumes `installer/install.ts`
+ * keeps the record in the tree. Local tests do not enforce that ordering.
  *
  * Why this advance and not the others: every other `phaseWrite` moves within
  * one installed state and has nothing new to say, so carrying the prior
@@ -4444,18 +4082,10 @@ async function parkForActivation(
  * reason: a baseline minted from a read that saw no install record is worse
  * than a stale one.
  *
- * But be honest about what that produces. `phaseWrite("restarting", null)`
- * carries the PRE-swap baseline, so such a record is **indistinguishable at
- * the record from one written by a pre-Q12 CLI**. No reader can tell "Q12 ran
- * and could not read" from "Q12 never ran". So nothing may treat a fresh
- * baseline as an invariant of post-Q12 records.
- *
- * What covers that case is unchanged and lives elsewhere:
- * `installedByThisAttempt`'s forgiveness clause in `revalidateInstallIdentity`
- * - which as of this merge is in THIS FILE, a few hundred lines above; the
- * sentence this replaces said "not in this tree" and was written before the
- * two lineages met - and it must stay for exactly this reason as well as for
- * genuinely pre-Q12 records. Its own docblock names this helper back.
+ * A `null` refresh at `restarting` carries the pre-swap baseline. The
+ * result is indistinguishable from an older writer's record, so retain
+ * `installedByThisAttempt` in `revalidateInstallIdentity` even for new
+ * records.
  *
  * ## The claimless asymmetry this cannot fix either
  *
@@ -4494,78 +4124,6 @@ async function readClaimRefresh(environment: Environment): Promise<{
     },
     staged,
   };
-}
-
-/**
- * Whether a refusal proves the host's CREDENTIAL PLANE evaluated us (Q21 fixup).
- *
- * A refusal naming a key set says a token was checked against one, which only a
- * coordination subsystem does. Anything else - a refusal at the handshake, a
- * bare `FORBIDDEN` - proves the host said no, not WHO said it, and the
- * difference is the whole reason this predicate exists: an older host may have
- * no coordination subsystem at all, so telling its operator to re-enrol names a
- * plane that does not exist on their machine.
- *
- * The era, as far as it is PROVEN: `traycer-host/src/coordination` is absent
- * through 1.1.11 and present at `host-v1.2.0-rc.1`. 1.1.11 is the interesting
- * one and it was settled the long way round - the GitHub release's
- * `release-provenance.json` names its internal build sha (`5b45e06a60`,
- * `host-v1.1.10` plus one temp-dir fix), and the path is absent at that sha
- * with the ref verified. 1.1.12 does not exist as a release at all.
- *
- * That history is worth keeping in one line, because two earlier answers here
- * were wrong in opposite directions: first a too-wide "1.1.9-1.1.12", from a
- * check whose failure mode against a non-resolving tag was indistinguishable
- * from its success value; then a too-cautious bracket that called 1.1.11
- * unestablished, when it was only unestablished *by tag* - the release simply
- * had to be identified by its build sha rather than by a ref.
- *
- * None of which this predicate depends on, and that is the point of writing it
- * this way: it keys on what a refusal PROVES, never on a version. An era that
- * moves in either direction cannot make it wrong.
- *
- * Matching host TEXT is not something this file does elsewhere and it is worth
- * saying why it is acceptable here: the string steers one sentence of prose and
- * nothing else. No decision, no record field, no token and no exit code reads
- * it. A miss costs the weaker of two true messages.
- */
-function refusalNamesCredentialPlane(refusal: string): boolean {
-  const lowered = refusal.toLowerCase();
-  return lowered.includes("json web key set") || lowered.includes("jwks");
-}
-
-/**
- * What to tell the operator when a host refused this client's authenticated
- * call (Q19, remedy corrected per Q21's era finding).
- *
- * Era-NEUTRAL by construction. The first version of this said "the host has to
- * be re-enrolled", which is false twice over: pre-1.2.0 hosts have no
- * enrolment to redo, and for hosts that do, the Q18 host fix stops the refusal
- * happening at all. What is true for every era is the part that is always
- * measurable from here - this host, at this version, will not authenticate this
- * CLI - so that is what the sentence says, and the recovery it names (update
- * forward) works in both residual cases.
- *
- * What does NOT vary: that the update itself landed, that the bytes are
- * committed, and that retrying is futile. The lane pinned the futility to a
- * stale `host-id` file that persists across installs - one on their box
- * survived five in four hours - so an operator told to try again loops forever.
- */
-function refusedMessage(target: string, refusal: string): string {
-  const plane = refusalNamesCredentialPlane(refusal)
-    ? `The host's credential plane answered and rejected this client, so retrying cannot change it.`
-    : `The host at this version cannot authenticate this CLI's calls, and retrying cannot change that.`;
-  return `host update: applied ${target} and the host is running it, but it REFUSED this client's authenticated call, so the update could not be verified: ${refusal}. The bytes ARE committed at ${target}. ${plane} Run 'traycer host doctor' to inspect the credential plane; updating forward to a newer host is the recovery.`;
-}
-
-/**
- * What to tell the operator when the host refused this client and the refresh
- * of this client's own sign-in was rejected as well. The update landed and the
- * host runs it; what failed is the CLI's credential, so the remedy is to sign
- * in again, not to update the host.
- */
-function signInRejectedMessage(target: string): string {
-  return `host update: applied ${target} and the host is running it, but this CLI's sign-in was rejected, so the update could not be verified. The bytes ARE committed at ${target}. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.`;
 }
 
 function restartRequiredMessage(target: string): string {
@@ -4650,19 +4208,15 @@ async function verifyUnderClaim(
   await writer.phaseWrite("verifying", null);
   const home = hostHomeDir(args.environment);
   const target = input.claim.record.targetVersion;
-  // Q1: decided ONCE, from the target this run was asked to install, and used
-  // for both reads below - the poll and the completion's own re-observation.
-  // One decision, one host, one answer: the alternative is two opinions that
-  // can disagree, which is exactly how a healthy pre-stamp host ends up
-  // polling green and then being refused at the commit.
+  // Derive the same stamp policy from the target as completion does under
+  // lock, or a healthy pre-stamp host can pass polling and fail completion.
   const stampPolicy = decideHostStampPolicy(target, HOST_START_STAMP_FLOOR);
-  // ASSEMBLY MERGE: Q1 wrote `args.verifyBudgetMs ?? VERIFY_BUDGET_MS` here
-  // because that is what its base had. Q6 replaced that expression with
-  // `verifyBudgetFor`, which gives a start-error failure its own shorter
-  // budget; the two changes are on different axes and Q6's line is kept.
   const budgetMs = verifyBudgetFor(postSwapError, args.verifyBudgetMs ?? null);
   const pollMs = args.verifyPollIntervalMs ?? VERIFY_POLL_INTERVAL_MS;
   const deadline = Date.now() + budgetMs;
+  let last: number | null = null;
+  let longestGapMs = 0;
+  let observations = 0;
   let consecutiveRefusals = 0;
   // Set once this run has seen the target installed and healthy. From then on
   // nothing below may stamp `failed`: every end is a commit or
@@ -4687,6 +4241,10 @@ async function verifyUnderClaim(
       seenHealthy = true;
     }
     const { installed, running } = observation.evidence;
+    const now = Date.now();
+    observations++;
+    if (last !== null) longestGapMs = Math.max(longestGapMs, now - last);
+    last = now;
     // Every attempt, at DEBUG: the whole shape the deadline will otherwise
     // summarise into one token, so a support log has the sequence and not just
     // the last frame. No pid and no path - `runningDiagnosis` already names
@@ -4717,37 +4275,11 @@ async function verifyUnderClaim(
       await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
       continue;
     }
-    // Q19: a host that ANSWERED and refused this client ends the leg now.
-    //
-    // Two consecutive refusals, not one. The messenger below this already
-    // revalidates and retries a bearer once, so a single `UNAUTHORIZED` can be
-    // the tail of a token rotation this run is about to win. Two readings a
-    // poll apart cost 500 ms and rule that out, and nothing else can produce
-    // two in a row except a host that has decided.
-    //
-    // The counter RESETS on any other reading, which is the whole point of
-    // counting rather than latching: a host that refuses once and then goes
-    // quiet is restarting, and a restart gets its budget.
-    //
-    // WHAT THIS DOES NOT COVER, and why not (sharpened by cold review B).
-    //
-    // The discriminator for this whole design is DURABILITY, not terminality.
-    // An RPC error frame proves the next poll returns the same answer. Only a
-    // host whose `pid.json` carries the start stamp ever reaches the RPC at
-    // all; an older one is already `pid-start-stamp-missing` two gates up and
-    // still burns the whole budget - and that is right, because a missing
-    // stamp proves nothing about the next poll. Mid-restart the path can still
-    // hold the OLD host's record, which the new host is about to replace, and
-    // that transient is exactly what the budget exists for.
-    //
-    // There IS a durable half of `pid-start-stamp-missing`: a rollback below
-    // the stamp floor, where the build has no stamp at all and never will
-    // (Q18's report has that row, dying at the stamp gate with ZERO
-    // authenticated rejections). But nothing at this gate can tell that case
-    // from a restarting host - only the VERSION can, and this loop does not
-    // reason about the installed version's era. So the durable half belongs to
-    // a version floor (Q18's O2), not to this set, and that boundary is what
-    // makes the exclusion a rule rather than a judgement call.
+    // Stop early on two consecutive refusals. Even after a bearer retry,
+    // one refusal may reflect token rotation. Reset on other readings to
+    // give a restarting host its full budget. A missing stamp can mean
+    // an older build or stale pid.json during restart. Leave that
+    // distinction to version policy.
     const signInRejected = observation.runningDiagnosis === "sign-in-rejected";
     consecutiveRefusals =
       observation.runningDiagnosis === "host-refuses-authenticated-rpc" ||
@@ -4756,14 +4288,8 @@ async function verifyUnderClaim(
         : 0;
     const refused = consecutiveRefusals >= VERIFY_REFUSAL_STREAK_TO_STOP;
     if (refused || Date.now() >= deadline) {
-      // The REASON, carried into the message rather than thrown away with the
-      // observation (Linux E13). The legacy `probeHostHealth` rendered four
-      // diagnoses and this leg rendered none, so a failed update said "not
-      // healthy" and nothing said why - the 1.2.0 shape. It rides `message`
-      // because that is the field the record's `error` already has: the
-      // string the shell prints and the string `update-attempt.json` retains
-      // are then the same string, with no schema change and nothing to keep
-      // in step.
+      // Use one diagnostic message for the shell and the record's existing
+      // error field so the two reports stay in sync.
       const diagnosis = verifyDiagnosisToken(observation, target);
       // A live host on another version, with nothing registered to restart
       // it. The leg still ran its whole budget, since whatever runs that host
@@ -4773,35 +4299,14 @@ async function verifyUnderClaim(
         noServiceToRestart &&
         postSwapError === null &&
         diagnosis === "running-version-mismatch";
-      // WHAT the operator has to fix, which is not the same question as what
-      // the probe saw (Mac item 6, Q6). A refused service start and a health
-      // timeout look identical in the probe - no host, no RPC - and have
-      // different remedies: `host service install` versus investigating the
-      // host itself. The run knew the start had errored 65 ms after the swap
-      // and said nothing.
-      // A refusal is REPORTED as a refusal, at every layer. Saying
-      // `verify-timeout` here would be the Q11 mistake in the other direction:
-      // nothing timed out - the leg stopped early precisely because the host
-      // gave a definite answer - and a record that says otherwise sends the
-      // operator to look for a slow host instead of a rejected client.
-      //
-      // The remedy names RE-ENROLMENT rather than a retry, which the lane's
-      // measurement made necessary rather than nice: the rolled-back host
-      // reads a different `host-id` path than the modern one, adopts an id
-      // `enrollment.json` does not name, and that id PERSISTS - one on the
-      // matrix box survived five intervening installs across four hours. So
-      // the refusal is durable, not transient, and an operator told to try
-      // again loops on it forever. `host doctor` is named because it is
-      // observational; `host ensure` is NOT, and would be the wrong pointer -
-      // the "registered" it converges is the OS service, not enrollment.
       const message = refused
         ? signInRejected
-          ? signInRejectedMessage(target)
-          : refusedMessage(target, observation.runningRefusal ?? diagnosis)
+          ? "Your sign-in was rejected. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host."
+          : "A host refused the status check. Run 'traycer host doctor' to check your sign-in."
         : restartRequired
           ? restartRequiredMessage(target)
           : postSwapError === null
-            ? `host update: applied ${target} but the host did not become healthy at that version: ${diagnosis}`
+            ? verificationMessage(target, diagnosis, observation)
             : `host update: applied ${target} but the service start failed, so the host never came up: ${postSwapError}. The bytes ARE committed at ${target}${startFailure === null || startFailure.remedy === null ? "." : `; ${startFailure.remedy}`} (probe: ${diagnosis})`;
       await writer.fail({
         code: refused
@@ -4812,7 +4317,9 @@ async function verifyUnderClaim(
         message,
         phase: "verifying",
       });
+      const rpcStep = observation.rpcStep ?? "none";
       throw cliError({
+        verification: { diagnosis, rpcStep, longestGapMs, observations },
         // A dead sign-in is the person's own state, which the CLI reports as
         // such: `E_AUTH_REJECTED` is an expected code, so it is not captured.
         code:
@@ -4827,8 +4334,6 @@ async function verifyUnderClaim(
           version: target,
           diagnosis,
           postSwapError,
-          // The host's OWN words, which is the only fact here the operator
-          // cannot reconstruct from the token. Null on every other path.
           refusal: observation.runningRefusal,
         },
         exitCode: 1,
@@ -4836,6 +4341,33 @@ async function verifyUnderClaim(
     }
     await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
   }
+}
+
+function verificationMessage(
+  target: string,
+  diagnosis: string,
+  { evidence: { installed, running } }: AttemptRecoveryEvidenceObservation,
+): string {
+  const check = "Run 'traycer host status' to check again.";
+  if (installed.kind !== "verified" || installed.version !== target)
+    return `Could not confirm the installation of host ${target}. ${check}`;
+  const version = running.kind === "verified" ? running.version : "";
+  const other =
+    version.length <= 20 && STABLE_VERSION_PATTERN.test(version)
+      ? `version ${version}`
+      : "another version";
+  const reasons: Record<string, string> = {
+    "running-version-mismatch": `${other} answered instead`,
+    "running-foreign": "we could not verify which version answered",
+    "host-process-dead": "the host we checked has stopped",
+    "pid-metadata-absent": "we could not find a running host in time",
+    "host-rpc-unreachable": "we could not get its status in time",
+    "host-refuses-authenticated-rpc": "a host refused the status check",
+    "sign-in-rejected": "your sign-in was rejected",
+    "host-not-ready": "we could not confirm that it is running",
+  };
+  const reason = reasons[diagnosis] ?? "we could not identify the running host";
+  return `Host ${target} is installed, but ${reason}. ${check}`;
 }
 
 /** Installed and running both verified at `target`, the host bound to this home. */
@@ -4894,61 +4426,19 @@ async function completeAfterHealthyCheck(
   if (outcome.kind === "committed" || outcome.kind === "host-not-verified") {
     return outcome;
   }
-  // The update WORKED. `verifyUnderClaim` calls this only for a host it has
-  // just seen at the strictest condition in the file - installed verified AT
-  // the target, running verified AT the target, host-home-bound - so what
-  // failed is that we could not write down that it concluded (Q11).
+  // The poll verified both installed and running versions at the target
+  // and bound the host to this home. Neither `rejected` nor
+  // `durability-unverified` warrants a health failure. Leave the marker
+  // and record untouched here to preserve the client's finalizing signal.
+  // A fallback write could hit the same storage fault.
   //
-  // This used to fall through to the health-failure arm above: a
-  // `verify-timeout` record and `E_HOST_UPDATE_HEALTH_CHECK_FAILED`. The
-  // record stamp is the half that mattered - the exit code never leaves the
-  // shell, but the record is mirrored onto `host.status.operation.error`,
-  // and `phase: "failed"` is what renders the red card. It told the operator
-  // their update failed while their host ran the new version, and it told
-  // them so in the SAME record vocabulary as a genuine timeout twenty lines
-  // up, so nothing downstream could tell the two apart.
-  //
-  // NOTHING is written here - not the record, not the marker. That is the
-  // whole fix, and it generalises `supersede()`'s round-14 rule one case
-  // further: never stamp `failed` over a host that is verified healthy at
-  // the target. The record is LEFT where the verify loop had it, and the
-  // shape it is left in - a verify-side phase, an executor that is about to
-  // die, `host.status` running exactly this `targetVersion` - is itself the
-  // signal a client reads as "finalizing". Stamping over it would destroy
-  // the evidence rather than add to it.
-  //
-  // Both refusal kinds take this arm and leave disk BYTE-IDENTICAL. That is
-  // deliberate, not laziness: `rejected` (the intent was refused - a fenced
-  // path, a fail-closed store) and `durability-unverified` (the medium
-  // itself is broken - a symlinked record path, a roundtrip mismatch) are
-  // one situation to the operator, and on `durability-unverified` a
-  // consolation write would travel the same broken path and fail the same
-  // way. Distinguishing them on disk would only manufacture two renderings
-  // of one truth.
-  //
-  // WHO concludes it (Q11's reconciler citation), pinned rather than
-  // asserted - "Q11: the NEXT run concludes the record it could not" runs it.
-  //
-  // The record this arm leaves behind is `verifying`, `execution: "active"`,
-  // with no live holder - which is precisely the shape recovery exists for.
-  // The next run takes the recovery lock, observes bytes installed at the
-  // target AND a host positively bound to this home running it, and that
-  // exact pair is `decideAttemptRecovery`'s `terminalize-complete`
-  // (`shared/host-update/transition.ts:385`): it bypasses the ordinary
-  // `verifying -> complete` edge because it holds the same substantive proof
-  // the edge would have demanded. `afterTerminalizingRecovery` then writes
-  // the terminal, the selector finds nothing left to do, and the run releases
-  // `recovered-complete` at exit 0 with the marker withdrawn.
-  //
-  // Note it is NOT the `activate` continuation, which is the plausible-
-  // sounding wrong answer: `recoveryContinuation` is only consulted once the
-  // installed-and-running pair has already failed to hold.
-  //
-  // The exit stays non-zero all the same - the attempt did not durably
-  // conclude, and a script that polls the record must not read this run as
-  // done - which is why it needs its own code rather than the health-check
-  // one it used to borrow. Nothing timed out here and the health check is
-  // the thing that had just PASSED.
+  // See "Q11: the NEXT run concludes the record it could not".
+  // Once the holder exits, the next run can recover an active verifying
+  // record under lock. Evidence of the target installed and running in
+  // this home can yield terminalize-complete before activate is considered.
+  // With no further work the run can release recovered-complete at exit 0
+  // even if conditional marker cleanup fails.
+  // This run exits nonzero so scripts cannot assume durable completion.
   //
   // `durability-unverified` carries free text from the file system, so only the
   // closed set of a rejection is named.
@@ -5091,11 +4581,8 @@ async function projectSegment(
   // version may clear it. Run outside the attempt lock, as the legacy's is -
   // it is a compare-and-delete, so nothing depends on the lock.
   //
-  // Read through the closure suffix (Q26). "No work was owed" is the whole of
-  // this arm's premise, and whether the same release also closed a stranded
-  // attempt is a fact about a RECORD - one that cannot bear on whether some
-  // other run's failure marker is stale. Matching `nothing-to-do` exactly
-  // silently dropped this clear the moment that suffix existed.
+  // Use the base decision. A closure suffix describes a record and cannot
+  // change whether this run owed work or another run's failure is stale.
   if (
     baseDispatchAckReason(reason) === "nothing-to-do" &&
     selection.planActivationReading !== null &&
@@ -5116,47 +4603,12 @@ async function projectSegment(
   // about bytes (Q5 defect 3).
   const reading = await classifyActivationAgainst(args.environment, installed);
   const runningVersion = runningVersionOf(reading);
-  // Q16, the sibling aftercare to the stale-`failed` clear above and owed for
-  // the same reason: a release CONCLUDED a record, and the coarse marker
-  // describing that work is still saying `updating`.
-  //
-  // Why it is reachable at all: a run that recovers and releases never enters
-  // `runArm`, so the marker mirror - whose `complete()` is what clears the
-  // marker on the executed path - never runs. The record ends `complete` and
-  // the marker keeps announcing an update in flight, over a host that is
-  // serving the target. That is the same "a client renders a state the durable
-  // truth contradicts" defect as a `failed` over a healthy host, one field
-  // over, and it is the one Q11 leaves behind by design: that arm deliberately
-  // writes nothing, so the marker it left is THIS path's to clear.
-  //
-  // THIS ARM DECIDES FROM THE FACT, THE ARM ABOVE FROM THE LABEL, and the
-  // asymmetry is the finding rather than an inconsistency (Q26, cold review C).
-  //
-  // The old enumeration read "only on `recovered-complete`; a
-  // `recovered-failed` marker is not contradicted by anything read here, and
-  // `nothing-to-do` is the arm above". It was complete when written and false
-  // the moment a DECLINE grew the ability to conclude a record - the reason
-  // vocabulary is GENERATED, not enumerated, so `staleAttemptClosedReason`
-  // produces `<base>-stale-attempt-closed` for every base and an `===` against
-  // a literal stops matching silently.
-  //
-  // But the repair is NOT to make this a suffix-aware string test, which was
-  // the first attempt. The question here is "did the record conclude as DONE",
-  // and the suffix carries no outcome: the same 21 characters are appended
-  // whether the recovery settled `complete` or `failed`. A string predicate
-  // would therefore clear an `updating` marker over a FAILED record - exactly
-  // what the old text was right to refuse - and its pin would assert that
-  // wrong behaviour with a straight face.
-  //
-  // The fact is already typed one field over, so it is read there. `released`
-  // carries the terminal record a recovery wrote just before the decline
-  // (`null` for a plain release), `terminalized` carries the outcome directly,
-  // and `recovered-complete` is simply the terminalized segment's SPELLING of
-  // the same fact rather than a second rule.
-  //
-  // Arm 1 stays on the label because no such fact exists for it: "this run
-  // owed no work" is a property of the decision, not of any record, so the
-  // base reason is the only place it is written down.
+  // Recovery can release before `runArm`, bypassing the mirror that
+  // clears `updating`. Unlike the no-work decision above, clearing here
+  // requires a completed record. The same `-stale-attempt-closed` suffix
+  // can follow any base reason for either success or failure. Check the
+  // terminal record in `released.outcome` (null for a plain release) or
+  // `terminalized.record` before clearing the running version's marker.
   const concludedRecordComplete =
     concludedRecordOf(segment)?.phase === "complete";
   if (concludedRecordComplete && runningVersion !== null) {
@@ -5331,11 +4783,8 @@ type ActivationReading =
       readonly kind: "foreign-runtime";
       readonly installedVersion: string;
       /**
-       * The non-release string the live host publishes. Main's reading does
-       * not carry it because main's only answer for this cell is a silent
-       * no-op; the executor has to SAY what it left alone (D-51), and a
-       * `runningVersion: null` in that sentence is the one thing the decision
-       * ruled out.
+       * Report the non-release version left running so the operator can
+       * identify it. A null version would imply no live host.
        */
       readonly runningVersion: string;
     }
@@ -5372,18 +4821,10 @@ async function readActivationState(
 /**
  * The same reading, taken against an install record the CALLER already holds.
  *
- * Two sites need this rather than `readActivationState`: the settlement and
- * the activation arm both decide UNDER a mutation lock, and both must decide
- * against ONE record - the one they validated and will project - rather than
- * against whatever a second read finds. `readActivationState` reads the record
- * itself, so using it there would reintroduce the very gap the lock was taken
- * to close (cold review B, C1): the record can move between the read the
- * decision used and the read the projection used, and the run then reports a
- * version nobody asked for.
- *
- * The classification is byte-for-byte the one above; only the source of
- * `installed` differs, and `no-install` is excluded from the return because
- * the caller has already answered that question.
+ * Settlement and activation must classify the record they validated
+ * under the mutation lock. Reopening it for the decision could report
+ * a different version from the one projected. The caller already ruled
+ * out `no-install`.
  */
 async function classifyActivationAgainst(
   environment: Environment,
@@ -5456,79 +4897,20 @@ async function classifyActivationAgainst(
 }
 
 /**
- * Whether the running host has been OBSERVED serving `targetVersion`: the
- * install record names it and the live process is at the record
- * (`readActivationState` -> `activated`, with its identity verdict). Used by
- * the marker's failure arm to withhold a `failed` for a target another actor
- * has since delivered. Never throws: a reading that cannot be taken is "not
- * observed", and the stamp lands - a failure that cannot be contradicted is
- * reported, not swallowed.
- *
- * "Names it" is STRING identity of the record with the target, the grain the
- * version binding uses (`installedVersionMismatch`): `2.0.0+foo` is another
- * artifact than `2.0.0+bar`, and a run for one that finds the other running
- * was not delivered - its failure stands, whatever the catalog comparator
- * (build-metadata-blind, and right for ORDERING) would call equal. The host's
- * `isStaleUpdateProgress` agrees on that pair; it also stops reporting a
- * `failed` once it runs a strictly newer version, which answers whether the
- * failure still matters, not whether this run delivered its target. Another
- * actor delivering the same registry artifact writes the same string, so a
- * real match is never defeated. The activation reading above it keeps the
- * comparator for its own question: running-vs-record is a runtime-stamp
- * question, record-vs-target is an artifact one.
- */
-/**
  * The record error codes whose marker stamp is UNCONDITIONAL.
  *
- * A set with a name, rather than a disjunction of literals, because of how the
- * second member got here. Q6 split `service-start-failed` out of
- * `verify-timeout` to say WHY a host never came back, and the split silently
- * changed behaviour: this predicate keyed on the one literal, so the new code
- * would have become suppressible by the observed-running check - the very
- * `pid.json` reading the caller's comment explains is not evidence of health.
- * The ablation for that extension came back GREEN; nothing pinned it.
- *
- * Membership is the shared property, not the spelling: **the observed-running
- * reading is not evidence that this update succeeded.** Such a failure is
- * disturbed by construction, so the suppressions below it - which read a
- * `pid.json` filled in AT the target - would withhold the only signal a 1.2.x
- * host ever shows for a failed update. A code of that class belongs here;
- * adding one elsewhere and forgetting this line is the trap the name exists to
- * make visible.
- *
- * The property was written as "the host did not come back", which the first two
- * members satisfy and the third does not (cold review B). A refusing host DID
- * come back - up, listening, handshaking, answering - and the test above is
- * what all three actually share, reached by different routes: `verify-timeout`
- * and `service-start-failed` because the host is up and not answering,
- * `host-refuses-rpc` because it is answering and refusing. A fourth member is
- * tested against the written property, not against anyone's intent, so the
- * narrow wording read as excluding exactly the Q19 kind.
- *
- * NOT in conflict with Q11's "never stamp `failed` over a host verified healthy
- * at the target", though a reader holding one in mind while meeting the other
- * will think so and may "fix" it. Q11's predicate is *verified healthy*: it
- * fires past the verify loop's `break`, where the health check PASSED and only
- * the bookkeeping failed. Every member here is a case where the health check
- * itself failed. Same host at the same version, opposite evidence.
+ * A verification timeout, service start failure or authenticated RPC
+ * refusal must bypass suppression. Even a refusing host can publish
+ * the target in pid.json. This cannot establish health, and suppression
+ * would hide the only failure signal a 1.2.x host shows. Include new
+ * codes with this property. Inconclusive completion after verified health
+ * produces no failure stamp.
  */
 const UNCONDITIONALLY_STAMPED_FAILURE_CODES: ReadonlySet<string> = new Set([
   "verify-timeout",
   "service-start-failed",
-  // Q19, and the third code the docblock above predicted. It has the class's
-  // property exactly: the bytes are committed and the host did not come back
-  // USABLE. The suppression this membership defeats would be at its most wrong
-  // here, because a host that refuses the CLI's authenticated call is very
-  // likely serving `pid.json` at the target - so the observed-running check
-  // would read "healthy", withhold the stamp, and leave the operator with a
-  // machine nothing can update and no signal saying so.
-  //
-  // The CONSTANT, not a fourth copy of the string. This set and the stamp
-  // site above are two of the three places that have to spell it identically -
-  // the GUI's comparison is the third, in another package - and the only thing
-  // that made three literals safe was that nobody had yet mistyped one. The
-  // value IS the wire string, so it is pinned at the definition and again on
-  // the record this run writes; see `protocol/config/host-update-attempt.ts`.
+  // Share the protocol wire value with the record writer and GUI so
+  // refusal reporting and marker suppression cannot drift.
   HOST_UPDATE_REFUSES_RPC_CODE,
 ]);
 
@@ -5540,12 +4922,19 @@ function isUnconditionallyStampedFailure(
   );
 }
 
+/**
+ * A live activation at the target can suppress a failure marker.
+ * A failed read leaves the failure reportable.
+ */
 async function targetObservedRunning(
   environment: Environment,
   targetVersion: string,
 ): Promise<boolean> {
   try {
     const reading = await readActivationState(environment);
+    // Match the installed artifact exactly, including build metadata.
+    // Version ordering ignores metadata, and `isStaleUpdateProgress` can
+    // hide failures on newer hosts. Neither proves this target ran.
     return (
       reading.kind === "activated" && reading.installedVersion === targetVersion
     );
@@ -5592,30 +4981,10 @@ interface MarkerMirror {
 }
 
 /**
- * The legacy command's marker state machine, driven by RECORD WRITES.
- *
- * Every rule is the one #1752 round 8 merged, named by its legacy function:
- * `reassertMarkerUnderLock` for the entry mirror (the executor has no pre-lock
- * phase, so the pre-lock claim's deference to a live writer does not apply and
- * the lock holder takes over any record), `liveDisplacedRecord` for the
- * restore-time liveness re-read, `markUpdateFailed` for the stamp,
- * `targetObservedRunning` for the withdrawal, and `logConditionalMarkerOutcome`
- * for the outcomes. Nothing is ever written blind: every replace, clear and
- * create is conditional on what was read.
- */
-/**
- * How many times the entry takeover may lose a race before it gives up - and
- * the number the detective latch's soundness rests on, which is why it has a
- * name (cold review C, D7).
- *
- * Exhausting this budget ARMS the fence. That is only sound if a WELL-BEHAVED
- * peer cannot exhaust it, and the first draft of that argument said "under the
- * lock the only other writer is a lock-blind CLI", which is false: a
- * lock-aware 1.3.0+ contender publishes its marker BEFORE it waits for the
- * lock (`claimUpdateProgressMarkerBeforeLock`), so a perfectly well-behaved
- * peer does write this path while we hold the lock.
- *
- * The conclusion survives because that peer can cost us at most ONE loss:
+ * Exhausting the entry takeover budget arms the concurrency detector.
+ * Even under lock a 1.3.0+ contender may publish before waiting for the
+ * lock (`claimUpdateProgressMarkerBeforeLock`). A single well-behaved
+ * peer can cost at most one attempt.
  *
  *  - the pre-lock claim DEFERS rather than overwrites when the marker it
  *    finds has a live writer (`update-progress-marker.ts`), so once any live
@@ -5637,6 +5006,11 @@ interface MarkerMirror {
  */
 const MARKER_TAKEOVER_ATTEMPTS = 3;
 
+/**
+ * Mirror record writes. The lock holder can take over a live marker at
+ * entry. Create, replace and clear conditionally on what was read. Recheck
+ * a displaced writer's liveness before restoring its marker.
+ */
 function createMarkerMirror(
   environment: Environment,
   logger: ILogger,
@@ -5662,18 +5036,10 @@ function createMarkerMirror(
   /**
    * The transition read: did somebody else take the marker after ours landed?
    *
-   * Every `null` return below is a deliberate NON-observation rather than a
-   * negative finding, and each one is a mistake the withdrawn wiring made:
-   *
-   *  - `own === null` because a write FAILED on I/O. A foreign marker then is
-   *    evidence of our own write not landing, and of nothing else.
-   *
-   * `own === null` is NOT uniformly a non-observation, and reading it that
-   * way was the hole cold review C found: `takeOver` also exits with a null
-   * `own` by EXHAUSTING its retries, which means a lock-held CAS was beaten
-   * three times and is positive evidence of a concurrent writer. That path
-   * arms the latch itself, so it never reaches this guard.
-   *  - an empty path is nobody driving anything.
+   * An empty path shows no takeover. After an I/O failure, a foreign
+   * marker cannot prove displacement because our write may never have
+   * landed. Exhausting takeover retries also leaves `own` null, but the
+   * lost races already armed the detector in `takeOver`.
    *
    * The discriminator is identity, not equality with `own`: a `null`
    * `writerId` is NOT ours, and is precisely the pre-1.3.0 lock-blind CLI the
@@ -5770,30 +5136,12 @@ function createMarkerMirror(
       // "exists": a marker landed between the read and the create; the next
       // iteration reads it and takes it over.
     }
-    // EXHAUSTION IS POSITIVE EVIDENCE, and it is the opposite of the `failed`
-    // exits above even though both leave `own === null` (cold review C).
-    //
-    // Reaching here means three consecutive iterations LOST A RACE. Both
-    // continue paths are that same loss wearing different names: `changed` is
-    // a lock-HELD compare-and-swap beaten between our read and our write, and
-    // `exists` is a marker that appeared between our read and our create. A
-    // run can reach here by either, or by any mixture; what it cannot reach
-    // here by is `failed`, since both `failed` exits return above.
-    //
-    // Under the lock the only other writer of `update-progress.json` is
-    // another CLI - the host is a reader - and a well-behaved one costs at
-    // most ONE of the three attempts, because the pre-lock claim defers
-    // instead of overwriting a live record. Losing the whole budget is
-    // therefore not "we could not tell": it is more contention than a
-    // lock-respecting peer can generate. See `MARKER_TAKEOVER_ATTEMPTS` for
-    // the argument in full, including the residual it does not cover.
-    //
-    // The log line below was already saying exactly that and throwing it
-    // away. Arming the latch here is what stops the detector from being
-    // disarmed on precisely the run most likely to have something to detect.
-    //
-    // Never armed by the `failed` exits: an I/O error is evidence of our own
-    // write not landing and of nothing else at all.
+    // Only lost races reach exhaustion. `changed` beats a conditional
+    // replacement and `exists` beats creation. I/O failures return above.
+    // The host only reads the marker. Three losses exceed a single
+    // lock-aware peer's pre-lock contention, so arm the detector even
+    // without `own`. See `MARKER_TAKEOVER_ATTEMPTS` for the accepted
+    // race between several peers replacing a dead writer.
     foreignTakeoverObserved = true;
     logger.warn(
       "Host update could not establish ownership of the progress marker under the lock; proceeding without re-asserting it",
@@ -5918,24 +5266,12 @@ function createMarkerMirror(
   }
 
   async function failed(record: HostUpdateAttemptRecord): Promise<void> {
-    // Nothing routes a Q11 completion-write refusal here, and that is by
-    // construction rather than by luck: that arm writes no terminal record at
-    // all, so no `failed` phase ever reaches this mirror to be stamped. The
-    // marker's vocabulary is `updating` / `failed` / absent and it has no word
-    // for "the update worked but our paperwork did not" - which is exactly why
-    // the refusal arm declines to say anything here instead of picking the
-    // least wrong word.
+    // A refused completion after verified health writes no failed record
+    // to mirror. The marker cannot express a bookkeeping failure.
     const cause =
       record.error?.message ?? record.error?.code ?? "update failed";
-    // The evidence loop's deadline is the ONE failure that must be reported
-    // whatever the coarse observation says. It is disturbed by construction -
-    // the bytes are committed and the host was restarted - and it fires
-    // precisely because the host did NOT come back healthy at the target. The
-    // observed-running suppressions below read `pid.json`, which a host that
-    // is up but not yet answering still fills in at the target version, so
-    // reusing them here withholds the only signal a 1.2.x host would ever
-    // show for a failed update. The legacy health-failure branch stamps
-    // unconditionally, and so does this.
+    // A host can publish the target in `pid.json` despite failed health
+    // checks. Never suppress those failures on that evidence alone.
     //
     // Ownership protection is NOT relaxed: the stamp is still a CAS over this
     // run's own record, or a create into a path that reads EMPTY.
@@ -6035,10 +5371,7 @@ function createMarkerMirror(
             // and a run whose entry mirror could not land stays marker-less,
             // which is what the failure arm's create-if-absent is for.
             if (entered) {
-              // The later active-phase writes are where the detective half
-              // lives. They used to return without touching the path, which
-              // is why nothing could see a transition: the entry mirror is
-              // one sample, and one sample is a state.
+              // Detect displacement by sampling again after entry.
               await observeForeignTakeover();
               return;
             }
@@ -6229,15 +5562,10 @@ async function clearStaleFailedMarker(
  *    they are, so a third updater that republished this exact target still
  *    owns its marker and the version test alone would erase it.
  *
- * That third condition is the WEAKER of the two liveness predicates in
- * `update-progress-marker.ts`, deliberately - cold review B corrected an
- * earlier version of this comment that claimed the opposite, and the claim is
- * worth stating right because it reads backwards. `writerLiveness` answers
- * `unknown` for a null writer id, an unparseable one, or a failed probe, and
- * `hasProvenLiveWriter` is `=== "live"`, so **unknown ⇒ delete**.
- * `!updateProgressRecordHasLiveWriter` is the strict predicate; this is not
- * it. Nor is it a contrast with the takeover, which uses this same reading
- * (`liveDisplacedRecord`) for the same directional effect.
+ * As in `liveDisplacedRecord`, only proven liveness protects a writer.
+ * A missing or malformed id or failed probe yields `unknown` and permits
+ * conditional deletion. The stricter `!updateProgressRecordHasLiveWriter`
+ * would block deletion on `unknown`.
  *
  * What makes the weaker reading safe here is the VERSION test above it, not a
  * risk appetite. The only marker this can delete is one naming the version the

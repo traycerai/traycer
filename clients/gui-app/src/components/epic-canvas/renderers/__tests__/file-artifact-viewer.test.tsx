@@ -1,3 +1,4 @@
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -468,6 +469,173 @@ function renderViewerWith(
   };
 }
 
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe("preview reads", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const bytes = textBytes("data");
+  const photo = objectOf(bytes, "c".repeat(64), "image/png");
+
+  it("shares each attempt between two viewers even when a read fails immediately", async () => {
+    const client = createAppQueryClient();
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockRejectedValueOnce(new Error("Disconnected"))
+      .mockResolvedValueOnce({ unavailable: "failed" })
+      .mockImplementation(servingSpan(bytes).readSpan);
+    renderViewerWith(client, "photo.png", photo, read);
+    renderViewerWith(client, "photo.png", photo, read);
+    await advance(1);
+    await advance(999);
+    expect(read).toHaveBeenCalledTimes(2);
+    await advance(1);
+    await advance(1998);
+    expect(read).toHaveBeenCalledTimes(2);
+    await advance(2);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(screen.getAllByTestId("image-preview")).toHaveLength(2);
+  });
+
+  it.each(["account", "scope"])(
+    "starts a fresh wait on a change of %s after a preview error",
+    async (change) => {
+      signInAs("first");
+      const client = createAppQueryClient();
+      const { guard } = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const read = vi
+        .fn<ArtifactReadSpan>()
+        .mockResolvedValue({ unavailable: "failed" });
+      const tree = (scope: string) => (
+        <QueryClientProvider client={client}>
+          <FileArtifactViewer
+            epicId="epic-1"
+            hostId="host-1"
+            name="photo.png"
+            object={photo}
+            readSpan={read}
+            guard={{ ...guard, scope }}
+            toolbarControls={null}
+          />
+        </QueryClientProvider>
+      );
+      const view = render(tree("initial"));
+      await advance(1);
+      await advance(14999);
+      expect(screen.getByText("Couldn't load this file.")).toBeTruthy();
+      const count = read.mock.calls.length;
+      read.mockImplementation(() => new Promise(() => undefined));
+      if (change === "scope") view.rerender(tree("replacement"));
+      else act(() => signInAs("next"));
+      await advance(1);
+      expect(read).toHaveBeenCalledTimes(count + 1);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByText("Loading file…")).toBeNull();
+      await advance(14999);
+      expect(screen.getByText("Loading file…")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    },
+  );
+
+  it("retries one shared read while the other viewer is hidden", async () => {
+    const client = createAppQueryClient();
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockImplementation(() => new Promise(() => undefined));
+    const tree = (selected: boolean) => (
+      <QueryClientProvider client={client}>
+        {viewer("photo.png", photo, read)}
+        <TabBodySelectedContext value={selected}>
+          {viewer("photo.png", photo, read)}
+        </TabBodySelectedContext>
+      </QueryClientProvider>
+    );
+    const view = render(tree(false));
+    await advance(15_000);
+    read
+      .mockResolvedValueOnce({ unavailable: "failed" })
+      .mockImplementation(servingSpan(bytes).readSpan);
+    fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]);
+    await advance(1);
+    expect(read.mock.calls[0][3].aborted).toBe(true);
+    expect(read).toHaveBeenCalledTimes(2);
+    await advance(1001);
+    view.rerender(tree(true));
+    await advance(3000);
+    expect(screen.getAllByTestId("image-preview")).toHaveLength(2);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("uses the publication state at the start of each read", async () => {
+    const held = Promise.withResolvers<ArtifactReadSpanResult>();
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValue({ unavailable: "missing" });
+    const view = renderViewer(
+      "photo.png",
+      { ...photo, status: "queued" },
+      read,
+    );
+    view.rerenderWith("photo.png", photo, read);
+    held.resolve({ unavailable: "missing" });
+    await advance(1);
+    expect(screen.queryByText("Couldn't load this file.")).toBeNull();
+    await advance(1001);
+    expect(screen.getByText("Couldn't load this file.")).toBeTruthy();
+    await advance(60_000);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets the failed attempt on Retry even if the next preview hangs", async () => {
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockResolvedValue({ unavailable: "failed" });
+    renderViewer("photo.png", photo, read);
+    await advance(1);
+    await advance(14999);
+    expect(screen.getByText("Couldn't load this file.")).toBeTruthy();
+    read.mockImplementation(() => new Promise(() => undefined));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(1);
+    expect(screen.getByText("Loading file…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await advance(14999);
+    expect(screen.getByText("Loading file…")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("saves independently of a hanging preview and cancels the preview on Retry", async () => {
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockImplementation(servingSpan(bytes).readSpan);
+    renderViewer("photo.png", photo, read);
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await advance(1);
+    expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0][3].aborted).toBe(false);
+    await advance(14999);
+    expect(screen.getByText("Loading file…")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(1);
+    expect(read.mock.calls[0][3].aborted).toBe(true);
+    expect(screen.getByTestId("image-preview")).toBeTruthy();
+  });
+});
+
 describe("<FileArtifactViewer />", () => {
   it.each([
     ["an image", "photo.png", "image/png", "image-preview"],
@@ -594,25 +762,35 @@ describe("<FileArtifactViewer />", () => {
   });
 
   it.each(["data.bin", "report.pdf", "clip.mp4"])(
-    "says %s could not be loaded while its contents have not arrived",
+    "waits fifteen seconds for %s when only the empty placeholder has arrived",
     async (name) => {
-      const { readSpan } = servingSpan(textBytes(""));
+      vi.useFakeTimers();
+      try {
+        const { readSpan, requests } = servingSpan(textBytes(""));
 
-      renderViewer(
-        name,
-        {
-          sha256:
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          byteLength: 0,
-          mediaType: "application/octet-stream",
-          status: "queued",
-        },
-        readSpan,
-      );
+        renderViewer(
+          name,
+          {
+            sha256:
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            byteLength: 0,
+            mediaType: "application/octet-stream",
+            status: "queued",
+          },
+          readSpan,
+        );
 
-      expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-      expect(screen.queryByTestId("pdf-preview")).toBeNull();
+        expect(screen.queryByText("Loading file…")).toBeNull();
+        await advance(14999);
+        expect(screen.getByText("Loading file…")).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        await advance(1);
+        expect(screen.getByText("Couldn't load this file.")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+        expect(requests).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 
@@ -861,7 +1039,7 @@ describe("<FileArtifactViewer />", () => {
     );
 
     expect(screen.queryByText("the old file")).toBeNull();
-    expect(screen.getByText("Loading file…")).toBeTruthy();
+    expect(screen.queryByText("Loading file…")).toBeNull();
     await waitFor(() => expect(newRequests).toEqual(["b".repeat(64)]));
 
     release.resolve?.();
@@ -900,7 +1078,7 @@ describe("<FileArtifactViewer />", () => {
     act(() => signInAs("synthetic-account-b"));
 
     expect(screen.queryByTestId("image-preview")).toBeNull();
-    expect(screen.getByText("Loading file…")).toBeTruthy();
+    expect(screen.queryByText("Loading file…")).toBeNull();
     await waitFor(() => expect(accountBRequests).toEqual([sharedSha]));
     expect(
       screen.queryByTestId("image-preview")?.getAttribute("data-url"),

@@ -51,22 +51,18 @@ export function formatTeardownActors(
   agentNames: ReadonlyMap<string, string>,
 ): readonly FormattedTeardownActor[] {
   const groups = new Map<string, WorktreeBusyHolder[]>();
-  const order: string[] = [];
   for (const holder of holders) {
     const key = actorGroupKey(holder);
     const existing = groups.get(key);
     if (existing === undefined) {
       groups.set(key, [holder]);
-      order.push(key);
     } else {
       existing.push(holder);
     }
   }
-  return order.flatMap((key) => {
-    const group = groups.get(key);
-    if (group === undefined) return [];
-    return [formatActorGroup(group, agentNames)];
-  });
+  return Array.from(groups.values(), (group) =>
+    formatActorGroup(group, agentNames),
+  );
 }
 
 function formatActorGroup(

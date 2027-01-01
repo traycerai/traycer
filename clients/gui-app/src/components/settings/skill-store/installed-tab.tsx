@@ -143,7 +143,6 @@ function Reading(): ReactNode {
   );
 }
 
-/** The skills on the computer of `scope`. */
 function ComputerSkills(props: {
   readonly scope: HostScope;
   readonly kept: KeptRowsView;

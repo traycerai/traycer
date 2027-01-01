@@ -1027,7 +1027,6 @@ describe("HostRequestCoordinator newest scheduling", () => {
     readonly answer: Deferred<{ value: string }>;
   }
 
-  /** A coordinator whose every request is `newest`, and what it has sent. */
   function newest() {
     const coordinator = new HostRequestCoordinator({
       registry,

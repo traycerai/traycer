@@ -1,11 +1,4 @@
-/**
- * Account ▸ Credits. E4 mounts this under the `credits` row. The balance is
- * the signed-in user's remaining credits, $0.00 included (a user with no
- * subscription has none); `Add credits ↗` opens the dashboard billing page.
- * In the personal account context, credit offers are listed under it, never
- * added into it: the claimed ones the user record carries, then the ones still
- * open to claim.
- */
+/** The account that owns the balance also owns the link. Offers stay personal. */
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import type { AuthenticatedUserCampaignCredit } from "@traycer/protocol/auth";
 import type { CreditOffer } from "@traycer/protocol/auth/credit-offers";
@@ -24,26 +17,28 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import {
+  usePayerCredits,
+  type CreditsFigure,
+} from "@/hooks/sandboxes/use-payer-credits";
 import { useAuthClaimCreditOffer } from "@/hooks/auth/use-claim-credit-offer-mutation";
 import { useAuthListCreditOffers } from "@/hooks/auth/use-credit-offers-query";
-import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
+import { resolvePlatformBillingUrl } from "@/lib/auth/platform-base-url";
+import { useRunnerHost } from "@/providers/use-runner-host";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { useAuthStore, accountUserId } from "@/stores/auth/auth-store";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
 import {
   formatCredits,
   formatCreditsPlain,
 } from "@/lib/auth/traycer-subscription-content";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
-import { useOpenLink, type OpenLink } from "@/lib/links/open-link";
+import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useSampledNow } from "@/lib/relative-time";
 import { createReportIssueContext } from "@/lib/report-issue-context";
-import { sandboxBalanceMc } from "@/lib/sandboxes/sandbox-balance";
-import {
-  resolveAccountContext,
-  useAccountContextStore,
-} from "@/stores/auth/account-context-store";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 
 const MC_PER_CREDIT = 1000;
 
@@ -108,26 +103,23 @@ function formatAmount(credits: number, installedApp: boolean): string {
     : formatCredits(credits);
 }
 
+function usePanelCredits() {
+  const destination = useSettingsScopeStore((state) => state.credits);
+  const userId = useAuthStore(accountUserId);
+  const staged = destination?.userId === userId ? destination : null;
+  const selected = useAccountContextStore((s) => s.accountContext);
+  return usePayerCredits(
+    staged?.payer ?? selected,
+    staged === null ? "selected" : "staged",
+    staged?.visit,
+  );
+}
+
 export function CreditsSettingsPanel(): ReactNode {
-  const query = useAuthUser();
+  const { roster, bundle, figure, refreshCredits, pending } = usePanelCredits();
   useRefreshCreditsOnTraycerTurn();
-  const billingUrl = usePlatformBillingUrl();
-  const openLink = useOpenLink();
   const installedApp = isMobileApp();
-
-  const user = query.data ?? null;
-  const remainingMc = sandboxBalanceMc(user);
-
-  // Offers belong to the personal account, so a team context neither asks for
-  // nor shows them. Resolved against the loaded user's teams, as the subscription card
-  // resolves it, so a stale stored team cannot read as personal before then.
-  const storedContext = useAccountContextStore((s) => s.accountContext);
-  const personal =
-    user !== null &&
-    resolveAccountContext(
-      storedContext,
-      new Set(user.teamSubscriptions.map((t) => t.team.id)),
-    ).type === "PERSONAL";
+  const personal = figure?.payer.type === "PERSONAL";
   const offersQuery = useAuthListCreditOffers(personal);
   const claim = useAuthClaimCreditOffer();
   // A failed read keeps the last list cached; the claimable rows hide instead.
@@ -145,30 +137,31 @@ export function CreditsSettingsPanel(): ReactNode {
         <RefreshIconButton
           onRefresh={async () => {
             await Promise.all([
-              query.refetch(),
+              refreshCredits(),
               personal ? offersQuery.refetch() : null,
             ]);
           }}
           label="Refresh credits"
-          refreshing={query.isFetching || (personal && offersQuery.isFetching)}
+          refreshing={
+            roster.isFetching ||
+            bundle.isFetching ||
+            (personal && offersQuery.isFetching)
+          }
         />
       }
     >
       <CreditsBody
-        pending={query.isPending}
-        error={query.isError}
-        onRetry={() => void query.refetch()}
-        remainingMc={remainingMc}
+        pending={pending}
+        figure={figure}
+        onRetry={() => void refreshCredits()}
         offers={
           personal
-            ? offerRows(user.campaignCredits ?? NO_OFFERS, listed)
+            ? offerRows(roster.data?.campaignCredits ?? NO_OFFERS, listed)
             : NO_OFFER_ROWS
         }
         claimingId={claim.isPending ? claim.variables : null}
         onClaim={(campaignId) => claim.mutate(campaignId)}
         installedApp={installedApp}
-        billingUrl={billingUrl}
-        openLink={openLink}
       />
     </SettingsPanelShell>
   );
@@ -176,16 +169,13 @@ export function CreditsSettingsPanel(): ReactNode {
 
 function CreditsBody(props: {
   readonly pending: boolean;
-  readonly error: boolean;
+  readonly figure: CreditsFigure | null;
   readonly onRetry: () => void;
-  readonly remainingMc: number | null;
   readonly offers: ReadonlyArray<OfferRow>;
   /** The offer a claim is in flight for; every Claim waits on it. */
   readonly claimingId: string | null;
   readonly onClaim: (campaignId: string) => void;
   readonly installedApp: boolean;
-  readonly billingUrl: string;
-  readonly openLink: OpenLink;
 }): ReactNode {
   if (props.pending) {
     return (
@@ -194,7 +184,7 @@ function CreditsBody(props: {
       </SettingsPageLoading>
     );
   }
-  if (props.error) {
+  if (props.figure === null) {
     return (
       <div
         role="status"
@@ -223,28 +213,24 @@ function CreditsBody(props: {
       </div>
     );
   }
-  const remainingCredits = (props.remainingMc ?? 0) / MC_PER_CREDIT;
+  const remainingCredits = props.figure.remainingMc / MC_PER_CREDIT;
   const remainingLabel = CREDITS_PAGE.remaining(
+    props.figure.name,
     formatAmount(remainingCredits, props.installedApp),
   );
   return (
     <div className="flex flex-col gap-6">
       <div
-        className="flex flex-col items-start gap-3 rounded-lg border border-border/60 bg-card/40 px-5 py-6"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-card/40 px-5 py-6"
         data-testid="credits-ready"
       >
         <p
-          className="text-title-md font-semibold tabular-nums text-foreground"
+          className="min-w-0 text-title-md font-semibold tabular-nums text-foreground wrap-anywhere"
           data-testid="credits-remaining"
         >
           {remainingLabel}
         </p>
-        {props.installedApp ? null : (
-          <AddCreditsButton
-            billingUrl={props.billingUrl}
-            openLink={props.openLink}
-          />
-        )}
+        {props.installedApp ? null : <BillingButton figure={props.figure} />}
       </div>
       <CreditOffers
         offers={props.offers}
@@ -470,10 +456,15 @@ function CreditOfferTimeLeft(props: { readonly endsAt: string }): ReactNode {
   );
 }
 
-function AddCreditsButton(props: {
-  readonly billingUrl: string;
-  readonly openLink: OpenLink;
-}): ReactNode {
+function BillingButton(props: { readonly figure: CreditsFigure }): ReactNode {
+  const { payer, name, canBuy } = props.figure;
+  const { signInUrl } = useRunnerHost();
+  const openLink = useOpenLink();
+  const billingUrl = resolvePlatformBillingUrl(
+    signInUrl,
+    payer,
+    payer.type === "TEAM" ? [{ teamId: payer.teamId, slug: name }] : [],
+  );
   return (
     <button
       type="button"
@@ -481,7 +472,7 @@ function AddCreditsButton(props: {
       onClick={(event) => {
         void (async () => {
           try {
-            await props.openLink(props.billingUrl, "account", event);
+            await openLink(billingUrl, "account", event);
           } catch (error) {
             ignoreError(error);
           }
@@ -489,7 +480,7 @@ function AddCreditsButton(props: {
       }}
       className="inline-flex w-fit items-center gap-1.5 rounded px-1 text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
     >
-      Add credits
+      {canBuy ? "Add credits" : "View team billing"}
       <ExternalLink className="size-3" />
     </button>
   );

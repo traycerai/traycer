@@ -57,14 +57,8 @@ describe("epic.deleteChat@1.1", () => {
     expect(upgraded).toEqual({ deleted: true, publicationChatId: null });
   });
 
-  // NOTE for the reviewer, matching `batch-delete-minors.test.ts`'s own note:
-  // `upgradeResponse` here is a bare `{ ...response, publicationChatId: null }`
-  // - it does not itself refuse a response that already carries the key, it
-  // OVERWRITES it. That is fine for this method (a v1.0 peer's raw wire bytes
-  // can never carry `publicationChatId` at all - `deleteChatResponseSchemaV10`
-  // strips it before `upgradeResponse` ever sees the object), and this test
-  // proves the composed guarantee end-to-end rather than a property
-  // `upgradeResponse` holds on its own.
+  // The v1.0 schema strips publicationChatId before the upgrade writes
+  // null. The upgrade alone would overwrite an injected value.
   it("publicationChatId injected into a raw v1.0 wire payload never survives the real client pipeline: schema parse, then upgrade", () => {
     const rawWirePayload = { deleted: true, publicationChatId: "smuggled" };
     const parsedAsFromVersion =

@@ -726,7 +726,6 @@ export function registerBrowserViewIpc(
       // The renderer's tab bindings die with it, so the host-side rebind is
       // inevitable; keeping the streams warm would need a snapshot replay into
       // the fresh renderer and new state every forget path must keep in step.
-      // This reproduces what a renderer-owned socket did.
       sessions.closeWindow(windowId);
       directRemovals.closeWindow(windowId);
     },
@@ -875,9 +874,8 @@ export function registerBrowserViewIpc(
           domain: scope,
           cookies: input.seedStorageState.cookies,
         },
-        // The guest's OWN jar, not the resolved `primary` one: an isolated
-        // guest is on a throwaway partition, and the custody marks the applier
-        // records are only meaningful for the durable jar.
+        // Seed the guest's own session, including observed remote partitions.
+        // Custody marks apply only to the durable primary jar.
         () => ({
           session: seedTargetSession,
           durableJar: isPrimaryDurable,
@@ -1235,12 +1233,8 @@ export function registerBrowserViewIpc(
       // to be: every write queues on the jar serializer, but a whole-jar
       // capture does not, and a capture taken before an unfinished forget
       // was re-run would upload to the host exactly the logins the user
-      // deleted. The same hole exists at runtime for a forget recorded
-      // while its clear is still queued (behind a login import's barrier,
-      // typically), and the reconciliation cannot close that one - the
-      // import's own push reads from inside the barrier the clear waits
-      // on - so the capture is read as the ledger says the jar will be:
-      // `captureLedgeredPrimaryProfile`.
+      // deleted. An import pushes from inside its barrier before queued clears
+      // can run, so captureLedgeredPrimaryProfile filters pending forgets.
       //
       // Read for the stream's own account only, and refused at once while a
       // switch is queued rather than waited for: main's own push reads this
@@ -1882,13 +1876,6 @@ export function registerBrowserViewIpc(
     },
   );
 
-  // "Clear cookies for this site" (spec §6.5). The manager derives the site
-  // from the tile's own current URL; the jars are the shared `primary` ones,
-  // which are the only jars a tile menu may reach. A tile with no site to name
-  // - a private session, or a non-http(s) page - has nothing to clear.
-  //
-  // No suppression here: the removals fire the durable jar's own change events,
-  // which coalesce into the single delta that tells the host the slice is empty.
   /**
    * "Sign me out of this site", whichever door asked for it: the tile menu and
    * one row of Settings > Browser. THREE steps, in this order, and the order is
@@ -1905,10 +1892,7 @@ export function registerBrowserViewIpc(
    *
    * No host frame goes out from here, and none is needed: the ledger write
    * fires the change that pushes a fresh digest onto every live stream, which
-   * reaches the hosts that are attached AND the ones that come back later. The
-   * Settings row used to send `clearSite` to the attached hosts and do none of
-   * these three, so it cleared other machines while this one's jar kept the
-   * cookies and the next capture taught them all back.
+   * reaches the hosts that are attached AND the ones that come back later.
    *
    * For `accountId`, the account the confirmation was raised under: once
    * `primary` is another account's, or switching to one, nothing is done and
@@ -2098,10 +2082,8 @@ export function registerBrowserViewIpc(
 
   // The desktop half of "forget all browser logins" (spec §6.5). Driven by
   // Settings, alongside the `forgetLogins` frame each connected host answers by
-  // shredding its own slice - and no longer by a fan-out from the host, which
-  // was retired because it could only ever reach the hosts that happened to be
-  // attached. See {@link forgetEveryBrowserLogin} for the delta-observer
-  // suppression this runs under.
+  // shredding its own slice. A fan-out alone misses disconnected hosts.
+  // See {@link forgetEveryBrowserLogin} for delta-observer suppression.
   //
   // The order is the whole correctness argument. The LEDGER is written first,
   // before a single cookie goes: its revision is what refuses in-flight
@@ -2458,11 +2440,6 @@ function createBrowserPopupWindowOptions(): BrowserWindowConstructorOptions {
   };
 }
 
-// Adopts `createWindowOptions.webContents` - the popup contents Chromium
-// already created - instead of letting `new BrowserWindow` mint fresh ones.
-// Adopting is what carries `window.opener` and the inherited session into the
-// popup, so a nested OAuth "add account" popup still has the channel it relays
-// its params through.
 function createBrowserPopupWindow(input: {
   readonly windowOptions: BrowserWindowConstructorOptions;
   readonly createWindowOptions: BrowserViewPopupCreateWindowOptions;

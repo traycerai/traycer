@@ -59,8 +59,6 @@ function draft(overrides: Partial<CustomProviderDraft>): CustomProviderDraft {
 
 describe("provider id", () => {
   it("allows underscores, which upstream's rule does", () => {
-    // Ours banned them, which refused ids the host accepts and condemned
-    // existing declarations that already used one.
     expect(
       validateCustomProviderDraft(draft({ providerId: "my_provider" }), CREATE)
         .providerId,
@@ -294,11 +292,8 @@ describe("editing an existing declaration", () => {
   });
 
   it("keeps EVERY env fallback across an untouched Edit", () => {
-    // One field cannot show two references, and rendering `env[0]` alone meant
-    // saving an untouched form silently dropped `env[1]`. Untouched now says so
-    // in the wire's own word - `null`, leave the declaration alone - rather than
-    // resending an array this form only half understands. `[]` would CLEAR it,
-    // which is the bug this distinction exists to make unspellable by accident.
+    // One field cannot show both references. Send null to preserve them
+    // when untouched. An empty array would clear them.
     const two = { ...values, env: ["KEY_A", "KEY_B"] };
     const draft = customProviderDraftFrom(two);
     expect(draft.apiKey).toBe("");

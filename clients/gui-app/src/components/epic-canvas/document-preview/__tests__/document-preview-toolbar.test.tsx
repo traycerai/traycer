@@ -117,9 +117,6 @@ describe("<DocumentPreviewToolbar />", () => {
       expect(
         screen.getByRole("button", { name: "Document outline" }).className,
       ).toContain("@max-lg:hidden");
-      // Fit to width now sits inside the zoom cluster's anchor-group
-      // wrapper, which carries the fold class - the button itself no
-      // longer does.
       expect(
         screen.getByRole("button", { name: "Fit to width" }).parentElement
           ?.className,

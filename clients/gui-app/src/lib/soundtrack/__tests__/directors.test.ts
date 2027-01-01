@@ -102,7 +102,6 @@ describe("RulesDirector intensity, read through the pause multiplier", () => {
     );
   });
 
-  // A count past its cap adds nothing, and a count under it does.
   it.each([
     { term: "working", cap: 3 },
     { term: "blocking", cap: 2 },

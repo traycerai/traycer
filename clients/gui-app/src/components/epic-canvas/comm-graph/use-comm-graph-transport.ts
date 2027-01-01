@@ -37,12 +37,8 @@ import {
  * gaps would sit still for the minutes an agent spent thinking. One step per
  * tick, scaled by speed, keeps a long session watchable.
  *
- * Re-exported from `lib/comm-graph/comm-graph-transport.ts`, which owns it now
- * that the scrubber's axis is measured in these same steps. Kept exported from
- * here because every existing reader reaches for it through the transport, and
- * an animated renderer has to fit a per-row animation inside one step:
- * reading the same constant is what keeps an envelope from still being in
- * flight when the cursor has moved two rows on.
+ * The scrubber caps gaps at the base step. Fit envelope flights to the
+ * playback tick, which can span several rows at high speed.
  */
 export { BASE_STEP_MS } from "@/lib/comm-graph/comm-graph-transport";
 

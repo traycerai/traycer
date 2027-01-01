@@ -174,7 +174,6 @@ describe("credentials mutation store", () => {
       const refresh = refreshStub(rotateOk);
       const store = makeStore(refresh.fn);
       await seedSignedIn(store);
-      // Simulate a sibling having rotated the file out from under us.
       await writeCredentialsFile(
         credentialsPath,
         { ...CREDS, token: "sibling-tok" },
@@ -355,7 +354,6 @@ describe("credentials mutation store", () => {
         qPath,
         JSON.stringify({ tokenDigests: [digestOf(CREDS.token)] }),
       );
-      // The pair is durable on disk, but no reader is served it.
       expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
       expect(await store.read()).toBeNull();
 
@@ -394,11 +392,9 @@ describe("credentials mutation store", () => {
         const failed = await store.signOutIfToken(CREDS.token, null);
         expect(failed.outcome).toBe("commit-failed");
         expect(held.heldCount()).toBe(1);
-        // Still durable, still suppressed, drain still failing.
         expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
         expect(await store.read()).toBeNull();
         expect(await store.drainQuarantine(null)).toBe(false);
-        // Heal: the drain deletes the pair; nothing was ever served it.
         chmodSync(workDir, 0o700);
         expect(await store.drainQuarantine(null)).toBe(true);
         expect(await readCredentialsFile(credentialsPath)).toBeNull();
@@ -414,7 +410,6 @@ describe("credentials mutation store", () => {
         qPath,
         JSON.stringify({ tokenDigests: [digestOf("long-gone-token")] }),
       );
-      // The durable pair is NOT quarantined: reads serve it untouched.
       expect((await store.read())?.token).toBe(CREDS.token);
       expect(await store.drainQuarantine(null)).toBe(true);
       expect(existsSync(qPath)).toBe(false);
@@ -450,7 +445,6 @@ describe("credentials mutation store", () => {
       });
       expect(mismatch.outcome).toBe("deleted");
       expect(mismatch.credentials).toBeNull();
-      // The refresh transport was never invoked for either case.
       expect(refresh.calls()).toBe(0);
       // The pair is still durable — the DRAIN heals it, never a rotate.
       expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
@@ -479,7 +473,6 @@ describe("credentials mutation store", () => {
       const qPath = quarantinePath(credentialsPath);
       const deleted = await store.signOutIfToken(CREDS.token, null);
       expect(deleted.outcome).toBe("deleted");
-      // Landed cleanly: no quarantine residue.
       expect(existsSync(qPath)).toBe(false);
     });
   });
@@ -636,7 +629,6 @@ describe("credentials mutation store", () => {
         expect(result.outcome).toBe("commit-failed");
         expect(result.credentials?.token).toBe("tok-0::r");
         expect(store.hasPendingContinuation()).toBe(true);
-        // Disk still holds the spent base, but read() overlays the minted pair.
         expect((await readCredentialsFile(credentialsPath))?.token).toBe(
           "tok-0",
         );

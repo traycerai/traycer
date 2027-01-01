@@ -278,10 +278,7 @@ describe("<HostOverviewDesktopAppRow />", () => {
   });
 
   it("never calls a version ready from an error, whose guidance can be for an older download", () => {
-    // What the updater emits when a v1.5.0 install's privilege prompt failed
-    // (guidance kept), v1.6.0 was found afterwards, and ITS download failed:
-    // `latestVersion` is the candidate that never landed, the guidance is
-    // for the v1.5.0 file.
+    // A newer download failed while guidance for the earlier file remained.
     renderRow(
       snapshotWith({
         status: "error",
@@ -321,8 +318,7 @@ describe("<HostOverviewDesktopAppRow />", () => {
       }),
       bridge,
     );
-    // No version: the guidance can be for an older file than the candidate
-    // the snapshot names (see the next case), so the row claims neither.
+    // Omit the version because the guidance may name an older download.
     expect(stateText()).toBe("Update not finished");
     // Not the "ready" a restart was pressed from: the failed prompt has to
     // be heard as a change.
@@ -368,10 +364,8 @@ describe("<HostOverviewDesktopAppRow />", () => {
     );
     const second = screen.getByTestId("host-overview-desktop-app-action");
     expect(second).toBe(first);
-    // Waiting, not natively `disabled`: that is what keeps the focus here in
-    // Chromium, which drops it from a button that becomes `disabled`. jsdom
-    // would keep it either way, so the attribute is the assertion that
-    // matters; the focus one only shows nothing else moved it.
+    // Chromium drops focus when a button becomes disabled. jsdom keeps
+    // it, so check the attribute as well as focus.
     expect(first.hasAttribute("disabled")).toBe(false);
     expect(first.getAttribute("aria-disabled")).toBe("true");
     expect(document.body.contains(first)).toBe(true);

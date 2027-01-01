@@ -1,6 +1,5 @@
 /**
- * {@link MainThreadBodyDocs} that actually owns the documents — owed #3, the
- * hot half of the hot/cold split.
+ * {@link MainThreadBodyDocs} owns the hot documents.
  *
  * Holds the main-thread live `Y.Doc` and `Awareness` copies for leased
  * `artifact.subscribe` bodies while the worker tier manages cold bytes and
@@ -40,27 +39,14 @@ import { assertOwedBodyCandidateCanInstall } from "./stage-artifact-body-replay"
  * module can produce it, so "did this change come from the editor?" is
  * answerable here by identity rather than by convention.
  *
- * It does DOUBLE DUTY, and missing either half breaks a different thing:
- *  - `installRemote`/`applyRemote`, so a collaborator's edit arriving from the
- *    worker is not observed as local and sent straight back out - an echo the
- *    far end would apply as a no-op, but which loops for as long as two peers
- *    are typing;
- *  - the initial SEED in `install`, which is the half that looks unnecessary.
- *    Without it, materializing a body emits its entire contents as a local
- *    edit the instant it becomes resident. Yjs would merge that harmlessly at
- *    the far end, so nothing breaks visibly - it just ships the whole document
- *    over the wire on every open, which reads as a slow network rather than as
- *    a bug.
+ * Tag remote edits and awareness to prevent echoes. Apply the same origin
+ * to in-place seeds so reopening cannot resend the body as a local edit.
  */
 const MAIN_BODY_REMOTE_ORIGIN = Symbol("open-epic/main-body-remote");
 const RENDERER_BODY_BASIS_FRAME_LIMIT = 64;
 
 /**
- * The traffic this store produces, going OUT to the worker.
- *
- * A named pair rather than positional callbacks: both are
- * `(docKey, Uint8Array) => void`, so an ordering slip compiles clean and
- * routes document updates into the presence channel.
+ * Named callbacks keep outgoing document and presence updates separate.
  */
 export interface MainThreadBodyDocSinks {
   /** Stage against the candidate and dispatch with the installed document. */
@@ -140,13 +126,8 @@ interface LiveBody {
   hostStateVector: string | null;
 }
 
-/**
- * The live docs, plus the two reads the store answers synchronously from them.
- *
- * `fragment` and `awareness` are the members that make this owed #3 rather
- * than a refactor: after the flip they are the ONLY way a main-thread editor
- * can reach a body, because a `Y.XmlFragment` cannot cross a worker boundary
- * and the runtime that used to answer them is on the other side.
+/** Install on main so editors can read live fragments and awareness
+ * synchronously. A `Y.XmlFragment` cannot cross the worker boundary.
  */
 type BodyInstall = Parameters<MainThreadBodyDocs["install"]>[0] & {
   readonly stage?: (doc: Y.Doc) => void;

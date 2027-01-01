@@ -53,8 +53,7 @@ import { isPackagedRun } from "../store/well-known-cli";
  * Whether THIS invocation of an allowlisted command can reach a host stop,
  * given the options Commander parsed for it.
  *
- * Command path alone is too coarse. Four of the ten have a documented
- * bytes-only or leave-it-running form whose body provably never reaches
+ * On Linux the bytes-only install, ensure and apply paths never reach
  * `withStopIntent` or `killVerifiedProcessTree`, and relocating those buys nothing
  * while exposing them to two refusals they cannot deserve: a `$` in a `--from`
  * path, and a machine where a transient scope cannot be started at all.
@@ -351,7 +350,7 @@ export function findHostUnitCgroup(contents: string): HostUnitCgroup | null {
  * process still belongs to the cgroup it was born in and still reaches the
  * user manager through `$XDG_RUNTIME_DIR/systemd/private`, which needs no
  * procfs. Answering "not inside" there is exactly the stop that kills its
- * issuer (Codex on #1755, post-merge). A kernel built without cgroups omits the
+ * issuer. A kernel built without cgroups omits the
  * file too, and refusing there costs nothing: the service registration this
  * guard protects is systemd-only, and systemd needs cgroups. No independent
  * marker rescues the case either: `sd_booted()`'s `/run/systemd/system/` is
@@ -359,10 +358,8 @@ export function findHostUnitCgroup(contents: string): HostUnitCgroup | null {
  * `/run/user/<uid>` bound, so its absence proves nothing about the manager the
  * stop would reach.
  *
- * EACCES, EMFILE and EIO say nothing about membership either, and the earlier
- * blanket catch turned each of them into permission to stop: relocation would
- * be skipped, the guard would pass, intent would be written, and the stop
- * would kill the process issuing it. So every failure refuses, with the errno
+ * EACCES, EMFILE and EIO also leave membership unknown. Refuse the stop
+ * on every read failure, with the errno
  * recorded at DEBUG and absence named in the message because it is the case a
  * person can recognise (a sandbox) rather than a permission to fix.
  */
@@ -649,9 +646,6 @@ async function waitForRelocatedExit(
     child.once("error", (cause) => {
       reject(relocationFailed(logger, commandPath, inside, cause));
     });
-    // `exit`, not `close`: this listener is about the process ending, and
-    // nothing else. Whether the ack channel has drained is the other half,
-    // tracked above.
     child.once("exit", (code) => {
       exited = true;
       exitCode = code;

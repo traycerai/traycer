@@ -71,7 +71,7 @@ function isPersonId(ownerUserId: string | null): boolean {
  * The list is the same team list `EnvironmentArmScopeMount` publishes its
  * arms from. The directory row is read through the shared connection registry
  * because a tile under test or a row outside a host runtime has no
- * `<HostRuntimeProvider>`; the client is optional for the same reason.
+ * `<HostRuntimeProvider>`.
  */
 export function useTeamEnvironmentOwnership(
   ownerUserId: string | null,

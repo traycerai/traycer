@@ -531,8 +531,8 @@ export interface PreferenceClearTime {
  *
  * On the desktop it reads the window's snapshot of the main process's files
  * and sends every change there; a key the snapshot leaves in Local Storage
- * (a scan failed this launch) reads and writes Local Storage as before, for
- * the window's life. On the web and the phone every key is Local Storage.
+ * (a failed scan) stays there until a clear or window closure. Web and
+ * phone use Local Storage.
  */
 export interface PreferenceStorage {
   getItem(key: string): string | null;
@@ -659,7 +659,6 @@ const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
  */
 const DRAFT_KEYS: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
 
-/** An optimistic draft write can identify the exact payload before admission. */
 export function isRoutedPreferenceKey(key: string): boolean {
   return DEVICE_KEYS.has(key);
 }
@@ -2368,8 +2367,7 @@ class DesktopPreferences implements PreferenceBackend {
     if (record.revision <= this.snapshotRevision) return;
     const key = id.key;
     if (id.accountId !== null || !DEVICE_KEYS.has(key)) return;
-    // Served from Local Storage for this window's life: a failed scan froze
-    // the import, so the main process takes no such key over this launch.
+    // A failed scan keeps the key local until a clear or window closure.
     if (this.localKeys.has(key)) return;
     const copy = this.copyOf(key);
     if (copy.inFlight.size > 0) {

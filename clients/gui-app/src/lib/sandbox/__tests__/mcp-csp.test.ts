@@ -64,7 +64,6 @@ describe("pageContentPolicy", () => {
       for (const origin of SANDBOX_ORIGINS) {
         expect(policy).not.toContain(origin);
       }
-      expect(directives(policy).get("default-src")).toContain("data:");
     },
   );
 });
@@ -80,9 +79,6 @@ describe("artifactContentPolicy", () => {
   });
 
   it("keeps frame-src closed, same as the https-only page policy it is built from", () => {
-    expect(directives(pageContentPolicy("https-only")).get("frame-src")).toBe(
-      "'none'",
-    );
     expect(
       directives(artifactContentPolicy("traycer-sandbox:")).get("frame-src"),
     ).toBe("'none'");

@@ -124,15 +124,10 @@ interface EpicLeftPanelRailContentProps {
 }
 
 /**
- * One thing the rail draws: a panel's icon, a stack's ONE group icon (G3,
- * L-181), or a divider (L-155).
- *
- * At rest a divider is extra space and in a session a handle (L-140), which is
- * `LeftPanelRailDivider`'s answer rather than this list's. Which panels are
- * drawn, which pairs survive as pairs, and which dividers still separate two
- * drawn icons at rest is `railDisplayEntries`' answer, not a second copy
- * of the rule here (L-166) - so a hidden member leaves its stack on
- * the rail and in the body by the same walk.
+ * Draw one icon per panel or stack. Delegate visibility, surviving pairs
+ * and dividers to railDisplayEntries so hidden members affect stacks the
+ * same way in the rail and body. LeftPanelRailDivider renders space at
+ * rest and a handle during customization.
  */
 type RailItem =
   | { readonly kind: "panel"; readonly panel: LeftPanelMetadataDefinition }
@@ -188,9 +183,8 @@ function railItemPanels(
  * VS Code-style mini rail. Always visible (~3rem wide). Clicking an inactive
  * icon switches the active panel and expands the main panel if collapsed.
  * Clicking the already-active icon toggles main panel collapse. Dragging an
- * icon before or after another reorders the rail (L-155), and onto another's
- * middle adds it to that icon's stack (L-168, L-181); a stack's icon carries
- * its whole stack.
+ * icon before or after another reorders the rail. Dropping on the middle
+ * joins the target stack. Dragging a stack moves all its members.
  */
 export function EpicLeftPanelRail(props: EpicLeftPanelRailProps) {
   const { epicId, tabId, orientation } = props;
@@ -240,8 +234,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   const activePanelId = useActiveLeftPanelId(tabId);
   const collapsed = useMainPanelCollapsed(tabId);
   const rail = useLayoutRail();
-  // Asked once for the whole rail (L-109): the dividers below are grab handles
-  // only while this rail is the one being customized, and plain space otherwise.
+  // Dividers become handles only while this rail is being customized.
   const dividersEditing = useRailDividersEditing();
   const commentsPanelRevealed = useCommentsPanelRevealed(tabId);
   // The host the PR panel records presence under (see `EpicLeftPanelHost`).
@@ -378,8 +371,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
       ? null
       : getLeftPanelDefinition(panelSectionDragSource.panelId);
   const dropAtRailEnd = railPanelDropPreview?.kind === "left-panel-rail-list";
-  // What this tab's rail drag carries, whatever it was grabbed off, so a
-  // middle-band preview can be read as a join or nothing (L-181).
+  // The dragged panels determine whether a middle-band drop can join.
   const dragSource = useLeftPanelRailDragSource(tabId);
   const dropCueFor = (
     targetPanelId: RailPanelId,
@@ -394,11 +386,8 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
     );
     return join === "same" ? null : join;
   };
-  // The band the drop is in, for whichever icon it is over. `combine` lights
-  // the icon itself, because the panel being carried is going INTO it (L-168);
-  // `before` and `after` draw a boundary slot beside it, because it is going
-  // next to it. The icon used to light on `isOver` alone, which said "into
-  // this one" for all three.
+  // Only the middle band previews a join on the icon. Before and after
+  // show a boundary slot beside it.
   const previewPositionFor = (
     panelId: RailPanelId,
   ): LeftPanelRailDropPosition | null =>
@@ -407,10 +396,8 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
       ? railPanelDropPreview.position
       : null;
 
-  // Compared against the icon that is LIT, not against `activePanelId`
-  // (R5R-09): when the active panel is hidden the rail lights the fallback,
-  // and clicking the lit icon has to collapse the column the way clicking a
-  // lit icon always does rather than silently re-selecting it.
+  // Compare with the displayed panel so clicking its icon toggles the
+  // column even when the active panel is hidden and a fallback is shown.
   const handleClick = useCallback(
     (panelId: RailPanelId) => {
       if (panelId === displayedPanelId) {
@@ -422,12 +409,9 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
     [displayedPanelId, setActivePanelIdAndExpand, tabId, toggleMainCollapsed],
   );
 
-  // A stack's icon (G3) is lit while any member is the displayed panel, and
-  // then it collapses the column like any lit icon (VS Code's rule), leaving
-  // each section as the user set it. It used to re-open a collapsed member
-  // first, one per click, keyed on which member was "active" - which a stack,
-  // drawing every member at once, never shows. Opening the stack lands on a
-  // member that is already open, so it changes no section either.
+  // Clicking a stack with the displayed member toggles the column without
+  // changing section expansion. For another stack, prefer an open member
+  // or use the first if all are collapsed.
   const handleGroupClick = useCallback(
     (members: ReadonlyArray<RailPanelId>) => {
       if (members.some((member) => member === displayedPanelId)) {
@@ -495,10 +479,8 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
                 );
               }
               if (item.kind === "stack") {
-                // One icon for the stack (G3, L-181): the top panel's, named
-                // and dotted for every member, and the whole stack moves when
-                // it is dragged. Previews and the join cue read off the top,
-                // which is the drop target.
+                // The top icon is the whole stack's drag and drop target.
+                // Include every member in its label and attention indicator.
                 const members = item.members.map((member) => member.id);
                 const top = item.members[0];
                 const previewPosition = previewPositionFor(top.id);
@@ -661,13 +643,12 @@ interface RailPanelButtonProps {
   readonly tabId: string;
   readonly panel: LeftPanelMetadataDefinition;
   readonly attentionPanelIds: readonly RailPanelId[];
-  /** The tooltip and accessible name: the panel's title, or a group's (G3). */
+  /** Panel or group title for the tooltip and accessible name. */
   readonly label: string;
   readonly orientation: RailOrientation;
   readonly active: boolean;
   /**
-   * What a drop aimed at this icon's MIDDLE band would do (L-181): join its
-   * stack, or nothing.
+   * Whether a middle-band drop would join the stack.
    */
   readonly dropCue: Exclude<RailStackJoin, "same"> | null;
   readonly onClick: () => void;

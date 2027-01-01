@@ -117,7 +117,6 @@ interface PlaceholderIndex {
 
 interface PlaceholderTemplate {
   readonly type: string | null;
-  readonly idx: number | null;
   readonly xfrm: PptxBoxTransform | null;
   readonly geometry: PptxGeometry | null;
   readonly spPr: Element | null;
@@ -169,8 +168,6 @@ interface PartialParagraphStyle {
   readonly align: PptxTextAlign | null;
   readonly marginLeftPx: number | null;
   readonly indentPx: number | null;
-  readonly spaceBeforePx: number | null;
-  readonly spaceAfterPx: number | null;
   readonly lineHeight: number | null;
   readonly bullet: PptxBullet | null;
   readonly defRPr: Element | null;
@@ -385,7 +382,6 @@ function buildPlaceholderTemplate(
   const txBody = firstChild(sp, "txBody");
   return {
     type: ph.type,
-    idx: ph.idx,
     xfrm,
     geometry,
     spPr,
@@ -806,15 +802,12 @@ function parseParagraphStyle(
   pPr: Element | null,
   ctx: ColorContext,
   fonts: ThemeFonts,
-  refFontSizePx: number,
 ): PartialParagraphStyle {
   if (pPr === null) {
     return {
       align: null,
       marginLeftPx: null,
       indentPx: null,
-      spaceBeforePx: null,
-      spaceAfterPx: null,
       lineHeight: null,
       bullet: null,
       defRPr: null,
@@ -826,8 +819,6 @@ function parseParagraphStyle(
     align: parseAlign(attr(pPr, "algn")),
     marginLeftPx: marL !== null ? emuToPx(marL) : null,
     indentPx: indent !== null ? emuToPx(indent) : null,
-    spaceBeforePx: parseSpacingPx(firstChild(pPr, "spcBef"), refFontSizePx),
-    spaceAfterPx: parseSpacingPx(firstChild(pPr, "spcAft"), refFontSizePx),
     lineHeight: parseLineHeight(firstChild(pPr, "lnSpc")),
     bullet: parseBullet(pPr, ctx, fonts),
     defRPr: firstChild(pPr, "defRPr"),
@@ -1065,12 +1056,7 @@ function parseParagraphElement(
     levelPrFromListStyle(env.ctx.defaultTextStyle, level),
   ];
   const parsedPPrs = pPrChain.map((el) =>
-    parseParagraphStyle(
-      el,
-      env.colorCtx,
-      env.ctx.theme.fonts,
-      DEFAULT_FONT_SIZE_PX,
-    ),
+    parseParagraphStyle(el, env.colorCtx, env.ctx.theme.fonts),
   );
   const defRPrChain = parsedPPrs.map((item) =>
     parseRunStyleFromElement(item.defRPr, env.colorCtx, env.ctx.theme.fonts),

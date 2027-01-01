@@ -40,9 +40,6 @@ type ChangeListener = (snapshot: GlobalShortcutsSnapshot) => void;
 
 let resolveTargetWindow: (() => ShortcutTargetWindow | null) | null = null;
 
-// One entry today (`summon`); a second global shortcut is added here and
-// nowhere else - reconcile() and persistence already generalize over
-// `GLOBAL_SHORTCUT_IDS`.
 const DEFINITIONS: readonly GlobalShortcutDefinition[] = [
   {
     id: "summon",
@@ -60,12 +57,6 @@ const DEFINITIONS: readonly GlobalShortcutDefinition[] = [
     },
   },
 ];
-
-// The registry's entire accommodation for a future foreground/fullscreen
-// suppression layer (see the tech plan's appendix): reconcile() treats this
-// exactly like "disabled" today, and nothing else in the design would need
-// to change when a suppression layer starts driving it.
-let suppressed = false;
 
 // The exact Accelerator string currently registered per id, so a later
 // reconcile() unregisters precisely what it registered (not a recomputed
@@ -92,15 +83,9 @@ let sequence = 0;
 const listeners = new Set<ChangeListener>();
 let quitHandlerInstalled = false;
 
-// Every mutation of OS registration state - a plain reconcile (startup, a
-// future suppression layer) or a settings-driven `applyGlobalShortcutIntent`
-// transaction - flows through this single tail, mirroring
-// `withHostLoginItemRegistrationLock`. Serializing only the persisted-intent
-// write (as `global-shortcuts-preferences.ts` does on its own) is not enough:
-// two concurrent transactions could still interleave their trial-register and
-// rollback-reconcile steps and leave OS state, persisted intent, and reported
-// status mutually divergent (the amended decision 7 "serialized end to end"
-// rule, added after PR #533 review exposed this).
+// Queue startup reconciliation and settings changes end to end. Serializing
+// only persistence lets trial registration and rollback interleave, leaving
+// OS state, saved intent and reported status inconsistent.
 let globalShortcutsQueueTail: Promise<void> = Promise.resolve();
 
 function withGlobalShortcutsQueue<Result>(
@@ -142,7 +127,7 @@ export function initGlobalShortcutsRegistry(
  * `withGlobalShortcutsQueue` (via `reconcileGlobalShortcuts` or
  * `applyGlobalShortcutIntent`), which is what actually serializes it.
  *
- * Acquire before release (amended decision 7): when the effective accelerator
+ * Acquire before release. When the effective accelerator
  * changes, the new one is registered while the old is still held, and the old
  * is only released after the new registration succeeds. On refusal, the old
  * accelerator was never touched, so nothing needs re-registering and status
@@ -163,10 +148,9 @@ async function reconcileGlobalShortcutsUnserialized(
     const intent = overrides[def.id] ?? getGlobalShortcutIntent(def.id);
     const effectiveChord = intent.chord ?? def.defaultChord;
     const previousAccelerator = registeredAccelerators.get(def.id);
-    const desiredAccelerator =
-      intent.enabled && !suppressed
-        ? toAccelerator(effectiveChord, acceleratorPlatform())
-        : null;
+    const desiredAccelerator = intent.enabled
+      ? toAccelerator(effectiveChord, acceleratorPlatform())
+      : null;
 
     let status: GlobalShortcutRegistrationStatus;
     if (desiredAccelerator === null) {
@@ -209,9 +193,8 @@ async function reconcileGlobalShortcutsUnserialized(
 }
 
 /**
- * Public entry for a plain reconcile (startup, and a future suppression
- * layer). Serialized on the same queue as `applyGlobalShortcutIntent` so the
- * two families of callers can never interleave.
+ * Share the queue with `applyGlobalShortcutIntent` so startup reconciliation
+ * cannot interleave with a settings change.
  */
 export function reconcileGlobalShortcuts(
   overrides: Partial<Record<GlobalShortcutId, GlobalShortcutIntent>>,
@@ -233,9 +216,8 @@ export function onGlobalShortcutsChange(listener: ChangeListener): () => void {
 }
 
 /**
- * The Accelerator string actually registered with the OS for `id`, or
- * `null` when it's disabled or the OS refused it - i.e. exactly what's live,
- * for the tray's display-only accelerator (decision 9 in the tech plan).
+ * Return the live OS accelerator for the tray display, or `null` if
+ * none is registered. A refused rebind leaves the old accelerator live.
  */
 export function getRegisteredAccelerator(id: GlobalShortcutId): string | null {
   return registeredAccelerators.get(id) ?? null;
@@ -249,15 +231,14 @@ export function getRegisteredAccelerator(id: GlobalShortcutId): string | null {
  * written to disk.
  *
  * The ENTIRE transaction - trial registration, persist-or-revert, and the
- * resulting fan-out - runs as one unit on `withGlobalShortcutsQueue` (amended
- * decision 7's "serialized end to end" rule). It must call the unserialized
- * reconcile directly, never the queued `reconcileGlobalShortcuts` export -
- * re-entering the queue from inside itself would deadlock.
+ * resulting fan-out - runs as one unit on `withGlobalShortcutsQueue`.
+ * Call the unserialized reconcile directly. Re-entering the queue through
+ * `reconcileGlobalShortcuts` would deadlock.
  *
  * May reject with `GlobalShortcutPersistenceError` if the OS accepted the new
  * chord but the write to disk failed; the caller (the IPC set-handler)
  * translates that into a friendly mutation error. The OS registration is not
- * rolled back in that case - see the tech plan's failure-handling table.
+ * rolled back in that case.
  */
 export function applyGlobalShortcutIntent(
   id: GlobalShortcutId,

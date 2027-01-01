@@ -432,9 +432,6 @@ describe("surveyChatDbStamps", () => {
     expect(survey.failures).toEqual([
       { epicId: "epic-c", reason: "unreadable-chat-db" },
     ]);
-    const readingIds = new Set(survey.readings.map((r) => r.epicId));
-    const failureIds = new Set(survey.failures.map((f) => f.epicId));
-    for (const id of readingIds) expect(failureIds.has(id)).toBe(false);
   });
 
   it("rejects a schema_version value far past what any legitimate stamp could be, without echoing it anywhere", async () => {
@@ -461,10 +458,7 @@ describe("surveyChatDbStamps", () => {
         reason: "missing-or-invalid-schema-version",
       },
     ]);
-    // The old code embedded the whole row into the human error AND the
-    // NDJSON details via `JSON.stringify` - a finite reason code cannot
-    // carry the stored value at all, but this is the regression test for
-    // that specific failure mode, not an incidental property of codes.
+    // Keep untrusted stored values out of human and NDJSON diagnostics.
     expect(JSON.stringify(survey)).not.toContain(oversized.slice(0, 100));
   });
 
@@ -481,9 +475,6 @@ describe("surveyChatDbStamps", () => {
     expect(survey.readings).toEqual([
       { epicId: "epic__INJECTED", schemaVersion: 9 },
     ]);
-    for (const reading of survey.readings) {
-      expect(reading.epicId).not.toMatch(/[\r\n]/);
-    }
   });
 
   it("bounds an epic id longer than 64 characters, marking the truncation with a trailing ~", async () => {

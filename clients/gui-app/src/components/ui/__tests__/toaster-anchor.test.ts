@@ -102,8 +102,6 @@ describe("pickToasterAnchor", () => {
   });
 
   it("picks the fixed preference order's first free anchor, not just any free one", () => {
-    // Cover the default (bottom-right) and bottom-center, leaving
-    // bottom-left as the first free anchor in preference order.
     const tileRects = [
       rectForAnchor("bottom-right"),
       rectForAnchor("bottom-center"),

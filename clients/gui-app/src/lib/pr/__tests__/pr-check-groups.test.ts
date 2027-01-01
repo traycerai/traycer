@@ -24,8 +24,6 @@ function check(overrides: Partial<PrCheckContext>): PrCheckContext {
 
 describe("prCheckOutcome", () => {
   it("keeps skipped apart from successful", () => {
-    // The list previously drew a green tick over a skipped job, claiming a
-    // pass that never happened.
     expect(prCheckOutcome(check({ conclusion: "skipped" }))).toBe("skipped");
     expect(prCheckOutcome(check({ conclusion: "success" }))).toBe("successful");
   });
@@ -142,8 +140,7 @@ describe("formatPrCheckName", () => {
 
 describe("prCheckContextKey", () => {
   it("distinguishes two rows identical in every carried field", () => {
-    // Keying on `name` alone gave duplicate React keys for the five `build`
-    // rows this PR actually reports.
+    // Reusable workflows can repeat job names, causing React key collisions.
     const twin = check({ name: "build" });
     expect(prCheckContextKey(twin, 0)).not.toBe(prCheckContextKey(twin, 1));
   });

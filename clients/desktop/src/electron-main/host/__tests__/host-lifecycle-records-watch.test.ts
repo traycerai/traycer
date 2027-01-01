@@ -237,13 +237,8 @@ describe("HostLifecycle.onLifecycleRecordsChanged", () => {
   });
 
   it("re-installs a fresh watcher on the next watchLifecycleRecords() call after the current one errors", async () => {
-    // The transitions poll calls `watchLifecycleRecords()` on every tick as
-    // its own repair for a watcher that silently died (see the doc comment
-    // on `watchLifecycleRecords` and `installWatcher`'s `error` handler,
-    // which nulls `this.watcher` so a later `installWatcher()` no longer
-    // short-circuits). Nothing exercised that repair before this test: an
-    // `error` with `this.watcher` left non-null would leave the lifecycle
-    // records permanently unwatched for the rest of the process.
+    // Clear the failed watcher on error or every repair attempt by the
+    // transitions poll will short-circuit, leaving records unwatched.
     const { lifecycle } = await newLifecycle();
     await lifecycle.watchLifecycleRecords();
     expect(fsState.watchers).toHaveLength(1);

@@ -10,12 +10,9 @@
  *
  * ## Why two lanes
  *
- * One 32-bit FNV-1a lane would already make a missed change vanishingly
- * unlikely per row. It would also be the kind of number a reviewer has to do
- * arithmetic about, and the failure it admits is the silent one: a same-length
- * rewrite whose hash collides renders the OLD body forever, with nothing on
- * either side able to notice. Two decorrelated lanes cost one more multiply per
- * character and move that from "argued about" to "not a consideration".
+ * A collision on a same-length rewrite can leave the old body displayed
+ * indefinitely. Two decorrelated 32-bit lanes reduce that risk for one
+ * extra multiply per UTF-16 code unit.
  *
  * The lanes are decorrelated by using different offset bases AND different
  * multipliers - the same prime with a different seed would leave them running

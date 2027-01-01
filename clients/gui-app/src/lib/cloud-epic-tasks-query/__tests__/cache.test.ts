@@ -46,9 +46,7 @@ describe("removeDeletedEpicsFromCloudTaskCaches", () => {
 
   it("removes a local-home row without decrementing the cloud facets", () => {
     // The facets are the CLOUD's aggregate: a `home: "local"` row is
-    // host-synthesized and prepended, never counted there. RED before the fix:
-    // removing it decremented the facet of a cloud epic that shares its repo,
-    // so that cloud epic's count under-read by one.
+    // host-synthesized and prepended, never counted there.
     const queryClient = new QueryClient();
     const key = cloudEpicTasksQueryKey(
       "host-a",
@@ -208,10 +206,42 @@ describe("removeDeletedEpicsFromCloudTaskCaches", () => {
       ["epic-a"],
     );
 
-    // host-a lost its only task and drops out; host-b keeps the survivor.
     expect(
       queryClient.getQueryData<ListTasksResponse>(key)?.facets?.chatHosts,
     ).toEqual([{ hostId: "host-b", count: 1 }]);
+  });
+
+  it("drops an account-wide deletion from ordered pool pins only for that viewer", () => {
+    const client = new QueryClient();
+    const key = [
+      ...hostQueryKeys.method(
+        POOL_HOST_ID,
+        "epic.listPinned",
+        LIST_PINNED_TASKS_REQUEST,
+      ),
+    ];
+    const pins = {
+      version: "5",
+      tasks: ["c", "b", "a"].map((id) => listTaskLight(id, id, "user-1")),
+    };
+    const own = [...key, "user-1"];
+    const other = [...key, "user-2"];
+    client.setQueryData<ListPinnedTasksResponse>(own, pins);
+    client.setQueryData<ListPinnedTasksResponse>(other, pins);
+
+    removeDeletedEpicsFromCloudTaskCaches(
+      client,
+      { hostId: null, userId: "user-1" },
+      ["b"],
+    );
+
+    expect(client.getQueryData(own)).toEqual({
+      ...pins,
+      tasks: [pins.tasks[0], pins.tasks[2]],
+    });
+    expect(client.getQueryState(own)?.isInvalidated).toBe(true);
+    expect(client.getQueryData(other)).toEqual(pins);
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
   });
 
   it("clears an already-retained deleted tail and rejects its late response", () => {
@@ -314,8 +344,6 @@ describe("removeDeletedEpicsFromCloudTaskCaches", () => {
       hasMore: false,
     };
 
-    // This is the already-cached first page at the moment a local deletion is
-    // processed. The ordinary row is removed immediately.
     queryClient.getQueryCache().build(queryClient, {
       queryKey: options.queryKey,
       queryFn: options.queryFn,
@@ -735,6 +763,42 @@ describe("the pin-reading cache follows title and delete writes", () => {
       generationByIdentity: {},
       deletedEpicIdsByScope: {},
     });
+  });
+
+  it("renames a task on a retained page without resetting the cursor or another viewer", () => {
+    const { hostId, userId } = PIN_SCOPE;
+    const own = cloudEpicTasksPageIdentity(
+      hostId,
+      userId,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const other = cloudEpicTasksPageIdentity(
+      hostId,
+      "other",
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const generation = cloudEpicTasksPageGeneration(own);
+    const page = {
+      tasks: [listTaskLight("epic-a", "Old", userId)],
+      hasMore: true,
+      nextCursor: "c2",
+    };
+    const store = useCloudEpicTasksPagesStore.getState();
+    store.appendPage(own, generation, page);
+    store.appendPage(other, cloudEpicTasksPageGeneration(other), page);
+    updateEpicTitleInCloudTaskCaches(
+      new QueryClient(),
+      PIN_SCOPE,
+      "epic-a",
+      " Renamed ",
+    );
+
+    const pages = useCloudEpicTasksPagesStore.getState().pagesByIdentity;
+    expect(pages[own]).toEqual([
+      { ...page, tasks: [listTaskLight("epic-a", "Renamed", userId)] },
+    ]);
+    expect(pages[other]).toEqual([page]);
+    expect(cloudEpicTasksPageGeneration(own)).toBe(generation);
   });
 
   it("patches a title into the cached reading for its host and user only, and reads it back", () => {

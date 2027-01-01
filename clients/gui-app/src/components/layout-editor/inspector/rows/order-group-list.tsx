@@ -52,8 +52,8 @@ import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
  * to `string` meant re-narrowing each id back on the way out, where a
  * mis-routed id was silently DROPPED instead of failing.
  *
- * THE list for its group in both hosts (L-03, L-95): the area form draws it
- * once per group, with the canvas's selected region highlighted.
+ * Both hosts use one list per group. Highlight the canvas selection
+ * when present.
  */
 export function OrderGroupList(props: {
   readonly group: OrderGroupId;
@@ -87,8 +87,7 @@ export function OrderGroupList(props: {
       ) : null}
       {/* No dividers on a phone: its switcher is a flat chip bar. */}
       {ORDER_GROUPS[group].dividers && !narrow ? (
-        // In the rows' own gutter: it is the last line of the same list, not a
-        // button parked under a card (L-25, L-155).
+        // Align the final action with the list's own gutter.
         <div className={cn(gutter.row, "flex")}>
           {/* In the label column, under the names of the rows it adds to. */}
           <span aria-hidden className="w-5.5 shrink-0" />
@@ -97,9 +96,8 @@ export function OrderGroupList(props: {
             variant="muted-outline"
             size="xs"
             onClick={() => {
-              // Before the LAST panel, never after it (L-159): a divider past
-              // the last icon spaces nothing, so an appended one made the
-              // press read as a no-op and the user pressed again.
+              // Insert before the last panel or its whole stack.
+              // A trailing divider adds no gap.
               writeArrangement(
                 insertRailDivider(
                   arrangement,

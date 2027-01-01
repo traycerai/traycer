@@ -4,7 +4,8 @@ import {
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
 
-type NewTaskHost = Pick<NewBotHostAnswer, "hostId" | "tier">;
+type NewTaskHost = Pick<NewBotHostAnswer, "hostId" | "tier"> &
+  Partial<Pick<NewBotHostAnswer, "foreignHostId">>;
 type NewTaskHostReader = (stagedAhead: boolean) => NewTaskHost;
 
 let installed: NewTaskHostReader | null = null;

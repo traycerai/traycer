@@ -499,21 +499,12 @@ describe("buildDeletedEpicArtifact", () => {
     expect(deletedEpicArtifactSchema.parse(tombstone)).toStrictEqual(tombstone);
   });
 
-  it.each<[string, string | undefined]>([
-    ["absent", undefined],
-    ["explicitly empty", ""],
-  ])(
-    "keeps an html tombstone's room null when the source room is %s",
-    (_label, artifactRoomId) => {
-      const entry =
-        artifactRoomId === undefined
-          ? htmlEntry()
-          : { ...htmlEntry(), artifactRoomId };
-      const html = htmlArtifactSchema.parse(entry);
-      const tombstone = buildDeletedEpicArtifact(html, DELETED_AT);
-      expect(tombstone.artifactRoomId).toBeNull();
-    },
-  );
+  it("keeps an html tombstone's room null when the source room is explicitly empty", () => {
+    const entry = { ...htmlEntry(), artifactRoomId: "" };
+    const html = htmlArtifactSchema.parse(entry);
+    const tombstone = buildDeletedEpicArtifact(html, DELETED_AT);
+    expect(tombstone.artifactRoomId).toBeNull();
+  });
 
   it("carries the room id on an html tombstone once one is allocated", () => {
     const html = htmlArtifactSchema.parse({

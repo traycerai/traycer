@@ -22,18 +22,15 @@ import { rowOpens, type GithubDrawnRow } from "./github-bot-row-model";
 import type { GithubPressFailure } from "./use-github-trip";
 
 export interface GithubBotRowActs {
-  /** Copies one of the bot's addresses. */
   readonly copy: (address: string) => void;
   /** Null when the bot has a name of its own in each account. */
   readonly changeName: ((opener: HTMLElement | null) => void) | null;
   readonly remove: (opener: HTMLElement | null) => void;
-  /** Reads the accounts again. */
   readonly retry: () => void;
   /** Does what an account's own button says. */
   readonly connect: (linkId: string, action: GithubAccountAction) => void;
   /** Gives up a request that hasn't connected an account. Null while it can't. */
   readonly giveUp: ((linkId: string) => void) | null;
-  /** Opens an account's page on GitHub. */
   readonly page: (linkId: string, url: string) => void;
 }
 

@@ -109,11 +109,6 @@ export function parseStoredAuthTokens(value: unknown): StoredAuthTokens {
 }
 
 /**
- * Parses the `{ id, email, name }` identity block the renderer hands to
- * `tokenStore.signIn`. The main store stamps `savedAt`, so only the user
- * identity crosses here. Fail-closed on any non-string field.
- */
-/**
  * Parses the delegated host-credential mint request. `hostId` is required (the
  * mint is meaningless without it and the server rejects a bad one anyway);
  * `hostLabel` and `platform` are display metadata, so anything that is not a
@@ -135,6 +130,11 @@ export function parseMintHostCredentialRequest(
   };
 }
 
+/**
+ * Parses the `{ id, email, name }` identity block the renderer hands to
+ * `tokenStore.signIn`. The main store stamps `savedAt`, so only the user
+ * identity crosses here. Fail-closed on any non-string field.
+ */
 export function parseStoredCredentialsIdentity(
   value: unknown,
 ): StoredCredentialsIdentity {
@@ -253,11 +253,7 @@ export function parseFreshSnapshotResponse(
 /**
  * Every member of {@link QuitDecision}, as a TOTAL record.
  *
- * This is the enforcement, not decoration. `parseQuitDecision` used to accept
- * the members it knew about through an `if` chain and fall back to `proceed` -
- * i.e. quit - for everything else. Adding a member to the union left that
- * chain compiling, so a renderer saying "do not quit" would have been parsed
- * as "quit" and answered by quitting. A record keyed by the union cannot omit
+ * A record keyed by the union cannot omit
  * a member without failing the build, so the next member has to be decided
  * here before it can exist. But the record only makes ADDING a member a
  * compile error - it says nothing about what an unparseable payload means,

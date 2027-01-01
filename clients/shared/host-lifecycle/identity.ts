@@ -1,6 +1,3 @@
-// Positive Traycer identity attestation for eviction targets (plan F10,
-// macOS annex §1.3 / §2.1 hard rule).
-//
 // A `cli-or-other` (or Linux unit / Windows task) is evictable only when we
 // have *positive* evidence it is a Traycer registration — never by path
 // alone, never by "looks like our label prefix".
@@ -39,7 +36,7 @@ export type TraycerLabelIds = {
 
 /**
  * Derive the three macOS/Linux label ids for a base CLI label
- * (`ai.traycer.host` or `ai.traycer.host.<env>`). Fallback is new (F7).
+ * (`ai.traycer.host` or `ai.traycer.host.<env>`).
  */
 export function traycerLabelIdsForBase(baseLabelId: string): TraycerLabelIds {
   return {
@@ -66,13 +63,8 @@ const HOST_START_WITH_LABEL_TAIL = [
  * bare "sh" from an "Unknown Developer" in System Settings on every
  * CLI-registered install.
  *
- * Single source of truth for the same reason as
- * `COMPATIBLE_HOST_START_SCRIPT_PREFIX` directly below: the emitter
- * (`traycer-cli`'s service platform) builds the launcher path from this
- * constant, and this recognizer attests plists by it. If either side moved
- * alone, `attestTraycerRegistration` would degrade to `indeterminate` for
- * plists this codebase just wrote, and `isEvictableTraycerIdentity`
- * refuses eviction on `indeterminate` - a lockout surviving the repair.
+ * The CLI builds the launcher path with this same basename. Keep the
+ * emitter and recognizer in sync so we can attest the plists we write.
  */
 export const HOST_START_LAUNCHER_BASENAME = "traycer-host-start";
 /**
@@ -83,13 +75,8 @@ export const HOST_START_LAUNCHER_BASENAME = "traycer-host-start";
  * **This is the single source of truth.** `buildCompatibleHostStartScript()`
  * in `traycer-cli` builds its script from this constant rather than carrying
  * its own copy, and `identity-host-start-script-lockstep.test.ts` pins the two
- * together. The reason is a real regression: the emitter moved from
- * `host start --help | grep` to `host capabilities --has service-label` and
- * this recognizer was left behind, so `attestTraycerRegistration` stopped
- * recognizing a plist THIS CODEBASE had just written. With no content-tag and
- * no exact known-label match the attestation degraded to `indeterminate` —
- * and `isEvictableTraycerIdentity` refuses to evict on that, which is how a
- * lockout survives the repair meant to clear it.
+ * together. If the prefix drifts and neither a content tag nor an exact
+ * known label attests the job, eviction can fail.
  *
  * The direction of the dependency is forced: `host-lifecycle/**` is a
  * read-only substrate and the ESLint boundary forbids it importing the CLI's
@@ -111,8 +98,9 @@ const LEGACY_HOST_START_SCRIPT_PREFIXES = [
 
 /**
  * Positive attestation from a LaunchAgent / unit-style command line.
- * Requires either an explicit content-tag OR a command line ending in
- * `host start` (legacy) or `host start --service-label <this-label>`.
+ * Requires a Traycer content tag, an exact known label or a recognised
+ * host start invocation (direct, launcher file or inline script). An
+ * explicit foreign content tag vetoes attestation.
  */
 export function attestTraycerRegistration(input: {
   readonly labelId: string | null;
@@ -187,10 +175,8 @@ export function attestTraycerRegistration(input: {
       // repair. The inverse (evicting on a label *shape* alone, with no
       // invocation evidence) stays forbidden and is enforced by the
       // strong-signal gate below.
-      //
-      // Written as a named condition because the previous form
-      // (`if (signals.length === 0)`) made this a side effect of push order:
-      // moving the label block below this one would silently reverse it.
+      // An ownership signal must be known before rejecting unfamiliar
+      // arguments, regardless of the order in which signals were added.
       if (!hasOwnershipSignal(signals)) {
         return {
           kind: "not-traycer",
@@ -282,14 +268,8 @@ function isHostStartInvocation(
   // Launcher-file form: [<...>/<label-id>/traycer-host-start, <cli>, ...].
   // The label id must be the launcher's IMMEDIATE parent directory - an
   // exact `/<label-id>/traycer-host-start` suffix, not merely present
-  // somewhere earlier in the path. `.includes()` let a path like
-  // `/tmp/<label-id>/nested/traycer-host-start` attest for a label it never
-  // named as its parent, and a null label (no label context) accepted ANY
-  // path ending in the launcher basename - both are exactly the "path
-  // alone" / "looks like ours" evidence this module's header forbids for
-  // an eviction target. A label is now required for this arm, mirroring
-  // the inline-script arm below where a launcher registered for a
-  // DIFFERENT (or unknown) label is not this label's invocation.
+  // somewhere earlier in the path. Both launcher and inline script checks
+  // require a non-null label because the path alone cannot prove ownership.
   const launcher = args[0];
   if (
     args.length >= 2 &&

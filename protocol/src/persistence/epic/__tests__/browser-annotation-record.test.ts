@@ -84,26 +84,11 @@ describe("browserAnnotationRecordSchema", () => {
   it("round-trips a browser-annotation record with every field", () => {
     const parsed = browserAnnotationRecordSchema.parse(FULL_ANNOTATION);
     expect(parsed).toEqual(PARSED_ANNOTATION);
-    expect(parsed.kind).toBe("browser-annotation");
-    expect(parsed.annotationId).toBe("ann-7f3a");
     if (!("tabId" in parsed)) {
       throw new Error("expected the browser arm");
     }
-    expect(parsed.tabId).toBe("t-1");
-    expect(parsed.sessionId).toBe("s-1");
-    expect(parsed.origin).toBe("https://example.com");
-    expect(parsed.pageUrl).toBe("https://example.com/");
-    expect(parsed.pageTitle).toBe("Example Domain");
-    expect(parsed.capturedAt).toBe(1_700_000_000_000);
-    expect(parsed.comment).toBe(
-      "Make this hero section pop more, bigger heading",
-    );
     expect(parsed.counts).toEqual({ elements: 2, regions: 0, strokes: 1 });
     expect(parsed.elements).toHaveLength(1);
-    expect(parsed.elements[0]).toEqual(FULL_ANNOTATION.elements[0]);
-    expect(parsed.imageFileName).toBe("browser-annotation-ann-7f3a.png");
-    expect(parsed.imageHash).toBe("abc123def456");
-    expect(parsed.droppedElementCount).toBe(0);
 
     const serialized: unknown = JSON.parse(JSON.stringify(parsed));
     expect(browserAnnotationRecordSchema.parse(serialized)).toEqual(
@@ -143,7 +128,6 @@ describe("live send frame browserAnnotations default", () => {
     const parsed = chatSubscribeClientFrameSchema.parse(
       sendFrameWithoutAnnotations(),
     );
-    expect(parsed.kind).toBe("send");
     if (parsed.kind !== "send") {
       throw new Error("expected send frame");
     }
@@ -155,7 +139,6 @@ describe("live send frame browserAnnotations default", () => {
       ...sendFrameWithoutAnnotations(),
       browserAnnotations: [FULL_ANNOTATION],
     });
-    expect(parsed.kind).toBe("send");
     if (parsed.kind !== "send") {
       throw new Error("expected send frame");
     }

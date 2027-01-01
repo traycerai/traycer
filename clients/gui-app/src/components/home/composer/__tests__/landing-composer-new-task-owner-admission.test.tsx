@@ -10,6 +10,8 @@ import {
   act,
   cleanup,
   fireEvent,
+  renderHook,
+  waitFor,
   screen,
   type RenderResult,
 } from "@testing-library/react";
@@ -23,6 +25,14 @@ import {
   type LandingSendsResponse,
 } from "@traycer-clients/shared/landing-send-operations";
 import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { useRefreshMovedHostOwnership } from "@/hooks/auth/use-host-ownership";
+import { scopedPersistKey } from "@/lib/persist/keys";
+import {
+  useMoveActivityBridge,
+  useMovingHost,
+  type MoveActivity,
+} from "@/stores/settings/move-activity";
 import { authQueryKeys } from "@/lib/query-keys";
 import * as actionsModule from "@/components/home/hooks/use-landing-composer-actions";
 import * as deadlineModule from "@/lib/epics/held-landing-sends";
@@ -661,7 +671,6 @@ async function makeAdmissionFixture(
   }
 }
 
-/** What main holds of this draft's delivery, as every window hears it. */
 function mainDeliveries(fixture: AdmissionFixture) {
   return fixture.main
     .view()
@@ -681,14 +690,8 @@ function resetLocalOwnerQuery(fixture: AdmissionFixture): Promise<void> {
   return reset.started;
 }
 
-/**
- * Press Send in the same task the owner read started in. The query tells its
- * observers on a later task, so the composer has not yet drawn the read
- * (`ownerReadPending`, which blocks Send once drawn): Send is accepted, and
- * its admission waits on the read in flight. That window is what this file
- * covers, so a press the composer would refuse fails here, not later as a
- * wait that never ends.
- */
+// Press in the task that starts the owner read, before observer notification
+// disables Send. Admission must wait for the read even in that window.
 function press(): void {
   const send = screen.getByRole<HTMLButtonElement>("button", {
     name: "Submit landing",
@@ -709,6 +712,116 @@ describe("a new task on the person's own computer admitted before Send", () => {
     setLandingDraftDesktopProjectionBridge(null);
   });
 
+  it("holds visible and captured Send when a sibling dispatch goes silent before its verdict", ({
+    signal,
+  }) => checkSiblingSend("silent", signal));
+
+  it("holds visible and captured Send when a sibling move retired before this window woke", ({
+    signal,
+  }) => checkSiblingSend("retired", signal));
+
+  async function checkSiblingSend(
+    order: "silent" | "retired",
+    signal: AbortSignal,
+  ) {
+    const fixture = await makeAdmissionFixture(order + "-sibling", signal);
+    const { queryClient, queryKey } = fixture;
+    const bridge = renderHook(
+      () => {
+        useRefreshMovedHostOwnership("user-a");
+        useMoveActivityBridge("user-a");
+        return useMovingHost(LOCAL_HOST_ID);
+      },
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    const send = () =>
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      });
+    const move: MoveActivity = {
+      attemptId: crypto.randomUUID(),
+      hostId: LOCAL_HOST_ID,
+      hostName: "Atlas",
+      userId: "user-a",
+      sourceEnvironmentId: "orchard",
+      targetEnvironmentId: "personal",
+      direction: "team_to_personal",
+      destinationKind: "personal",
+      commitGeneration: 2,
+      acceptanceId: crypto.randomUUID(),
+      committed: false,
+      stopped: false,
+      lastAnswer: Date.now(),
+    };
+    const key = scopedPersistKey(
+      "moving",
+      move.userId,
+      encodeURIComponent(move.hostId),
+    );
+    try {
+      act(() => {
+        queryClient.setQueryData(queryKey, {
+          hostId: LOCAL_HOST_ID,
+          kind: "machine",
+          owner: { kind: "team", id: "t1", name: "Orchard" },
+          sharingGeneration: 1,
+          environmentId: move.sourceEnvironmentId,
+        });
+      });
+      const prior = vi
+        .mocked(actionsModule.useLandingComposerActions)
+        .mock.results.at(-1);
+      if (prior?.type !== "return") throw new Error("No composer actions");
+      const captured = prior.value.resolveOwnerForCreate;
+      expect(captured(null)).toMatchObject({ teamId: "t1" });
+      expect(send().disabled).toBe(false);
+
+      if (order === "retired") {
+        const oldValue = JSON.stringify({
+          ...move,
+          committed: true,
+          lastAnswer: Date.now() - 61_000,
+        });
+        act(() => {
+          window.dispatchEvent(new StorageEvent("storage", { key, oldValue }));
+        });
+      } else {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const newValue = JSON.stringify(move);
+        window.localStorage.setItem(key, newValue);
+        act(() => {
+          window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+        });
+        expect(bridge.result.current).toBe(move.attemptId);
+        expect(send().disabled).toBe(true);
+        act(() => {
+          vi.setSystemTime(move.lastAnswer + 60_000);
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        vi.useRealTimers();
+      }
+      expect(bridge.result.current).toBeNull();
+      expect(send().disabled).toBe(true);
+      const owner = captured({ teamId: "t1", slug: "orchard" });
+      expect(owner).toBeInstanceOf(Promise);
+      await fixture.wait("owner-read", fixture.ownerReadStarted);
+      expect(fixture.actualHostCreateCount()).toBe(0);
+      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
+      await expect(owner).resolves.toBeNull();
+      await waitFor(() => expect(send().disabled).toBe(false));
+    } finally {
+      window.localStorage.removeItem(key);
+      bridge.unmount();
+      await fixture.dispose();
+    }
+  }
+
   it("does not submit the new task after its sign-in ends during owner admission", async ({
     signal,
   }) => {
@@ -722,7 +835,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
     let disposePromise: Promise<void> | null = null;
     const releaseStaleGates = (): void => {
       fixture.cancelPending();
-      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
       deleteRelease.resolve();
     };
     signal.addEventListener("abort", releaseStaleGates, { once: true });
@@ -731,7 +843,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
       if (disposePromise !== null) return disposePromise;
       disposePromise = (async () => {
         releaseStaleGates();
-        deleteRelease.resolve();
         try {
           const pending: Promise<unknown>[] = [];
           if (signOut !== null) pending.push(signOut);
@@ -775,8 +886,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
         }).disabled,
       ).toBe(false);
 
-      // The owner read is pending when Send is pressed, so the admission
-      // waits for its answer.
       const reset = resetLocalOwnerQuery(fixture);
       ownerReset = reset;
       await fixture.wait("owner-read", fixture.ownerReadStarted);
@@ -859,7 +968,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
     let disposePromise: Promise<void> | null = null;
     const releaseOwnerGate = (): void => {
       fixture.cancelPending();
-      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
     };
     signal.addEventListener("abort", releaseOwnerGate, { once: true });
     if (signal.aborted) releaseOwnerGate();
@@ -943,7 +1051,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
     let disposePromise: Promise<void> | null = null;
     const releaseOwnerGate = (): void => {
       fixture.cancelPending();
-      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
     };
     signal.addEventListener("abort", releaseOwnerGate, { once: true });
     if (signal.aborted) releaseOwnerGate();
@@ -997,10 +1104,7 @@ describe("a new task on the person's own computer admitted before Send", () => {
       await fixture.wait("owner-query-reset", reset);
       await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
       await fixture.wait("create-dispatched", fixture.createDispatched);
-      expect({
-        mutationCalls: createEpic.mock.calls.length,
-        mockDispatchCount: host.createDispatchHostIds.length,
-      }).toEqual({ mutationCalls: 1, mockDispatchCount: 1 });
+      expect(createEpic).toHaveBeenCalledTimes(1);
       expect(host.createDispatchHostIds).toEqual([LOCAL_HOST_ID]);
 
       expect(originalSignIn.isCurrent()).toBe(true);

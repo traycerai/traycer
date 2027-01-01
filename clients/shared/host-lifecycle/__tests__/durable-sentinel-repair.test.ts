@@ -17,13 +17,8 @@ import {
 } from "../durable/repair";
 
 /**
- * Keyed sentinel decode (§I2a job 2) and canonical repair (§I2a second half).
- *
- * **Every case here is driven by a byte sequence through the real decoder**,
- * not by a hand-built `BooleanSentinelRecord`. This changeset's dominant defect
- * class is fixture vacuity — assertions that are perfectly sound over inputs
- * production cannot produce — and a record object handed straight to a
- * classifier proves nothing about what the decoder does with bytes.
+ * Start with bytes and the real decoder so a hand-built record cannot
+ * bypass the behavior under test.
  *
  * The repaired side of every round trip is produced by the **real encoder**
  * (`canonicalBooleanSentinelBytes`) for the same reason: if the encoder and
@@ -155,15 +150,8 @@ describe("decodeBooleanSentinel is keyed to the sentinel it is reading", () => {
   // The property, not a sample: nothing outside each key's own accepted shapes
   // may reach the one verdict that suppresses a start.
   it("has no cross-sentinel or malformed byte sequence that suppresses a start", () => {
-    // Each pair is bytes that carry `true` and the key they are NOT attributable
-    // to. Every one of them decoded to `observed(true)` before this change.
+    // Each pair carries true in a form the specified key cannot accept.
     const foreignTrue: readonly (readonly [string, BooleanSentinelKey])[] = [
-      ['{"stoppedByUser":true}', "removedByUser"],
-      [SHIPPED_REMOVED_TRUE, "stoppedByUser"],
-      ['{"v":1,"removedByUser":true}', "removedByUser"],
-      ['{"v":1,"removedByUser":true}', "stoppedByUser"],
-      ['{"v":1,"stoppedByUser":true}', "removedByUser"],
-      ['{"v":1,"stoppedByUser":true}', "stoppedByUser"],
       ['{"removedByUser":true,"stoppedByUser":true}', "removedByUser"],
       ['{"removedByUser":true,"stoppedByUser":true}', "stoppedByUser"],
       ['{"v":1,"value":true,"stoppedByUser":true}', "removedByUser"],

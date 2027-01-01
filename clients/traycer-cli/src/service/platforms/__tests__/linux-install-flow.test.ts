@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../../scripts/test-home";
 import { mkdtempSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -41,6 +42,12 @@ import {
   withServiceMutationAuthority,
 } from "../../mutation-authority";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The rollback-failure pins need `rm(unitFile())` itself to reject, which a
 // real filesystem removal never does for a file this suite just wrote. Gate
 // it behind a per-test flag rather than mocking the whole module unavailable:
@@ -63,13 +70,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-// `stop --force`'s confirmed-settle branches finish with the SAME
-// child-kill engine the macOS force paths use (`forceStopHostProcess`) -
-// the local purge helper is gone, along with its own pid.json read/verdict
-// gating. Stub the engine exactly the way `macos.test.ts` already stubs
-// this identical seam (a WHOLE-MODULE factory - `linux.ts` imports only the
-// reporting variant, which the factory routes onto the same two-argument
-// mock so every assertion below keeps reading `(environment, operation)`).
+// Route the shared force-stop engine's reporting variant through the same
+// mock so tests can assert the environment and operation after unit teardown.
 const MOCKS = vi.hoisted(() => ({
   forceStopHostProcess: vi.fn(),
 }));
@@ -83,28 +85,9 @@ vi.mock("../desktop-agent-shutdown", () => ({
   ) => MOCKS.forceStopHostProcess(environment, operation),
 }));
 
-// CodeRabbit #1773 round 2 (r3951899621). The SAME isolation argument the unit
-// directory gets below, for the other file this suite reads through the real
-// home: `stopForRestart` reads the host's `pid.json` for environment "dev" on
-// every path, force included, BEFORE the mocked engine above is reached.
-// Unmocked, that is the developer's own `~/.traycer/host/dev/pid.json`, and
-// the `stopForRestart` rows had three different verdicts depending on what was
-// sitting in it:
-//
-//   * absent (this box, and CI) - the ladder falls straight through to the
-//     force finisher and the rows pass, quickly. Which is why nobody saw it.
-//   * present, naming a pid that is dead or recycled - PROVEN gone, so
-//     `stopForRestart` returns `{ forcedRecycle: false }` and never reaches
-//     `forceStopHostProcess` at all: every row that asserts a terminal outcome
-//     FAILS. A stale record from a crashed host is the ordinary case.
-//   * present and live - both graces run (32s + 10s against vitest's 5s
-//     default `testTimeout`), so the rows fail by timeout.
-//
-// A mock rather than a redirected HOME because the module boundary is what is
-// under test: these rows are about which engine `stopForRestart` reaches, not
-// about how a path is resolved. Whole-module factory, so it must supply every
-// symbol `linux.ts` imports from here - `readHostPidMetadataEvidence`
-// included, which the restart ladder now reads.
+// Mock the pid reader itself because `stopForRestart` checks it before the
+// finisher. A dead or recycled pid bypasses the finisher, while a live host
+// can outlast the test timeout. The mock must supply the evidence reader too.
 const PID = vi.hoisted(() => ({
   evidence: { kind: "absent" } as
     | { readonly kind: "absent" }
@@ -141,19 +124,9 @@ vi.mock("../../../host/pid-metadata", () => ({
 }));
 
 /**
- * The systemd install FLOW - as opposed to the emitted artifact, which
- * `linux.test.ts` executes. Three defects fixed together, each pinned here:
- *
- *   1. no preflight: on a box with no reachable user manager (WSL with
- *      systemd disabled, `sudo su`, headless SSH) the old flow wrote the
- *      unit file FIRST and then threw a raw ProcessRunError out of
- *      `daemon-reload` - residue plus an error naming neither systemd nor
- *      WSL;
- *   2. no rollback: a failed daemon-reload/enable left the just-written
- *      unit file behind as an orphan;
- *   3. no reset-failed on uninstall: a unit that had restart-looped into
- *      `failed` kept its failed entry in the user manager after its file
- *      was deleted.
+ * `linux.test.ts` exercises the emitted unit. Here the user manager must be
+ * reachable before writing, failed reload or enable needs rollback, and
+ * uninstall must clear failed state that can outlive the unit file.
  */
 
 // Same isolation as macos.test.ts: `serviceManifestPath` resolves under the
@@ -250,12 +223,6 @@ afterAll(async () => {
   await rm(TEST_UNIT_DIR, { recursive: true, force: true });
 });
 
-/** `os.homedir()` reads USERPROFILE on Windows and HOME elsewhere. */
-function stubHome(home: string): void {
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
-}
-
 /** The home as a systemd unit's quoted `Environment=` value spells it. */
 function unitEscaped(home: string): string {
   return home.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
@@ -266,7 +233,7 @@ describe("linux service install flow", () => {
     const home = await mkdtemp(
       join(tmpdir(), "traycer-linux-registering-home-"),
     );
-    stubHome(home);
+    stubHome(home, vi);
     const { runner } = recordingRunner(() => false);
 
     try {
@@ -286,7 +253,7 @@ describe("linux service install flow", () => {
 
   it("escapes systemd metacharacters in the registering home", async () => {
     const home = `${tmpdir()}/traycer home%\"quoted\\home`;
-    stubHome(home);
+    stubHome(home, vi);
     const { runner } = recordingRunner(() => false);
 
     try {
@@ -304,7 +271,7 @@ describe("linux service install flow", () => {
   });
 
   it("refuses a registering home with a line break before writing the unit", async () => {
-    stubHome(`${tmpdir()}/traycer-line-one\nline-two`);
+    stubHome(`${tmpdir()}/traycer-line-one\nline-two`, vi);
     const { runner } = recordingRunner(() => false);
 
     try {
@@ -385,10 +352,7 @@ describe("linux service install flow", () => {
   });
 
   it("on success runs preflight → linger → reload → enable --now and leaves the unit installed", async () => {
-    // Linger runs BEFORE the install edge now (right after the preflight),
-    // not after `enable --now` - see linux.ts `installService`'s doc
-    // comment. `USER` must be set for `tryEnableLinger` to issue the call at
-    // all.
+    // Linger requires USER and must precede the install edge.
     vi.stubEnv("USER", "golden-user");
     const { calls, runner } = recordingRunner(() => false);
 
@@ -457,9 +421,7 @@ describe("linux service install flow", () => {
   });
 });
 
-// The recycle timeout fix, on the `enable --now` leg of install: it queues
-// the same kind of start job `start`/`restart` do, so it needs the same
-// widened runner timeout - not the old flat 15s.
+// `enable --now` queues a start job, so allow the same recycle timeout.
 describe("linux service install — enable --now recycle timeout", () => {
   interface RecordedCallWithOptions extends RecordedCall {
     readonly options: RunOptions;
@@ -506,9 +468,7 @@ describe("linux service install — enable --now recycle timeout", () => {
       `${label.id}.service`,
     ]);
     const timeoutMs = enableCall?.options.timeoutMs;
-    // Independent floor, built only from symbols that exist on the
-    // unmodified code (protocol lifecycle constants + crash-diagnostics
-    // waits + the 15s the start half always had).
+    // Use lifecycle and crash-diagnostic waits plus 15s for startup.
     expect(timeoutMs).toBeGreaterThanOrEqual(independentFloorMs);
     expect(timeoutMs).toBe(pinnedTimeoutMs);
   });
@@ -556,33 +516,19 @@ describe("linux service install — enable --now recycle timeout", () => {
   });
 });
 
-// `stop --force`: a plain `systemctl stop` cannot promise the host is DOWN
-// when it returns (the runner caps the subprocess at 15s; the unit's stop job
-// may run for its whole TimeoutStopSec - 47s, or systemd's 90s default on a
-// unit not yet re-registered), so force confirms through the
-// unit's OWN state - `systemctl is-active`, never a pid - and escalates to
-// `systemctl kill --signal=SIGKILL` when the plain stop does not settle it
-// in time. Graces mirror the macOS/desktop-agent force-stop margins
-// (~32s SIGTERM, 10s SIGKILL), so these poll through fake timers exactly
-// the way `macos.test.ts` / `desktop-agent-shutdown.test.ts` already do for
-// the identical wait shape.
+// The 15s runner timeout can expire before the unit's 47s stop job (or the
+// 90s default). Confirm via `is-active` and escalate via the unit, since a
+// pid cannot prove unit state. Fake timers cover the roughly 32s SIGTERM
+// and 10s SIGKILL graces.
 describe("linux service stop --force", () => {
   beforeEach(() => {
-    // The state these rows were silently assuming. Declared now, so the suite
-    // says what it depends on instead of inheriting it from whatever is in the
-    // developer's home.
     PID.evidence = { kind: "absent" };
     PID.gone = false;
     PID.goneCalls = 0;
     setRestartStopGracesForTests(null);
     MOCKS.forceStopHostProcess.mockReset();
-    // Default outcome: no-metadata, which is SUCCESS on this finisher (the
-    // unit teardown already ran with positive confirmation, and an absent
-    // record is the normal trace of a host that exited gracefully and
-    // unlinked its own file - unlike the macOS ENTRY paths, where
-    // no-metadata is a failure). Every pre-existing force-success test below
-    // keeps passing through the finisher unchanged without staging its own
-    // outcome; tests targeting outcome mapping specifically override this.
+    // After confirmed teardown, a graceful host may have removed its record.
+    // Missing metadata is success here, unlike on macOS entry paths.
     MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "no-metadata" });
   });
 
@@ -657,7 +603,6 @@ describe("linux service stop --force", () => {
     await vi.advanceTimersByTimeAsync(40_000);
 
     await expect(pending).resolves.toBeUndefined();
-    expect(calls.map(verbOf)).toContain("kill");
     const killCall = calls.find(
       (call) => call.command === "systemctl" && call.args[1] === "kill",
     );
@@ -676,16 +621,9 @@ describe("linux service stop --force", () => {
     expect(verbs[0]).toBe("stop");
     const killIndex = verbs.indexOf("kill");
     expect(killIndex).toBeGreaterThan(0);
-    // Everything before the kill is the initial stop plus SIGTERM-grace
-    // is-active polling - never another stop, never settling.
-    expect(
-      verbs.slice(0, killIndex).every((v) => v === "stop" || v === "is-active"),
-    ).toBe(true);
     expect(verbs.slice(1, killIndex).every((v) => v === "is-active")).toBe(
       true,
     );
-    // The renewed stop is issued IMMEDIATELY after the kill, before the
-    // second poll even starts.
     expect(verbs[killIndex + 1]).toBe("stop");
     expect(calls[killIndex + 1]?.args).toEqual([
       "--user",
@@ -693,11 +631,7 @@ describe("linux service stop --force", () => {
       "ai.traycer.host.dev.service",
     ]);
     expect(verbs[killIndex + 2]).toBe("is-active");
-    // Exactly two `stop` verbs total: the initial one and the post-kill
-    // cancel - never a third.
     expect(verbs.filter((v) => v === "stop")).toHaveLength(2);
-    // The finisher runs on the SIGKILL-confirmed path too - same as the
-    // SIGTERM one.
     expect(MOCKS.forceStopHostProcess).toHaveBeenCalledWith("dev", "stop");
   });
 
@@ -807,13 +741,8 @@ describe("linux service stop --force", () => {
     expect(MOCKS.forceStopHostProcess).not.toHaveBeenCalled();
   });
 
-  // Codex's exact scenario: `tolerateNonZeroExit: true` means a probe that
-  // could not reach the systemd user manager RESOLVES (never throws) with
-  // an empty stdout and a nonzero exit - the OLD exclusion-list logic
-  // (`state !== "active" && state !== "activating" && ...`) treated that
-  // empty string as settled, reporting a stop it never confirmed. The
-  // positive-list rewrite closes it: nothing but a recognized settled
-  // state counts.
+  // A tolerated nonzero exit can resolve with empty stdout on bus failure.
+  // Only a recognized settled state confirms a stop.
   it("empty stdout with a nonzero, tolerated exit (bus unreachable) reads as NOT settled - escalates, still empty - SERVICE_CONTROL_FAILED", async () => {
     vi.useFakeTimers();
     const calls: RecordedCall[] = [];
@@ -915,10 +844,7 @@ describe("linux service stop --force", () => {
     expect(MOCKS.forceStopHostProcess).not.toHaveBeenCalled();
   });
 
-  // traycer#1563 D3a: a wedged host ignores SIGTERM and outlives the 15 s
-  // `systemctl stop` subprocess. The plain stop must not report success while
-  // the published host is still alive; it fails and names `--force`, the one
-  // stop that escalates to SIGKILL.
+  // A host can outlive the 15s stop command. Only --force can escalate.
   it("without --force, a stop that leaves the published host alive fails and names --force", async () => {
     PID.evidence = { kind: "read", metadata: { pid: 4242 } };
     PID.gone = false;
@@ -1196,9 +1122,6 @@ describe("linux service stop --force", () => {
 
       await expect(pending).resolves.toBeUndefined();
       const verbs = calls.map(verbOf);
-      // stop, is-active(failed, settled on the first probe), stop(cancel),
-      // is-active...(activating, never settles through the confirm grace),
-      // kill, stop(cancel again), is-active(inactive, settles).
       expect(verbs[0]).toBe("stop");
       expect(verbs[1]).toBe("is-active");
       expect(verbs[2]).toBe("stop");
@@ -1244,20 +1167,12 @@ describe("linux service stop --force", () => {
       await vi.advanceTimersByTimeAsync(30_000);
 
       await assertion;
-      // The unit never settled, so the throw happens BEFORE the finisher -
-      // the child-kill engine is never even asked about the published host.
       expect(MOCKS.forceStopHostProcess).not.toHaveBeenCalled();
     });
   });
 
-  // Outcome mapping: once the unit is CONFIRMED down,
-  // `finishForcedStopForPublishedHost` hands off to the SAME child-kill
-  // engine the macOS force paths use (`forceStopHostProcess`, mocked here
-  // exactly the way `macos.test.ts` mocks it). A confirmed-down unit is
-  // only HALF of what `--force` promises - a live host running OUTSIDE the
-  // unit (started manually, or orphaned by a corrupted teardown) still gets
-  // SIGTERM->SIGKILLed by the engine, and the engine's own instance-matched
-  // purge replaces the local gate entirely.
+  // After confirming the unit is down, the shared engine must also stop any
+  // published host outside the unit and purge only the matching instance.
   describe("forced-stop finisher: outcome mapping through forceStopHostProcess", () => {
     function settledRunner(): ProcessRunner {
       return async (command, args) => {
@@ -1353,16 +1268,8 @@ describe("linux service stop --force", () => {
     });
 
     it("the failure message describes the RESTART world, not the stop world", async () => {
-      // Only the verb was parameterised when `stopForRestart` started reusing
-      // this failure path; the premise stayed "the systemd unit is stopped".
-      // That is true after `stop --force` and FALSE after `restart --force`:
-      // Q13's ladder is `systemctl kill`, which runs no stop job, so the unit
-      // stays loaded with `Restart=` armed and systemd is very likely starting
-      // a replacement while the operator reads the message.
-      //
-      // This is the sentence someone reads while deciding whether their host
-      // is down, and the old remediation ("remove the stale record ... and
-      // reinstall") invites an uninstall in the middle of a relaunch.
+      // `systemctl kill` leaves Restart= armed. Recommending uninstall during
+      // a possible relaunch could interrupt the replacement.
       MOCKS.forceStopHostProcess.mockResolvedValue({
         kind: "identity-unverified",
         pid: 4242,
@@ -1403,22 +1310,8 @@ describe("linux service stop --force", () => {
     });
 
     it("a NON-force stopForRestart never escalates to the published host", async () => {
-      // The twin of the row above, and the reason the row above is not enough
-      // on its own.
-      //
-      // Q13 rewrote `stopForRestart` to signal the unit instead of stopping
-      // it, and the rewrite took no `force` parameter at all - so `host
-      // restart --force` silently stopped escalating and stopped reporting a
-      // forced stop that had not taken effect. One assertion that force DOES
-      // escalate would have caught that. It would not catch the opposite
-      // regression: wiring the escalation unconditionally, which would reach
-      // for the published host on every ordinary update restart - and with
-      // the manager left armed, `pid.json` by then may name the REPLACEMENT
-      // systemd has already started, not the instance we signalled.
-      //
-      // So the gate is pinned from both sides. Unprovable-and-not-forced is
-      // `forcedRecycle: true` and nothing more; the relaunch recycles, which
-      // is what actually repairs it.
+      // On ordinary restart, pid.json may already name the replacement.
+      // Leave escalation to --force and let relaunch handle forced recycling.
       MOCKS.forceStopHostProcess.mockResolvedValue({
         kind: "hung",
         pid: 4242,
@@ -1458,22 +1351,11 @@ describe("linux service stop --force", () => {
     ])(
       "the published record these rows read is the MOCK's, not this machine's: %s",
       async (_name, evidence, gone, reachesFinisher, consultsIdentity) => {
-        // The row that names the defect is the last one. A `pid.json` naming a
-        // dead or recycled pid - what a crashed host leaves behind, and what
-        // sits in plenty of real home directories - is PROVEN gone, so
-        // `stopForRestart` returns `forcedRecycle: false` and never reaches
-        // the finisher. Every sibling row above asserts a terminal outcome
-        // FROM that finisher, so on such a machine they all failed, for a
-        // reason no diff could explain.
-        //
-        // The observable is deliberately "which engine was reached" rather
-        // than a duration: it is what the sibling rows depend on, and it
-        // cannot be satisfied by accident from either direction.
+        // A dead or recycled pid skips the finisher. Check which engine ran
+        // because elapsed time cannot prove that choice.
         PID.evidence = evidence;
         PID.gone = gone;
-        // The live row would otherwise poll the real ladder - 32s + 10s
-        // against a 5s default `testTimeout`, which is the OTHER way this
-        // suite failed off this box.
+        // The live case would wait 32s + 10s against a 5s test timeout.
         setRestartStopGracesForTests({ sigtermMs: 5, sigkillMs: 5 });
         MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "no-host" });
 
@@ -1485,11 +1367,7 @@ describe("linux service stop --force", () => {
         expect(MOCKS.forceStopHostProcess.mock.calls.length > 0).toBe(
           reachesFinisher,
         );
-        // The second observable, and the one that separates the two rows whose
-        // `forcedRecycle` answer is the same as the absent state's. Only a
-        // record that READS has an identity to ask about; without the mock
-        // this counter stays 0 for every row, because the real reader answers
-        // `absent` on any machine and the predicate is never reached.
+        // Only a successful metadata read gives us an identity to check.
         expect(PID.goneCalls > 0).toBe(consultsIdentity);
       },
     );
@@ -1498,13 +1376,8 @@ describe("linux service stop --force", () => {
 
 describe("install — spawn-edge placement", () => {
   it("the manager-version probe then linger precede publish, and daemon-reload is the entry right after it - the install edge sits in front of the unit write", async () => {
-    // `publish` pushes into the SAME log `recordingRunner` fills, in the
-    // order things actually happen - not a separately-kept count. The
-    // install edge (`atServiceInstallEdge`) sits in front of the unit's
-    // FIRST write, before `daemon-reload` even runs - not after it - so a
-    // refused publication touches nothing. Linger now runs BEFORE the edge
-    // too (see linux.ts `installService`'s doc comment): it is off the
-    // grant's clock entirely, which is the whole point of moving it.
+    // Record publication and runner calls together to check ordering.
+    // Keep linger outside the grant's lifetime and publish before writing.
     vi.stubEnv("USER", "golden-user");
     const { calls, runner } = recordingRunner(() => false);
     const publish = vi.fn(async (): Promise<null> => {
@@ -1533,16 +1406,8 @@ describe("install — spawn-edge placement", () => {
   });
 
   it("a refused publication at the install edge propagates raw, by identity - nothing was written, so nothing is rolled back", async () => {
-    // The install edge sits in front of the unit's FIRST write
-    // (`atServiceInstallEdge`, awaited before `serviceManifestPath` is even
-    // touched), so a refusal there leaves the previous registration - here,
-    // none - exactly as it was: no unit file, no `disable`, no
-    // `daemon-reload` rollback, and `enable` never issued. Nothing was
-    // written, so there is nothing to roll back, and the refusal propagates
-    // as itself rather than being wrapped into a SERVICE_INSTALL_FAILED.
-    // Linger runs BEFORE the edge, so it still fires here even though the
-    // edge itself then refuses - it is off the grant's clock entirely and
-    // does not depend on the edge succeeding.
+    // Linger runs independently. Refusal precedes the first write, leaving
+    // nothing to roll back or wrap.
     vi.stubEnv("USER", "golden-user");
     const { calls, runner } = recordingRunner(() => false);
     const publishError = new Error("proof write failed");
@@ -1556,9 +1421,6 @@ describe("install — spawn-edge placement", () => {
     ).catch((cause: unknown) => cause);
 
     expect(rejection).toBe(publishError);
-    // The preflight and linger ran before the edge rejected; no rollback
-    // verbs and no `enable` - the edge rejected before the unit was ever
-    // written.
     expect(calls.map(verbOf)).toEqual([
       "show --property=Version --value",
       "loginctl:enable-linger",
@@ -1618,11 +1480,7 @@ describe("install — spawn-edge placement", () => {
   });
 
   it("P2-1: re-registering over a LIVE unit - a refusal at the install edge propagates raw and leaves the old unit file byte-identical", async () => {
-    // The install-edge round's timeline pin: even when a unit file already
-    // exists (an existing registration being re-installed), the edge sits
-    // in front of the write, so a refused publication never touches it -
-    // the old bytes on disk are exactly what they were, and systemd is
-    // never told anything (no daemon-reload/enable/disable/stop).
+    // Refusal must spare an existing unit and avoid reloading it.
     vi.stubEnv("USER", "golden-user");
     const oldUnitContent = "[Unit]\nDescription=live-registration-fixture\n";
     await writeFile(unitFile(), oldUnitContent, "utf8");
@@ -1637,21 +1495,11 @@ describe("install — spawn-edge placement", () => {
       () => installWith(runner),
     ).catch((cause: unknown) => cause);
 
-    // Identity-preserved raw propagation - the edge refused before any
-    // write, so there is nothing for a wrapper to describe. Linger already
-    // ran (it precedes the edge and does not depend on it), so it appears
-    // ahead of the refusal.
     expect(rejection).toBe(refusal);
     expect(calls.map(verbOf)).toEqual([
       "show --property=Version --value",
       "loginctl:enable-linger",
     ]);
-    expect(calls.map(verbOf)).not.toContain("daemon-reload");
-    expect(calls.map(verbOf)).not.toContain("enable");
-    expect(calls.map(verbOf)).not.toContain("disable");
-    expect(calls.map(verbOf)).not.toContain("stop");
-    // The pre-existing unit is UNCHANGED - byte-identical to what was there
-    // before the re-register attempt.
     expect(await readFile(unitFile(), "utf8")).toBe(oldUnitContent);
 
     vi.unstubAllEnvs();
@@ -1674,11 +1522,8 @@ describe("install — spawn-edge placement", () => {
   });
 });
 
-// traycer#1628, item 5. A headless Linux host with no user manager (no session
-// bus, no XDG_RUNTIME_DIR) answers every `systemctl --user` call with "Failed
-// to connect to bus". Install already proves the manager reachable first;
-// restart did not, so it stopped the host through a kill that fails quietly,
-// waited out the signal ladder, and then surfaced systemctl's raw text.
+// A headless host may lack a session bus. Check the manager before
+// signalling the host or waiting through the restart graces.
 describe("linux restart without a reachable user manager", () => {
   /**
    * The real runner's contract: a tolerated non-zero exit RESOLVES with the

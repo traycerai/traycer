@@ -8,8 +8,7 @@ import type {
 // `HostController.convergeReadyPackagedMac`'s already-reachable branch only
 // gets a chance to apply a deferred LaunchAgent revision
 // (`applyPendingLoginItemRevisionIfIdle`) once per `convergeReady` call - and
-// those are rare by design. The renderer's once-per-mount call was retired in
-// P1.3 (and its gate deleted in P3.4): what remains is this process's own
+// those are rare by design. Examples include this process's
 // launch reconciler, firing once at startup, the selection authority's
 // ensure when derivation wants a local host that is down, and whatever the
 // user asks for by hand. So a marker left behind because the host was busy at

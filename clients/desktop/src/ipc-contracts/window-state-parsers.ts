@@ -1,3 +1,4 @@
+import { landingReturnSchema } from "@traycer-clients/shared/landing-send-operations";
 import { MAX_EARLIER_KEPT_EDITS } from "./window-types";
 import { parseLandingMirrorSaves } from "@traycer-clients/shared/landing-draft-projection";
 /**
@@ -15,9 +16,8 @@ const MAX_JSON_VALUE_DEPTH = 64;
  * Separates the two reasons a value can fail to parse, because they call for
  * opposite handling inside an object.
  *
- * `undefined` means "not representable as JSON" (`undefined`, a function, a
- * non-finite number). `JSON.stringify` omits such a property, so dropping it
- * keeps a round-tripped snapshot equal to what the sender meant.
+ * `undefined` tells the object parser to omit the property. This includes
+ * functions, undefined values and non-finite numbers.
  *
  * `DEPTH_EXCEEDED` means the value was well-formed but too deep to walk. That
  * one must fail the WHOLE value: dropping the property instead would let a
@@ -134,9 +134,7 @@ export function parseLandingDraft(
   if (typeof obj.id !== "string") {
     return null;
   }
-  // T6: a landing draft now carries rich `content` (the editor JSON). Require
-  // a non-null object `content`; a legacy prompt-only entry has no `content`
-  // and is dropped — intended (no back-compat; dev feature).
+  // Legacy prompt-only drafts lack `content` and are rejected.
   const content = parseJsonValue(obj.content);
   // A device-only draft keeps its text in `deviceOnly`, its `content` null.
   const deviceOnly = parseJsonValue(obj.deviceOnly) ?? null;
@@ -187,6 +185,12 @@ export function parseLandingDraft(
     ...(typeof obj.namedHostId === "string" && obj.namedHostId.length > 0
       ? { namedHostId: obj.namedHostId }
       : {}),
+    ...(typeof obj.heldComputerId === "string" && obj.heldComputerId.length > 0
+      ? { heldComputerId: obj.heldComputerId }
+      : {}),
+    ...(obj.computerChoice === "folder" || obj.computerChoice === "model"
+      ? { computerChoice: obj.computerChoice }
+      : {}),
     ...(typeof obj.ruleHostId === "string" && obj.ruleHostId.length > 0
       ? { ruleHostId: obj.ruleHostId }
       : {}),
@@ -232,14 +236,32 @@ export function parseLandingDraft(
   };
 }
 
-export function parseLandingDrafts(
+export function parseLandingDrafts(value: unknown) {
+  return readLandingDrafts(value, "renderer");
+}
+export function parseSavedLandingDrafts(value: unknown) {
+  return readLandingDrafts(value, "disk");
+}
+function readLandingDrafts(
   value: unknown,
+  source: "disk" | "renderer",
 ): readonly PerWindowLandingDraft[] {
   if (!Array.isArray(value)) {
     return [];
   }
   return value.flatMap((entry) => {
     const parsed = parseLandingDraft(entry);
+    // The same parser also accepts renderer updates. Only main can mint proof.
+    if (
+      parsed &&
+      source === "disk" &&
+      entry &&
+      typeof entry === "object" &&
+      "returnedMirror" in entry
+    ) {
+      const marker = landingReturnSchema.safeParse(entry.returnedMirror);
+      if (marker.success) return [{ ...parsed, returnedMirror: marker.data }];
+    }
     return parsed === null ? [] : [parsed];
   });
 }

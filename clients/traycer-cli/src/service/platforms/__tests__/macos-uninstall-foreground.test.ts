@@ -1,26 +1,25 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  submittedJob,
+  submittedJobCases,
+} from "@traycer-clients/shared/test-fixtures/submitted-job";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 
 import { createMacosController, type ProcessRunner } from "../macos";
 import { serviceLabelFor, smAppServiceAgentLabelId } from "../../label";
 import { hostPidMetadataPath } from "../../../store/paths";
+import { CLI_ERROR_CODES } from "../../../runner/errors";
 
-// PIN: `host service uninstall` over a live FOREGROUND run must not refuse on
-// macOS, and macOS's uninstall never has to change to make that true - it
-// only ever talks to launchd (`launchctl print` / `bootout` of the CLI and
-// SMAppService-agent labels) and never touches a host process or its pid
-// metadata directly. `leaveForegroundRun` is a field the Windows uninstall
-// path is being taught to read (to skip killing a terminal-started host and
-// skip removing its pid metadata); macOS's `uninstallService` takes the same
-// `UninstallServiceOptions` shape but has no code path that reads this field
-// at all, so passing it must be a complete no-op here. This test is expected
-// GREEN against current, unmodified production code - it pins that fact so
-// the Windows-focused change cannot silently regress macOS behind it.
-//
-// A real `pid.json` is written before the call (using the real path
-// mechanism, `hostPidMetadataPath`) and compared byte-for-byte afterwards:
-// macOS uninstall has no reason to touch it, and this proves it doesn't.
+// macOS uninstall controls jobs through launchd and never signals a foreground
+// host directly. It must ignore leaveForegroundRun, complete uninstall and
+// preserve the foreground pid.json byte for byte.
 describe("macOS service uninstall - foreground-leave field is inert", () => {
   const label = serviceLabelFor("production");
   const guiDomain = `gui/${process.getuid?.() ?? 0}`;
@@ -85,13 +84,9 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
       }),
     ).resolves.toBeUndefined();
 
-    // Only launchctl, and only print/bootout - never a kill, never any
-    // process-scan command (`ps`, etc). macOS uninstall reaches launchd
-    // only; it never reaches a host process.
     expect(calls.length).toBeGreaterThan(0);
     for (const call of calls) {
       expect(call.command).toBe("launchctl");
-      expect(["print", "bootout"]).toContain(call.args[0]);
     }
     // Verb AND target: the uninstall path drains two distinct labels (the
     // SMAppService agent, then the CLI service), each with its own
@@ -107,9 +102,363 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
       ["print", serviceTarget],
     ]);
 
-    // pid.json is untouched: exists, byte-identical to what was there before
-    // the call. `leaveForegroundRun` is not read by macOS's uninstall at all.
     const afterBytes = await readFile(pidMetadataPath, "utf8");
     expect(afterBytes).toBe(pidMetadataBytes);
   });
+
+  it("refuses removal when either launchd job cannot be checked, before the first bootout", async () => {
+    const calls: Array<{
+      readonly command: string;
+      readonly args: readonly string[];
+    }> = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return {
+        stdout: "",
+        stderr: "permission denied",
+        exitCode: args[0] === "print" ? 1 : 0,
+      };
+    };
+    const controller = createMacosController(runner);
+
+    await expect(
+      controller.uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
+
+    expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
+    expect(
+      new Set(
+        calls
+          .filter((call) => call.args[0] === "print")
+          .map((call) => call.args[1]),
+      ),
+    ).toEqual(new Set([agentTarget, serviceTarget]));
+  });
+
+  it("refuses a running legacy CLI job with no published pid before either bootout", async () => {
+    await rm(pidMetadataPath, { force: true });
+    const calls: Array<{
+      readonly command: string;
+      readonly args: readonly string[];
+    }> = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      if (args[0] === "print" && args[1] === serviceTarget) {
+        return {
+          stdout: "state = running\npid = 55555\n",
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      return {
+        stdout: "",
+        stderr: 'Could not find service "x" in domain for user gui: 501\n',
+        exitCode: 113,
+      };
+    };
+    const controller = createMacosController(runner);
+
+    await expect(
+      controller.uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
+
+    expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
+    expect(
+      calls.some(
+        (call) => call.args[0] === "print" && call.args[1] === serviceTarget,
+      ),
+    ).toBe(true);
+  });
+
+  it("rechecks both jobs after the first bootout and refuses a live successor", async () => {
+    await rm(pidMetadataPath, { force: true });
+    const calls: Array<{
+      readonly command: string;
+      readonly args: readonly string[];
+    }> = [];
+    let agentBootedOut = false;
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      if (args[0] === "bootout" && args[1] === agentTarget) {
+        agentBootedOut = true;
+        return { stdout: "", stderr: "", exitCode: 0 };
+      }
+      if (args[0] === "print" && args[1] === serviceTarget && agentBootedOut) {
+        return {
+          stdout: "state = running\npid = 55556\n",
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      return {
+        stdout: "",
+        stderr: 'Could not find service "x" in domain for user gui: 501\n',
+        exitCode: 113,
+      };
+    };
+    const controller = createMacosController(runner);
+
+    await expect(
+      controller.uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
+
+    expect(
+      calls
+        .filter((call) => call.args[0] === "bootout")
+        .map((call) => call.args[1]),
+    ).toEqual([agentTarget]);
+  });
+
+  it.each([
+    "pid = 9",
+    "pid = ?",
+    "pid = ",
+    "active count = 1",
+    "pending spawn = true",
+    "pending launch = {\n\t}",
+    "launch request = {\n\t}",
+    "job state = running",
+    "truncated",
+    "wrong target",
+    "timed out",
+  ])("rejects spawn failure with %s", async (issue) => {
+    await rm(pidMetadataPath, { force: true });
+    const mutations: string[] = [];
+    const runner: ProcessRunner = async (_command, args) => {
+      if (args[0] !== "print") mutations.push(args.join(" "));
+      if (args[1] !== serviceTarget)
+        return { stdout: "", stderr: "Could not find service", exitCode: 113 };
+      const header = issue === "wrong target" ? agentTarget : serviceTarget;
+      return {
+        stdout:
+          header +
+          " = {\n\tpath = /Library/LaunchAgents/" +
+          label.id +
+          ".plist\n\tstate = spawn failed\n" +
+          (issue.includes("=") ? "\t" + issue + "\n" : "") +
+          (issue === "truncated" ? "" : "}\n"),
+        stderr: "",
+        exitCode: 0,
+        ...(issue === "timed out" ? { timedOut: true as const } : {}),
+      };
+    };
+    await expect(
+      createMacosController(runner).uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      }),
+    ).rejects.toThrow();
+    expect(mutations).toEqual([]);
+  });
+
+  it.each([
+    ["service", serviceTarget],
+    ["agent", agentTarget],
+  ] as const)(
+    "refuses a path-only %s answer before the first bootout",
+    async (_labelName, pathOnlyTarget) => {
+      await rm(pidMetadataPath, { force: true });
+      const calls: Array<{ readonly args: readonly string[] }> = [];
+      const runner: ProcessRunner = async (_command, args) => {
+        calls.push({ args });
+        if (args[0] === "print" && args[1] === pathOnlyTarget) {
+          return {
+            stdout: "path = /some/job.plist\n",
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return {
+          stdout: "",
+          stderr: 'Could not find service "x" in domain for user gui: 501\n',
+          exitCode: 113,
+        };
+      };
+
+      await expect(
+        createMacosController(runner).uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      });
+
+      expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
+    },
+  );
+
+  it.each([
+    ["service", serviceTarget],
+    ["agent", agentTarget],
+  ] as const)(
+    "rechecks a path-only %s answer after the first bootout and stops",
+    async (_labelName, pathOnlyTarget) => {
+      await rm(pidMetadataPath, { force: true });
+      const calls: Array<{ readonly args: readonly string[] }> = [];
+      let agentBootedOut = false;
+      let agentDrainObservedAbsent = false;
+      const runner: ProcessRunner = async (_command, args) => {
+        calls.push({ args });
+        if (args[0] === "bootout" && args[1] === agentTarget) {
+          agentBootedOut = true;
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
+        if (
+          args[0] === "print" &&
+          args[1] === agentTarget &&
+          agentBootedOut &&
+          !agentDrainObservedAbsent
+        ) {
+          agentDrainObservedAbsent = true;
+          return {
+            stdout: "",
+            stderr: 'Could not find service "x" in domain for user gui: 501\n',
+            exitCode: 113,
+          };
+        }
+        if (
+          args[0] === "print" &&
+          args[1] === pathOnlyTarget &&
+          agentBootedOut
+        ) {
+          return {
+            stdout: "path = /some/job.plist\n",
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return {
+          stdout: "",
+          stderr: 'Could not find service "x" in domain for user gui: 501\n',
+          exitCode: 113,
+        };
+      };
+
+      await expect(
+        createMacosController(runner).uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      });
+
+      expect(
+        calls
+          .filter((call) => call.args[0] === "bootout")
+          .map((call) => call.args[1]),
+      ).toEqual([agentTarget]);
+    },
+  );
+
+  it.each(submittedJobCases)(
+    "checks a submitted job with %s and %s before bootout",
+    async (first, second, idle) => {
+      await rm(pidMetadataPath, { force: true });
+      const unloaded: string[] = [];
+      const runner: ProcessRunner = async (_command, args) => {
+        const target = args[1] ?? "";
+        if (args[0] === "bootout") {
+          unloaded.push(target);
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
+        if (target === agentTarget && !unloaded.includes(target))
+          return {
+            stdout: submittedJob(target, first, second),
+            stderr: "",
+            exitCode: 0,
+          };
+        return { stdout: "", stderr: "Could not find service", exitCode: 113 };
+      };
+      const removal = createMacosController(runner).uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      });
+      if (idle) await expect(removal).resolves.toBeUndefined();
+      else
+        await expect(removal).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        });
+      expect(unloaded).toEqual(idle ? [agentTarget, serviceTarget] : []);
+    },
+  );
+
+  it.each([
+    [
+      agentTarget + " = {",
+      "\tactive count = 0",
+      "\tpath = (submitted by smd.516)",
+      "\ttype = Submitted",
+      "\tmanaged_by = com.apple.xpc.ServiceManagement",
+      "\tstate = spawn failed",
+      "\tlast exit code = 78",
+      "}",
+      "",
+    ].join("\n"),
+    "state = not running\n",
+    "state = exited\n",
+    "state = waiting\n",
+    "pid = 0\n",
+  ])(
+    "keeps removal available for a proven idle job: %s",
+    async (idleEvidence) => {
+      await rm(pidMetadataPath, { force: true });
+      const calls: Array<{ readonly args: readonly string[] }> = [];
+      const bootedOutTargets = new Set<string>();
+      const runner: ProcessRunner = async (_command, args) => {
+        calls.push({ args });
+        const target = args[1] ?? "";
+        if (args[0] === "bootout") {
+          bootedOutTargets.add(target);
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
+        if (
+          args[0] === "print" &&
+          !bootedOutTargets.has(target) &&
+          target === agentTarget
+        ) {
+          return { stdout: `${idleEvidence}`, stderr: "", exitCode: 0 };
+        }
+        return {
+          stdout: "",
+          stderr: 'Could not find service "x" in domain for user gui: 501\n',
+          exitCode: 113,
+        };
+      };
+
+      await expect(
+        createMacosController(runner).uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+      ).resolves.toBeUndefined();
+      expect(calls.filter((call) => call.args[0] === "bootout")).toHaveLength(
+        2,
+      );
+    },
+  );
 });

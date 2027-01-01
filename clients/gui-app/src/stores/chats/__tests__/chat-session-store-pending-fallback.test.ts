@@ -207,7 +207,6 @@ describe("chat-session-store pendingFallback / pendingReturn D115", () => {
         pendingFallback: undefined,
         pendingReturn: undefined,
       });
-      // Falsification: add "?? current.pendingFallback" to the applyAuthoritativeSnapshot write in chat-session-store.ts and THIS assertion must go red.
       expect(harness.handle.store.getState().pendingFallback).toBeUndefined();
       expect(harness.handle.store.getState().pendingReturn).toBeUndefined();
     } finally {
@@ -234,7 +233,6 @@ describe("chat-session-store pendingFallback / pendingReturn D115", () => {
         pendingFallback: undefined,
         pendingReturn: undefined,
       });
-      // Falsification: add "?? current.pendingFallback" to the turnStateChanged write in chat-session-store.ts and THIS assertion must go red.
       expect(harness.handle.store.getState().pendingFallback).toBeUndefined();
       expect(harness.handle.store.getState().pendingReturn).toBeUndefined();
     } finally {
@@ -276,7 +274,6 @@ describe("chat-session-store pendingFallback / pendingReturn D115", () => {
         },
       });
 
-      // Falsification: add "?? held.pendingFallback" to the turnStateChanged deferred-aux write in chat-session-store.ts and THIS assertion must go red.
       expect(harness.handle.store.getState().pendingFallback).toBeUndefined();
       expect(harness.handle.store.getState().pendingReturn).toBeUndefined();
     } finally {

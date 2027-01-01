@@ -106,7 +106,9 @@ async function scrollTo(top: number): Promise<void> {
 }
 
 const askedIn = (rows: readonly ChatMessage[]): string[] =>
-  rows.filter((row) => row.role === "user").map((row) => row.id);
+  rows
+    .filter((row) => row.role === "user" && !row.externalMessage)
+    .map((row) => row.id);
 
 describe("the turn rail while the chat's index is replaced", () => {
   it.each([
@@ -118,7 +120,7 @@ describe("the turn rail while the chat's index is replaced", () => {
         bubbleRow(300, "Last answer", 2_000, false),
       ],
       top: null,
-      current: "message-202",
+      current: "message-18",
     },
     {
       place: "scrolled up",
@@ -127,7 +129,7 @@ describe("the turn rail while the chat's index is replaced", () => {
       current: "message-8",
     },
   ])(
-    "keeps the messages folded into a line, $place",
+    "holds still beside a line that folds a service's messages, $place",
     async ({ rows, top, current }) => {
       const complete = indexed(rows, null);
       const view = mount({ ...scene(null, rows), transcriptWindow: complete });

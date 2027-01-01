@@ -12,10 +12,8 @@ import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
-// The directory's answer for the tile's host, a host runtime above it, and the
-// wake itself: everything else, the provenance of the open, the wake hook, the
-// element `renderTile` mounts and the open seam, is the real one. `pool` is
-// whether this build has the host of Traycer cloud.
+// Fake the host directory, runtime and wake. Keep the real open gesture and
+// wake hook. The pool flag models whether the cloud host is available.
 const hostFacts = vi.hoisted(() => ({
   entry: null as HostDirectoryEntry | null,
   pool: false,
@@ -51,7 +49,6 @@ const BASE_NODE = {
   hostId: "host-sbx",
 };
 
-/** The gesture the tile's open wake is mounted with. */
 function wakeGestureOf(node: EpicCanvasTileRef): SandboxVerbGesture | null {
   const wake = wakeElementOf(node);
   expect(wake.props.hostId).toBe("host-sbx");

@@ -2,11 +2,7 @@ import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProvidersPluginsList } from "@/hooks/providers/use-providers-plugins-list-query";
 
-/**
- * Captures the options the hook hands the host-query layer. `poll` is the only
- * thing under test here and it is invisible from the plugins tab, which mocks
- * this hook wholesale.
- */
+// Capture query options here because the plugins tab mocks this hook.
 const queryMocks = vi.hoisted(() => ({
   options: [] as Array<{ poll?: boolean; staleTime?: number }>,
   refetch: vi.fn(),

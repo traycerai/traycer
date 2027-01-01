@@ -27,9 +27,6 @@ describe("mergeOrder", () => {
   });
 
   it("inserts a missing id after the nearest preceding id that is present", () => {
-    // `b` is absent; `a` is the canonical id just before it and is present, so
-    // `b` lands right after it - not at the end, where a reader would meet a
-    // new element as a stray.
     expect(mergeOrder(["d", "a", "c"], CANONICAL)).toEqual([
       "d",
       "a",
@@ -39,15 +36,12 @@ describe("mergeOrder", () => {
   });
 
   it("inserts at the front when no preceding canonical id is present", () => {
-    // `a` has nothing before it at all; `d` follows `c`, which is where its
-    // nearest present predecessor sits - NOT the end of the list, which is the
-    // whole point of anchoring on a neighbour.
+    // Also places `d` right after `c` even though `b` sits at the tail.
     expect(mergeOrder(["c", "b"], CANONICAL)).toEqual(["a", "c", "d", "b"]);
   });
 
   it("keeps several missing ids in canonical order behind one anchor", () => {
-    // `b`, `c` and `d` are all absent. Each inserted id becomes the anchor for
-    // the next, so they arrive in canonical order rather than reversed.
+    // Each inserted id anchors the next so chained insertions do not reverse.
     expect(mergeOrder(["a"], CANONICAL)).toEqual(["a", "b", "c", "d"]);
   });
 

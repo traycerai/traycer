@@ -1,16 +1,7 @@
 /**
- * Walking routes across the office floor.
- *
- * Breadth-first over 4-neighbours, which on a grid of uniform-cost tiles is
- * already shortest-path - there is nothing for A* to improve on at this size,
- * and BFS has no heuristic to get wrong.
- *
- * THE GOAL TILE IS ALWAYS ENTERABLE, even though `walkable` says otherwise.
- * That is the whole reason chairs are marked blocked: a chair belongs to one
- * agent, so it must repel everyone routing PAST it while still being reachable
- * by the one agent routing TO it. Encoding the exception here rather than
- * handing the layout a per-agent grid keeps the floor plan a single shared
- * value.
+ * Four-way BFS finds shortest paths on uniform tiles without a heuristic.
+ * Allow a blocked goal so agents can reach their own chairs while routes
+ * past them still avoid the chairs. Everyone can share one floor plan.
  */
 import type {
   OfficeLayout,
@@ -26,19 +17,9 @@ const NEIGHBOUR_OFFSETS: ReadonlyArray<OfficeTilePos> = [
 ];
 
 /**
- * The search's two working grids, kept between calls.
- *
- * A search used to allocate an `Int32Array` and a `Uint8Array` the size of the
- * whole floor EVERY TIME it ran, and a sync of a thousand-agent office runs
- * dozens of them: at the largest plan that is two arrays of 103,896
- * cells per walk, handed straight to the collector. They are grown to the
- * largest grid ever searched and reused, which costs one allocation per office
- * that is bigger than every office before it.
- *
- * Safe to share because a search is synchronous and calls nothing that could
- * re-enter it, and because each one resets what it reads: `seen` is cleared
- * over the cells this grid uses, and `cameFrom` is only ever read at cells
- * this search wrote (the walk back from the goal follows the links it laid).
+ * Reuse both grids across synchronous, non-reentrant searches to avoid
+ * allocating two floor-sized arrays per walk. Clear the active range of
+ * seen and follow only links written by this search in cameFrom.
  */
 let scratchCameFrom = new Int32Array(0);
 let scratchSeen = new Uint8Array(0);
@@ -54,13 +35,7 @@ export function officePathScratch(): OfficePathScratchStats {
   return { capacity: scratchCameFrom.length, growths: scratchGrowths };
 }
 
-/**
- * The scratch, big enough for this grid and cleared where this grid reads it.
- *
- * Growth is to the exact cell count rather than a doubling: an office's grid
- * is the same size for as long as its plan is, so the sequence of sizes a tab
- * sees is a handful of plans, not a stream.
- */
+/** Grow exactly to fit because the grid size changes only with the plan. */
 function takeScratch(cellCount: number): void {
   if (scratchCameFrom.length < cellCount) {
     scratchCameFrom = new Int32Array(cellCount);

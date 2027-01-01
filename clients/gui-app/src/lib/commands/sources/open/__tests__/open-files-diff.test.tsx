@@ -62,8 +62,7 @@ vi.mock("@/lib/commands/actions", () => ({
   openTileIntoTargetGroup: state.openTileIntoTargetGroup,
 }));
 vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
-  // The source list reads the epic's bindings on the epic's host client
-  // (PR #1243); this suite is about the leaves, not the client.
+  // Stub the serving host's bindings to isolate leaf behavior.
   useWorktreeListBindingsForEpicForClient: () => ({
     data: { rows: state.rows },
     isPending: false,
@@ -731,8 +730,6 @@ describe("Diff opener sub-page", () => {
     runById(diffItems, "open:diff:/ws/alpha:src/changed.ts:unstaged");
     const opened = lastTileOpen();
     expect(opened.groupId).toBe("group-1");
-    // Proves the opener leaf threads the ctx.router navigation seam through
-    // to openTileIntoTargetGroup instead of bypassing it.
     expect(opened.navigateNestedFocus).toBe(navigateNestedFocusSpy);
     expect(opened.ref.type).toBe("git-diff");
   });

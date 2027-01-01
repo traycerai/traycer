@@ -802,7 +802,6 @@ describe("secret versions, Undo, Destroy, rotation and consent shapes, field for
     expect(parsed.versions[1]?.destroyedAt).toBe(1_791_000_200_000);
     expect(parsed.versions[1]?.rotationState).toBeNull();
 
-    // The rotation state is the wire's closed five.
     for (const rotationState of SECRET_ROTATION_STATES) {
       expect(
         accepts(env.environmentSecretsVersionsResponseSchema, {
@@ -976,7 +975,6 @@ describe("secret versions, Undo, Destroy, rotation and consent shapes, field for
       at: 1_791_000_050_000,
     });
 
-    // The states: exactly the wire's five.
     for (const state of SECRET_ROTATION_STATES) {
       expect(
         accepts(env.environmentSecretsRotationResponseSchema, {
@@ -1161,7 +1159,6 @@ describe("secret versions, Undo, Destroy, rotation and consent shapes, field for
       "secretId",
     ]);
 
-    // The answer names the acceptance and when it was accepted.
     expect(
       env.environmentSecretsConsentResponseSchema.parse({
         acceptanceId: "acc-1",
@@ -1208,7 +1205,6 @@ describe("secret versions, Undo, Destroy, rotation and consent shapes, field for
         value: "sk-candidate",
       }),
     ).toBe(false);
-    // A full database candidate parses on the candidate arm.
     expect(
       env.environmentSecretsVerifyRequestSchema.parse({
         target: "candidate",
@@ -1294,7 +1290,6 @@ describe("secret versions, Undo, Destroy, rotation and consent shapes, field for
       swapSites: ["header"],
     };
 
-    // A full database request parses and round-trips unchanged.
     expect(schema.parse(database)).toEqual(database);
     // An SSH request carries a null value, pinned host keys and a policy.
     expect(schema.parse(ssh)).toEqual(ssh);
@@ -1443,7 +1438,6 @@ describe("secret versions, Undo, Destroy, rotation and consent shapes, field for
     ).toBe(true);
   });
 
-  // The two additional refusal codes are accepted on the undo answer.
   it("environment.secrets.undo: version_current and secret_version_stale are refusal codes", () => {
     for (const code of ["version_current", "secret_version_stale"]) {
       expect(env.SECRET_UNDO_REFUSAL_CODES).toContain(code);
@@ -2081,7 +2075,6 @@ describe("providers.nativeMutate@1.3 to @1.4 fences an edit to its environment",
     expect(accepts(line.versions[3].contract.responseSchema, mismatch)).toBe(
       false,
     );
-    // Every code @1.3 answers is still answered on @1.4.
     const stillAnswered = {
       result: { ok: false, code: "server_not_found", detail: "x" },
     };

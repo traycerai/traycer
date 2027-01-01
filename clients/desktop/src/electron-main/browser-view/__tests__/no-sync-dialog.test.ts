@@ -5,8 +5,7 @@ import { describe, expect, it } from "vitest";
 
 /**
  * Main owns every `browser.sessions` socket, so a synchronous dialog anywhere
- * on the browser plane stalls them all (traycerai/traycer#2420). This scan
- * keeps the plane free of them.
+ * on the browser plane stalls them all.
  */
 
 const electronMainRoot = join(

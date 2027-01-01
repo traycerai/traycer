@@ -177,14 +177,8 @@ vi.mock("@/stores/epics/canvas/canvas-selectors", async (importOriginal) => ({
     holder.activeId === id,
   findOpenArtifactInTab: () => null,
 }));
-// The artifact search RPC needs a QueryClient this suite has no reason to
-// provide; the request logic is covered where it lives. Keep the real status
-// message so any surface wording stays under test.
-//
-// `useEpicStore` is deliberately NOT mocked: this suite now renders inside a
-// real `EpicSessionContext`, so the artifact map used by search availability is
-// the genuine projection. Stubbing it here would answer a question the harness
-// already answers, and answer it differently.
+// Stub search results but keep the real status message and session
+// projection so availability and wording stay under test.
 vi.mock(
   "@/components/epic-canvas/sidebar/use-artifact-search-results",
   async (importOriginal) => ({
@@ -202,17 +196,13 @@ vi.mock("@/components/epic-canvas/mobile/use-switcher-activate", () => ({
 }));
 vi.mock("@/lib/host", () => ({
   useHostClient: () => null,
-  // `useSwitcherRename` now resolves its terminal-rename client through
-  // `useEpicRecordMutationClient`, which reads this - a whole-module mock
-  // with only `useHostClient` left it `undefined` here, crashing every row
-  // menu that mounts `useSwitcherRename`.
+  // Terminal rename resolves its mutation client through this binding.
   useHostBinding: () => null,
 }));
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-A",
 }));
-// Keep the row menu's mutation + focus hooks inert so it mounts without a
-// QueryClient / host client (the menu's editor gating is what we assert).
+// Keep mutations inert while checking who can edit.
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicArchiveChat: () => ({ mutate: vi.fn(), isPending: false }),
   useEpicRenameChat: () => ({ mutate: vi.fn(), isPending: false }),
@@ -308,15 +298,8 @@ function renderedArtifactNesting(): ReadonlyArray<readonly [string, string]> {
     ]);
 }
 
-/**
- * `SwitcherRowActions` (each row's "…" menu) calls `useSwitcherRename`, which
- * now reads a real session handle for the optimistic overlay
- * (`beginRenameMutation` / `retirePendingMutation`) rather than firing bare
- * RPCs - so every render in this suite needs `<EpicSessionContext.Provider>`
- * around it, not just the tests that exercise a rename. No test here commits
- * an edit through the menu, so an empty task is enough for the session to
- * mount without throwing.
- */
+// Each row menu needs a session for optimistic renames. An empty task
+// suffices because these tests never commit an edit.
 function newSessionHandle(): OpenedStoreForTest {
   const driver = createLaneSessionDriver({
     onLanesOpened: null,
@@ -353,13 +336,7 @@ function SessionWrapper(props: { readonly children: ReactNode }): ReactElement {
   );
 }
 
-/**
- * The one shared fix: every render in this file goes through the provider.
- * Uses RTL's `wrapper` option (not a hand-nested element) specifically so it
- * survives `view.rerender(...)` below - a bare nested element would have the
- * wrapper swapped OUT the moment a test re-renders with an unwrapped element,
- * since `rerender` diffs against whatever the root element WAS.
- */
+// RTL's wrapper keeps the providers mounted across view.rerender().
 function render(ui: ReactElement): RenderResult {
   return rtlRender(ui, { wrapper: SessionWrapper });
 }
@@ -533,8 +510,8 @@ describe("<SwitcherArtifactsList />", () => {
   });
 
   it("mounts only the rows in and around the viewport, and the rows under it as it scrolls", () => {
-    // A big task has hundreds of artifacts; drawing every row is what made the
-    // category take seconds to open on an iPad. Two rows' worth of viewport.
+    // Rendering hundreds of rows slows opening on iPad. Give the list
+    // about two rows of viewport.
     // Seeded youngest-first, so the epic's default recency sort lists tk-299
     // at the top and tk-0 at the bottom.
     viewport.height = 100;

@@ -231,7 +231,7 @@ function isDisabled(name: string): boolean {
 }
 
 function expectCount(count: number): void {
-  expect(screen.getByText(`${count} selected`)).toBeTruthy();
+  screen.getByText(`${count} selected`);
 }
 
 /** Whether a delete or a sweep is open. */
@@ -467,9 +467,7 @@ describe("a selection under a changing list", () => {
 
     view.show(scenario({ history }));
 
-    expect(
-      screen.getByRole("button", { name: "Start selecting" }),
-    ).toBeTruthy();
+    screen.getByRole("button", { name: "Start selecting" });
     expect(screen.queryByTestId("history-selection-bar")).toBeNull();
     expect(isSelected("Alpha")).toBe(false);
   });
@@ -482,7 +480,7 @@ describe("Select all over pages that are not loaded yet", () => {
     expectCount(2);
     expect(isDisabled("Delete")).toBe(true);
     expect(isDisabled("Sweep worktrees")).toBe(true);
-    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+    screen.getByRole("button", { name: "Stop" });
 
     view.show(paged(TWO_PAGES));
     expectCount(4);
@@ -518,7 +516,7 @@ describe("Select all over pages that are not loaded yet", () => {
     await walk.finish(null);
 
     expectCount(4);
-    expect(screen.getByRole("button", { name: "Select all" })).toBeTruthy();
+    screen.getByRole("button", { name: "Select all" });
     expect(screen.queryByText("Some tasks couldn't be loaded")).toBeNull();
   });
 
@@ -548,9 +546,7 @@ describe("Select all over pages that are not loaded yet", () => {
 
       await interrupt(run);
 
-      expect(
-        await screen.findByText("Some tasks couldn't be loaded"),
-      ).toBeTruthy();
+      await screen.findByText("Some tasks couldn't be loaded");
       await waitFor(() => expect(isDisabled("Try again")).toBe(false));
       press("Try again");
       await waitFor(() => expect(run.walk.started()).toBe(2));
@@ -585,7 +581,7 @@ describe("Select all over pages that are not loaded yet", () => {
 
     expectCount(1);
     expect(screen.queryByText("Some tasks couldn't be loaded")).toBeNull();
-    expect(screen.getByRole("button", { name: "Select all" })).toBeTruthy();
+    screen.getByRole("button", { name: "Select all" });
   });
 
   it("keeps the matching tasks when a filter's list is longer than its first page", async () => {
@@ -698,9 +694,7 @@ describe("Try again on the tasks a delete left behind", () => {
 
     expect(tryAgainOn(["b"])).toBe(true);
 
-    expect(
-      screen.getByRole("dialog", { name: 'Delete "Bravo"?' }),
-    ).toBeTruthy();
+    screen.getByRole("dialog", { name: 'Delete "Bravo"?' });
   });
 
   it("leaves a selection of other tasks as it is", () => {
@@ -746,9 +740,7 @@ describe("Try again on the tasks a delete left behind", () => {
     expect(testState.openHistory).toHaveBeenCalledTimes(1);
     mountHistory(scenario({ items: [] }));
 
-    expect(
-      screen.getByRole("dialog", { name: 'Delete "Bravo"?' }),
-    ).toBeTruthy();
+    screen.getByRole("dialog", { name: 'Delete "Bravo"?' });
   });
 
   it("says so when History opens and the task may not be deleted any more", () => {

@@ -207,8 +207,6 @@ interface ParkedCase {
   readonly check: AtRestCheck | null;
 }
 
-/** Parks, takes the intent, and runs `events` under a follow watch; then
- *  makes the case's claims. */
 async function parkedCase(page: Page, options: ParkedCase): Promise<void> {
   await openAtRest(page, options.query);
   const intent = await park(page, options.position);
@@ -860,8 +858,9 @@ async function revealIntact(
 }
 
 // Keep the scroll position fixed so no scroll event can repair a stale save.
-// The row at the 49px reading line starts at -20, then moves to -9 and +3.
-// At +3 the preceding row still peeks into view, so track this row by id.
+// The row at the 49px reading line starts at -20. It moves to -9 in one
+// pass or to +16 then +28 in two passes. Track it by id even when the
+// preceding row is visible.
 for (const contact of ["scrollbar", "touch"] as const) {
   test.describe(contact, () => {
     test.use({ hasTouch: contact === "touch" });
@@ -877,6 +876,14 @@ for (const contact of ["scrollbar", "touch"] as const) {
     ]) {
       const intact =
         passes === "load after intact reveal" || passes === "load while hidden";
+      const twoPasses = passes === "two size passes";
+      // In two passes, grow message-50 by 108px to put turn-25 at the top.
+      // Trading 12px between turn-25 and message-52 then leaves both possible
+      // list anchors (turn-25 and turn-26) in place when the lock expires.
+      const heights = twoPasses
+        ? { message50: 196, turn25: 16, message52: 52 }
+        : { message50: 88, turn25: 99, message52: 77 };
+      const hydratedTop = twoPasses ? 16 : -9;
       const growing = passes === "a growing reply";
       const resizing = growing || passes === "alternating heights";
       const hiddenLoad = passes === "load while hidden";
@@ -894,8 +901,9 @@ for (const contact of ["scrollbar", "touch"] as const) {
           [data-testid="chat-transcript-placeholder-row"], [data-row-key] {
             height: 88px !important; padding: 0 !important; overflow: hidden;
           }
-          [data-row-key][data-message-id="assistant:turn-25"] { height: 99px !important }
-          [data-row-key][data-message-id="message-52"] { height: 77px !important }
+          [data-row-key][data-message-id="message-50"] { height: ${heights.message50}px !important }
+          [data-row-key][data-message-id="assistant:turn-25"] { height: ${heights.turn25}px !important }
+          [data-row-key][data-message-id="message-52"] { height: ${heights.message52}px !important }
         `,
         });
         const id = "message-52";
@@ -927,17 +935,17 @@ for (const contact of ["scrollbar", "touch"] as const) {
         if (frames) {
           await page.waitForFunction((count) => count() >= 12, frames);
         } else await restHydrated(page);
-        if (!hiddenLoad) expect(await rowTop()).toBe(-9);
+        if (!hiddenLoad) expect(await rowTop()).toBe(hydratedTop);
 
-        if (passes === "two size passes") {
+        if (twoPasses) {
           await page.addStyleTag({
             content: `
-            [data-row-key][data-message-id="message-50"] { height: 100px !important }
-            [data-row-key][data-message-id="message-52"] { height: 65px !important }
+            [data-row-key][data-message-id="assistant:turn-25"] { height: 28px !important }
+            [data-row-key][data-message-id="message-52"] { height: 40px !important }
           `,
           });
           await nextFrames(page, 12);
-          expect(await rowTop()).toBe(3);
+          expect(await rowTop()).toBe(28);
         }
         const measured = await rowTop();
         // When the row loads while hidden the list can compensate before

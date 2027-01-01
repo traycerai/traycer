@@ -179,7 +179,6 @@ class FakeNode {
   /** How far down it can scroll, and the boxes that move as it does. */
   scrollEnd = 0;
   scrolled: readonly FakeNode[] = [];
-  firstChild: FakeNode | null = null;
   private readonly listeners = new Map<
     string,
     Array<(event: Record<string, unknown>) => void>
@@ -391,7 +390,6 @@ class TouchGesturesVmHarness {
     this.paragraphText.nodeType = 3;
     this.paragraphText.parentElement = this.paragraph;
     this.paragraphText.nodeValue = "hello world example";
-    this.paragraph.firstChild = this.paragraphText;
 
     this.input.localName = "input";
     this.input.type = "text";
@@ -462,7 +460,6 @@ class TouchGesturesVmHarness {
         }
         this.emitGuestEvent("contextmenu", {
           target,
-          path: [target, this.body, this.html],
         });
       },
     );
@@ -579,7 +576,6 @@ class TouchGesturesVmHarness {
           readonly touchCount?: number;
           readonly fingers?: readonly FingerPlace[];
           readonly target?: FakeNode;
-          readonly path?: readonly FakeNode[];
           readonly detail?: number;
           readonly pointerType?: "touch" | "mouse";
           readonly isTrusted?: boolean;
@@ -617,11 +613,7 @@ class TouchGesturesVmHarness {
         }),
       ),
       target: options?.target ?? this.body,
-      path: options?.path ?? [
-        options?.target ?? this.body,
-        this.body,
-        this.html,
-      ],
+      path: [options?.target ?? this.body, this.body, this.html],
       detail: options?.detail ?? 0,
       // A click of this page is the one a finger's tap makes.
       pointerType: options?.pointerType ?? "touch",
@@ -730,30 +722,7 @@ class TouchGesturesVmHarness {
     this.emitGuestEvent("selectionchange", undefined);
   }
 
-  private buildSelectionObject(): {
-    readonly rangeCount: number;
-    readonly isCollapsed: boolean;
-    readonly anchorNode: FakeNode | null;
-    readonly anchorOffset: number;
-    readonly focusNode: FakeNode | null;
-    readonly focusOffset: number;
-    readonly getRangeAt: () => unknown;
-    readonly getComposedRanges: () => readonly never[];
-    readonly setBaseAndExtent: (
-      aNode: FakeNode,
-      aOff: number,
-      fNode: FakeNode,
-      fOff: number,
-    ) => void;
-    readonly modify: (
-      alter: string,
-      direction: string,
-      granularity: string,
-    ) => void;
-    readonly collapse: (node: FakeNode, offset: number) => void;
-    readonly removeAllRanges: () => void;
-    readonly toString: () => string;
-  } {
+  private buildSelectionObject() {
     const self = this;
     const isCollapsed = (): boolean =>
       self.selAnchorNode === null ||
@@ -1280,8 +1249,7 @@ class TouchGesturesVmHarness {
       }
       if (
         typeof expression === "string" &&
-        (expression.includes("traycerTouchGesture") ||
-          expression.includes("traycerTouchGestureReport"))
+        expression.includes("traycerTouchGesture")
       ) {
         const scope = this.ensureVm();
         if (
@@ -1340,7 +1308,6 @@ class TouchGesturesVmHarness {
 class TouchViewportWebContents extends FakeWebContents {
   readonly visualZoomLimits: Array<readonly [number, number]> = [];
   readonly embedderZoomLimits: Array<readonly [number, number]> = [];
-  readonly zoomFactorCalls: number[] = [];
   rejectZoomLimits = false;
   /** Settles when the window's visual zoom is locked, the last call of a sync. */
   readonly embedderLocked = Promise.withResolvers<void>();
@@ -1372,7 +1339,6 @@ class TouchViewportWebContents extends FakeWebContents {
   }
 
   setZoomFactor(factor: number): void {
-    this.zoomFactorCalls.push(factor);
     this.zoomFactor = factor;
   }
 
@@ -1463,8 +1429,7 @@ function createViewportHarness(initialGeometry: BrowserViewportGeometry) {
     drawHolds: new BrowserViewDrawHolds(() => false),
   });
   const webContents = new TouchViewportWebContents(initialGeometry);
-  let viewport!: BrowserViewViewport;
-  viewport = new BrowserViewViewport(
+  const viewport = new BrowserViewViewport(
     entries,
     annotations,
     new BrowserViewDrawHolds(() => false),
@@ -3217,7 +3182,6 @@ describe("DesktopTouchGestures", () => {
         .emitGuestEvent("touchstart", {
           touchCount: 1,
           target: harness.paragraph,
-          path: [harness.paragraph, harness.body, harness.html],
         })
         .preventDefault();
       await vi.advanceTimersByTimeAsync(0);
@@ -3367,7 +3331,6 @@ describe("DesktopTouchGestures", () => {
     const release = await harness.ready();
     harness.webContents.debugger.commands.length = 0;
 
-    // Long-press on paragraph text ("hello world example") opens text menu and shows selection handles.
     await dispatchTouch(harness.session, "touchStart", [
       { id: 1, x: 40, y: 55 },
     ]);
@@ -3389,7 +3352,6 @@ describe("DesktopTouchGestures", () => {
       harness.gestureEvents.some((ev) => ev.kind === "touchSelection"),
     ).toBe(true);
 
-    // Drag end handle -> selection widens from "hello" (0..5) to "hello world" (0..11) and emits touchSelection.
     const countBeforeDrag = harness.gestureEvents.length;
     await expect(
       harness.session.dispatch(ROOT_TARGET, {
@@ -3422,7 +3384,6 @@ describe("DesktopTouchGestures", () => {
         .some((ev) => ev.kind === "touchSelection" && ev.selection !== null),
     ).toBe(true);
 
-    // cdpDropTouchSelectionHandle cancels active drag so subsequent move does nothing.
     await expect(
       harness.session.dispatch(ROOT_TARGET, {
         kind: "cdpDropTouchSelectionHandle",
@@ -3442,7 +3403,6 @@ describe("DesktopTouchGestures", () => {
     await vi.advanceTimersByTimeAsync(20);
     expect(harness.gestureEvents.slice(countBeforeDroppedMove)).toEqual([]);
 
-    // copy reads current selection ("hello world").
     await expect(
       harness.session.dispatch(ROOT_TARGET, {
         kind: "cdpTouchMenuAction",
@@ -3456,7 +3416,6 @@ describe("DesktopTouchGestures", () => {
       outcome: { kind: "clipboard", text: "hello world" },
     });
 
-    // External selection change -> cdpRefreshTouchSelection re-reads and pushes updated rect.
     harness.setRangeSelection(6, 11);
     const beforeRefresh = harness.gestureEvents.length;
     await expect(
@@ -3475,7 +3434,6 @@ describe("DesktopTouchGestures", () => {
       },
     ]);
 
-    // Editable input ("alpha beta"): long-press -> cut + paste.
     harness.input.focus();
     harness.input.setSelectionRange(0, 5, "forward");
     await dispatchTouch(harness.session, "touchStart", [
@@ -3513,7 +3471,6 @@ describe("DesktopTouchGestures", () => {
     });
     expect(harness.input.value).toBe("omega beta");
 
-    // Link long-press -> openInNewTab returns openTab outcome; openLink dispatches touch tap on link point.
     await dispatchTouch(harness.session, "touchStart", [
       { id: 3, x: 60, y: 170 },
     ]);
@@ -3560,7 +3517,6 @@ describe("DesktopTouchGestures", () => {
       { type: "touchEnd", touchPoints: [] },
     ]);
 
-    // Momentum scroll after moving swipe emits touchGlide(true) then touchGlide(false) on scrollend.
     await dispatchTouch(harness.session, "touchStart", [
       { id: 4, x: 200, y: 400 },
     ]);
@@ -3603,15 +3559,13 @@ describe("DesktopTouchGestures", () => {
         remoteHolder: true,
       };
 
-      // Initial non-touch viewport leaves debugger detached.
       await expect(h.viewport.apply(h.entry, baseInput)).resolves.toEqual(
         geometry,
       );
       expect(h.viewport.isTouchConfirmed(h.entry)).toBe(false);
       expect(h.webContents.debugger.attached).toBe(false);
 
-      // Flipping touch: true at the EXACT SAME geometry acquires a bare lease,
-      // enables touch emulation + visual zoom limits (1, 5), and confirms touch: true.
+      // Enable touch without changing geometry.
       await expect(
         h.viewport.apply(h.entry, {
           ...baseInput,
@@ -3633,8 +3587,6 @@ describe("DesktopTouchGestures", () => {
       expect(h.webContents.visualZoomLimits).toEqual([[1, 5]]);
       expect(h.viewport.isTouchConfirmed(h.entry)).toBe(true);
 
-      // Hand-back (touch: false or desktop takeover) resets scale 1, restores mouse emulation,
-      // restores zoom limits (1, 1), releases bare touch lease, and allows desktop zoom with zero reloads.
       h.webContents.debugger.commands.length = 0;
       await expect(
         h.viewport.apply(h.entry, {
@@ -3847,12 +3799,10 @@ describe("DesktopTouchGestures", () => {
     { below, height, pitch }: LetterSize,
   ) {
     let drawn = drawing;
-    let asked = 0;
     let open = 0;
     const starts: number[] = [];
     Object.assign(box, {
       createValueRange: (from: number, to: number) => {
-        asked += 1;
         starts.push(from);
         open += 1;
         const rects = drawn.flatMap((row, line) =>
@@ -3880,7 +3830,7 @@ describe("DesktopTouchGestures", () => {
       move: (next: Drawing): void => {
         drawn = next;
       },
-      asked: () => asked,
+      asked: () => starts.length,
       /** How often the range of this one unit was asked for. */
       askedFor: (unit: number): number =>
         starts.filter((from) => from === unit).length,
@@ -4782,7 +4732,6 @@ describe("DesktopTouchGestures", () => {
         harness.emitGuestEvent("touchstart", {
           touchCount: 1,
           target,
-          path: [target, harness.body, harness.html],
         });
       };
       const lift = (): void => {
@@ -7514,7 +7463,6 @@ describe("the guards Open leaves around a link in an embed of the page's own sit
     inner.frameIn(outer);
     const onLink = {
       target: inner.link,
-      path: [inner.link, inner.body, inner.html],
     };
     inner.emitGuestEvent("touchstart", { ...onLink, touchCount: 1 });
     inner.emitGuestEvent("contextmenu", onLink);

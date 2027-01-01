@@ -1,3 +1,4 @@
+import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowDownToLine, X } from "lucide-react";
@@ -45,7 +46,6 @@ import { useRunnerRegisterService } from "@/hooks/runner/use-runner-register-ser
 import { useLocalHostForegroundUpdateLine } from "@/hooks/host/use-local-host-foreground-update-line";
 import {
   HOST_UPDATE_BANNER_SNOOZE_MS,
-  isHostUpdateBannerSnoozed,
   useHostUpdateBannerStore,
 } from "@/stores/settings/host-update-banner-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
@@ -81,9 +81,9 @@ interface HostUpdateBannerProps {
   readonly className: string | undefined;
 }
 
-// `pendingActivation`/`activationUnknown` render identically ("debt");
-// `"unavailable"` never renders debt UI here - that ambiguous state is the
-// gate's domain, not a banner affordance (Renderer surfaces cutover ticket).
+// In deriveOfferedVersion a ready update takes precedence over activation
+// debt. Unavailability alone is ambiguous. Local attempts can also raise
+// the banner.
 const ACTIVATION_DEBT_STATES: ReadonlySet<string> = new Set([
   "pendingActivation",
   "activationUnknown",
@@ -300,9 +300,6 @@ function ForceOutcome(props: {
 
 function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   const { className } = props;
-  const snoozeUntilByVersion = useHostUpdateBannerStore(
-    (state) => state.snoozeUntilByVersion,
-  );
   const snooze = useHostUpdateBannerStore((state) => state.snooze);
 
   const statusQuery = useRunnerHostControllerStatusQuery();
@@ -414,8 +411,6 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     );
   };
 
-  const nowMs = useHostUpdateNowMs();
-
   // Update-over-debt priority: a ready update supersedes
   // activation debt outright, since applying the new bytes activates them.
   const {
@@ -448,21 +443,22 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   });
   const updateDeferral = readyUpdateDeferral(showUpdate, status);
   const showBannerUpdate = handoff === null && showUpdate;
-  const snoozed =
-    terminalOutcome === null &&
+  const deadline = useHostUpdateBannerStore(({ snoozeUntilByVersion }) =>
     offeredVersion !== null &&
-    isHostUpdateBannerSnoozed(snoozeUntilByVersion, offeredVersion, nowMs);
+    Object.hasOwn(snoozeUntilByVersion, offeredVersion)
+      ? snoozeUntilByVersion[offeredVersion]
+      : null,
+  );
+  const reached = useDeadlineReached(deadline);
+  const snoozed = terminalOutcome === null && deadline !== null && !reached;
 
   // An attempt that is doing something is NOT snoozable and does not wait for
   // the controller lane to agree — "active, parked, or reconnecting operations
   // cannot be snoozed away", and a parked
   // `waiting-to-activate` is precisely the state a person needs to see.
   //
-  // Failures can be dismissed here, and the dismissal is shared with the
-  // Settings Overview card (one per-attempt list), so a dismissed failure is
-  // gone from both; the Doctor card and `traycer host doctor` still report
-  // the record. Successful updates have no landing notice; Settings owns
-  // that acknowledgement.
+  // Failures can be dismissed (see `landingDismissalIds`). Diagnostics still
+  // report the record. Settings owns successful update notices.
   const dismissedAttemptIds = useHostUpdateBannerStore(
     (state) => state.landingDismissedAttemptIds,
   );
@@ -557,21 +553,8 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     ),
   });
 
-  // THE RENDERED BRANCH, AS A VALUE — computed once and read by the markup, the
-  // label, the styling and the live region alike.
-  //
-  // These were four parallel ternaries over the same two conditions, and one of
-  // them disagreed with the other three. `aria-live` derived its politeness from
-  // `describeUpdateOperation(localUpdate.view)` unconditionally, so when the
-  // controller lane rendered a FAILURE the local rich view was typically
-  // `idle`/`unknown`, `assertive` was false, and a failed apply was announced
-  // politely — while the visible text, the accessible label and the destructive
-  // styling all correctly said "failed". A screen-reader user got the one
-  // rendering that had quietly kept reading a branch nobody was looking at.
-  //
-  // Naming the branch is the structural fix: there is now no way to derive a
-  // property from a branch that is not on screen, because there is only one
-  // expression that decides which branch that is.
+  // Use the same branch for the visible body, accessible label, styling and
+  // live region so the announcement matches the displayed state.
   const branch = resolveBannerBranch({
     showOperation,
     terminalOutcome,
@@ -628,10 +611,6 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
         // accessibility rule. `aria-live` on the same element
         // as `aria-label` is what makes each phase transition announce itself
         // rather than only being readable on focus.
-        //
-        // Reads `showsFailure`, which is derived from the branch actually
-        // rendered. It must never go back to consulting one lane's copy while
-        // the other lane is on screen.
         aria-live={showsFailure ? "assertive" : "polite"}
         className={bannerClassName}
       >
@@ -659,16 +638,9 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
             // attempt itself cannot say whether bytes still need applying or
             // only activating, and the controller lane has to decide.
             //
-            // Activate when the machine owes an activation OR when the host is
-            // DOWN. The second half is the fix: `showDebt` is
-            // `!updateReady && activation ∈ {pendingActivation,
-            // activationUnknown}`, and `deriveActivationState` returns
-            // `unavailable` — in neither set — whenever there is no running
-            // runtime identity. A packaged-macOS activation that fails after
-            // bootout leaves exactly that state, so the one case this routing
-            // was added for took the apply arm and re-ran `applyStaged` against
-            // a stage the failed attempt had already consumed. The recovery
-            // button did not recover, on a machine whose host was not running.
+            // With no ready update, retry activation for debt or a down host.
+            // A macOS failure after bootout can leave the host down and the
+            // stage consumed, so applying again cannot recover it.
             //
             // `hostDown` is a SEPARATE flag rather than a wider
             // `ACTIVATION_DEBT_STATES`, because that set also gates banner
@@ -757,32 +729,17 @@ function boundActivationForClick(
  * Concrete progress and problems win, including `unavailable`. Successful
  * updates belong in Settings and do not raise a landing banner.
  *
- * `unknown` SPLITS, and used to be rejected outright.
- *
- * A BARE unknown (`lastKnownKind === null`) still loses: we could not establish
- * anything, and an unknown must never displace a concrete local fact the
- * controller does know.
- *
- * A RETAINED ATTEMPT phase does not lose, because it is not the absence of
- * knowledge — and rejecting it made the host-down window
- * unrenderable on this surface. The projection's record arm ALWAYS returns
- * `kind: "unknown"` with `lastKnownKind` set: that is the deliberate shape for
- * "an attempt exists and the host is unreachable", chosen so the view holds no
- * lifecycle gate and earns no active poll. The blanket `kind !== "unknown"`
- * test therefore suppressed 100% of record-backed views, and the landing banner
- * showed nothing at all while a local update sat half-finished behind a host
- * that was not answering. The two modules downstream of this one were already
- * built for the case — `primarySentence` has a "Last seen: …" arm and
- * `showsProgressBar` an `unknown`-with-progress arm — and neither could ever be
- * reached from here.
+ * A bare unknown carries no information. A retained attempt can show its
+ * last known phase while the host is unreachable, without taking a live
+ * lifecycle gate or starting active polling. Controller facts take priority.
  *
  * Retained `idle` is different: it means the last successful read found no
  * update attempt. It remains useful last-known context in Settings, but it is
  * not an operation and must not raise the landing update banner merely because
  * startup temporarily made that quiet read stale.
  *
- * It still may not DISPLACE a concrete controller fact, which is the original
- * rule kept verbatim: a ready stage or activation debt is something the user
+ * A retained phase still cannot displace a concrete controller fact.
+ * A ready stage or activation debt is something the user
  * can act on now, and it outranks a phase we are only remembering.
  */
 function operationSupersedesControllerStatus(
@@ -1053,15 +1010,6 @@ interface BannerBodyProps {
   readonly onSnooze: () => void;
 }
 
-/**
- * The one place the named branch becomes markup.
- *
- * A `switch` rather than the chained ternary this replaced, and separated from
- * the wrapper so that the element carrying `aria-live`, `aria-label` and the
- * destructive styling is built from `branch` in one place and rendered from
- * `branch` in another — with no room between them for a fourth reading of the
- * same two conditions.
- */
 function BannerBody(props: BannerBodyProps) {
   switch (props.branch) {
     case "operation":
@@ -1125,9 +1073,10 @@ function isLandingDismissed(
 
 /**
  * What closing a failed attempt's banner stores. The first id is the one that
- * keeps it closed.
+ * keeps it closed. Ordinary dismissals store the attempt id, which also
+ * dismisses the failure in Settings.
  *
- * An update the disk has no room for is tried again automatically, each try a
+ * A disk-full failure with a known target retries automatically, each try a
  * new attempt, so its banner is remembered by reason and version. A try the
  * person starts shows its answer all the same. Neither stores the bare attempt
  * id: Settings reads this list too, and goes on showing the attempt.
@@ -1304,10 +1253,6 @@ function OperationContent(props: OperationContentProps) {
             Force restart…
           </Button>
         ) : null}
-        {/*
-          Failed attempts are dismissed on the landing page only; Settings
-          retains the failure. Active and parked operations stay visible.
-        */}
         {dismissalIds.length === 0 ? null : (
           <Button
             type="button"
@@ -1417,13 +1362,8 @@ function deriveOfferedVersion(
   }
   const showDebt =
     !status.updateReady && ACTIVATION_DEBT_STATES.has(status.activation);
-  // NOT part of `showDebt`, and deliberately separate from it.
-  //
-  // `ACTIVATION_DEBT_STATES` gates banner VISIBILITY across several surfaces,
-  // and `unavailable` is the ordinary state during every healthy swap window —
-  // widening that set would raise a debt banner every time a host restarts.
-  // This flag is consumed by exactly one thing: which mutation a retry of an
-  // ALREADY-FAILED attempt should dispatch. See `onOperationRetry`.
+  // Use hostDown only to retry a failed attempt. Healthy swaps also report
+  // unavailable, so counting it as debt would raise a banner on each restart.
   const hostDown = !status.updateReady && status.activation === "unavailable";
   // Manual apply can install the bundled host even if the staged version
   // falls short. Keep activation and service recovery actions intact.
@@ -1737,11 +1677,6 @@ function SnoozeButton(props: { readonly onSnooze: () => void }) {
       <X className="size-3" aria-hidden />
     </Button>
   );
-}
-
-function useHostUpdateNowMs(): number {
-  const [nowMs] = useState(() => Date.now());
-  return nowMs;
 }
 
 function getHostUpdateSnoozeUntilMs(): number {

@@ -89,7 +89,6 @@ describe("submitted-draft fences moved to the host's id", () => {
     const completed = composerRecord({ pendingSubmittedDraftDeletes: {} });
 
     expect(applyDraftEntryOperation(completed, moveLegacyFence)).toBeNull();
-    // A move that arrives first, then the completion, ends the same way.
     const movedThenCompleted = applied(
       composerRecord({ pendingSubmittedDraftDeletes: { legacy: FENCE } }),
       [moveLegacyFence],

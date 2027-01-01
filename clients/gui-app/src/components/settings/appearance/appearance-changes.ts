@@ -15,14 +15,13 @@ import {
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
 /**
- * Which Look and Start page & tools settings differ from what the app ships,
- * one question for each row that can show a mark. Each is a selector of the
- * store that holds the setting, so a row's arrow and its section's dot are one
- * answer. What shipped is the stores' own first state.
- *
- * A row that is absent never shows a mark: a theme mode, a theme or a wallpaper
- * is a pick, and zoom belongs to the computer. The Layout tab's rows are
- * measured by `layoutAreaChanged`.
+ * A visible row's arrow and section dot share a comparison to defaults.
+ * The icon color mode arrow resets the switch alone, while custom colors
+ * also count for the dot.
+ * Theme mode, theme and wallpaper are choices without marks,
+ * and zoom belongs to the computer. Layout uses `layoutAreaChanged`.
+ * Compare settings against the initial store state and theme library
+ * fields against EMPTY_THEME_LIBRARY.
  */
 
 type RowKey = keyof typeof APPEARANCE.definitions;

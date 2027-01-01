@@ -15,10 +15,7 @@ import {
  *
  * `localStorage` fires `storage` in every other window of the origin, never in
  * the one that wrote - so a second window holds whatever it hydrated at start
- * until something re-reads the key. The settings store has done this since it
- * shipped; the layout and left-panel stores had not, which is fine while every
- * writer is a Settings page the user has open in one window and wrong the
- * moment an editor writes chrome preferences live in another.
+ * until something re-reads the key.
  *
  * Idempotent per key, because module-load call sites cannot coordinate: two
  * imports of the same store must not leave two listeners rehydrating it twice

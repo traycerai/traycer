@@ -4,18 +4,8 @@ import {
   isTraycerCliEntrypoint,
 } from "../index";
 
-// Native-packaging fixup: the script-entry guard at the bottom of
-// `traycer-cli/src/index.ts` is what gates the auto `parseAsync` so
-// `import { buildProgram }` from a test never triggers commander
-// against `process.argv`. Before this fixup the regex only matched
-// `traycer` (no extension) so the Windows SEA binary (`traycer.exe`)
-// was treated as "this module was imported, do nothing" and the CLI
-// silently no-op'd in production.
-//
-// These tests pin the matrix that the script-entry guard cares about:
-// POSIX dev path, POSIX prod path, Windows prod path (`traycer.exe`),
-// plus the negative cases (undefined / unrelated paths) so importing
-// the module from tests stays safe.
+// Run Commander on direct invocation, including traycer.exe on Windows.
+// Importing buildProgram in a test must leave process.argv alone.
 
 describe("isTraycerCliEntrypoint", () => {
   it("accepts the tsx dev path (POSIX)", () => {

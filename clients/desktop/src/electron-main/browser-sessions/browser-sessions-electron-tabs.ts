@@ -621,8 +621,6 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
 
   function rollbackUnacceptedBirth(birth: ElectronTabBirth): void {
     if (birthStatus(birth) === "accepted") return;
-    // `releaseBirth` owns the notification here: it fires after the tab is
-    // genuinely gone, which is what a consumer of `tabReleased` wants.
     retireBirth(birth, false);
     void releaseBirth(birth).catch(() => undefined);
   }
@@ -685,9 +683,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   const ensureTransferSubscription = (): void => {
     if (disposeTransferSubscription !== null) return;
     disposeTransferSubscription = options.tabs.onNativeTabTransferred(
-      (transfer) => {
-        retireTransferredBirths(transfer);
-      },
+      retireTransferredBirths,
     );
   };
 
@@ -918,12 +914,11 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         })
         .catch((cause: unknown) => {
           if (birth.cancelled || !isCurrentConnection(generation)) return;
-          options.sendFrame(
-            createFailureFrame(
-              frame,
-              "native_create_failed",
-              cause instanceof Error ? cause.message : String(cause),
-            ),
+          sendCreateFailure(
+            options,
+            frame,
+            "native_create_failed",
+            cause instanceof Error ? cause.message : String(cause),
           );
           retireBirth(birth, true);
         }),
@@ -1649,21 +1644,7 @@ function sendCreateFailure(
   >["code"],
   message: string,
 ): void {
-  options.sendFrame(createFailureFrame(frame, code, message));
-}
-
-function createFailureFrame(
-  frame: CreateElectronTabFrame,
-  code: Extract<
-    BrowserSessionsClientFrame,
-    { readonly kind: "electronTabCreateFailed" }
-  >["code"],
-  message: string,
-): Extract<
-  BrowserSessionsClientFrame,
-  { readonly kind: "electronTabCreateFailed" }
-> {
-  return {
+  options.sendFrame({
     kind: "electronTabCreateFailed",
     hasBinaryPayload: false,
     requestId: frame.requestId,
@@ -1671,7 +1652,7 @@ function createFailureFrame(
     tabId: frame.tabId,
     code,
     message,
-  };
+  });
 }
 
 function sameNativeKey(

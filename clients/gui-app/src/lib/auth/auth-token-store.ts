@@ -21,8 +21,7 @@ import { AUTH_ERROR_DISK_FULL } from "@traycer-clients/shared/auth/sign-in-stora
  *
  * The store carries the FULL identity (`StoredCredentials`) and every
  * token *spend* happens inside `rotate` (under the file lock, in main) — the
- * renderer never refreshes a token itself. Interactive sign-in is `signIn`; the
- * file is destroyed only by `delete` (reachable from `AuthService.signOut()`).
+ * renderer never refreshes a token itself.
  */
 export class AuthTokenStore {
   private readonly tokenStore: ITokenStore;

@@ -312,7 +312,6 @@ function PrimaryPinControl(props: {
   );
 }
 
-/** The ⚙ button — opens the Repository settings modal in every mode. */
 function EnvironmentButton(props: {
   readonly item: WorkspaceRunItem;
   readonly onEdit: (workspacePath: string) => void;

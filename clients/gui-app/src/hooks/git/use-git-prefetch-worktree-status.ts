@@ -46,7 +46,6 @@ export function useGitPrefetchWorktreeStatus() {
         args.ignoreWhitespace,
       );
 
-      // Early exit if already cached
       if (queryClient.getQueryData(key) !== undefined) {
         return;
       }

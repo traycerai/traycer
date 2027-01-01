@@ -53,7 +53,6 @@ const PRECEDENCE: ReadonlyArray<PrecedenceCase> = [
   [["approval"], "approval"],
   [["approval", "failure"], "approval"],
   [["interview", "failure", "done"], "reply"],
-  // Both waiting reasons pending: reply breaks the tie.
   [["interview", "approval"], "reply"],
 ];
 

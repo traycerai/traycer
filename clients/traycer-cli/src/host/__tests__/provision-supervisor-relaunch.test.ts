@@ -1,6 +1,7 @@
+import { writeRuntimeFixture } from "../../installer/__tests__/runtime-fixture";
 import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read verify mocked home
 import { join } from "node:path";
 import {
   afterAll,
@@ -22,12 +23,8 @@ import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-recor
 // for that relaunch OUTSIDE the update-attempt lock the relaunch itself
 // contends for.
 //
-// This suite gives `provisionHost` full control of the host home (real
-// records, real identity for THIS process) while keeping every other
-// dependency a fast, deterministic stub - the same style
-// `provision.test.ts` already uses, plus the one thing that suite never
-// mocks: `../../store/paths`, needed here to point `findLiveServiceSupervisor`
-// at a controlled temp directory instead of the real machine's host home.
+// Redirect the host home so the real supervisor probe checks temporary
+// records against this process’s identity.
 
 const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", () => ({
@@ -88,9 +85,7 @@ vi.mock("../busy-check", () => ({
   assertHostNotBusy: mocks.assertHostNotBusyMock,
 }));
 
-// The INNER cli-lock only - orthogonal to what this suite pins (the OUTER
-// update-attempt lock, real and unmocked below). A fast async passthrough,
-// matching provision.test.ts's own convention.
+// Stub only the inner CLI lock. The outer update-attempt lock stays real.
 vi.mock("../../store/cli-lock", () => ({
   withCliLock: async <T>(_opts: unknown, fn: () => Promise<T>): Promise<T> => {
     mocks.lockAcquisitions += 1;
@@ -118,7 +113,7 @@ import type { SupervisorRelaunchWaitDeps } from "../service-supervisor-relaunch"
 
 beforeAll(() => {
   expect(osHome.current).not.toBe("");
-  expect(homedir()).toBe(osHome.current);
+  expect(homedir()).toBe(osHome.current); // home-use homedir read verify mocked home
 });
 
 afterAll(() => {
@@ -159,7 +154,10 @@ function sampleInstallRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: process.execPath,
+    executablePath: writeRuntimeFixture(join(osHome.current, "runtime"), {
+      platform: "darwin",
+      arch: "arm64",
+    }),
     executableSha256: null,
   };
 }
@@ -333,8 +331,6 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
     const { controller, calls } = stoppedController();
     mocks.createServiceControllerMock.mockReturnValue(controller);
     await writeLiveSupervisor(process.pid);
-    // Readiness resolves immediately - see (3b) below for the same fact
-    // asserted from the result's angle.
     incumbentRef.current = {
       pid: 4242,
       version: "2.0.0",
@@ -372,13 +368,9 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
     expect(result.action).toBe("noop");
   });
 
-  // This row used to pin a timed-out wait REJECTING as "relaunching"
-  // with nothing started - the defect itself: "relaunching" was only ever
-  // inferred from the supervisor's liveness, and the wait had just disproved
-  // it, so the host stayed down behind a wedged supervisor. A timed-out wait
-  // now escalates ((3h) pins the restart). This is that escalation's other
-  // branch: the stalled supervisor is gone by its locked re-read, so there is
-  // nothing to restart and the ordinary start runs instead.
+  // Supervisor liveness alone cannot prove a relaunch. If the stalled
+  // supervisor disappears by the locked re-read after timeout, there is
+  // nothing to restart.
   it("(3c) a timed-out wait escalates, and takes the ordinary start when the stalled supervisor is gone by the locked re-read", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
@@ -484,9 +476,7 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
     mocks.serviceLabelForMock.mockReturnValue(testLabel());
     const { controller: base, calls } = stoppedController();
     let restartCalls = 0;
-    // The wait below times out, and a timed-out wait now escalates to a
-    // service restart ((3h)) - the rejection this row once awaited was that earlier
-    // defect, not what it pins. What it pins is the probe inside the wait.
+    // Probe lock ownership during the wait, before timeout triggers restart.
     const controller = {
       ...base,
       restart: async () => {
@@ -505,16 +495,9 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
           supervisorRelaunchWait: {
             now: () => clock.value,
             sleep: async (ms) => {
-              // The supervisor's own relaunch contends for this very lock
-              // (`withSupervisorRelaunchContender`); a caller still holding
-              // it here would starve the relaunch it is waiting for. Probe
-              // with waitMs: 0 so a held lock fails FAST rather than
-              // blocking this test. Only the FIRST call's result is kept:
-              // a caller waiting for THIS supervisor's relaunch runs exactly
-              // one wait when the segment is correctly released before it -
-              // capturing only the first probe keeps the assertion pinned to
-              // that first wait even if a mutation makes the mechanism
-              // loop an extra time around a second, correctly-released wait.
+              // A held lock would starve the relaunch. Probe without blocking
+              // and keep the first result so a second, correctly released wait
+              // cannot mask a failure.
               const outcome = await withUpdateContender(
                 {
                   hostHomeDir,
@@ -572,12 +555,8 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
     expect(beforeMutate).toHaveBeenCalledTimes(1);
   });
 
-  // A bound on how many live-supervisor relaunches one `provisionHost`
-  // call will wait out. Two waits, each ended by the supervisor genuinely
-  // going away (not a deadline), and each followed by a re-provision that
-  // finds a DIFFERENT live supervisor already there (a service manager
-  // restarting a failed unit). The third relaunching outcome must throw
-  // immediately - MAX_SUPERVISOR_RELAUNCH_WAITS(2) waits have already run.
+  // A service manager can replace each supervisor as it disappears.
+  // After two waits the third relaunch must fail immediately.
   it("(3g) throws after the bounded number of waits even when supervisors keep reappearing, never starting anything", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
@@ -588,13 +567,8 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
     incumbentRef.current = null;
 
     const supervisorA = process.pid;
-    // Two additional "alive" pids for the successors - this process's own
-    // pid plus small, stable offsets are alive for the whole test (this is
-    // still the same OS process; the pid is only used as a dictionary key
-    // here, and readLiveSupervisorRun's identity check runs against
-    // whatever pid is RECORDED, so writing this process's OWN pid for every
-    // successor - re-admitted each time under a fresh identity read - models
-    // "a live supervisor" faithfully without needing three real processes).
+    // Reuse this live PID for each successor so the real identity check
+    // passes without spawning additional processes.
     await writeLiveSupervisor(supervisorA);
 
     let statusCalls = 0;
@@ -602,12 +576,8 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
     const controller = {
       status: async () => {
         statusCalls += 1;
-        // Call #1 = the fast unlocked read (before the loop).
-        // Call #2 = iteration 1's locked re-read (supervisor A already set).
-        // Call #3 = iteration 2's locked re-read - write successor B here,
-        //   BEFORE the fresh startHostServiceWithAttempt call that follows
-        //   in the same synchronous continuation.
-        // Call #4 = iteration 3's locked re-read - write successor C here.
+        // After the fast check and first locked check, publish successors
+        // on status calls 3 and 4, before their respective start attempts.
         if (statusCalls === 3) await writeLiveSupervisor(supervisorA);
         if (statusCalls === 4) await writeLiveSupervisor(supervisorA);
         return {
@@ -634,10 +604,8 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
           supervisorRelaunchWait: immediateWaitDeps({
             sleep: async () => {
               sleepCalls += 1;
-              // Ends WAIT #1 and WAIT #2 with "supervisor-gone" - the
-              // supervisor genuinely disappears; the successor is written
-              // separately, from the NEXT attempt's status read above, not
-              // from here.
+              // End each wait by removing the supervisor. Its successor must
+              // appear only at the next locked read.
               await removeSupervisor(supervisorA);
             },
           }),
@@ -647,18 +615,11 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
       code: CLI_ERROR_CODES.SERVICE_SUPERVISOR_RELAUNCHING,
     });
 
-    // Exactly two waits ran (each ended by one sleep call finding the
-    // records gone on the recheck immediately after); the third relaunching
-    // outcome hit the bound and threw without waiting a third time.
     expect(sleepCalls).toBe(2);
     expect(calls.start).toBe(0);
     expect(calls.install).toBe(0);
   });
 
-  // A live supervisor whose child never comes back must not be waited
-  // out a second time and left to throw. After the FIRST timed-out wait,
-  // `provisionHost` must escalate by recycling the wedged supervisor through
-  // a service restart, and resolve - not throw, and not wait a second time.
   it("(3h) escalates to a service restart after one timed-out relaunch wait, and resolves instead of throwing", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
@@ -672,10 +633,8 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
       ...base,
       restart: async () => {
         restartCalls += 1;
-        // Deliberately never calls `atServiceSpawnEdge()` - same convention
-        // as `stoppedController().start` above and every fake controller in
-        // `update-mutation-supervisor-relaunch.test.ts`: a call that never
-        // reaches an edge publishes nothing and waits for nothing.
+        // Skip atServiceSpawnEdge() so the fake neither publishes
+        // nor waits.
       },
     };
     mocks.createServiceControllerMock.mockReturnValue(controller);

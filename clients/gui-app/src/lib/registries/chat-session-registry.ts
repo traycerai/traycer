@@ -16,6 +16,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { subscribeHostAdmission } from "@/lib/host/host-door-observer";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { useChatPeer, type ChatPeerState } from "@/lib/chats/chat-peer-state";
@@ -181,6 +182,10 @@ const registry = new ChatSessionRegistry({
   // bootstrap selected it.
   maxWarmSessions: () => getRetentionProfile().maxWarmChatSessions,
 });
+
+export function readChatOwnerEntry({ epicId, chatId, hostId }: ChatServingKey) {
+  return registry.peekOwner(epicId, chatId, hostId);
+}
 
 const managedDataByteBudget = createManagedDataByteBudget({
   readAccountedBytes: () =>
@@ -385,20 +390,9 @@ setMovedChatSessionHooks({
 });
 
 /**
- * The registry's own signal is NOT enough, and assuming it was left this retry
- * mostly inert.
- *
- * `unsettledWorkForEpic` reads `activeTurn`, `runStatus`, the approval lists,
- * `pendingActions`, `acceptedActions`, `failedSendRestoration` and `restore`
- * out of each chat's STORE, but `registry.subscribe` relays only the shared
- * session registry's membership and demand events - acquire, release, dispose.
- * An inner store write is none of those. So the exact moments this retry exists
- * for - a chat's last action settling, a restoration slot being taken into the
- * composer, a restore completing - emitted nothing, and a park deferred for
- * chat work sat waiting for some unrelated acquire elsewhere to shake it loose.
- *
- * Every one of those settlements is a store write and nothing else, which is
- * why the watch is on the store rather than on any narrower signal.
+ * The registry reports membership and demand changes. Chat work can
+ * settle with only an inner store write, so a registry-only listener
+ * can leave a park waiting indefinitely.
  *
  * So watch the stores themselves, rebinding on every membership change because
  * membership is precisely what changes the set of live handles. Firing on
@@ -587,7 +581,6 @@ function releaseSetAsideChats(
   });
 }
 
-/** The chat of a session open from the chat's own host with its content. */
 function chatOpenFromItsHost(
   handle: ChatSessionStoreHandle,
 ): ChatServingKey | null {
@@ -610,7 +603,6 @@ function noteTaskListRead(task: OpenEpicStoreHandle): void {
   noteHostListRead(hostId, task.epicId, openNow);
 }
 
-/** Each open task's store is watched while the task registry holds it. */
 const openTaskWatches = new Map<OpenEpicStoreHandle, () => void>();
 
 /**
@@ -656,7 +648,6 @@ function askRefusedChatAgain(handle: ChatSessionStoreHandle): boolean {
   }
 }
 
-/** The chats withdrawn from this person in `prior` that `state` lists again. */
 function returnedChats(
   state: OpenEpicState,
   prior: OpenEpicState,
@@ -1117,6 +1108,18 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
+    ownerVerdict,
+    ownerEnabled: ownerBinding.enabled,
+    ownerSessionAllowed: ownerBinding.sessionAllowed,
+    ownerScope: ownerBinding.hasScope,
+    retryComputer: () => {
+      if (ownerHandle) {
+        ownerHandle.store.getState().retryFromUser();
+        return;
+      }
+      redialHostForRetry(hostId);
+      reacquireOwner();
+    },
     ownerHandle,
     hostRefuses,
     hostCannotOpen,
@@ -1846,13 +1849,24 @@ function copyOwnerRead(state: ChatSessionState): CopyOwnerRead {
     : "unknown";
 }
 
+// The existing copy-owner subscription wakes the tile when a pending
+// read resolves. Its "unknown" result alone is not proof of a baseline.
+export function legacyOwnerBaseline(
+  handle: ChatSessionStoreHandle | null,
+  read: CopyOwnerRead,
+): boolean | "unknown" {
+  if (!handle) return "unknown";
+  if (read !== "unknown") return false;
+  return ownerStreamVerdict(handle.store.getState(), undefined) === "snapshot";
+}
+
 type OwnerStreamVerdict =
   | "snapshot"
   | "unproven"
   | "failed"
   | FatalErrorDetails;
 
-function ownerStreamVerdict(
+export function ownerStreamVerdict(
   state: ChatSessionState,
   expectedOwnerUserId: string | undefined,
 ): OwnerStreamVerdict {
@@ -1989,11 +2003,13 @@ export interface AcquiredChatSessionBinding {
   readonly handle: ChatSessionStoreHandle;
   readonly servingHostId: string;
   readonly scopeKey: string;
-  /** The registry key the handle was acquired under. */
   readonly address: ChatSessionAddress;
 }
 
 interface ChatSessionPeerBinding {
+  readonly enabled: boolean;
+  readonly sessionAllowed: boolean;
+  readonly hasScope: boolean;
   readonly binding: AcquiredChatSessionBinding | null;
   readonly servingHostId: string;
   /** Re-runs this reader's gated acquisition when there is no store to retry. */
@@ -2002,6 +2018,11 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
+  readonly ownerVerdict: OwnerStreamVerdict;
+  readonly ownerEnabled: boolean;
+  readonly ownerSessionAllowed: boolean;
+  readonly ownerScope: boolean;
+  readonly retryComputer: () => void;
   /** Only this session can decide access for messages waiting behind a cloud copy. */
   readonly ownerHandle: ChatSessionStoreHandle | null;
   /**
@@ -2091,17 +2112,13 @@ interface ChatSessionRuntime {
 }
 
 function useChatSessionRuntime(): ChatSessionRuntime {
-  // Chat is a DURABLE per-tab stream: its `WsStreamClient` is OWNED by the
-  // session store for the session's warm lifetime, NOT by this tile, so closing
-  // the tab (tile unmount) no longer `.close()`s the socket and strands the warm
-  // session with a dead transport (the "send disabled after reopen" bug). The
-  // opener wires the shared "durable stream = auth + wake" recovery; the returned
-  // handle's `close()` tears it all down when the session disposes.
   const globalClient = useHostClient();
   const hostClientRef = useRef(globalClient);
   const authService = useAuthService();
   const authServiceRef = useRef(authService);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  // The session owns the transport and auth/wake recovery until disposal.
+  // Closing it on tile unmount would break sends after a warm reopen.
   const openTransport = useDurableStreamTransportFactory();
   const queryClient = useQueryClient();
   const requestContextUserId = useRequestContextUserId(globalClient);
@@ -2213,10 +2230,7 @@ function useChatSessionBinding(
     useChatOpenExpectation({ epicId, chatId, hostId })?.token ?? null;
 
   // Dialability gates acquisition, without changing the scope on reconnect.
-  // Owner identity (R-1), which with the host's kind is the whole of the
-  // session's scope: `hostId + userId` for a local host, plus the public key
-  // and relay attach URL for a remote one, so a remote public-key rotation
-  // still rebuilds. Null with no request context or no directory entry.
+  // Remote public-key rotation changes owner identity and rebuilds the session.
   const { transportKey, ownerIdentityKey } = chatSessionPeerKeys(
     hostEntry,
     requestContextUserId,
@@ -2321,6 +2335,7 @@ function useChatSessionBinding(
     let windowStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null =
       null;
     let activeHandle: ChatSessionStoreHandle | null = null;
+    let primarySend: ChatSessionStoreHandle["primarySend"];
     const readsComputerExpectation = !fromPool && expectation !== null;
     const openStream = (
       [
@@ -2329,6 +2344,7 @@ function useChatSessionBinding(
         callbacks,
       ]: Parameters<ChatStreamClientFactory>,
       bind: (ws: IHostStreamClient<HostStreamRpcRegistry>) => void,
+      primary: boolean,
     ): ChatStreamClientHandle => {
       if (streamClientFactoryOverride !== null) {
         return streamClientFactoryOverride(
@@ -2369,6 +2385,19 @@ function useChatSessionBinding(
             currentExpectation.checked;
           return new ChatStreamClient({
             wsStreamClient: ws,
+            onSubscribeWritten:
+              primary && primarySend
+                ? (lane) => {
+                    if (boundStreamClient !== ws || !primarySend) return;
+                    primarySend.writtenAt = Date.now();
+                    primarySend.lane = lane;
+                    const directory = getHostBindingSnapshot()?.directory;
+                    primarySend.localEndpointToken =
+                      directory?.getLocalHostId() === servingHostId
+                        ? directory.localEndpointToken
+                        : undefined;
+                  }
+                : undefined,
             epicId: factoryEpicId,
             chatId: factoryChatId,
             expected: fromPool
@@ -2392,7 +2421,17 @@ function useChatSessionBinding(
                 expectation.token,
               );
             },
-            callbacks,
+            callbacks:
+              primary && primarySend
+                ? {
+                    ...callbacks,
+                    onSubscribeAttempt: () => {
+                      if (boundStreamClient === ws && primarySend)
+                        primarySend.localEndpointToken = undefined;
+                      callbacks.onSubscribeAttempt();
+                    },
+                  }
+                : callbacks,
           });
         },
       );
@@ -2470,14 +2509,22 @@ function useChatSessionBinding(
           );
         },
       };
-      return openStream([factoryEpicId, factoryChatId, callbacks], (ws) => {
-        boundStreamClient = ws;
-      });
+      return openStream(
+        [factoryEpicId, factoryChatId, callbacks],
+        (ws) => {
+          boundStreamClient = ws;
+        },
+        true,
+      );
     };
     const windowFactory: ChatStreamClientFactory = (...stream) =>
-      openStream(stream, (ws) => {
-        windowStreamClient = ws;
-      });
+      openStream(
+        stream,
+        (ws) => {
+          windowStreamClient = ws;
+        },
+        false,
+      );
 
     // Decided on the host the stream is opened on, never the chat's own: a
     // chat at rest is served by the pool, which presents the sign-in.
@@ -2507,8 +2554,16 @@ function useChatSessionBinding(
           scopeKey,
           ...(tileInstanceId === undefined ? {} : { tileInstanceId }),
         },
-        (factoryEpicId, factoryChatId) =>
-          createChatSessionStore({
+        (factoryEpicId, factoryChatId) => {
+          // A ready mux can write synchronously during construction.
+          if (!fromPool && servingHostId === hostId)
+            primarySend = {
+              generation: 0,
+              lane: "unknown",
+              writtenAt: null,
+              disposal: "unknown",
+            };
+          const handle = createChatSessionStore({
             hostId,
             epicId: factoryEpicId,
             chatId: factoryChatId,
@@ -2599,7 +2654,13 @@ function useChatSessionBinding(
                     streamClientFactory: windowFactory,
                   },
                 }),
-          }),
+          });
+          if (primarySend) {
+            primarySend.generation = handle.sessionGeneration;
+            handle.primarySend = primarySend;
+          }
+          return handle;
+        },
       );
       activeHandle = next;
       if (readsComputerExpectation) {
@@ -2659,9 +2720,8 @@ function useChatSessionBinding(
         activeHandle,
       );
     };
-    // `openTransport` is referentially stable and reads its deps (auth, runner
-    // host, credential source, directory) live, so the recovery wiring is never
-    // a stale-capture risk and does not belong in this array. `transportKey` is
+    // The stable openTransport factory reads dependencies live and is included
+    // below. `transportKey` is
     // deliberately absent: it moves with the endpoint, and only its share of
     // `sessionAllowed` may end the session. `ownerIdentityKey` discriminates a
     // remote host's public-key rotation (R-1). `queryClient` is the stable
@@ -2693,6 +2753,9 @@ function useChatSessionBinding(
   // Never render that prior peer's access as the new peer's verdict.
   return {
     servingHostId,
+    enabled,
+    sessionAllowed,
+    hasScope: scopeKey !== null,
     retryAcquisition,
     reacquire: retryAcquire,
     binding: selectCurrentChatBinding(

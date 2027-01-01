@@ -81,7 +81,6 @@ function BotLine(props: {
   const now = useSampledNow();
   const bot = lastMoved(bots);
   if (bot === null) return <FallbackLine at={props.fallbackAt} />;
-  // A task row reads one winner, in the order it always has.
   const slot = botSlotState(bot.state);
   const { word, detail } = botStateParts(slot, bot.chat, { byChatId }, now);
   if (slot.kind === "failed") {

@@ -138,6 +138,7 @@ const RUNNING_SANDBOX_ENTRIES = {
   personal: { ...personalSandboxEntry, hostId: HOST_ID },
   team: MOCK_TEAM_SANDBOX_ENTRY,
 };
+const mockHostDirectoryListeners = new Set<() => void>();
 export const MOCK_HOST_DIRECTORY = {
   awaitsFirstListing: () => false,
   refresh: () => Promise.resolve(),
@@ -151,7 +152,10 @@ export const MOCK_HOST_DIRECTORY = {
   hasConcludedDiscovery: () => true,
   hasFailedDiscovery: () => false,
   snapshot: () => [MOCK_HOST_ENTRY, poolEntry],
-  onChange: () => ({ dispose() {} }),
+  onChange: (listener: () => void) => {
+    mockHostDirectoryListeners.add(listener);
+    return { dispose: () => mockHostDirectoryListeners.delete(listener) };
+  },
   knownHostIds: () => [MOCK_HOST_ENTRY.hostId, poolEntry.hostId],
   getLocalEntry: () =>
     hostDirectoryTestState.teamSandboxForCurrentChat ? null : MOCK_HOST_ENTRY,
@@ -172,6 +176,10 @@ export const MOCK_HOST_DIRECTORY = {
     return hostId === poolEntry.hostId ? poolEntry : null;
   },
 };
+
+export function publishMockHostDirectoryChange(): void {
+  for (const listener of [...mockHostDirectoryListeners]) listener();
+}
 
 // Enumerated: the barrel's un-overridden residue is provider-coupled and throws.
 export const MOCK_HOST_BINDING = {

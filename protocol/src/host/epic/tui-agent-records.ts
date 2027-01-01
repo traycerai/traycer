@@ -7,9 +7,7 @@ import {
 import { worktreeBindingWorkspaceModeSchema } from "@traycer/protocol/host/worktree-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
-// The terminal-agent row shapes of the retired `epic.listTuiAgents` read. No
-// method carries them any more; the host still builds them for its internal
-// record deltas and the outbox's validity gate.
+// The host uses terminal-agent rows for record deltas and outbox validation.
 
 /**
  * One terminal agent, as the serving host's registry knows it.
@@ -220,10 +218,8 @@ export type TuiAgentRecordSummaryV12Cloud = z.infer<
 /**
  * The `@1.2` row: the three populations a host can serve, discriminated.
  *
- * A NEW schema rather than an edit of {@link tuiAgentRecordSummaryV11Schema},
- * on the same rule `@1.1` followed: the `@1.1` response and the frozen `@1.1`
- * STREAM FRAME both embed the older consts by reference, so mutating one in
- * place would silently change a released shape.
+ * Keep the previous schema separate to preserve released shapes that embed it
+ * by reference.
  */
 export const tuiAgentRecordSummaryV12Schema = lazySchema(() =>
   z.discriminatedUnion("origin", [
@@ -239,11 +235,8 @@ export type TuiAgentRecordSummaryV12 = z.infer<
 /**
  * The `@1.2` registry row plus the session facet.
  *
- * A NEW const rather than an edit of {@link tuiAgentRecordSummaryV12RegistrySchema}
- * for the reason `@1.2` gives for not editing `@1.1`'s: the `@1.2` response
- * AND the frozen `@1.2`/`@1.3` STREAM FRAME SETS embed that const by
- * reference, so mutating it in place would rewrite four released shapes at
- * once.
+ * Extend separately so references to the @1.2 registry row keep their frozen
+ * shape.
  *
  * Both fields are plain added keys - an older peer's schema strips them.
  */

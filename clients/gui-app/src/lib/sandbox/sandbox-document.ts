@@ -84,9 +84,21 @@ function bootstrapMain(config: BootstrapConfig): void {
   const notify = (method: string, params: Record<string, unknown>): void => {
     send({ jsonrpc: "2.0", method, params });
   };
+  // Load waits for media. Only the app knows when the load budget is paused.
+  if (config.artifactPage !== null || config.canvas) {
+    const interval = window.setInterval(tick, 5_000);
+    function tick(): void {
+      notify("traycer/notifications/document-loading", { nonce: config.nonce });
+    }
+    tick();
+    window.addEventListener("load", () => window.clearInterval(interval), {
+      once: true,
+    });
+  }
   let loaded = false;
   let lastWidth = -1;
   let lastHeight = -1;
+  let lastOverflow: boolean | undefined;
   let linkRequestId = 0;
   // While the app holds the window's fullscreen, bare Escape is the host's:
   // it is how the reader (and the phone's back button) leaves.
@@ -112,14 +124,27 @@ function bootstrapMain(config: BootstrapConfig): void {
   };
 
   const reportSize = (): void => {
-    // The temporary document has no page content to measure.
-    if (config.artifactPage === "waiting") return;
+    // A stand-in has no page content to measure.
+    if (config.artifactPage !== null && config.artifactPage !== "found") return;
     const height = measureHeight();
     const width = Math.ceil(document.documentElement.scrollWidth);
-    if (height === lastHeight && width === lastWidth) return;
+    // The body box is measured before zoom. The viewport's actual scroll
+    // range also accounts for zoom and the browser's pixel rounding.
+    const root = document.scrollingElement ?? document.documentElement;
+    const overflows =
+      config.artifactPage === "found" && root.clientHeight > 0
+        ? root.scrollHeight > root.clientHeight
+        : undefined;
+    if (
+      height === lastHeight &&
+      width === lastWidth &&
+      overflows === lastOverflow
+    )
+      return;
     lastHeight = height;
     lastWidth = width;
-    notify("ui/notifications/size-changed", { width, height });
+    lastOverflow = overflows;
+    notify("ui/notifications/size-changed", { width, height, overflows });
   };
 
   // An artifact page in a tile opens below the app's floating controls. The
@@ -290,12 +315,14 @@ function bootstrapMain(config: BootstrapConfig): void {
   // the cancel took and which way the page could still scroll, which is what
   // lets the app's back/forward swipe treat this page like its own content.
   const canScrollInside = (
-    target: EventTarget | null,
+    // The event's whole path: its target names only a shadow root's host, and
+    // so does the path of a closed one.
+    path: readonly EventTarget[],
     vertical: boolean,
     delta: number,
   ): boolean => {
-    let element = target instanceof Element ? target : null;
-    while (element !== null) {
+    for (const element of path) {
+      if (!(element instanceof Element)) continue;
       const style = window.getComputedStyle(element);
       const overflow = vertical ? style.overflowY : style.overflowX;
       if (
@@ -308,7 +335,6 @@ function bootstrapMain(config: BootstrapConfig): void {
           : element.scrollWidth - element.clientWidth;
         if (delta < 0 ? position > 0 : position < room - 1) return true;
       }
-      element = element.parentElement;
     }
     return false;
   };
@@ -322,7 +348,8 @@ function bootstrapMain(config: BootstrapConfig): void {
       if (event.defaultPrevented || event.ctrlKey) return;
       const vertical = Math.abs(event.deltaY) >= Math.abs(event.deltaX);
       const delta = vertical ? event.deltaY : event.deltaX;
-      if (delta === 0 || canScrollInside(event.target, vertical, delta)) {
+      const path = event.composedPath();
+      if (delta === 0 || canScrollInside(path, vertical, delta)) {
         return;
       }
       event.preventDefault();
@@ -331,8 +358,8 @@ function bootstrapMain(config: BootstrapConfig): void {
         deltaY: event.deltaY,
         deltaMode: event.deltaMode,
         cancelable: event.cancelable,
-        ownsBack: canScrollInside(event.target, false, -1),
-        ownsForward: canScrollInside(event.target, false, 1),
+        ownsBack: canScrollInside(path, false, -1),
+        ownsForward: canScrollInside(path, false, 1),
       });
     },
     { passive: false },
@@ -360,7 +387,11 @@ function bootstrapMain(config: BootstrapConfig): void {
       if (clientY === undefined || previous === null) return;
       touchY = clientY;
       if (clientY === previous) return;
-      swipeChains ??= !canScrollInside(event.target, true, previous - clientY);
+      swipeChains ??= !canScrollInside(
+        event.composedPath(),
+        true,
+        previous - clientY,
+      );
       if (!swipeChains) return;
       notify("traycer/notifications/scroll-gesture", {
         direction: clientY < previous ? "toward-end" : "away-from-end",
@@ -401,6 +432,15 @@ function bootstrapMain(config: BootstrapConfig): void {
   );
   const pixels = (value: string): number =>
     value.endsWith("px") ? Number.parseFloat(value) || 0 : 0;
+  // Boxes are measured on screen, while lengths in a style and a scroller's own
+  // sizes and offsets count in the element's pixels. Taken as the same where a
+  // browser doesn't tell an element's zoom.
+  const zoomOf = (element: Element): number => {
+    const zoom: unknown = element.currentCSSZoom;
+    return typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0
+      ? zoom
+      : 1;
+  };
   // Spans are `[near, far]` along one axis.
   const nearestDelta = (
     [near, far]: readonly [number, number],
@@ -489,9 +529,7 @@ function bootstrapMain(config: BootstrapConfig): void {
   // into. An element's own `hidden` skips only what is inside it, so the
   // element itself still answers true.
   //
-  // An engine without the method is left alone, which is how the reveal
-  // behaved before this rule: a page it would have skipped is scrolled to
-  // as any other.
+  // Without checkVisibility, leave the decision to the client rect check.
   const isSkipped = (target: Element): boolean =>
     "checkVisibility" in target && !target.checkVisibility();
   // Containment of any kind, on the root or on the body. `contain` names it;
@@ -557,10 +595,11 @@ function bootstrapMain(config: BootstrapConfig): void {
     if (isSkipped(target) || target.getClientRects().length === 0) return;
     const margin = window.getComputedStyle(target);
     const rect = target.getBoundingClientRect();
-    let top = rect.top - pixels(margin.scrollMarginTop);
-    let bottom = rect.bottom + pixels(margin.scrollMarginBottom);
-    let left = rect.left - pixels(margin.scrollMarginLeft);
-    let right = rect.right + pixels(margin.scrollMarginRight);
+    const targetZoom = zoomOf(target);
+    let top = rect.top - pixels(margin.scrollMarginTop) * targetZoom;
+    let bottom = rect.bottom + pixels(margin.scrollMarginBottom) * targetZoom;
+    let left = rect.left - pixels(margin.scrollMarginLeft) * targetZoom;
+    let right = rect.right + pixels(margin.scrollMarginRight) * targetZoom;
     const viewport = document.scrollingElement;
     const bodyPropagates = bodyOverflowIsViewports();
     for (
@@ -579,24 +618,31 @@ function bootstrapMain(config: BootstrapConfig): void {
         scroller === viewport
           ? { top: 0, left: 0 }
           : scroller.getBoundingClientRect();
+      const styleZoom = zoomOf(scroller);
+      // The viewport's own size and offsets are on screen already.
+      const zoom = scroller === viewport ? 1 : styleZoom;
       const portTop =
-        box.top + (scroller === viewport ? 0 : scroller.clientTop);
+        box.top + (scroller === viewport ? 0 : scroller.clientTop * zoom);
       const portLeft =
-        box.left + (scroller === viewport ? 0 : scroller.clientLeft);
+        box.left + (scroller === viewport ? 0 : scroller.clientLeft * zoom);
       const deltaY = alignDelta(
         block,
         [top, bottom],
         [
-          portTop + pixels(style.scrollPaddingTop),
-          portTop + scroller.clientHeight - pixels(style.scrollPaddingBottom),
+          portTop + pixels(style.scrollPaddingTop) * styleZoom,
+          portTop +
+            scroller.clientHeight * zoom -
+            pixels(style.scrollPaddingBottom) * styleZoom,
         ],
       );
       const deltaX = alignDelta(
         inline,
         [left, right],
         [
-          portLeft + pixels(style.scrollPaddingLeft),
-          portLeft + scroller.clientWidth - pixels(style.scrollPaddingRight),
+          portLeft + pixels(style.scrollPaddingLeft) * styleZoom,
+          portLeft +
+            scroller.clientWidth * zoom -
+            pixels(style.scrollPaddingRight) * styleZoom,
         ],
       );
       const roomY = scroller.scrollHeight - scroller.clientHeight;
@@ -605,16 +651,16 @@ function bootstrapMain(config: BootstrapConfig): void {
       const minX = style.direction === "rtl" ? -roomX : 0;
       const fromY = scroller.scrollTop;
       const fromX = scroller.scrollLeft;
-      const toY = Math.max(0, Math.min(fromY + deltaY, roomY));
-      const toX = Math.max(minX, Math.min(fromX + deltaX, minX + roomX));
+      const toY = Math.max(0, Math.min(fromY + deltaY / zoom, roomY));
+      const toX = Math.max(minX, Math.min(fromX + deltaX / zoom, minX + roomX));
       if ((toY === fromY && toX === fromX) || !isNative(scrollElementTo)) {
         continue;
       }
       scrollElementTo.call(scroller, { top: toY, left: toX, behavior });
-      top -= toY - fromY;
-      bottom -= toY - fromY;
-      left -= toX - fromX;
-      right -= toX - fromX;
+      top -= (toY - fromY) * zoom;
+      bottom -= (toY - fromY) * zoom;
+      left -= (toX - fromX) * zoom;
+      right -= (toX - fromX) * zoom;
     }
   };
   // Same name, length and descriptor as the native; only its source text
@@ -816,9 +862,14 @@ function bootstrapMain(config: BootstrapConfig): void {
   // preventDefault) keeps them.
   window.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0) return;
-    const target = event.target;
-    const anchor = target instanceof Element ? target.closest("a[href]") : null;
-    if (anchor === null) return;
+    // By the path, as the target of a link in a shadow root is the root's host.
+    const anchor = event
+      .composedPath()
+      .find(
+        (element): element is Element =>
+          element instanceof Element && element.matches("a[href]"),
+      );
+    if (anchor === undefined) return;
     const linkHref = anchor.getAttribute("href") ?? "";
     let authored: URL;
     try {
@@ -871,10 +922,33 @@ function bootstrapMain(config: BootstrapConfig): void {
   document.addEventListener(
     "DOMContentLoaded",
     () => {
-      const observer = new ResizeObserver(reportSize);
+      // A fixed-height wrapper can gain or lose overflow without the root
+      // or body resizing. Combine every cause into one layout read per frame.
+      let pending = false;
+      const scheduleSize = (): void => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => {
+          pending = false;
+          reportSize();
+        });
+      };
+      const page = config.artifactPage === "found";
+      const observer = new ResizeObserver(page ? scheduleSize : reportSize);
       observer.observe(document.documentElement);
       const body = document.querySelector("body");
       if (body !== null) observer.observe(body);
+      if (page) {
+        new MutationObserver(scheduleSize).observe(document, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+        });
+        document.addEventListener("load", scheduleSize, true);
+        document.addEventListener("transitionend", scheduleSize);
+        window.addEventListener("resize", scheduleSize);
+      }
       reportSize();
     },
     { once: true },

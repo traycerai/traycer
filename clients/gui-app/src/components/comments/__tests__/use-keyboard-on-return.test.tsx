@@ -66,6 +66,7 @@ describe("a comment's box as its reader comes back to its tile", () => {
           draft: { tileId: "tile-1", commentCardId: undefined },
           docked: false,
           focus,
+          rememberSelection: vi.fn(),
         }),
       );
       // The keyboard is in the box as a key leads the reader to the other pane.

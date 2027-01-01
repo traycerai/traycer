@@ -330,9 +330,7 @@ export function resolveThemeTokens(
  * Reads a token that must exist AND must be an opaque color the math here can
  * consume. Both halves matter: the resolver returns raw declaration text, so
  * plenty of real tokens may be alpha-carrying or use `var()` indirection.
- * Failing here names the token; failing inside
- * `parseColorToLinearSrgb` does not - which is why both gates share
- * `MEASURABLE_COLOR` rather than keeping two patterns that can drift.
+ * Reject unmeasurable colors here so failures name the token.
  */
 export function themeToken(
   tokens: ReadonlyMap<string, string>,

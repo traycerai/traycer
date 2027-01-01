@@ -224,7 +224,6 @@ describe("sample workspace tab navigation", () => {
     expect(getTabNavigationDiagnostics().repairCount).toBe(repairs);
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
     expect(nav.calls).toHaveLength(1);
-    // The epic tab is still there, just not selected.
     expect(
       useTabsStore
         .getState()
@@ -272,7 +271,6 @@ describe("sample workspace tab navigation", () => {
     expect(focusedRefKey()).toBe(tabRefKey(SAMPLE_REF));
     expect(getTabNavigationDiagnostics().repairCount).toBe(repairs);
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
-    // Still exactly one sample tab.
     expect(
       useTabsStore
         .getState()

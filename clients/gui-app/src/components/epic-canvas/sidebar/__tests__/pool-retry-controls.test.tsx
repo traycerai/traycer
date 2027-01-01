@@ -58,6 +58,7 @@ const retryControls: readonly RetryControlCase[] = [
     name: "file tree",
     render: (onRetry) => (
       <FileTreeWorkspacesUnavailable
+        hostId={hostContext.hostId}
         failure={{ kind: "answered", message: "Fixture failure" }}
         hostName="Fixture computer"
         onRetry={onRetry}

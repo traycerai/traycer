@@ -51,14 +51,6 @@ export function UnsyncedEpicMoveDialog(props: {
           // the first tabbable descendant and this footer's DOM order puts the
           // destructive "Discard and move" first, which is what puts the safe
           // action rightmost on `sm:`.
-          //
-          // Measured by `__tests__/unsynced-epic-move-dialog.test.tsx`, which
-          // opens this dialog and reads `document.activeElement`: with this
-          // handler's `preventDefault(); safe.focus()` removed, focus lands on
-          // `epic-move-unsynced-discard`; with it, on the safe button. It
-          // also asserts the DOM-order premise (destructive first), so it
-          // cannot go stale silently. The tab-close sibling was first driven
-          // in a real browser (`FOCUS_ON_OPEN = epic-tab-unsynced-discard`).
           const safe = waitForSyncRef.current;
           if (safe === null) return;
           event.preventDefault();

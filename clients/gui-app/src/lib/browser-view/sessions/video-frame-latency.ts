@@ -25,7 +25,6 @@
  * which costs one 64-element sort per cadence tick and nothing per frame.
  */
 
-/** Deliberately small - see the module comment; this is a sample, not a history. */
 export const LATENCY_WINDOW_SIZE = 64;
 
 /** What the stats cadence reports: the window's medians, plus the tail of the whole trip. */
@@ -36,7 +35,6 @@ interface VideoFrameLatencySummary {
   readonly decodeCompositeMs: number | null;
 }
 
-/** One frame's derived timings - the same three legs, before any aggregation. */
 type VideoFrameLatencySample = Omit<
   VideoFrameLatencySummary,
   "glassToGlassP95Ms"

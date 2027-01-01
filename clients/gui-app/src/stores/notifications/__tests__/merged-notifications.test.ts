@@ -1044,15 +1044,9 @@ describe("merged notifications feed", () => {
   });
 
   it("projects a role change as collaboration on both lanes, not as their task", () => {
-    // The row the member is told their own role moved by, which mirrors the
-    // task-sharing role change — a `global`, Collaboration row. Both lanes say
-    // task, so each has to read the kind for the filter to keep the row under
-    // Collaboration; the cloud lane is asserted beside the host one because it
-    // is the lane that carries the row between hosts. Its title comes with it:
-    // a cloud row prefers the epic and chat titles its producer snapshotted
-    // over the composed copy, and this is the first kind the center carries
-    // that belongs to no epic, so those titles have to be absent for the
-    // member to read what happened.
+    // Both lanes must identify this global Collaboration row by kind. The
+    // cloud lane carries it between hosts and prefers snapshot titles, so
+    // leave those absent to show the role change itself.
     const entry = {
       id: "role-1",
       updatedAt: 10,

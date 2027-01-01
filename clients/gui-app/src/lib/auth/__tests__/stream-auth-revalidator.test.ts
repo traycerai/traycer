@@ -5,34 +5,15 @@ import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator"
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * `createStreamAuthRevalidator` maps `AuthService.revalidateCurrentContext()`
- * onto the transport-facing `StreamAuthRevalidator` contract. The one branch
- * this suite exists to pin is the newest `RevalidateOutcome` member,
- * `"local-plane-retained"`: a `{ kind: "rejected" }` verdict from AuthnV3 no
- * longer always means "the revalidator signed out" - since `unverified`
- * arrived, a terminal verdict on a HELD identity can instead DEMOTE the
- * session while keeping it admitted to the local plane
- * (`admitsLocalPlane`, `stores/auth/auth-store.ts`). The mapper reads the
- * projected store status (not the outcome kind) to tell the two arms apart,
- * so these tests drive the store directly rather than the full sign-in flow.
+ * A credential rejection can leave a held identity admitted locally.
+ * Drive the projected store to distinguish demotion from sign-out. Only
+ * the retained branch reports the host refusal, once, as for unary calls.
+ * The service acts on the refusal only after terminal rejection and
+ * only if the held bearer has expired or been revoked.
+ * See auth-service-held-session-host-refusal.test.ts for that decision.
  *
- * In that same branch the revalidator reports a host refusal of the held
- * bearer to the service (`AuthService.noteHostRefusedHeldBearer`), exactly as
- * the unary path does, and nothing more: whether the refusal ends the local
- * plane (authn refused the session AND the held bearer has expired) is the
- * service's call, because only it holds the bearer and the terminal latch. So
- * this suite pins the WIRING - the service is told once on that branch and on
- * no other, and a service that never latched stays inert however the store was
- * set up - and leaves the decision itself to
- * `auth-service-held-session-host-refusal.test.ts`, which also drives this
- * revalidator end to end against a real refused session.
- *
- * `revalidateCurrentContext` is spied on a REAL `AuthService` instance
- * (built the same way `auth-service-authorization-loss.test.ts` does)
- * instead of a hand-rolled stub, because the production type is the concrete
- * class - a narrower object literal would need a cast this repo's lint rules
- * forbid. `noteHostRefusedHeldBearer` is spied on the same instance WITHOUT
- * replacing it, so the real method runs behind every call count.
+ * Use the concrete service to avoid a cast. The refusal spy calls through
+ * so a service without a latched rejection must stay inert.
  */
 function makeService(): AuthService {
   const host = new MockRunnerHost({

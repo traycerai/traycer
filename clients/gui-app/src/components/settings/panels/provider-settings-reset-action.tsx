@@ -17,10 +17,6 @@ export const PROVIDER_SETTINGS_UNUSABLE_COPY =
 
 export const PROVIDER_SETTINGS_RESET_TITLE = "Reset provider settings?";
 
-/**
- * The consent the reset asks for: what it does, what stops working, and that
- * nothing is deleted.
- */
 export const PROVIDER_SETTINGS_RESET_CONSENT =
   "Traycer will set the unreadable settings file aside and start a new one. Your saved provider choices, and any API key you saved in Traycer, will stop being used: you'll turn providers back on and enter those keys again. Nothing is deleted. The old file stays in the same folder.";
 

@@ -24,7 +24,10 @@ import {
   type ActivityGroupModel,
   type ActivityGroupDetailSegment,
 } from "@/components/chat/chat-activity-groups";
-import { distinctRenderKeys } from "@/components/chat/segment-render-keys";
+import {
+  distinctRenderKeys,
+  segmentRenderItem,
+} from "@/components/chat/segment-render-keys";
 import { LiveActivityPromoteContext } from "./live-activity-promote-context";
 import { Shimmer } from "@/components/ui/shimmer";
 import { cn } from "@/lib/utils";
@@ -54,7 +57,6 @@ import { SubagentSegment } from "./subagent-segment";
 import { ToolSegment } from "./tool-segment";
 import { CourierBotReactionCallLine } from "@/components/courier/courier-reaction-marks";
 
-/** Whether the group's only segment is a reasoning block still streaming. */
 function soleSegmentIsStreaming(group: ActivityGroupModel): boolean {
   if (group.segments.length !== 1) return false;
   const sole = group.segments[0];
@@ -133,8 +135,6 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // member, so removing that member renames the group: `[command, reasoning]`
   // whose command is promoted out becomes `[reasoning]` under a new id, and a
   // group-keyed latch is orphaned by the very move it is supposed to survive.
-  // The earlier note here only reasoned about `[reasoning, X] -> [reasoning]`,
-  // where reasoning is first and the id happens to hold still.
   const soleReasoningId = shapeHeaderless ? group.segments[0].id : null;
   const everHeaded = useActivityGroupEverHeaded(soleReasoningId);
   const soleReasoningHeaderless = shapeHeaderless && !everHeaded;
@@ -154,14 +154,10 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // same update that adds a second segment, `shown` goes false while the newly
   // headed reasoning row is on screen for another 300ms - and gating on `shown`
   // there records nothing, so a later shrink strips a header the reader saw.
-  // That is the defect the latch exists to prevent, reintroduced through the
-  // one gap where visible and shown disagree.
   const liveWindowMounted = useLiveActivityWindowMounted(liveWindowShown);
   const childrenShown = open || liveWindowMounted;
   // ...and a nested reasoning header only exists when there is reasoning to
-  // head. Without this the set filled with command-only groups that never
-  // rendered one, which is both meaningless and, when it was capped, actively
-  // harmful: unrelated activity spent the budget that a real latch needed.
+  // head. Command-only groups have no reasoning header to remember.
   //
   // EVERY reasoning segment is marked, not just one, because which of them ends
   // up alone is decided later: any other member can be the one that leaves, so
@@ -190,8 +186,8 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // shape, so it is constant for as long as a child is mounted and cannot flip
   // under a growing run.
   //
-  // `headerlessReasoning` below IS shape-derived and CAN flip - that is the axis
-  // #597 failed on, and it is admitted here deliberately, on two conditions.
+  // `headerlessReasoning` can change as the group changes shape. Two
+  // safeguards keep that transition predictable.
   //
   // For a header the reader has SEEN it only ever goes true -> false, which is
   // the safe direction because it ADDS a header. Runs do NOT only grow, so that
@@ -206,12 +202,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // `ReasoningSegment` before changing either.
   const groupIcon = activityGroupIcon(group.segments);
   const GroupIcon = groupIcon.icon;
-  const childKeys = distinctRenderKeys(
-    group.segments.map((segment) => ({
-      kind: segment.kind,
-      id: segmentKey(segment),
-    })),
-  );
+  const childKeys = distinctRenderKeys(group.segments.map(segmentRenderItem));
   const renderChildren = (bodyBoundedByParent: boolean): ReactNode =>
     group.segments.map((segment, index) => (
       <ActivityChildSegment

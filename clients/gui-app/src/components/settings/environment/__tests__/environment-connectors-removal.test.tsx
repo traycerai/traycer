@@ -253,7 +253,6 @@ describe("Removing a connected service", () => {
       expect(isTile(connectorNamed(entry.name))).toBe(false);
       await press(entry.name, actions[actions.length - 1]);
       const first = within(await screen.findByRole("dialog"));
-      // Linear's question names the team.
       const asks =
         id === "linear"
           ? "Disconnect Linear for Acme?"
@@ -338,6 +337,32 @@ describe("Removing a connected service", () => {
       expect(document.querySelector(SPINNER)).toBeNull();
     },
   );
+
+  it("keeps Notion disconnecting when both lists refresh before the write settles", async () => {
+    const { harness } = mountRemovableService({
+      id: "notion",
+      server: pastedTokenServer,
+      events: null,
+      answered: Promise.resolve(),
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await offersDisconnect("Notion");
+    await settled(harness);
+    const row = connectorNamed("Notion");
+    await press("Notion", "Disconnect for Acme");
+    // Both reads finish before React draws them. The dialog has already closed.
+    await holdingNotifications(async () => {
+      confirmDisconnect();
+      expect(standingOf(row)).toBe("Disconnecting");
+      await waitFor(() =>
+        expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+      );
+      await settled(harness);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(standingOf(row)).toBe("Disconnecting");
+    });
+    await waitFor(() => expect(isTile(connectorNamed("Notion"))).toBe(true));
+  });
 
   it("shows progress in Disconnect while the confirmed removal is in flight", async () => {
     const answer = Promise.withResolvers<void>();

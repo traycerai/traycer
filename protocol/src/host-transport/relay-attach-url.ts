@@ -1,4 +1,4 @@
-/**
+/*
  * The scheme gate every relay dial passes, on BOTH legs.
  *
  * The attach grant rides in the dial URL's query string, and everything after
@@ -8,9 +8,7 @@
  * local development default (`transport/remote/config.ts` bakes
  * `ws://localhost:8787/attach`).
  *
- * It lives in the protocol package because the host leg and the client leg
- * build the same grant-in-query URL from the same configured base, and a rule
- * two files apart is a rule that drifts.
+ * Both legs must enforce the same rule when adding the grant to the URL.
  */
 
 /**

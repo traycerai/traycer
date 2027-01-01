@@ -69,11 +69,7 @@ import {
  * a tooltip and no popover at all, because deletion authority is the host's
  * alone.
  *
- * The chip replaced a card above the list. The panel is a fixed height, so
- * every row that card spent was a worktree the list below could not show — and
- * it spent them unconditionally, for a policy that is consulted rarely and
- * changed almost never. A chip costs the list nothing: it rides in a toolbar
- * row that already exists.
+ * Reuse the toolbar in this fixed-height panel to leave room for worktrees.
  *
  * Sits ABOVE `HostScopeGate` in the standalone-toolbar path (the inventory owns
  * that gate), so it makes the two checks the gate would otherwise make for it —
@@ -367,10 +363,6 @@ function autoCleanupChipTone(
 }
 
 /**
- * Everything the card used to hold, in the order it held it: the switch, what
- * cleanup actually does, the threshold, and the schedule with the way into the
- * record of what it did.
- *
  * A policy that deletes nothing has nothing to configure, so the threshold and
  * the schedule are simply absent while it is off — not disabled controls over
  * an inert setting.

@@ -11,16 +11,9 @@ import {
 import type { BrowserViewListenerMap } from "./manager/browser-view-entry";
 
 /**
- * What a browser guest is allowed to navigate to (browser security review, root
- * cause C).
- *
- * `installNavigationGuard` in `app/security.ts` covers the app shell only, so
- * until this existed a guest had no navigation policy at all: `file:`,
- * `javascript:`, `data:`, `devtools:` and the `traycer:` app scheme were all
- * reachable, from a page link and from the renderer-callable `navigate` control
- * action alike. A guest is a browser tab and a browser tab needs exactly two
- * schemes; `about:blank` is the third because provisioning loads it itself to
- * establish the first CDP target.
+ * `installNavigationGuard` covers only the app shell. Check guest links and
+ * renderer navigation actions separately. In addition to HTTP and HTTPS,
+ * allow `about:blank` so provisioning can establish the first CDP target.
  *
  * The check is a scheme allow-list rather than a deny-list on purpose: a
  * deny-list is a list of the schemes somebody thought of.

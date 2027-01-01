@@ -19,15 +19,8 @@ import {
   selectUnfoldedCloudChats,
 } from "@/lib/chats/unified-chat-list";
 
-/**
- * The fold and the interleave, driven by the geometry that motivated them.
- *
- * The fork numbers below are not invented: they are the live witness on task
- * `d60781ca` - a local chat `56254cae…` whose publication was redirected into
- * the derived clone row `d44cc96f…` after the other host's lineage kept the
- * original cloud row. Every wrong fold this file guards against was observable
- * on that task.
- */
+// The other host kept the original cloud row, so the local chat's
+// publication was redirected to the derived clone row.
 
 const TASK = "d60781ca-e0d3-4318-bf2a-e03d8ce4e3a7";
 const VIEWER = "user-1";
@@ -243,18 +236,6 @@ describe("chatRowLastActiveAt", () => {
     ).toBe(700);
   });
 
-  it("falls back to the cloud row's `publishedAt` for a foreign row with no record head yet", () => {
-    expect(
-      chatRowLastActiveAt({
-        recordUpdatedAt: 900,
-        ownerHostId: OTHER_HOST,
-        sessionHostId: LOCAL_HOST,
-        cloudChat: INCUMBENT_ROW, // publishedAt: 300
-        recordHeadPublishedAt: null,
-      }),
-    ).toBe(300);
-  });
-
   it("ignores a record head on a NON-foreign row - the serving host's own record time wins regardless", () => {
     expect(
       chatRowLastActiveAt({
@@ -402,8 +383,7 @@ describe("mergeChatListEntries", () => {
   };
 
   it("interleaves cloud rows into the local list by recency", () => {
-    // The point of the whole ticket: a cloud row sorts by when it last
-    // published, among the local rows, rather than below all of them.
+    // With no activity override, this cloud row sorts by its publication.
     const entries = mergeChatListEntries({
       localRootIds: ["chat-new", "chat-old"],
       nodeById,

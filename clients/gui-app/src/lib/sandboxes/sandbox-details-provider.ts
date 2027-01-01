@@ -628,8 +628,7 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
     events.push({ at: summary.frozenAt, label: HOST_FROZEN_WORD, value: "" });
   }
   if (summary.keptBy !== null) {
-    // The summary carries no keep time, and `lastTransitionAt` moves on
-    // every later transition.
+    // Later transitions overwrite lastTransitionAt, so it cannot date Kept.
     events.push({
       at: null,
       label: "Kept",
@@ -783,8 +782,7 @@ function detailsStatus(summary: SandboxSummary): DetailsStatus {
 function detailsHistory(entry: SandboxDetailsEntry): DetailsHistory {
   return {
     readerScope: "full",
-    // The drawer's history is timed; Kept, which carries no time, stays in
-    // the Status rows.
+    // Untimed Kept events stay in Status and skip the drawer history.
     entries: entry.history.flatMap((event) =>
       event.at === null
         ? []

@@ -29,10 +29,7 @@ const EMPTY_INDICATORS: SurfaceNotificationIndicators = {
 };
 
 /**
- * A provider's indicator map, held in a store rather than as the context value.
- * The store's identity never changes, so a new answer reaches only the readers
- * whose selection changed: a 2,000-chat sidebar re-renders the rows whose
- * indicator an answer altered, not every row.
+ * Keep the store stable so only readers whose selection changes rerender.
  */
 export type NotificationIndicatorsStore =
   StoreApi<SurfaceNotificationIndicators>;
@@ -100,7 +97,6 @@ export function useSurfaceNotificationIndicatorState(
   return useNotificationIndicatorsSelector(select, sameIndicatorState);
 }
 
-/** A chat, read under the host it is served from. */
 export interface ChatFailureEntity {
   readonly epicId: string;
   readonly chatId: string;
@@ -123,12 +119,9 @@ const chatFailuresCache = new WeakMap<
 const EMPTY_CHAT_FAILURES: ReadonlyMap<string, boolean> = new Map();
 
 /**
- * Whether each of `entities` shows the classic per-chat failure: what
- * {@link useSurfaceNotificationIndicatorState} reads for that chat under its
- * host (the host's unread turn failure, cleared when read or by a newer
- * success, or the chat's unread app-local failure), wherever a chat's icon
- * draws the failure tone. Keyed by `chatFailureKey`; an answer equal to the
- * last is the same map, so a change to any other entity re-renders nothing.
+ * Combine each host's unread turn failures with unread local failures.
+ * The host failure clears when read or superseded by a success. Reuse
+ * equal maps keyed by chatFailureKey to avoid rerendering unrelated rows.
  */
 export function useChatFailures(
   entities: ReadonlyArray<ChatFailureEntity>,
@@ -179,9 +172,7 @@ export function useChatFailures(
 }
 
 /**
- * {@link useChatFailures}, read from `indicators` rather than from the
- * indicators provided above: for a surface that folds its own per-host
- * answers for `entities` without providing them to everything below it.
+ * Use the surface's own per-host answers without replacing the provider.
  */
 export function useChatFailuresIn(
   entities: ReadonlyArray<ChatFailureEntity>,
@@ -211,11 +202,8 @@ const NO_LOCAL_FAILURES: UnreadLocalFailures = {
 };
 
 /**
- * Whether an entity holds a message a bot sent the person that they have not
- * read and that stands out: its `unreadDone` under `originHostId`, the same value
- * {@link useSurfaceNotificationIndicatorState} reads for it. A reader selects
- * this one boolean, so it re-renders only when it changes and reads no
- * app-local notice: a reply is the host's alone.
+ * Check unread replies under originHostId using the highlighting preference.
+ * App-local notices cannot establish an unread bot reply.
  */
 export function useUnreadReply(
   entity: HostNotificationsEntityRef,
@@ -237,10 +225,8 @@ export function useUnreadReply(
 }
 
 /**
- * Whether each of `entities` holds a message a bot sent the person that they
- * have not read and that stands out: the chat's `unreadDone` under its host, as
- * {@link useUnreadReply} reads it. Keyed by `chatFailureKey`; an answer equal
- * to the last is the same map.
+ * Map chatFailureKey to highlighted unread replies from the host.
+ * Reuse the previous map when the results match.
  */
 export function useChatUnreadReplies(
   entities: ReadonlyArray<ChatFailureEntity>,
@@ -272,7 +258,6 @@ export function useChatUnreadReplies(
   return useNotificationIndicatorsSelector(select, sameFailures);
 }
 
-/** Each of `entities`' failure tone, by `chatFailureKey`. */
 function chatFailuresIn(
   entities: ReadonlyArray<ChatFailureEntity>,
   localFailures: ReadonlyArray<UnreadLocalFailures>,

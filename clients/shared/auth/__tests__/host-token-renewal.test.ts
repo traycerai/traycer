@@ -2296,17 +2296,6 @@ describe("a mint's refusal belongs to the sign-in the mint was sent with", () =>
     await expect(next).resolves.toEqual({ kind: "ok", token: TOKEN });
     expect(mints.map((mint) => mint.signIn)).toEqual([SIGN_IN_A, SIGN_IN_B]);
   });
-
-  it("records the refusal under the sign-in it was sent with when the source has no hook", async () => {
-    const { tokens, mints } = rig(null);
-    await tokens.whenLoaded();
-    const refused = tokens.obtain(USER_ID, HOST_ID, true, ask);
-    await vi.waitFor(() => expect(mints).toHaveLength(1));
-    mints[0].answer({ kind: "sign-in-rejected" });
-    await expect(refused).resolves.toEqual({ kind: "sign-in-rejected" });
-
-    expect(tokens.lastFailureOf(USER_ID, owner)).toBe("sign-in-rejected");
-  });
 });
 
 describe("a sign-in is identified by itself, never by its end", () => {

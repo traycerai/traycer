@@ -7,7 +7,6 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 
-/** The line over a table: its search, "Filter", "Group by" and how many rows there are. */
 export function TableToolbar(props: {
   readonly children: ReactNode;
 }): ReactNode {

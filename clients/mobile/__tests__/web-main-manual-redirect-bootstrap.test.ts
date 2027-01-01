@@ -7,6 +7,7 @@ const boot = vi.hoisted(() => ({
   onRender: null as (() => void) | null,
   hostOptions: [] as unknown[],
   setSharingEnvironment: vi.fn(),
+  setStagingBuild: vi.fn(),
 }));
 const sentrySdk = vi.hoisted(() => {
   const workerIntegration = { name: "WebWorker" };
@@ -84,6 +85,7 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
     setMobileAppPlatform: vi.fn(),
     setNativeCompositionEnd: vi.fn(),
     setPhoneLayoutOnly: vi.fn(),
+    setPhoneStagingBuild: boot.setStagingBuild,
     setRetentionProfile: vi.fn(),
   }));
   return lineage;
@@ -102,6 +104,7 @@ vi.mock("@traycer-clients/gui-app", () => ({
   setMobileAppPlatform: vi.fn(),
   setNativeCompositionEnd: vi.fn(),
   setPhoneLayoutOnly: vi.fn(),
+  setPhoneStagingBuild: vi.fn(),
   setRetentionProfile: vi.fn(),
 }));
 vi.mock("@traycer-clients/shared/host-client/remote-fetcher", () => ({
@@ -194,6 +197,7 @@ afterEach(() => {
   boot.request.mockReset();
   boot.hostOptions = [];
   boot.setSharingEnvironment.mockReset();
+  boot.setStagingBuild.mockReset();
   window.sessionStorage.removeItem(WINDOW_LINEAGE_KEY);
   window.name = "";
   document.head.replaceChildren();
@@ -325,6 +329,11 @@ describe("mobile entry fetch installation", () => {
       expect(sentrySdk.addIntegration.mock.calls.length).toBe(integrationCalls);
       expect(window.fetch).toBe(webPlatformFetch);
       await webRender.rendered;
+      expect(boot.setStagingBuild.mock.calls).toEqual([
+        [false],
+        [false],
+        [false],
+      ]);
     } finally {
       globalThis.fetch = originalFetch;
       window.fetch = originalFetch;
@@ -357,6 +366,7 @@ describe("a staging entry's runner host", () => {
     expect(boot.setSharingEnvironment).toHaveBeenCalledExactlyOnceWith(
       "staging",
     );
+    expect(boot.setStagingBuild).toHaveBeenCalledExactlyOnceWith(true);
     expect(boot.hostOptions).toHaveLength(1);
     const options = boot.hostOptions[0];
     if (typeof options !== "object" || options === null) {

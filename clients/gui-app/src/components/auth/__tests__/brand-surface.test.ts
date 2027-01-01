@@ -103,9 +103,7 @@ describe("brand dark ground", () => {
     // mechanism from the iOS storyboard and therefore a separate way for the
     // two platforms to disagree about the same colour.
     const png = readFileSync(ANDROID_SPLASH);
-    // IHDR is fixed-length and first, so the first IDAT-independent pixel read
-    // is simpler than decoding: assert it is a 24-bit truecolour PNG and that
-    // its only colour is the ground.
+    // The first chunk is IHDR, with the truecolour type at byte offset 25.
     expect(png.subarray(1, 4).toString("ascii")).toBe("PNG");
     expect(png[25]).toBe(2);
 

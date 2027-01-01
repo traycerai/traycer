@@ -348,7 +348,7 @@ interface BrowserViewManagerOptions {
    * started there (see {@link BrowserViewManager.acceptTab}).
    */
   readonly isCurrentPrimaryPartition: (partition: string) => boolean;
-  /** Platform used to resolve reserved chords (BT-301). */
+  /** Platform used to resolve reserved chords. */
   readonly hostPlatform: HostPlatform;
 }
 
@@ -1739,12 +1739,8 @@ export class BrowserViewManager {
   /**
    * Closes the native guests the closing window OWNS, and only those.
    *
-   * It used to widen: one guest in this window pulled in every guest of that
-   * guest's whole session, in every window. That was safe while a session's
-   * native tabs could only ever live in one window. They cannot now - the host
-   * elects a native route per scope AND window, so one session's tabs are
-   * split across windows by design - and the widened close would destroy the
-   * other window's live tabs, while the host is rebinding onto them.
+   * The host selects a native route per scope and window. Closing an entire
+   * session could destroy live tabs in another window during rebinding.
    *
    * Ownership is per guest, and `lifecycleWindowId` is precisely who owns one.
    */
@@ -1784,7 +1780,7 @@ export class BrowserViewManager {
     entry.surfaceBindingId = null;
     entry.rendererResetPending = false;
     // LAST, once every field the reading depends on has moved: `viewed` is
-    // read off the entry now (H10), so a detach that emitted nothing would
+    // read off the entry, so a detach that emitted nothing would
     // leave the host believing a tile is still showing this guest. `attachSurface`
     // emits for the same reason on the way in.
     this.emitStatus(entry);
@@ -2282,7 +2278,7 @@ export class BrowserViewManager {
     // Refusing a link is a local notice. The tab did not change state.
     if (kind === "connector-refusal") return;
     // The same reading, to the process that owns the host stream. It becomes
-    // `electronTabState` there (H10); the renderer's copy above is tile chrome.
+    // `electronTabState` there. The renderer's copy above is tile chrome.
     const reading = { ...change, inUse: this.pageUse.isInUse(entry) };
     for (const listener of this.nativeTabStatusListeners) listener(reading);
   }
@@ -2308,10 +2304,6 @@ export class BrowserViewManager {
    * with bookkeeping to drop and the manager does not know which one that is -
    * `lifecycleWindowId` has already been read by then, and a birth's id is the
    * only thing that identifies its holder.
-   *
-   * Its own disposer, for the reason `onNativeTabStatusChange` has one: a
-   * stream that closes stops hearing without touching another stream's
-   * subscription.
    */
   onNativeTabTransferred(
     listener: (transfer: BrowserViewNativeTabTransfer) => void,

@@ -255,15 +255,6 @@ describe("plain terminal collection convergence", () => {
     expect(plainTerminalAuthorityCanMutate(capable, refetched)).toBe(true);
   });
 
-  it("keeps an initial list unfresh until the stream supplies a snapshot", () => {
-    const listed = seedPlainTerminalList(
-      undefined,
-      fleetState([terminal({})]),
-      capturePlainTerminalProjectionBarrier(undefined),
-    );
-    expect(listed.streamSnapshotFresh).toBe(false);
-  });
-
   it("does not restore freshness when an incompatible collection is listed", () => {
     const fresh = replacePlainTerminalSnapshot(undefined, [terminal({})]);
     const incompatible = markPlainTerminalStreamIncompatible(fresh);

@@ -19,13 +19,8 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 
-/**
- * The landing composer's placement for a draft opened FOR a host (Settings ▸
- * Mobile simulators' "Set up with an agent"): the draft's own host wins over
- * the window's pin and the effective host, stays put when that host dies,
- * and Send then refuses instead of creating the task elsewhere. Same
- * harness as `use-epic-conversation-placement.test.tsx`.
- */
+// A named landing draft's host takes precedence over the window pin and
+// effective host. If it dies, keep the target and refuse Send.
 
 vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
   (await import("./new-task-host-seams")).newAccountFactsModule(

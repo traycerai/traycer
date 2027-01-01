@@ -42,7 +42,6 @@ export interface ShellConfigSnapshot {
  */
 export interface ShellCommandCallbacks {
   readonly onSuccess: () => void;
-  /** Called with the save's error. */
   readonly onError: (error: unknown) => void;
 }
 
@@ -55,7 +54,6 @@ export interface ShellConfigController {
    * without a way to load the rows.
    */
   readonly configError: Error | null;
-  /** Re-issue the failed reads. */
   readonly retryConfig: () => void;
   readonly shells: readonly ConfigDetectedShell[];
   /**

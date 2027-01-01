@@ -982,7 +982,6 @@ describe("chat find adapter", () => {
       ),
     ]);
 
-    // The active match stays on the original (now second) occurrence.
     expect(adapter.getSnapshot()).toMatchObject({
       current: 2,
       total: 2,
@@ -995,7 +994,6 @@ describe("chat find adapter", () => {
         matchKey: "row-1:body-unit:1",
       }),
     );
-    // Streaming rescans reconcile in place; no second navigation occurs.
     expect(revealMatch).toHaveBeenCalledTimes(1);
   });
 
@@ -1125,10 +1123,8 @@ describe("chat find adapter", () => {
     expect(adapter.getSnapshot().total).toBe(0);
     expect(adapter.getSnapshot().query).toBe("");
     expect(reconcileMatch).not.toHaveBeenCalled();
-    // The closed-find fast path never invokes the row supplier.
     expect(getRowsCalls()).toBe(closedGetRowsCalls);
 
-    // Reopening still works: a fresh search scans the current rows again.
     void adapter.search({ requestId: 3, query: "alpha", matchCase: false });
     expect(adapter.getSnapshot().total).toBe(4);
   });
@@ -1371,12 +1367,10 @@ describe("chat find adapter", () => {
     expect(getRowsCalls()).toBe(0);
     expect(adapter.getSnapshot().total).toBe(0);
 
-    // Opening the search is the first time rows are projected.
     void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
     expect(getRowsCalls()).toBe(1);
     expect(adapter.getSnapshot().total).toBe(1);
 
-    // While open, a streaming message change rebuilds rows once to rescan.
     setRows([testRow("row-1", "unit-1", "alpha beta gamma delta alpha")]);
     expect(getRowsCalls()).toBe(2);
     expect(adapter.getSnapshot().total).toBe(2);

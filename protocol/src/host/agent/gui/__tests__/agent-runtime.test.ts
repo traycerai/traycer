@@ -14,11 +14,7 @@ import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundat
 
 describe("agent runtime stream schema", () => {
   it("carries every persisted permission mode, `auto` included", () => {
-    // Asserted against the persisted enum rather than a restated tuple, which
-    // is the point of the change this replaces: a hand-written copy here fell
-    // silently behind when `auto` was added, leaving the mode unrepresentable
-    // at the seam every adapter reads it from. Comparing to the source of truth
-    // is what makes the next addition impossible to miss.
+    // Compare with the persisted enum so new modes cannot be missed.
     expect(runtimePermissionModeSchema.options).toEqual([
       ...ALL_PERMISSION_MODES,
     ]);
@@ -551,8 +547,7 @@ describe("pre-fallback frozen runtime-event freezes (released chat.subscribe@1.0
   // chat.subscribe minor binds must itself route through the frozen error /
   // turn.interrupted members above, not the live ones - a union that lists
   // its members explicitly but points at a live, still-growing member is
-  // "frozen" in name only. This is exactly the gap the coordinator found and
-  // fixed in this ticket's own protocol half.
+  // frozen in name only.
   it("runtimeEventSchemaPreFallback (the union every released line binds) strips failure on both terminal members", () => {
     const parsedError = runtimeEventSchemaPreFallback.parse(errorWithFailure);
     expect(parsedError.type === "error" && "failure" in parsedError).toBe(

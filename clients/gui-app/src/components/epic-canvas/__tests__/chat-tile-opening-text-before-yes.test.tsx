@@ -28,6 +28,7 @@ import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { BOX_LISTS } from "./chat-tile-box-lists";
 import { assistantRecord } from "./chat-tile-courier-reactions-fixtures";
 import {
+  emitPaged,
   highlighted,
   jumpTo,
   mountedRow,
@@ -42,6 +43,7 @@ import {
   botChat,
   cleanUpPagedTileTest,
   connect,
+  emitTextAhead,
   loadingState,
   NEWEST,
   placeholdersOnScreen,
@@ -127,6 +129,18 @@ afterEach(() => {
 
 describe("before the host says yes", () => {
   const SHOWN = VIEWS[0];
+
+  it("keeps an empty bot on screen while its host checks access", async () => {
+    const { stream, chat } = await open(SHOWN, Promise.resolve());
+    const empty = { ...chat, messages: [], skeleton: [] };
+    emitTextAhead(stream, empty, 0, []);
+    await settleLegendList();
+    const title = screen.getByText(CHAT_ARTIFACT.name);
+
+    emitPaged(stream, empty, 0, []);
+    await settleLegendList();
+    expect(screen.getByText(CHAT_ARTIFACT.name)).toBe(title);
+  });
 
   it("asks for nothing of the chat but its rows, whatever the reader does", async () => {
     const { stream, chat, asked } = await open(SHOWN, Promise.resolve());

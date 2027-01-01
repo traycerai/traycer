@@ -11,12 +11,6 @@ const BIT_CAN_SCROLL_DOWN = 4;
 
 export type ComposerScrollFade = "none" | "top" | "bottom" | "both";
 
-function editorIn(frame: HTMLDivElement | null): HTMLElement | null {
-  return frame === null
-    ? null
-    : frame.querySelector<HTMLElement>(EDITOR_SELECTOR);
-}
-
 function readOverflowMask(editor: HTMLElement | null): number {
   if (editor === null) return 0;
   const overflows =
@@ -94,7 +88,7 @@ export function useComposerEditorOverflow(enabled: boolean): {
         observedBlocks = blocks;
       };
       const trackEditor = (): void => {
-        const editor = editorIn(frame);
+        const editor = frame.querySelector<HTMLElement>(EDITOR_SELECTOR);
         if (editor === observedEditor) return;
         if (observedEditor !== null) {
           resize.unobserve(observedEditor);

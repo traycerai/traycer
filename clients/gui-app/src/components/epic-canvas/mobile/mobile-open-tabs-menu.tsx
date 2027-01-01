@@ -238,7 +238,6 @@ function OpenTabsListBody(props: {
   );
 }
 
-/** A bot's or a thread's tab: its mark, its name, its state and its close. */
 function TaskTabRow(props: {
   readonly chatId: string;
   readonly epicId: string;

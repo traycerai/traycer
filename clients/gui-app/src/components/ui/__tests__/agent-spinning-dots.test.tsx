@@ -23,12 +23,7 @@ function advanceClock(ms: number): void {
   });
 }
 
-/**
- * Which frame shows, and when, is what a box writing each glyph into one text
- * node did too: those cases hold the spinner to that. "changes frames by
- * restyling alone" is the one that tells the two apart. Layout, painted pixels
- * and copied text are `browser-tests/agent-spinner-frames.spec.ts`'s.
- */
+// See browser-tests/agent-spinner-frames.spec.ts for layout, paint and copy.
 describe("AgentSpinningDots", () => {
   it("shows the first frame on mount and the second once 80 ms have passed", () => {
     render(
@@ -39,7 +34,6 @@ describe("AgentSpinningDots", () => {
       />,
     );
     const node = screen.getByTestId("spinner");
-    // AGENT_SPINNER_PRESETS.dots.frames[0], intervalMs 80.
     expect(visibleSpinnerFrames(node)).toEqual(["⠋"]);
 
     advanceClock(79);
@@ -57,7 +51,6 @@ describe("AgentSpinningDots", () => {
         variant="static"
       />,
     );
-    // AGENT_SPINNER_PRESETS.static.frames[0], intervalMs 0.
     expect(visibleSpinnerFrames(screen.getByTestId("spinner"))).toEqual(["⠿"]);
   });
 

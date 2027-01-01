@@ -200,14 +200,9 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
   }
 
   /**
-   * {@link snapshotHostTransition} for EVERY host this coordinator serves.
-   *
-   * An identity transition is not a statement about one host: the request
-   * context is shared by every requester the client hands out, so work issued
-   * under the outgoing credential is stale wherever it was aimed. This is
-   * what the per-host snapshot became when the active slot was deleted
-   * (redesign D17 / P4.2) - there is no privileged host left to name, and
-   * naming one was always the narrower claim.
+   * Apply {@link snapshotHostTransition} across all hosts. Requesters
+   * share one context, so an identity change makes reads under the old
+   * credential stale on every host.
    */
   snapshotAllTransitions(): HostTransitionAbortSnapshot {
     return this.snapshotTransition(() => true);
@@ -394,15 +389,9 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
       return null;
     }
 
-    // An active job whose own controller was aborted is not joined. Nobody is
-    // waiting on it any more - its last waiter detached, or its read was
-    // cancelled - and it stays active only until its raw call settles, which
-    // a transport that cannot recall a sent request (the remote session) does
-    // when the host answers. Attached to it, this request would be handed an
-    // answer to a request its caller never made: for `providers.awaitLogin`,
-    // the end of the sign-in attempt the caller had just cancelled. It goes
-    // behind that job instead: onto the queued tail when there is one, else
-    // as a job of its own.
+    // A remote transport may still deliver a cancelled job's answer
+    // after its last waiter leaves. Queue behind it until it settles,
+    // joining the tail if it has the same authority domain.
     if (
       queue.active !== null &&
       !queue.active.controller.signal.aborted &&

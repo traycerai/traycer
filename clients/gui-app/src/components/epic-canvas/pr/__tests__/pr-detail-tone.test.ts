@@ -11,9 +11,7 @@ import {
  */
 describe("prChecksTone / formatPrChecksValue - contexts outside the buckets", () => {
   it("does not report a green run when every check settled outside the buckets", () => {
-    // Four checks, all skipped/neutral/cancelled. Before this was handled,
-    // the tone fell through to "ok" and the value read "0 passed" - a green
-    // dot next to a count of zero passes.
+    // Skipped, neutral and cancelled checks contribute no passes.
     const counts = { passed: 0, failing: 0, pending: 0, total: 4 };
     expect(prChecksTone(counts)).toBe("none");
     expect(formatPrChecksValue(counts)).toBe("4 checks");

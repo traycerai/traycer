@@ -60,19 +60,9 @@ import {
  * has it in hand - another mount is reading it now, or a mount of this
  * renderer settled it and the settlement still stands (its mirror is still in
  * the landing store, or it settled without one and the row has not been
- * republished since). The coordinator is the ONLY memory consulted: this hook
- * mounts on the landing page and in every tab, and a per-mount set once kept
- * beside it is what made each mount a full fan-out through the host, N-fold
- * when N tabs restored at once. Kept as a second vote it was also wrong
- * whenever the coordinator forgot a head on purpose: a republication of the
- * same digest, or a mirror removed by any road but the absence sweep (a
- * delete, a stash retirement, another owner's row installed over its id). The
- * mount that had read the head held the key, so the one mount that would
- * have restored the mirror skipped it until it remounted. Every reason the
- * coordinator forgets a head is a reason to read it again, and the
- * coordinator's record covers every reason to skip (a read in flight, a
- * settled mirror still present, a refusal or install that settled without
- * one), so a mount keeps no vote of its own. Ownership never moves, so a row
+ * republished since). Landing and tab mirrors share the coordinator. A
+ * per-mount cache could duplicate reads or skip a needed reread after
+ * republication or mirror removal. Ownership never moves, so a row
  * whose owner differs from the listing is a different row under the same id,
  * and a different coordinator key.
  */
@@ -211,10 +201,7 @@ export function useCloudDraftsIngest(
     // foreign, and its older absence sweep judges the row's mirror by the
     // same fence, so a positive listing here that left no fence would let
     // that sweep drop a published row whose owning session had since
-    // unmounted. Before the coordinator held the record, a mount's first
-    // walk reserved every head because it read every head; this keeps that
-    // ordering for the heads it now skips, at the cost of one map write per
-    // listed row per walk. The SWEEP fence, not the ingest fence: the ingest
+    // unmounted. Reserve the sweep fence even for skipped heads. The ingest
     // fence is also the apply's supersession check, and a walk that merely
     // lists a row must not abandon the apply another mount has in flight
     // for it. A head this run reads reserves the ingest fence itself,
@@ -252,9 +239,6 @@ export function useCloudDraftsIngest(
       }
     }
     const startRead = (summary: CloudChatSummary): void => {
-      // The owner-led identity key plus the head, the coordinator's own key
-      // for the claim below: what teardown abandons if the read is still
-      // undecided then.
       const key = cloudDraftHeadKey(summary);
       unsettledKeys.set(key, summary);
       // Claimed process-wide BEFORE the read: a second mount walking the same

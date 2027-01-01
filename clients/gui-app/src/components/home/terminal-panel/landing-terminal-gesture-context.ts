@@ -5,20 +5,12 @@ import type { HomeWorkspaceSource } from "@/components/home/host-workspace-selec
 import type { LandingTerminalAvailability } from "./landing-terminal-availability";
 
 /**
- * The routing target every landing-terminal consumer acts on. It is the ONLY
- * shape a consumer may read host/client/workspace/availability from: the
- * provider is the single reader of live focus/probe/runtime state, so a
- * consumer literally has no live value in scope to accidentally use. That is
- * what makes the terminal-gesture snapshot leak-proof by construction rather
- * than by auditing each consumer.
- *
- * - While a gesture is PENDING (panel opened / `+`): draft, host,
- *   availability, and client are captured at panel-open. The provider keeps
- *   reading folder metadata from that captured draft so an open chooser tracks
- *   pin/add/remove changes without following newly focused draft or host state.
- * - While NO gesture is pending: the fields are live focus (normal non-gesture
- *   operation), with `client` the app-wide default client and `generation` 0 —
- *   nothing outside a gesture changes.
+ * Read routing through the provider. A pending gesture captures draft,
+ * host, client and initial availability. Availability can change while
+ * the captured host stays selected. Folder metadata stays live for that
+ * draft and host while the panel stays open. Generation zero follows
+ * composer placement unless a request for this page or an unscoped
+ * request targets another host.
  */
 export interface LandingTerminalTarget {
   readonly draftId: string | null;

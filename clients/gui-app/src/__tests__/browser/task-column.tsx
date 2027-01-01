@@ -27,6 +27,7 @@ import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mo
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
+import { taskContextsAt14 } from "@/lib/history-composition/test-support/history-wire-fixtures";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -209,9 +210,26 @@ recordNegotiatedHostManifest(HOST_ID, {
   ...(PAGE_PARAMS.get("dashboard") === "1"
     ? { "host.factory.metrics": { major: 1, minor: 0 } }
     : {}),
+  "epic.getTaskContexts": { major: 1, minor: 4 },
   "worktree.listAllForHost": { major: 1, minor: 7 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "epic.getTaskContexts": ({ taskIds }) =>
+    taskContextsAt14(
+      taskIds,
+      taskIds.map((taskId) =>
+        taskId === EPIC_ID
+          ? {
+              kind: "local-home-found",
+              taskId,
+              title: TASK_TITLE,
+              userId: OWNER_ID,
+              recentAt: NOW,
+              pinned: false,
+            }
+          : { kind: "confirmed-absent", taskId },
+      ),
+    ),
   "worktree.listAllForHost": () => ({
     worktrees: Array.from({ length: taskWorktreeCount }, (_unused, index) =>
       taskWorktree(index),

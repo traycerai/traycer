@@ -16,15 +16,8 @@ const SEEDED_PROFILE_REFRESH_MS = 15 * 60 * 1000;
  * of its own (unlike the main chat composer), so a source's profileId that
  * was tombstoned since it last ran must be caught HERE, at seed time.
  *
- * `client` is caller-resolved and passed in explicitly rather than looked up
- * internally (e.g. via `useProvidersList`, which binds to the app-wide
- * ACTIVE host) - per CLAUDE.md's host-scoping rule, a hook must never
- * silently bind to a different host scope than the one its consumer
- * actually targets. `chat-fork-dialog.tsx` creates on the TAB host
- * (`useEpicCreateChatForHost` -> `useTabHostClient`), so it passes a tab-
- * scoped client. Active host and tab host can genuinely diverge (a tab bound to a non-default host) - using the
- * wrong one would validate against profiles that don't even exist on the
- * host the fork is about to run on.
+ * The fork dialog passes the selected destination's client through the
+ * toolbar. Its profiles may differ from the tab's or active host's.
  */
 export function useResolvedSeededProfileId(
   harnessId: GuiHarnessId,

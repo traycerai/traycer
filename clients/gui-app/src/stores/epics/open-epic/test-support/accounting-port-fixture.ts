@@ -2,13 +2,9 @@
  * A recording {@link EpicRuntimeAccountingPort}, for the suites that drive the
  * accounting seam without the real books.
  *
- * type that fixtures MIRROR by hand, so every member added to it is a compile
- * error at each of them. It records rather than merely absorbing because the
- * seam's whole claim is about WHICH call a push turns into - a port that
- * swallowed everything would let a settle routed to the wrong member pass.
+ * Recording catches calls routed to the wrong member.
  *
- * `registerBooks` keeps the source, which is what lets a test call back into
- * the runtime's four inbound members the way the accountant does.
+ * `registerBooks` retains the source so tests can issue accountant callbacks.
  */
 import type {
   EpicRuntimeAccountingPort,

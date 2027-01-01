@@ -41,7 +41,6 @@ const PROVIDER = join(
   "src/components/epic-canvas/dnd/root-dnd-provider.tsx",
 );
 
-/** State a finished gesture must not leave behind. */
 const TEARDOWN_ASSIGNMENTS = [
   "activeTileDrag = null",
   "activeHeaderStripSession = null",
@@ -53,14 +52,8 @@ function providerSource(): string {
 }
 
 /**
- * Slice a `useCallback` body from its declaration to the start of its dependency
- * array.
- *
- * Matching on `"}, [deps];"` would couple this guard to the exact dependency
- * list, so adding one dependency to an unrelated hook would break a test about
- * teardown. A top-level `useCallback` closes either inline (`"\n  }, ["`) or,
- * when prettier breaks the arguments, with the array alone on a line at four
- * spaces (`"\n    ["`); both say nothing about what is inside the brackets.
+ * Match either Prettier layout at the opening bracket so changes to unrelated
+ * hook dependencies cannot break the teardown check.
  */
 function callbackBody(source: string, declaration: string): string {
   const start = source.indexOf(declaration);
@@ -73,7 +66,6 @@ function callbackBody(source: string, declaration: string): string {
   return source.slice(start, start + end);
 }
 
-/** The body of `endGesture`, from its declaration to its dependency array. */
 function endGestureBody(source: string): string {
   return callbackBody(source, "const endGesture = useCallback(");
 }
@@ -84,15 +76,12 @@ describe("gesture teardown is centralised", () => {
     for (const assignment of TEARDOWN_ASSIGNMENTS) {
       expect(body).toContain(assignment);
     }
-    // The store reset too - a gesture that ends without it leaves the dnd
-    // store publishing a dead drag into the next gesture.
+    // A missed store reset publishes the old drag into the next gesture.
     expect(body).toContain("dragEnded()");
   });
 
   it("no teardown assignment appears outside endGesture", () => {
-    // This is the guard. Before the fix these statements were duplicated across
-    // three blocks that had already drifted - one was written twice at two
-    // indent levels - and two early returns performed a shortened subset.
+    // Separate teardown blocks can drift on early returns.
     const source = providerSource();
     const body = endGestureBody(source);
     for (const assignment of TEARDOWN_ASSIGNMENTS) {
@@ -109,9 +98,8 @@ describe("gesture teardown is centralised", () => {
     const source = providerSource();
     const dragEndStart = source.indexOf("const handleDragEnd = useCallback(");
     expect(dragEndStart).toBeGreaterThan(-1);
-    // Both callbacks together: drag-end's five exits plus cancel's one. Ending
-    // the slice at handleDragCancel's dependency array rather than at a literal
-    // `"}, [endGesture]);"` keeps this independent of that dependency list.
+    // Count five drag-end exits plus cancel, independent of the dependency
+    // list.
     const cancelBody = callbackBody(
       source,
       "const handleDragCancel = useCallback(",
@@ -125,13 +113,8 @@ describe("gesture teardown is centralised", () => {
     const calls = lifecycle.split("endGesture();").length - 1;
     expect(calls).toBe(6);
 
-    // COUNT, not adjacency. This asserts how many bare `return;` statements
-    // drag-end contains, which is not the same as proving each one is preceded
-    // by teardown - checking that would need the source parsed, not split. It
-    // still does the job it is here for: the fix left exactly three, so ADDING
-    // an early return turns this red and forces whoever added it to look at
-    // whether their exit calls `endGesture()`. Update the number only together
-    // with the `endGesture();` count above.
+    // Counts cannot prove teardown precedes each return. Check new exits
+    // manually and update both counts together.
     const dragEndBody = source.slice(
       dragEndStart,
       source.indexOf("const handleDragCancel", dragEndStart),

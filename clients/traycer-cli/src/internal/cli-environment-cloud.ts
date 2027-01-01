@@ -313,9 +313,7 @@ function createEnvironmentCloud(
     if (current === sent) {
       const joined = taskRefresh;
       const ownDemand = () => request.stillCurrent?.() !== false;
-      const run = (
-        stillWanted: () => boolean,
-      ): Promise<OwnRefresh | "spent"> =>
+      const run = (stillWanted: () => boolean): Promise<OwnRefresh | "spent"> =>
         !stillWanted()
           ? Promise.resolve("spent")
           : recover(sent, signal, stillWanted);

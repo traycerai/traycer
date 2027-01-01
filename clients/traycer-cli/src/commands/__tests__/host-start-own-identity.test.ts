@@ -31,13 +31,8 @@ const ownProcessStartIdentityAsyncMock = vi.hoisted(() =>
   vi.fn(async () => VALID_ASYNC_IDENTITY),
 );
 
-// The supervisor stamps `supervisorStartIdentity` from the SYNC
-// own-identity read (`ownProcessStartIdentity`), which caches a failed first
-// probe for the whole life of the process. `ownProcessStartIdentity` below
-// models exactly that failed first sync probe; `ownProcessStartIdentityAsync`
-// is the retrying async reader the fix binds `lifecycle.ownStartIdentity` to.
-// It does not exist on the real module today - it is added here as a mock
-// override, standing in for the export the fix will add.
+// Model a failed first probe. The synchronous reader cannot retry, but
+// the async reader can recover the token and populate the shared cache.
 vi.mock("../../store/process-identity", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../store/process-identity")>();
@@ -67,10 +62,6 @@ describe("defaultRunHostStartDeps.lifecycle.ownStartIdentity", () => {
 
     const identity = await defaultRunHostStartDeps.lifecycle.ownStartIdentity();
 
-    // On head, `ownStartIdentity` is `() => ownProcessStartIdentity()`
-    // (host-start.ts:843) - synchronous, and this mock's sync read always
-    // fails (`null`). The fix binds it to the async reader instead, which
-    // this mock resolves to a valid token.
     expect(identity).toBe(VALID_ASYNC_IDENTITY);
     expect(ownProcessStartIdentityAsyncMock).toHaveBeenCalledTimes(1);
   });

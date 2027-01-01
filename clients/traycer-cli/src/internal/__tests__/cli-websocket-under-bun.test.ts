@@ -28,7 +28,7 @@ function runUnderBun(): Promise<{
   return new Promise((resolveResult, reject) => {
     const child = spawn("bun", [fixture], {
       cwd: cliDir,
-      env: { PATH: process.env.PATH, HOME: home },
+      env: { PATH: process.env.PATH, HOME: home }, // home-use HOME child Bun WebSocket worker
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

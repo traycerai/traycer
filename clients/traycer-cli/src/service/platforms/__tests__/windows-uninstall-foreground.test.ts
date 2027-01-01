@@ -1,6 +1,6 @@
 import { fixturePid } from "./fixture-pid";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createWindowsController,
   setWindowsAccountSidResolverForTests,
@@ -12,29 +12,12 @@ import {
 import { serviceLabelFor, windowsTaskName } from "../../label";
 import { hostPidMetadataPath } from "../../../store/paths";
 
-// RED sibling (A of a 4-part design - A=this file (Windows backend), B=the
-// stop-intent decorator, C=the command-level surface
-// (`service-uninstall-foreground.test.ts`), D=macOS/Linux, each owned by a
-// different agent). Production is UNCHANGED here: `windows.ts`'s
-// `uninstallService` (`../windows.ts:455-514`) does not accept or read a
-// `leaveForegroundRun` field at all, so it unconditionally runs the
-// scan+kill+pid-removal sequence regardless of what is passed in
-// `UninstallServiceOptions`.
-//
-// Target design this suite is written against (not yet implemented):
-// `uninstallService`, when `options.leaveForegroundRun !== null`, must KEEP
-// `schtasks /End`/`/Delete`, the launcher `rm` and the folder cleanup, but
-// SKIP `killVerifiedProcessTree` (the slot scan + handle-bound kill) and
-// SKIP `removeHostPidMetadata` - Windows-parity with macOS/Linux, where
-// uninstall never reaches a host process at all.
-//
-// HOME isolation: this file runs ONLY through the mandated `sweep-home.sh`
-// wrapper, which sets `HOME`/`USERPROFILE` to a fresh `mktemp` directory for
-// the whole vitest PROCESS before any module loads - so `node:os.homedir()`
-// (which `store/paths.ts` binds at module load into `TRAYCER_HOME`) resolves
-// under that private directory with no in-file `node:os` mock needed, unlike
-// `windows.test.ts`'s own per-suite `vi.mock("node:os", ...)`.
-//
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `pid.json` is a REAL file, not a mock: `hostPidMetadataPath` from the real
 // `store/paths` resolves the on-disk path, and this suite reads/writes it
 // with real `node:fs/promises` calls so it can assert byte-identity across

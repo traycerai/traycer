@@ -19,8 +19,7 @@ import {
  *    runs for CORS reasons, plus this machine's durable local-host identity.
  *  - {@link DesktopLocalHostOutageSignal} - the `HostController` mutation
  *    lane (D5's expected-outage signal).
- *  - {@link createDesktopLocalHostEnsurePort} - the provisioning controller,
- *    wired but NOT invoked until P1.3.
+ *  - {@link createDesktopLocalHostEnsurePort} - the provisioning controller.
  *
  * None of them is wire surface: they are constructor inputs to the engine.
  */
@@ -264,11 +263,8 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  * The 60 s cadence that drives {@link DesktopHostFleetSource.refresh} lives in
  * `ipc/registered-hosts-broadcast.ts` rather than here, and that split is the
  * point: this port owns HOW a registry read becomes a fleet snapshot, and the
- * broadcast module owns WHEN one happens and who else hears it. The earlier
- * interim ("there is no poller here") is discharged - the consolidated timer
- * this port was waiting for is that module, not a competitor to it, and every
- * race rule above applies to its ticks unchanged because they arrive through
- * `refresh()` like every other caller.
+ * broadcast module owns WHEN one happens and who else hears it. Its ticks
+ * go through refresh and follow the same ordering rules.
  */
 export class DesktopHostFleetSource implements HostFleetSource {
   private readonly checks = new ListCheckReader({
@@ -305,19 +301,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * adopted only if no newer same-generation completion beat it.
    *
    * ⚠ ORDERING WITHOUT IN-FLIGHT DEDUPE IS THE DESIGN, NOT A MISSING
-   * OPTIMIZATION. A perf audit (2026-08-17) filed the absent dedupe as a
-   * finding: overlapping refreshes each issue a fetch and the older completion
-   * is declined, so one of the two round trips is "wasted". The measurement is
-   * right and the conclusion is not, and this note is here because the risk is
-   * not someone breaking it by accident - it is someone FIXING it, correctly
-   * following a number.
-   *
-   * What is actually paid, and what is not: the cost of no dedupe is a
-   * duplicate FETCH. It is never a duplicate ADOPTION - the per-scope
-   * `watermarks` below already guarantee at most one completion wins each
-   * scope, in request order. So the bug the dedupe would prevent does not
-   * exist; only the network call does, bounded to roughly two in practice (the
-   * 60s poll racing a deregister).
+   * OPTIMIZATION. A 60s poll racing a deregistration can cost an extra
+   * fetch. Per-scope watermarks prevent an older completion from undoing
+   * a newer one.
    *
    * What coalescing would cost is a correctness property, and it is one this
    * port has already been bitten by. Callers refresh BECAUSE something
@@ -328,14 +314,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * completion genuinely IS the newest completion of the only in-flight fetch,
    * so the guard agrees with it rather than declining it.
    *
-   * The proof that this is not hypothetical is the SECOND counter below.
-   * `localIdentitySeq` exists because a local-identity change that landed
-   * during a refresh's fetch was published and then overwritten by the id that
-   * refresh had read before its request - a shipped bug, from exactly the
-   * class dedupe re-introduces, and one that left the authority calling the
-   * stale host local and this machine remote until the next host event.
-   * Coalescing would recreate that shape for the ROWS, where there is no
-   * third counter to rescue it.
+   * localIdentitySeq protects an identity changed during the fetch from
+   * being overwritten by its earlier value. No equivalent counter can
+   * recover a row change hidden by a coalesced read.
    */
   private refreshSeq = 0;
   /**
@@ -626,19 +607,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
 
   /**
    * Re-reads this machine's identity and the account's registry rows, then
-   * publishes ONE tuple. Safe to call at any time; a failed fetch publishes
-   * nothing rather than clobbering known membership with a network error.
+   * publishes the result. A failed registry read keeps known membership
+   * and can still publish the local identity read from disk.
    *
-   * TOTAL BY CONTRACT: this never rejects, whatever its inputs do. It has
-   * THREE owners - startup's fire-and-forget `void fleet.refresh()`, the
-   * identity-change subscription, and the renderer's `refreshFleet` invoke -
-   * and only the last of those had a caller wrapping it. `listRegisteredHosts`
-   * returning a non-`ok` RESULT was already handled; `listRegisteredHosts` (or
-   * the local-host read) THROWING was not, so a genuine network exception
-   * escaped into an unhandled rejection on two of the three paths and, on the
-   * third, surfaced to the renderer as a failed invoke on an operation that had
-   * already succeeded. Containing it at the source rather than at each caller
-   * is what makes the guarantee independent of who remembers to wrap.
+   * Refresh must never reject. Contain thrown reads here so they cannot escape
+   * a background refresh or turn a successful operation into a failed renderer
+   * invoke.
    *
    * Failing to refresh costs one stale cycle, which the next identity change,
    * local-host change or explicit call re-reads anyway. The outcome says which
@@ -1204,11 +1178,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // rows, and is then refused on seq. Windows would be showing a fleet the
       // authority had just rejected.
       //
-      // Gated on the generation matching, which is what keeps the retired-
-      // identity path intact: a late completion for an account this process
-      // has left is still published, stamped with the generation it was
-      // fetched under, precisely so the renderer can drop it by the same rule
-      // the engine does.
+      // Check sequence numbers within the current identity. publishAndAdopt
+      // rejects a changed generation before publishing.
       this.options.log.debug(
         "[selection-fleet] dropped a superseded registry read before publish",
         {
@@ -1757,6 +1728,13 @@ export interface DesktopLocalHostOutageSignalOptions {
  * never reports completion cannot pin a host in `restarting-expected`.
  */
 export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
+  mutationKind:
+    | NonNullable<HostControllerStatus["mutation"]>["kind"]
+    | undefined;
+  mutationStarted: string | undefined;
+  lastClear: number | undefined;
+  afterClear: (() => void) | undefined;
+
   private busy = false;
   // A mutation update supersedes the initial read even if it reports idle.
   private observedUpdate = false;
@@ -1766,13 +1744,13 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
   constructor(options: DesktopLocalHostOutageSignalOptions) {
     this.unsubscribe = options.subscribe((status) => {
       this.observedUpdate = true;
-      this.apply(status.mutation !== null);
+      this.apply(status.mutation);
     });
     void options
       .readStatus()
       .then((status) => {
         if (this.observedUpdate) return;
-        this.apply(status.mutation !== null);
+        this.apply(status.mutation);
       })
       .catch((error: unknown) => {
         // A failed read leaves the subscription in charge.
@@ -1802,12 +1780,20 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
     this.listeners.clear();
   }
 
-  private apply(busy: boolean): void {
+  private apply(mutation: HostControllerStatus["mutation"]): void {
+    const busy = mutation !== null;
+    if (mutation) {
+      this.mutationKind = mutation.kind;
+      this.mutationStarted = mutation.startedAt;
+    }
     if (busy === this.busy) return;
     this.busy = busy;
+    if (!busy) this.lastClear = Date.now();
     for (const listener of Array.from(this.listeners)) {
       listener(busy);
     }
+    // The engine has now recomputed, even when no lease batch was emitted.
+    if (!busy) this.afterClear?.();
   }
 }
 
@@ -1815,10 +1801,8 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
  * The engine's one sanctioned process action (D14/C5), wired to the real
  * provisioning controller.
  *
- * P1.1 composes it and NEVER calls it: the caller is P1.3's derivation, which
- * requests `ensure` whenever the local host is down (target-independent by
- * decision, 2026-08-19), and surfaces the outcome as the local lease's own
- * status. Wiring it now means P1.3 adds a call site, not a port.
+ * Local recovery is independent of the selected target. The result informs
+ * the local lease.
  */
 export function createDesktopLocalHostEnsurePort(
   hostController: IpcHostController,
@@ -1848,14 +1832,8 @@ export function createDesktopLocalHostEnsurePort(
         // makes the lease usable). `HostController.convergeReady`
         // short-circuits `ok {running:false}` while the removal sentinel
         // stands - it starts nothing, by consent - so collapsing every `ok`
-        // credited a host the user had removed with being alive. Harmless
-        // while the ensure only fired for a WANTED local host; since it fires
-        // whichever host is effective, a machine whose fleet still names its
-        // removed local host (enrollment or a lingering `pid.json` outlives
-        // the uninstall, and the fleet snapshot outlives both until it
-        // refreshes) would hand failover a host that is not installed, and
-        // every 30s the same no-op ensure would clear the refusal streak that
-        // failing to dial it had just built.
+        // could clear the refusal streak and let failover pick an uninstalled
+        // host still named by stale fleet or disk data.
         //
         // `running: false` reaches here from that short-circuit alone - every
         // other `ok` path returns a version it just proved reachable - so the
@@ -1866,30 +1844,20 @@ export function createDesktopLocalHostEnsurePort(
         return { ok: false, reason: "removed-by-user", deferred: false };
       }
       // NEITHER SURVIVING OUTCOME IS PROOF OF LIFE, and `busy` is the one that
-      // looks like it. It reads as "a host that is up with active work", and
-      // an earlier revision of this port resolved it `ok` on that reading, to
-      // spare a non-target local host one CLI spawn per pacing hold. The
-      // reading is wrong: `E_HOST_BUSY` is a FAIL-SAFE. `assertHostNotBusy`
+      // looks like it. E_HOST_BUSY is a fail-safe. assertHostNotBusy
       // raises it when a live PID's idle state CANNOT BE DETERMINED - the
       // `/activity` probe timed out, refused the connection, answered
       // malformed, or 404'd from a pre-feature host - as much as when the host
       // answers "I am working". A WEDGED host is exactly the first case, so
-      // crediting it handed `onHostProvedAlive` a host that cannot serve:
-      // refusal evidence cleared, the lease usable, failover free to pick it,
-      // and every following ensure clearing the refusals the failed dials had
-      // just rebuilt.
+      // treating it as alive could clear refusal evidence and let failover
+      // choose an unusable lease.
       //
       // So `busy` rejoins `deferred`: the lease is left alone and the request
       // is paced, which is the honest answer to "nothing here was
       // established". `failed` keeps its own answer - it ran and concluded, so
       // it stays the one arm allowed to arm the engine's dead-lease cooldown.
-      // The cost is the spawn that reading was meant to avoid, once per hold
-      // while a host stays busy - accepted, because it is bounded, it ends by
-      // itself when real work finishes (the next converge answers `ok` with a
-      // version it proved), and no amount of it can select a host that is not
-      // serving. Only reachability independently confirmed could restore the
-      // shortcut, and this port has no such evidence - the engine's own dial
-      // is what has it.
+      // Paced retries while busy can cost another CLI spawn. Skipping that work
+      // would need independent reachability evidence such as the engine's dial.
       return {
         ok: false,
         reason: outcome.kind,

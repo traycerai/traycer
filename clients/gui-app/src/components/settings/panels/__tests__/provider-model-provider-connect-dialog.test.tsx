@@ -316,9 +316,7 @@ afterEach(() => {
 
 describe("connectChoicesFor", () => {
   it("maps the host's synthesized key method like any other", () => {
-    // Synthesis is host-side now, so this only ever maps what it was given -
-    // and every provider, Bedrock included, arrives with the same generic key
-    // method rather than a classifier deciding who deserves one.
+    // The host synthesizes the generic key method even for Bedrock.
     expect(connectChoicesFor(entry({}), FULL_CAPS).map((c) => c.label)).toEqual(
       ["API key"],
     );
@@ -331,9 +329,7 @@ describe("connectChoicesFor", () => {
   });
 
   it("offers NOTHING when the host offered nothing", () => {
-    // An empty method list no longer means "we forgot to synthesize"; it means
-    // the host had nothing for this provider, and inventing a field here would
-    // put back the second source of truth the host now owns.
+    // Inventing a field here would create a second source of truth.
     expect(connectChoicesFor(entry({ methods: [] }), FULL_CAPS)).toEqual([]);
   });
 
@@ -391,9 +387,7 @@ describe("connectChoicesFor", () => {
   });
 
   it("leaves an advertised api method usable - nothing gates it now", () => {
-    // This used to be marked unavailable whenever the classifier returned null
-    // for the provider. The host takes the pasted value regardless, so the only
-    // reason left to disable an `api` arm is the host withholding `connect`.
+    // The host accepts pasted keys. Only missing `connect` disables `api`.
     const choices = connectChoicesFor(
       entry({
         methods: [
@@ -807,11 +801,8 @@ describe("OAuth code flow", () => {
   });
 
   it("does not double-submit one attempt on two fast Enters", () => {
-    // The button is disabled while the mutation is pending; the paste field's
-    // Enter handler was not, so a second Enter sent the SAME attemptId again.
-    // The host consumes the first, so the second returns a failure against an
-    // attempt that actually succeeded - the user is told their code was
-    // rejected when it was not.
+    // The host consumes the attemptId on first use. A second Enter while
+    // pending could report failure for a code the host already accepted.
     //
     // The dialog is RERENDERED rather than remounted: the mocked hook reads
     // `authIsPending` at render time, and a fresh mount would have no live
@@ -986,7 +977,6 @@ describe("OAuth auto flow", () => {
     expect(
       screen.getByRole("button", { name: "Copy confirmation code" }),
     ).toBeTruthy();
-    // The provider's own wording is still shown in full above it.
     expect(
       screen.getByText("Enter this code in your browser: ABCD-1234"),
     ).toBeTruthy();
@@ -1044,8 +1034,6 @@ describe("OAuth auto flow", () => {
     expect(third).toBeDefined();
     settle(third, { kind: "done" });
 
-    // ONE open for the whole flow: the start. Every tick after it refreshed
-    // the panel and nothing else.
     expect(mocks.openLink).toHaveBeenCalledTimes(1);
     expect(onDone).toHaveBeenCalledTimes(1);
     expect(useModelProviderPendingAuthStore.getState().entries).toEqual({});
@@ -1118,7 +1106,6 @@ describe("OAuth auto flow", () => {
       });
       settle(mocks.awaitCalls[0], { kind: "error", code, detail });
 
-      // Back to a fresh start, with the reason kept on screen.
       expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
       expect(screen.getByText(detail)).toBeTruthy();
       expect(

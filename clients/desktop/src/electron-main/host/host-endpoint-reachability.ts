@@ -81,13 +81,9 @@ export function isCurrentHostWebsocketUrl(url: string): boolean {
  * predicate. Other pid readers may report structural metadata, but must not
  * conclude that the host is live/reachable without this check.
  *
- * `startIdentity` is `pid.json`'s `processStartIdentity`. It replaced a
- * publication-timestamp comparison that a wall-clock adjustment could turn
- * into a false `"mismatch"` - which, because this predicate reads
- * `"mismatch"` as unreachable, is how traycerai/traycer#740 reported a host
- * answering in 8ms as down. The identity operands are kernel-recorded and
- * immune to that; when either is missing the verdict is `"indeterminate"` and
- * the successful handshake carries the decision, as documented above.
+ * Compare kernel start identities from the process and pid.json because
+ * clock adjustments can make a publication timestamp suggest PID reuse.
+ * An indeterminate identity leaves the decision to the handshake.
  */
 export async function isPublishedHostEndpointReachable(
   websocketUrl: string,
@@ -115,10 +111,9 @@ export async function isPublishedHostEndpointReachable(
  * What the published pid metadata actually proves, with the two questions kept
  * APART instead of and-ed into one boolean:
  *
- *   available - the endpoint answered AND the process identity holds.
- *   busy      - the endpoint did not answer, but the process that published
- *               this metadata is still there with a matching kernel start
- *               identity. Alive, not serving THAT probe.
+ *   available - the endpoint answered and identity is current or indeterminate.
+ *   busy      - the endpoint did not answer and identity is current or
+ *               indeterminate.
  *   absent    - nothing to bind to: the URL is not the committed host
  *               endpoint, or the pid is confirmed dead / positively recycled
  *               onto an unrelated process.
@@ -130,16 +125,9 @@ export async function isPublishedHostEndpointReachable(
  *
  * ### Why the distinction has to survive to the renderer
  *
- * An endpoint probe answers "is the main thread serving this instant?", which a
- * merely BUSY host also fails - one un-yieldable `Y.applyUpdate` on a large
- * epic blocks it for tens of seconds. The desktop has always known this (see
- * `host-process-liveness.ts`, and the health monitor's "busy, holding the
- * snapshot" log line), but every consumer folded it back into a single boolean
- * on the way out, so the renderer only ever saw "reachable" or nothing. On
- * 2026-08-11 that lossy fold locked every chat on a healthy staging machine
- * read-only for two hours while the same host answered renderer RPCs in
- * milliseconds. Liveness is the authority; a failed probe may degrade the
- * verdict, never contradict it.
+ * A large epic's `Y.applyUpdate` can block the main thread for tens of
+ * seconds. Keep busy distinct from absent so a missed probe alone cannot
+ * lock the renderer's chats while the host is still serving RPCs.
  *
  * The probe runs FIRST and the identity check only after, so the healthy path
  * costs exactly what it did before (one connect, then one liveness probe). The

@@ -33,9 +33,7 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
     );
     await act(() => harness.queryClient.invalidateQueries());
 
-    expect(
-      await screen.findByText(/Couldn't read .*connectors/u),
-    ).toBeDefined();
+    await screen.findByText(/Couldn't read .*connectors/u);
     expect(sentryRow()).toBeNull();
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(name).toHaveProperty("value", "Triage Bot two");
@@ -90,6 +88,6 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
     const { edit } = await editSentryBot(user);
     expect(edit.getAttribute("aria-disabled")).toBe("true");
     expect(edit).toHaveProperty("disabled", false);
-    expect(screen.getByRole("dialog")).toBeDefined();
+    screen.getByRole("dialog");
   });
 });

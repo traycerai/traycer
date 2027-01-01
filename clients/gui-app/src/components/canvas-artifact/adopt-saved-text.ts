@@ -27,7 +27,6 @@ interface LiveBoards {
 }
 
 interface SavedText {
-  /** What the text was sent for. */
   readonly selection: CanvasSelection;
   readonly edit: Extract<ArtboardEdit, { kind: "set-text-node" }>;
   readonly saved: SavedSplices & { readonly tid: string | null };

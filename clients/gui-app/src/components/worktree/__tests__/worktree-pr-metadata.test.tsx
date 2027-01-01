@@ -231,11 +231,8 @@ describe("worktree PR metadata", () => {
   });
 
   it("emits one reference per PR when two of an owner's directories report the same one", () => {
-    // Two distinct running directories of the same repo, both sitting on the
-    // same PR. The reference key is built from the PR number and URL, not the
-    // directory, so before dedup both rows carried an identical `key` - a
-    // duplicate React key wherever they render as a list, and a repeated icon
-    // for a single pull request.
+    // Directories sharing a PR share its number and URL. Rendering both
+    // would duplicate the React key and the icon.
     const references = worktreePrReferences([
       worktree({ worktreePath: "/worktrees/app/feature-login" }),
       worktree({ worktreePath: "/worktrees/app/feature-login-copy" }),
@@ -281,8 +278,6 @@ describe("worktree PR metadata", () => {
     // `worktree.listAllForHost` walks MANAGED WORKTREES, so a folder the owner
     // runs in directly is never in it, and a workspace entry's own `branch` is
     // null (that field records the branch a WORKTREE binding was created on).
-    // With only those two sources the row read "No branch" however many times
-    // it was refreshed - no amount of re-deriving turns a null into a branch.
     const items = ownerWorkspaceMetadataItems(
       PLAIN_FOLDER_BINDING,
       [],
@@ -348,8 +343,6 @@ describe("worktree PR metadata", () => {
       </>,
     );
 
-    // Both the standalone history pill and the owner hover preview render the
-    // PR as a real link (the owner preview is an interactive HoverCard).
     const links = screen.getAllByRole("link", { name: "Open PR #42 Open" });
     expect(links).toHaveLength(2);
     for (const link of links) {
@@ -469,8 +462,7 @@ describe("worktree PR metadata", () => {
       />,
     );
 
-    // The owner preview is an interactive HoverCard (no visually-hidden a11y
-    // clone), so the embedded PR pill is a genuine, reachable link again.
+    // Check the PR link's accessible name and destination in the HoverCard.
     const ownerContent = screen.getByTestId("owner-workspace-prs-/repos/app");
     const link = within(ownerContent).getByRole("link", {
       name: "Open PR #42 Open",
@@ -600,8 +592,6 @@ describe("worktree PR metadata", () => {
         className={null}
       />,
     );
-    // HoverCard renders a single copy (no hidden a11y clone), and its scroll
-    // root carries the explicit tab-stop opt-out.
     const copies = screen.getAllByTestId("owner-workspace-metadata-content");
     expect(copies).toHaveLength(1);
     expect(copies[0].getAttribute("tabindex")).toBe("-1");
@@ -665,20 +655,14 @@ describe("worktree PR metadata", () => {
       const pill = screen.getByTestId("worktree-context-pr-pill");
       const pillTokens = pill.className.split(/\s+/);
       expect(pillTokens).toContain(bgClass);
-      // The LABEL is plain body text. It carries no state - the word "Open" is
-      // gone from it - so it needs no per-state ramp, and `text-foreground` is
-      // already contrast-checked against every preset by the theme itself.
+      // The label uses the theme's contrast-checked body color.
       expect(pillTokens).toContain("text-foreground");
       expect(
         pillTokens.filter((token) => /^text-(green|red|purple)-/.test(token)),
       ).toEqual([]);
 
-      // The GLYPH is where the state went, which makes it a graphical object
-      // required to understand the content: WCAG 1.4.11's 3:1 floor, not the
-      // 4.5:1 body-text one the coloured label used to be held to. It carries
-      // the same `-800`/`-300` tokens the sidebar's icon variant does, from the
-      // shared palette - the ramp did not become moot when the label lost its
-      // colour, it moved.
+      // The glyph conveys state, so WCAG 1.4.11 requires 3:1 contrast.
+      // Body text needs 4.5:1. Use the sidebar's -800/-300 glyph tokens.
       const glyphTokens = (
         within(pill)
           .getByTestId("worktree-pr-pill-state-glyph")
@@ -711,11 +695,7 @@ describe("worktree PR metadata", () => {
   );
 
   it("holds both PR-state surfaces to one palette so neither can drift", () => {
-    // The two variants are separate components (the hover card's tinted pill
-    // and the sidebar row's icon-only span) that had already diverged once: the
-    // icon variant documented itself as carrying "the same validated tokens as
-    // the pill" while the pill had since moved to an unchecked `-600`/`-400`.
-    // They now read the same map, and this fails if either stops.
+    // Keep the tinted pill and sidebar icon on the same palette.
     for (const state of ["open", "closed", "merged"] as const) {
       const reference = worktreePrReferences([worktree({ prState: state })])[0];
       renderWithProviders(
@@ -838,15 +818,8 @@ describe("ownerPrReferences", () => {
   });
 });
 
-/**
- * The three ways this block can have nothing to show, and why they must not
- * collapse into one message.
- *
- * "No folder linked" is a CLAIM ABOUT THE OWNER - that it runs nowhere. It
- * was previously printed whenever the binding happened to be null at render
- * time, which made it the answer for two states it has no right to speak for:
- * a read still in flight, and a read that could not be issued at all.
- */
+// Only a successful read can establish that no folder is linked. Pending
+// reads and unreachable hosts leave the owner's folders unknown.
 describe("owner workspace metadata empty states", () => {
   afterEach(() => {
     cleanup();
@@ -897,9 +870,7 @@ describe("owner workspace metadata empty states", () => {
   });
 
   it("keeps showing folders through a refetch rather than flashing a spinner", () => {
-    // The other half of gating on items rather than on `binding === null`: an
-    // owner that HAS folders must not lose them to a loading state every time
-    // the card re-asks the host.
+    // Gate loading on empty items to keep folders visible during refetch.
     renderWithProviders(
       <OwnerWorkspaceMetadataContent
         binding={BINDING}
@@ -926,10 +897,8 @@ describe("owner workspace metadata association references", () => {
   });
 
   it("renders an association reference for a plain-folder owner with no managed worktree", () => {
-    // Association references key off `item.runPath`, not `item.worktree` -
-    // a plain folder's `item.worktree` is always null (the worktree walk
-    // never sees it), which is exactly the case the old
-    // `item.worktree === null ? null : <WorktreePrPills .../>` gate dropped.
+    // Match associations by runPath because the worktree walk misses plain
+    // folders.
     renderWithProviders(
       <OwnerWorkspaceMetadataContent
         binding={PLAIN_FOLDER_BINDING}

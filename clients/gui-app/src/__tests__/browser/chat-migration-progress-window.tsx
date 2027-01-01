@@ -27,9 +27,6 @@ import "@/index.css";
  * `progress` (the same run again, with the count of chats updated so far) and
  * `finish` (the run ends, with two chats it could not check); `canvasClicks`
  * counts the clicks that landed on the canvas.
- *
- * NOT RUN where it was written: the spec beside it,
- * `browser-tests/chat-migration-progress-window.spec.ts`, needs a browser.
  */
 
 interface ChatMigrationWindowProbe {

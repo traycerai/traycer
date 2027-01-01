@@ -239,7 +239,133 @@ describe("where the bot listens", () => {
     ).toBe(true);
   });
 
-  it("reads further pages on a press", async () => {
+  it("keeps the name from the last page on the row after closing the menu", async () => {
+    const server = githubServer([ACME], {
+      mentions: [
+        {
+          ...onGithub([ACME]),
+          state: "narrowed",
+          scopes: [
+            {
+              installKey: installKeyOf(ACME),
+              scopeKey: "repo:4",
+              label: "acme/old",
+            },
+          ],
+        },
+      ],
+      moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(
+      world,
+      user,
+      server,
+      `${ADDRESS} · only in acme/old`,
+    );
+    const menu = await openRepositories(user, panel, "acme/old");
+    await user.click(
+      await within(menu).findByRole("menuitem", { name: "Show more" }),
+    );
+    await within(menu).findByRole("menuitemcheckbox", { name: "acme/kiosk" });
+    await user.keyboard("{Escape}");
+    await rowSaying(`${ADDRESS} · only in acme/kiosk`);
+  });
+
+  it("ignores the closed menu's last page when it answers before the reopened menu's page", async () => {
+    const server = githubServer([ACME], {
+      mentions: limitedTo(4),
+      moreOptions: [{ key: "repo:4", label: "acme/older" }],
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(
+      world,
+      user,
+      server,
+      `${ADDRESS} · only in Repository 4`,
+    );
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const askForMore = async (gate: Promise<void>) => {
+      const menu = await openRepositories(user, panel, "Repository 4");
+      const more = await within(menu).findByRole("menuitem", {
+        name: "Show more",
+      });
+      server.state.optionsGate = gate;
+      await user.click(more);
+      return menu;
+    };
+
+    await askForMore(first.promise);
+    await user.keyboard("{Escape}");
+    const reopened = await askForMore(second.promise);
+    expect(
+      opsOf(server, "options.list").map(({ query }) => query.cursor),
+    ).toEqual([undefined, "page-2", "page-2"]);
+
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    server.state.moreOptions = [{ key: "repo:4", label: "acme/newer" }];
+    second.resolve();
+    await within(reopened).findByRole("menuitemcheckbox", {
+      name: "acme/newer",
+    });
+    await user.keyboard("{Escape}");
+    await rowSaying(`${ADDRESS} · only in acme/newer`);
+  });
+
+  it("keeps Try again when Show more answers after a failed first-page refresh", async () => {
+    const server = githubServer([ACME], {
+      moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],
+    });
+    const user = userEvent.setup();
+    const view = await world.mountConnect(server, {}, {});
+    await rowSaying(ADDRESS);
+    await user.click(screen.getByRole("button", { name: "GitHub settings" }));
+    const panel = await screen.findByRole("dialog", {
+      name: "Listening in GitHub",
+    });
+    const menu = await openRepositories(user, panel, "All repositories");
+    const more = await within(menu).findByRole("menuitem", {
+      name: "Show more",
+    });
+    const page = Promise.withResolvers<void>();
+    server.state.optionsGate = page.promise;
+    await user.click(more);
+    server.state.optionsGate = null;
+    server.state.optionsFailureByCursor = { root: { kind: "unavailable" } };
+    await view.readAgain();
+    page.resolve();
+    await within(menu).findByRole("menuitem", { name: "Try again" });
+  });
+
+  it("keeps a refreshed first page when the previous final page arrives before the menu redraws", async () => {
+    const server = githubServer([ACME], {
+      mentions: limitedTo(3),
+      moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],
+    });
+    const user = userEvent.setup();
+    const view = await world.mountConnect(server, {}, {});
+    await rowSaying(`${ADDRESS} · only in acme/web`);
+    await user.click(screen.getByRole("button", { name: "GitHub settings" }));
+    const panel = await screen.findByRole("dialog", {
+      name: "Listening in GitHub",
+    });
+    const menu = await openRepositories(user, panel, "acme/web");
+    const more = await within(menu).findByRole("menuitem", {
+      name: "Show more",
+    });
+    await holdingNotifications(async () => {
+      server.state.options = [{ key: "repo:3", label: "acme/updated" }];
+      await view.readAgain();
+      await user.click(more);
+    });
+    await rowSaying(`${ADDRESS} · only in acme/updated`);
+  });
+
+  it("reads later pages again after reopening the repository menu", async () => {
     const server = githubServer([ACME], {
       moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],
     });
@@ -252,6 +378,17 @@ describe("where the bot listens", () => {
     );
 
     await within(menu).findByRole("menuitemcheckbox", { name: "acme/kiosk" });
+    await user.keyboard("{Escape}");
+
+    server.state.moreOptions = [{ key: "repo:4", label: "acme/renamed" }];
+    const reopened = await openRepositories(user, panel, "All repositories");
+    await user.click(
+      await within(reopened).findByRole("menuitem", { name: "Show more" }),
+    );
+    await within(reopened).findByRole("menuitemcheckbox", {
+      name: "acme/renamed",
+    });
+    expect(within(reopened).queryByText("acme/kiosk")).toBeNull();
   });
 
   it("reads a list that didn't load again", async () => {

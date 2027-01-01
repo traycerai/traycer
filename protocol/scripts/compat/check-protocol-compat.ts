@@ -3,8 +3,8 @@
  *
  *   bun run protocol/scripts/compat/check-protocol-compat.ts \
  *     --mine /tmp/surfaces/working-tree.json \
- *     --baseline host-v1.1.4=/tmp/surfaces/host-v1.1.4.json \
- *     --baseline cli-v1.1.4=/tmp/surfaces/cli-v1.1.4.json
+ *     --baseline fixture=/tmp/surfaces/fixture.json \
+ *     --baseline-epoch fixture=5
  *
  * Each `--baseline` is `<label>=<surface.json path>` dumped from an immutable
  * released tag by `dump-protocol-surface.ts`. Exits non-zero when any baseline

@@ -17,11 +17,6 @@ import { probeUpdateAttemptLock } from "../update-attempt-lock";
 // verifier + `lockHolderLivenessGivenPublisher`; acquisition uses the
 // sync `verifyLockHolderLiveness`. This file acquires against that
 // record and asserts both the doctor issue and the acquire refusal.
-//
-// Ablation (named production mutation): make `verifyLockHolderLiveness`
-// return only `verifyProcessIdentity(...)` and skip
-// `lockHolderLivenessGivenPublisher`. Doctor still flags; acquire
-// stale-breaks (`kind: "acquired"`).
 
 const dirs: string[] = [];
 const handles: UpdateAttemptLockHandle[] = [];

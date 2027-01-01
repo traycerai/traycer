@@ -12,7 +12,8 @@ export type SchemaVersion = {
 
 // Single source of truth for the wire error codes. The type is derived from
 // this array so adding a code here automatically widens `RpcErrorCode` and is
-// recognized by `isRpcErrorCode` - no parallel list to keep in sync.
+// recognized by `isRpcErrorCode`. `HostRpcError.fromWireEnvelope` maps
+// unknown codes to `RPC_ERROR` and keeps the message.
 export const RPC_ERROR_CODES = [
   "RPC_ERROR",
   "DOWNGRADE_UNSUPPORTED",
@@ -20,12 +21,9 @@ export const RPC_ERROR_CODES = [
   "UNAUTHORIZED",
   "FORBIDDEN",
   // The authenticated principal kind is not permitted to invoke this verb.
-  // Additive and degrade-safe: old peers narrow the unknown code to
-  // RPC_ERROR while preserving the response status and message.
   "VERB_NOT_ALLOWED",
   // The machine's managed command line may not call this method here. Its own
   // code, so a command line never reads it as an older door's VERB_NOT_ALLOWED.
-  // Additive: an old peer narrows it to RPC_ERROR, keeping status and message.
   "MANAGED_NOT_AVAILABLE",
   "E_HOST_UNSUPPORTED",
   // Client-only, never on the wire: the app's own routing refuses a method
@@ -51,7 +49,6 @@ export const RPC_ERROR_CODES = [
   "host-left-environment",
   "profile-account-changed",
   "signed-out-by-person",
-  // Additive: an old peer narrows it to RPC_ERROR, keeping status and message.
   "removed-by-person",
   // A profile refused for its state: missing, disabled, not ready yet, or not
   // inheritable here. A host sends these only to a caller that lists
@@ -61,19 +58,14 @@ export const RPC_ERROR_CODES = [
   "PROFILE_DISABLED",
   "PROFILE_NOT_READY",
   "PROFILE_NOT_INHERITED",
-  // An Add or re-sign-in named an account the environment holds. Additive and
-  // degrade-safe: old peers narrow the unknown code to RPC_ERROR, keeping
-  // status and message.
+  // An Add or re-sign-in named an account the environment holds.
   "environment-managed",
   // A served legacy key mutation requires the client's direct-to-broker flow.
   "update-required",
   "SENDER_TUI_UNSUPPORTED",
   // Caller-supplied input is structurally valid but semantically rejected
-  // (e.g. minting the reserved `traycer:system` agent id). Additive and
-  // degrade-safe: the wire `code` is an open string and old clients narrow
-  // unknown codes to RPC_ERROR while keeping the 4xx status.
+  // (e.g. minting the reserved `traycer:system` agent id).
   "E_INVALID_ARGUMENT",
-  // Role-surface outcomes (same additive degrade story as E_INVALID_ARGUMENT).
   // An absent agent and a foreign-account agent share E_AGENT_NOT_FOUND with
   // one message template - anything more specific would be an existence
   // oracle across the account boundary.
@@ -83,8 +75,7 @@ export const RPC_ERROR_CODES = [
   "E_AGENT_NOT_LOCAL",
   // The host needed the cloud to answer the call and the cloud gave no
   // verdict (a transport failure, a timeout, a 5xx). RETRYABLE (503): it says
-  // nothing about the target, so it must not read as E_AGENT_NOT_FOUND. Same
-  // additive degrade story as E_INVALID_ARGUMENT.
+  // nothing about the target, so it must not read as E_AGENT_NOT_FOUND.
   "E_CLOUD_UNREACHABLE",
   // The host's own egress budget refused a cloud request the call needed
   // before it left the host: the route family's breaker is open, or the
@@ -92,11 +83,10 @@ export const RPC_ERROR_CODES = [
   // nothing about the target. Its own code rather than E_CLOUD_UNREACHABLE
   // because the host's idempotency cache discards a key on that code, and a
   // refusal of a write's LATER call does not prove its earlier calls did not
-  // land. Same additive degrade story as E_INVALID_ARGUMENT.
+  // land.
   "E_CLOUD_REQUEST_REFUSED",
   // The authoritative write did not start and no authoritative write request
   // was sent. This is a definite refusal in the ordinary unary response.
-  // Older peers narrow the unfamiliar code to RPC_ERROR.
   "E_WRITE_NOT_STARTED",
   // A HOME-partitioned request (`clearAll@1.1`'s `home: "local"`) arrived
   // while this host could not read local-home membership. RETRYABLE (503) and
@@ -109,8 +99,7 @@ export const RPC_ERROR_CODES = [
   // and the wire. `BaseHTTPClient` resolves the caller's header reader after
   // its own proxy-authorization await and refuses the send when it answers
   // null, so nothing was sent - this is neither a server fault (500) nor a
-  // sign-out (401), and the same additive degrade story as
-  // E_INVALID_ARGUMENT applies.
+  // sign-out (401).
   //
   // It exists as its own code because a CACHE has to name it. The host's
   // idempotency cache retains every non-2xx so a retry cannot re-run a
@@ -129,24 +118,23 @@ export const RPC_ERROR_CODES = [
   "E_EPIC_READ_ONLY",
   // Host binding refused: a live bot of the host's current
   // environment is bound to it, and a host belongs to exactly one
-  // environment. Same additive degrade story as E_INVALID_ARGUMENT.
+  // environment.
   "E_HOST_HAS_BOTS_OF_ANOTHER_ENVIRONMENT",
   // Team-target bind refusals, carried through the ordinary error envelope.
-  // Older clients narrow unknown codes to RPC_ERROR and retain the message.
   "E_ENVIRONMENT_NOT_A_MEMBER",
   "E_ENVIRONMENT_SEAT_NOT_ACCEPTED",
   "E_ENVIRONMENT_SEAT_WITHOUT_WRITE",
   "E_HOST_IS_SANDBOX",
   "E_HOST_IN_ANOTHER_TEAM",
   // No move waiting, or the request names another target. The app draws its own
-  // line, so no message text is contract. Same additive degrade as E_INVALID_ARGUMENT.
+  // line, so no message text is contract.
   "E_MOVE_NOT_AWAITING",
   // The move plan or source snapshot changed since the person reviewed it;
-  // re-read and confirm the updated plan. Same additive degrade as E_INVALID_ARGUMENT.
+  // re-read and confirm the updated plan.
   "E_MOVE_PLAN_STALE",
   // The cloud allowed a write and saved nothing: nothing changed, and the
   // same request may be sent again. The app draws its own line, so no message
-  // text is contract. Same additive degrade as E_INVALID_ARGUMENT.
+  // text is contract.
   "E_WRITE_NOT_APPLIED",
   // A keyed unary was refused before resolver dispatch because the bounded
   // replay cache had no safe slot. The command definitely did not run and may
@@ -172,30 +160,22 @@ export const RPC_ERROR_CODES = [
   "E_IDEMPOTENCY_REPLAY_TOO_LARGE",
   "TERMINAL_ID_TAKEN",
   // A durable terminal is mid-delete. 409, not 500: the caller can retry
-  // after the marker settles. Additive and degrade-safe like E_INVALID_ARGUMENT.
+  // after the marker settles.
   "TERMINAL_DELETING",
   // `agent.sendMessage`'s prompt exceeded the shared A2A_MESSAGE_MAX_UTF8_BYTES
-  // ceiling. Same additive degrade story as E_INVALID_ARGUMENT.
+  // ceiling.
   "MESSAGE_TOO_LARGE",
   // ─── Share-gate refusal taxonomy (s5-share-error-taxonomy) ──────────────
   //
-  // The wire encoding of `EpicShareRefusal` (see
-  // `host/epic/share-refusal.ts`), which replaces the `SHARE_*` message-PREFIX
-  // pseudo-types the share gate used to emit. Two facts that had justified the
-  // prefixes were checked and are false: additive codes here ARE old-client
-  // safe (an unrecognised code narrows to `RPC_ERROR` while the 4xx status
-  // survives - `ws-rpc-client.ts`), and no OSS client parses those prefixes.
+  // Encode every `EpicShareRefusal`, including the generic refusal, as a 4xx
+  // response. Clients map unknown codes to `RPC_ERROR` without parsing message
+  // prefixes.
   //
   // One code per USER-DISTINGUISHABLE refusal, because the code is the only
   // typed channel on the response error envelope (`{ code, message }`) and the
   // GUI must branch on the refusal AND, for a pending promotion, on its
   // reason - "still copying" and "the cloud is unreachable" need different
-  // copy and different retry guidance. Keeping the reason in the message would
-  // reproduce the defect this ticket exists to remove.
-  //
-  // Every share refusal has a code here, including the generic member: a
-  // refusal with no typed home is what dropped `EpicShareNotOwnedError` into a
-  // 500.
+  // copy and different retry guidance.
   "E_SHARE_NEEDS_CLOUD_SYNC",
   "E_SHARE_NOT_OWNED",
   "E_SHARE_PENDING_RECENT_ATTEMPT",
@@ -217,8 +197,7 @@ export const RPC_ERROR_CODES = [
   // A latest-checkpoint fork (`epic.createChat`'s `forkSource: {boundary:
   // "latest"}`, and the A2A `agent.fork`/`forkAgent` tool that shares the same
   // seed builder) named a source chat with no assistant record to fork from
-  // yet. A precondition on the CALLER's chosen source, not a server fault -
-  // same additive degrade story as E_INVALID_ARGUMENT.
+  // yet. A precondition on the caller's chosen source, not a server fault.
   "E_FORK_CHECKPOINT_UNAVAILABLE",
   // A fork named a boundary the source chat's cloud publication does not
   // cover yet: the host could only reach the source through the cloud (or
@@ -231,15 +210,13 @@ export const RPC_ERROR_CODES = [
   // E_FORK_CHECKPOINT_UNAVAILABLE (no assistant record to fork from at all)
   // and from the caller-bug slice errors (boundary is not an assistant
   // message, no turn key, interview block missing), which are permanent and
-  // must never be reported as "still syncing". Same additive degrade story
-  // as E_INVALID_ARGUMENT.
+  // must never be reported as "still syncing".
   "E_FORK_BOUNDARY_NOT_PUBLISHED",
   // The chat is a terminal agent the host is still moving into chats: it is
   // listed (`pendingMove: true`) but cannot be opened, sent to or forked
   // until the move completes, when the same call succeeds. Answered by every
   // path that would start a session on it or copy its history, so a client
-  // gets one pending state from all of them. Same additive degrade story as
-  // E_INVALID_ARGUMENT.
+  // gets one pending state from all of them.
   "E_CHAT_PENDING_MOVE",
   // A fork or clone named a source chat whose kind has not been committed yet.
   // Retryable once the source chat's kind commits (409): nothing is created or
@@ -270,25 +247,14 @@ export const RPC_ERROR_CODES = [
   // REPLAYS the cached outcome instead, which is the whole point of the
   // cache; reaching this code means the two calls genuinely differ.
   //
-  // Minted to replace a PROSE coupling. Before this code, the only thing
-  // distinguishing a key-reuse conflict from every other 409 on the wire was
-  // the English sentence the host wrote, which the renderer matched by
-  // substring - two definitions of one fact, in two repos, with nothing that
-  // fails when they drift. The message fragment survives as
-  // `IDEMPOTENCY_KEY_REUSE_MESSAGE_FRAGMENT` (`ws-protocol.ts`) for hosts
-  // that predate this code, but it is now the FALLBACK, not the contract.
-  //
-  // Same additive degrade story as E_INVALID_ARGUMENT, and here the degrade
-  // is the compatibility story in full: a client that predates this code
-  // narrows it to RPC_ERROR (`isRpcErrorCode`) while keeping the 409 and the
-  // message, which is exactly what it does today.
+  // The GUI checks the code first, then falls back to the message for older
+  // hosts. Keep `IDEMPOTENCY_KEY_REUSE_MESSAGE_FRAGMENT` in the response
+  // so older clients can recognize the conflict too.
   "IDEMPOTENCY_KEY_REUSE",
   // The host machine ran out of disk space (or its disk quota) while serving
   // the request. Its own code because the only useful next step, freeing
   // space on the HOST machine, is invisible behind RPC_ERROR's generic copy,
-  // and the host may not be the machine the user is sitting at. Same additive
-  // degrade story as E_INVALID_ARGUMENT: a client that does not know this code
-  // shows its generic failure, exactly as it did before the code existed.
+  // and the host may not be the machine the user is sitting at.
   "E_HOST_STORAGE_FULL",
   // The caller's host routed an operation to another host. Its transport can
   // sometimes prove the request never went out. An uncertain outcome must
@@ -299,9 +265,7 @@ export const RPC_ERROR_CODES = [
   //
   // Domain codes live here, as the share-refusal taxonomy's do: the code is
   // the only typed channel on the error envelope, and each of these needs its
-  // own copy and its own next step. Same additive degrade story as
-  // E_INVALID_ARGUMENT - a client that predates them narrows each to
-  // RPC_ERROR while keeping the status and the message.
+  // own copy and its own next step.
   //
   // The target sandbox is frozen for lack of credits. Not retryable until the
   // balance is topped up; a dial path answers this instead of waiting out a
@@ -334,8 +298,7 @@ export const RPC_ERROR_CODES = [
   //
   // Spelled as the broker, the gateway and the forwarder spell them on their
   // own wires (a refusal body's `code`, a typed egress event's `code`), so one
-  // string names one refusal on every channel that can carry it. Additive, as
-  // the block above: a client that predates them narrows each to RPC_ERROR.
+  // string names one refusal on every channel that can carry it.
   //
   // The sandbox's egress authorization is older than the grant set it was
   // minted for: a decision, a re-bind or a wake is in flight. Retryable
@@ -371,7 +334,7 @@ export const RPC_ERROR_CODES = [
   // A settings write the host forwards to the person's environment lost a
   // compare-and-set: another surface changed the item first. The envelope's
   // `staleWrite` says who and the current revision; the page re-reads and
-  // says "changed on <host> just now". Additive, as above.
+  // says "changed on <host> just now".
   "ENVIRONMENT_WRITE_STALE",
   // ─── Same principal ─────────────────────────────────────────────────────
   //
@@ -379,21 +342,19 @@ export const RPC_ERROR_CODES = [
   // people): an agent message, or a host-agent attach, between them is
   // refused. One reason name on every wire that carries the refusal, so the
   // GUI picks its sentence from it alone; distinct from a transport failure,
-  // which says nothing about who owns the target. Additive, as above: a
-  // released peer narrows it to RPC_ERROR and keeps the status.
+  // which says nothing about who owns the target.
   "principal_mismatch",
   // ─── Bots ───────────────────────────────────────────────────────────────
   //
   // `bot.create` named a `requestKey` that already made a bot, and this
   // request cannot be answered with it: its fields differ, or that bot was
   // deleted since. Nothing was created; the bot the key made, if live, is in
-  // the person's list. Additive, as above.
+  // the person's list.
   "E_BOT_REQUEST_KEY_REUSED",
   // `bot.conversation.send` carried a card's `answers` for a bot whose bound
   // host has not said it takes them (`BOT_HOST_TAKES_ANSWER_SETS`): a host
   // that predates them would take the set as an ordinary post. Nothing was
   // written or queued; each question is answered on its own instead.
-  // Additive, as above.
   "E_BOT_ANSWER_SETS_UNSUPPORTED",
   // `bot.conversation.send` carried a member's answer, or a card's answers,
   // to a question someone else had already settled. Nothing was written. The
@@ -405,15 +366,13 @@ export const RPC_ERROR_CODES = [
   // `bot.conversation.send` named the message it replies to (`replyTo`) for a
   // bot whose bound host has not said it takes it (`BOT_HOST_TAKES_REPLIES`):
   // a host that predates it would take the message as an ordinary post and
-  // drop what it replies to. Nothing was written or queued. Additive, as
-  // above.
+  // drop what it replies to. Nothing was written or queued.
   "E_BOT_REPLIES_UNSUPPORTED",
   // ─── Evicted chats ──────────────────────────────────────────────────────
   //
   // A host dropped a chat's records once the cloud held them, and could not
   // bring them back for a write (`epic.hydrateChat`, or a send that reached
   // the host first). The chat stays as it was and nothing was written.
-  // Additive, as above.
   //
   // The host could not reach the cloud copy. Retryable once it can.
   "CHAT_EVICTED_UNREACHABLE",
@@ -422,11 +381,11 @@ export const RPC_ERROR_CODES = [
   "CHAT_EVICTED_HEAD_MOVED",
   // The task's chat store on the host cannot hold what the write carries (a
   // thread origin, an appearance, a memory) until it steps up to the format
-  // that has room for it. Nothing was written. Additive, as above.
+  // that has room for it. Nothing was written.
   "CHAT_STORE_FEATURE_UNAVAILABLE",
   // A create the task's chat file cannot hold while it is still being
   // updated: a thread, or a chat under a parent. Nothing was created; it can
-  // start once the task's chats finish updating. Additive, as above.
+  // start once the task's chats finish updating.
   "TASK_UPDATING",
   // ─── A person's write to a chat that is closed to people ────────────────
   //
@@ -434,8 +393,6 @@ export const RPC_ERROR_CODES = [
   // codes and sentences the chat stream's ack carries for the same chat:
   // an agent's chat (people talk to its bot), a chat whose host is still
   // updating it, and one its host could not check. Nothing was written.
-  // Additive, as above: a client that predates them narrows each to
-  // RPC_ERROR and keeps the sentence.
   "AGENT_CHAT_READ_ONLY",
   "CHAT_BEING_UPDATED",
   "CHAT_NOT_CHECKED",
@@ -443,24 +400,22 @@ export const RPC_ERROR_CODES = [
   "CHAT_ACCESS_UNAVAILABLE",
   // A person's write to a task that is moving to another owner: nothing was
   // written, and the same write can be made again once the move is done.
-  // The task move's cloud routes refuse with the same code. Additive, as
-  // above.
+  // The task move's cloud routes refuse with the same code.
   "TASK_MOVING",
   // ─── A whole draft saved or deleted through the pool ───────────────────
   //
   // `drafts.mutateWhole`: the person's drafts scope moved on before the
   // write landed, or the draft is no longer there. Nothing was written.
-  // Additive, as above.
   "CHAT_PUBLICATION_STALE_AUTHORITY",
   "NOT_FOUND",
   // `drafts.saveForHost`: this id takes no save any more. The draft was
   // deleted, is another kind of draft or another computer's, or was published
   // by a computer that takes back no edit. Nothing was written; the text can
-  // be saved again under a new id. Additive, as above.
+  // be saved again under a new id.
   "DRAFT_ID_SPENT",
   // ─── A Factory's custom metrics (`host.factory.metrics.*`) ─────────────
   //
-  // Additive, as above. Nothing was written on any of them.
+  // Nothing was written on any of them.
   //
   // This deployment records no Factory metrics (503). Not retryable: the
   // surface reads "not available here".
@@ -471,7 +426,6 @@ export const RPC_ERROR_CODES = [
   // content (409); the message lists the keys.
   "E_FACTORY_METRIC_CONFLICT",
   // First Send (`epic.createChat@1.8`): no chat or message committed.
-  // Older peers keep the status and message under RPC_ERROR.
   // The bot's workspace binding isn't ready to copy (409, retryable).
   "THREAD_WORKSPACE_PENDING",
   // The anchored bot message does not exist on the parent bot chat (400).
@@ -482,13 +436,11 @@ export const RPC_ERROR_CODES = [
   "NATIVE_THREADS_UNAVAILABLE",
   // `epic.setCloudChatVisibility` asked to share a thread or worker whose bot
   // or thread is private (409). Nothing was written; sharing the bot first
-  // lets it through. The cloud's own code, passed through. Additive, as
-  // above: an older peer narrows it to RPC_ERROR and keeps the status.
+  // lets it through. The cloud's own code, passed through.
   "CHAT_PARENT_PRIVATE",
   // ─── A share change (`epic.updateArtifactShare`) ───────────────────────
   //
   // The cloud's own codes, passed through; nothing was changed on any of them.
-  // Additive, as above.
   //
   // Public links are not available on this cloud; invitations are (409).
   "ARTIFACT_SHARE_LINK_UNAVAILABLE",
@@ -501,7 +453,7 @@ export const RPC_ERROR_CODES = [
   "TASK_CHANGED",
   // ─── A comment create (`epic.createCommentThread`) ─────────────────────
   //
-  // The call saved no comment on any of them. Additive, as above.
+  // The call saved no comment on any of them.
   //
   // The board is no longer the one `insert.servedSha256` names (409).
   "E_COMMENT_BOARD_STALE",

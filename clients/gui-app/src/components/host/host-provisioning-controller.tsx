@@ -33,18 +33,13 @@ import {
  * THE LOCAL HOST'S LIFECYCLE STATE - the one owner of this machine's
  * host-startup facts and its user-initiated recovery gestures.
  *
- * It lived inside `local-host-gate.tsx` before the redesign, wrapped by three
- * components that had been marked NOT RENDERED IN PRODUCTION for two
- * consolidations. Those wrappers are gone; this is what was alive inside
- * them, moved out unchanged.
- *
  * WHAT IT IS NOT: it does not draw anything, and it does not decide when a
  * user sees a surface. The window narrator (`WindowHostModalHost`) draws the
  * bootstrap surface and derives WHETHER to speak from the selection
  * authority's leases; the readiness gate decides whether the app may mount.
  * This projects the facts both of them read.
  *
- * WHERE IT MOUNTS, and why that is not the modal (the ruling, shape A). The
+ * The modal cannot own this lifecycle, so the
  * mount stays in `HostReadinessControllerProvider`, above the router:
  *
  *  - the readiness projection CONSUMES this lifecycle (`provisioning` ->
@@ -59,7 +54,7 @@ import {
  *    the setup analytics) are dropped by TanStack when their component
  *    unmounts. Hanging this lifecycle off a surface that comes and goes would
  *    silently lose the busy verdict and the "where the install died" stage
- *    (traycer#862) exactly when a wait resolves.
+ *    exactly when a wait resolves.
  */
 
 type HostSetupReason = "launch" | "recovery" | "reinstall" | "update";
@@ -117,17 +112,9 @@ type LocalHostStartupStage = "loading" | "slow";
  * stalled launch surfaces the escape hatch before the user suspects the app is
  * broken.
  *
- * ⚠ THAT JUSTIFICATION IS ABOUT ONE POPULATION, and for a long time this timer
- * governed several. A bundled-host BOOT is sub-second, so 10s is a 10x margin.
- * The same staged wait also covers the first-run download and install, where ten
- * seconds is entirely routine - so a healthy first launch promoted to `slow` mid
- * download and put Retry in front of a user whose install was working perfectly.
- * That is the recovery-action-on-a-healthy-startup complaint this epic started
- * from, arriving by a different route.
- *
- * The fix was NOT a bigger number. A bigger number moves the same bug later and
- * costs every genuinely stalled user the delay. Resetting on real progress is
- * what makes one threshold correct for every population sharing it.
+ * A healthy first install can exceed ten seconds even though a bundled host
+ * usually boots in under a second. Reset on progress to avoid a false
+ * alarm during downloads without delaying Retry for a stalled boot.
  */
 export const LOCAL_HOST_SLOW_START_THRESHOLD_MS = 10_000;
 
@@ -145,19 +132,10 @@ export const LOCAL_HOST_SLOW_START_THRESHOLD_MS = 10_000;
  * needs it. An identical event produces an identical key and does not reset
  * anything.
  *
- * ⚠ `workUnits` IS WHAT MAKES THIS WORK ON THE POPULATION THAT MATTERS, and its
- * absence is why an earlier version of this key did not. A bundled first launch
- * never runs `download` - the desktop ships the archive beside the CLI - so the
- * only stages that run are `verify` and `extract`, and both emitted a CONSTANT
- * payload for minutes: a stage name and nothing else. The key therefore had PHASE
- * granularity, two advances in an entire install, and this staged wait promoted a
- * healthy install to its Retry surface about ten seconds in.
- *
- * `verify` now reports hashed `bytes` - a real position, from a stream that
- * already knew it - and `extract` reports `workUnits`, archive entries being the
- * only discrete unit that phase has. An older bundled CLI sends neither, and the
- * NDJSON parser normalises both to `null`, so version skew degrades to the
- * previous behaviour rather than breaking.
+ * Bundled installs skip download. Verify and extract can each take minutes, so
+ * stage changes alone would expose Retry during healthy work. Verify reports
+ * hashed bytes and extract counts archive entries in `workUnits`. The parser
+ * supplies nulls for older CLIs that omit those positions.
  *
  * `null` FOR AN EVENTLESS LANE IS DELIBERATE. `useHostProvisioningProgress` is
  * explicit that a null `progress` on a running lane means "accepted but has not
@@ -182,20 +160,11 @@ function laneProgressAdvanceKey(
   // position in it, so a total arriving late would read as advancement while
   // nothing had moved. `message` is excluded for the same reason.
   //
-  // ⚠ THE SAFETY ARGUMENT, here rather than only in the suite - this is where
-  // someone stands when they decide the line is dead weight. Returning a
-  // non-null value for an event with no comparable fields makes every repeat of
-  // that event restart the staged wait, so an installer that says "working…"
-  // forever WITHHOLDS Retry and Report issue indefinitely. Prose is not
-  // movement. The wrong direction here is silent: the user gets a screen that
-  // never offers a way out.
-  //
-  // ⚠ AND IT IS UNPROVEN. Mutating this line to report an advance passes the
-  // entire suite - three attempts at an arm for it were each vacuous, for three
-  // different reasons recorded in
-  // `__tests__/host-provisioning-controller.test.tsx`. Read those before
-  // trusting a green run on this branch, and prefer an integration-level
-  // measurement if you need to change it.
+  // A message alone must leave the timer running or a chatty stall can hide
+  // Retry and Report issue indefinitely. The controller tests do not catch a
+  // change to this branch. See
+  // `__tests__/host-provisioning-controller.test.tsx` before changing it and
+  // verify at integration level.
   if (
     stage === null &&
     percent === null &&
@@ -218,7 +187,7 @@ export interface HostProvisioning {
   // Last `progress` event observed during the current provisioning attempt,
   // non-null ONLY once that attempt has failed (when live `progress` has
   // already nulled out). Only report surfaces read it - a settled install
-  // failure must still say where it died (traycer#862) - live surfaces keep
+  // failure must still say where it died. Live surfaces keep
   // rendering `progress`, and an attempt that succeeds leaves nothing behind.
   readonly lastProgress: MutationProgress | null;
   // True once `convergeReady` returned a `"busy"` outcome: the CLI kept a
@@ -264,9 +233,7 @@ export interface HostProvisioningLifecycle {
   readonly provisioning: HostProvisioning;
 }
 
-// Exposes manual `retry` / `force` over `convergeReady`, plus the settled
-// facts (busy-keep, removed, failure) the surfaces read. A `useRef` guard
-// survives from the retired automatic converge; see the retirement note below.
+// Surfaces share manual recovery, progress and settled outcomes.
 function useHostProvisioning(args: {
   readonly enabled: boolean;
   readonly isReady: boolean;
@@ -287,9 +254,8 @@ function useHostProvisioning(args: {
   const hasManagement = runnerHost.hostManagement !== null;
   const { mutate, reset } = convergeReady;
 
-  // Kept in sync so the stable `markBusyKeep` callback below can read the
-  // latest management instance without widening its dependency array (see
-  // that callback's comment on why it must stay stable).
+  // Keep the callbacks stable while letting them read the current management
+  // instance at invocation and settlement.
   const hostManagementRef = useRef(runnerHost.hostManagement);
   useEffect(() => {
     hostManagementRef.current = runnerHost.hostManagement;
@@ -350,8 +316,7 @@ function useHostProvisioning(args: {
   // untouched: a failed Retry/forced update must keep us in the busy flow (so
   // we never fall through to serving an app against the still-unprobed
   // busy host), and a failed initial provision leaves the latch at its
-  // `false` default (normal error path). Stable handler keeps the provision
-  // effect from re-running.
+  // `false` default (normal error path).
   const markBusyKeep = useCallback(
     (result: MutationOutcome<ConvergeReadyOk>): void => {
       setInBusyKeepFlow(result.kind === "busy");
@@ -409,9 +374,7 @@ function useHostProvisioning(args: {
 
   // Reinstall from the removed surface: clear the persisted removal sentinel
   // (so the desktop's convergeReady stops short-circuiting to the removed
-  // outcome), then re-run a normal convergeReady. Optimistically drop the
-  // removed latch so the surface flips to the provisioning spinner
-  // immediately.
+  // outcome), then re-run a normal convergeReady.
   const reinstall = useCallback((): void => {
     const management = runnerHost.hostManagement;
     if (management === null) return;
@@ -443,51 +406,19 @@ function useHostProvisioning(args: {
     );
   }, [queryClient, run, runnerHost.hostManagement]);
 
-  // THE AUTOMATIC LAUNCH-TIME `convergeReady` IS RETIRED (D14/C5).
+  // Keep automatic startup out of this hook. Before enrollment or PID
+  // metadata supplies a host ID, the selection authority cannot ask for a
+  // host. Desktop's `armLocalHostBootOnSignIn` handles first boot, checking
+  // sign-in and removal and retrying with backoff.
   //
-  // It used to fire here, once per session, whenever a signed-in local-host
-  // shell had no reachable host. That made the renderer a SECOND process actor
-  // alongside the selection authority, which requests the same
-  // `HostController.convergeReady` through `LocalHostEnsurePort` - and the
-  // registry is explicit that the engine gets EXACTLY ONE sanctioned process
-  // action and the registry itself never drives processes. Two actors broke
-  // that in both directions: whichever won, the other was wrong. Renderer-wins
-  // left the engine refraining (it saw provisioning already under way through
-  // the mutation lane and declined to ask), so its ∅ derivation and the actual
-  // provisioning state described different worlds; engine-wins produced two
-  // converge calls for one boot.
-  //
-  // It is also what made the ∅ definitions two rather than one: ∅ is
-  // "no usable lease AND the ensure path is unavailable or has
-  // failed", which is only decidable if the engine is the one asking.
-  //
-  // What stays HERE is presentation state and USER-INITIATED recovery: Retry,
-  // forced update, the busy-keep flow, the removal surface, and the progress
-  // the mutation lane pushes. Those are gestures and facts, not automatic
-  // process mutation. The SURFACE they drive was re-homed into the window
-  // modal; this state was moved out of the dead gate wrapper. Nothing here
-  // asks for a process on its own.
-  //
-  // BOOT-TIME PROVISIONING SPLITS IN TWO, and an earlier draft of this comment
-  // said "the authority alone", which was wrong in a way that cost a first
-  // launch. The authority asks through `LocalHostEnsurePort` keyed on a hostId
-  // it reads from the fleet, and the fleet reads the local id from the
-  // enrollment / pid-metadata files - so on a machine that has never had a
-  // host the id is null and the authority structurally cannot ask. It owns
-  // the STEADY-STATE ensure: the local host exists but is down, whichever host
-  // the window is pointed at. The FIRST BOOT belongs to the desktop's launch
-  // module (`armLocalHostBootOnSignIn` in
-  // `electron-main/startup/host-launch-converge.ts`), which is the launch-time
-  // process actor: sign-in and removal-sentinel gated, and retrying on a
-  // backoff ladder until a host runs. Retiring this effect without that arm
-  // left nobody installing a first-ever host.
+  // Once a host exists, the selection authority requests steady-state recovery
+  // via `LocalHostEnsurePort` regardless of the window selection. A second
+  // automatic caller can duplicate startup or mask ensure failure. The
+  // authority needs the outcome to tell when no usable lease remains and
+  // ensure is unavailable or failed. The registry never starts processes.
   void attemptedRef;
 
-  // Direct removal-sentinel check, independent of the retired one-shot
-  // `convergeReady` effect above. That effect never re-fired once
-  // `attemptedRef` was set - typically right after the very first sign-in,
-  // long before the user ever visits Settings -> Danger Zone - so it could not
-  // notice a removal that happens later in the same session. The query
+  // To catch later removals while provisioning is enabled, the query
   // re-activates on every not-ready transition (see its `enabled`), and its
   // result is read directly below (derived, not synced into state) so it
   // short-circuits straight to the removed surface per `getRemovalState`'s
@@ -512,13 +443,9 @@ function useHostProvisioning(args: {
   // so the readiness context value churned and re-ran all its consumers.
   return useMemo(
     () => ({
-      // Report provisioning/error whenever this shell manages the host - NOT
-      // gated on `canProvision`, which collapses to false the instant a busy
-      // host is surfaced (its snapshot flips `isReady` true). Gating on
-      // `canProvision` would hide Retry/forced update progress and swallow
-      // their errors. `convergeReady.isPending`/`.error` are only meaningful
-      // after a mutation that already required management, so `hasManagement`
-      // is the correct gate.
+      // Removal reads stop once ready. Keep showing manual Retry and
+      // forced update progress and errors while management is available,
+      // even when the busy host is ready.
       isProvisioning: hasManagement && convergeReady.isPending,
       error: hasManagement ? convergeReady.error : null,
       ensureFailure: hasManagement
@@ -605,9 +532,7 @@ interface LocalHostStartupState {
 }
 
 /**
- * The local host snapshot plus the staged wait over it. Called
- * `useLocalHostGateState` until the redesign deleted the gate it was named for; the
- * behaviour is unchanged, so a search for the old name lands here.
+ * The local host snapshot and staged wait.
  *
  * Staged wait:
  *   1. "loading" - the immediate waiting state, no Retry affordance. The
@@ -671,11 +596,8 @@ function useLocalHostStartupState(
   // restarts on. Not the raw key: that changes on transitions to `null` too, and
   // a wait restarted by absence-of-evidence is the wrong direction entirely.
   //
-  // Measured: with the raw key as the dependency, the lane momentarily reading
-  // `null` - the controller-status query's own priming fetch landing after a
-  // pushed event - restarted the wait and a genuinely stuck download stopped
-  // promoting. It surfaced as a test failing for a reason unrelated to what it
-  // was testing, which is the cheapest way to be told.
+  // A priming fetch can briefly replace a pushed event with null. Restarting
+  // then would delay Retry on a stuck download.
   //
   // "Advance" means A DIFFERENT position, not a greater one. A stage change
   // resets `percent` to a lower number (download 90% -> extract 5%), so
@@ -692,21 +614,8 @@ function useLocalHostStartupState(
   // what lets it promote on schedule.
   if (advanceKey !== null && advanceKey !== lastAdvance) {
     setLastAdvance(advanceKey);
-    // AND DEMOTE, because `slow` was otherwise ABSORBING. The effect below
-    // returns early on `stage === "slow"`, so once the wait promoted, no later
-    // event could re-arm the timer or take the state back down - only reaching
-    // `ready`, or a ready -> not-ready transition, ever cleared it. A user
-    // whose install went quiet for eleven seconds and then resumed kept Retry
-    // and the emphasized recovery controls in front of them for the rest of a
-    // healthy install, which is the same false alarm the staged wait exists to
-    // avoid, just arrived at from the other side.
-    //
-    // A NEW POSITION IS THE EVIDENCE. It is the same fact the wait already
-    // trusts in the other direction - `lastAdvance` changing is what restarts
-    // the timer - so treating it as proof of life here is not a new claim,
-    // only the missing half of the existing one. The stall detection is
-    // unweakened: the effect re-arms from this position, so an install that
-    // advances once and stops promotes again on schedule.
+    // A new position clears the slow warning. The effect skips `slow`, so
+    // return to loading to rearm Retry in case progress stalls again.
     setStage((current) => (current === "slow" ? "loading" : current));
   }
 

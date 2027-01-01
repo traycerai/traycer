@@ -81,16 +81,14 @@ import { createPageQueryClient } from "./page-query-client";
  *    where it does not. A region this fixture cannot mount live is named in
  *    {@link NO_LIVE_LEAF} with the reason, and the driver PRINTS those rather
  *    than counting them as covered - a coverage claim nobody can rely on is
- *    worse than an honest gap. The two picture entry points are one
- *    function since L-77, so comparing them with each other proved nothing.
+ *    worse than an honest gap. The two picture entry points share one
+ *    function, so comparing them would miss differences from the live UI.
  * 2. **The live surfaces.** Three of them, and each is a mount the app itself
  *    makes. The sample workspace's rail is a real surface built from the app's
  *    own components, so each of the nine rail regions has a live node. The
  *    composer's toolbar in presentation mode carries the toolbar regions. The
- *    dock's compact strip carries every dock member at Chip size (L-98) - the
- *    size at which they mount with no host runtime behind them. Neither count
- *    is written down here: both clusters have gained and lost members (L-136,
- *    L-139, L-142), and a number in a comment is the thing that goes stale.
+ *    dock's compact strip shows each member at Chip size, which requires
+ *    no host runtime.
  * 3. **The preset cards.** One row at the inspector's 380px, each a
  *    miniature above its name and caption.
  * 4. **The hover chip's PAINTED position.** Real Chrome resolves anchor
@@ -148,11 +146,7 @@ declare global {
 }
 
 /**
- * A local stand-in for the deleted `SpecimenStage` (region-section.tsx's own
- * card): the region forms no longer draw a region on a labelled plinth
- * (`layout-form.tsx`'s rows draw the picture inline, at 1:1), but this
- * fixture still needs one card per region to compare its picture against the
- * live leaf beside it.
+ * Each region needs a card to compare its picture with the live leaf beside it.
  */
 function Stage(props: {
   readonly children: ReactNode;
@@ -259,19 +253,12 @@ function LiveToolbar(): ReactNode {
 /**
  * The dock's members, live, as the pills they are at Chip size.
  *
- * They had no live node here at all while the rows mounted only inside a chat
- * tile's lower surfaces. L-98 moved the sample workspace onto the REAL dock, and
- * its compact strip is the half that needs no host runtime: the chips are
- * `ChatDockCompactChip` fed a model, which is the same leaf the picture draws.
- * The full ROW still has none - `ActiveAgentsPanel` mounts `AgentStopButton`,
- * which resolves a host client and a mutation - so this fixture draws all three
- * at Chip size on both sides (see the store seed below), all four of them
- * since L-139 added Todo.
+ * The compact strip uses the same chip as the picture without a host runtime. A
+ * full `ActiveAgentsPanel` needs one because `AgentStopButton` resolves a host
+ * client and a mutation.
  *
- * `working: false` on every chip, against the sample scene's own two: a working
- * glyph is `text-primary` under a per-frame opacity sweep, and the driver
- * compares the glyph's resolved colour. The picture is drawn at rest, so the
- * live side is too - the state is not what is being compared here.
+ * Compare both sides at rest. A working glyph uses `text-primary` with animated
+ * opacity, and the driver compares its resolved colour.
  */
 function LiveDockChips(): ReactNode {
   const queue = useLayoutRegion({
@@ -390,10 +377,8 @@ function ClipFadeCase(): ReactNode {
  * The compact pills are a switcher: clicking another one replaces the panel
  * attached above the composer. So a panel showing ONE one-line row has to
  * measure the same whichever of the four members it belongs to, or every
- * switch between two one-line panels moves the composer's whole upper edge -
- * which is what the owner saw going from one changed file to one background
- * shell. `chat-dock-panel-row.ts` states that height instead of letting the
- * tallest thing inside a row decide it.
+ * switch between two one-line panels moves the composer's upper edge.
+ * `chat-dock-panel-row.ts` sets the shared height.
  *
  * jsdom can check that the four rows carry the same class recipe and nothing
  * more; only a browser resolves `min-h-8`, `py-0.5`, a `size-6` control and a
@@ -662,20 +647,13 @@ useLayoutEditorStore.getState().beginSession({
 // Every dock member at Chip size, so the picture and the live leaf are
 // pictures of the same thing (see `LiveDockChips`). Every other region is drawn
 // at whatever this build ships as its default.
-//
-// Read off the arrangement rather than listed here: the dock's membership and
-// its order are model facts that have already changed twice (L-139, L-142),
-// and a list written down in a fixture is the thing that goes stale while the
-// coverage claim above still reports green.
+// Read membership from the arrangement so new members also get Chip size.
 for (const regionId of useLayoutStore.getState().arrangement.dock)
   useLayoutStore.getState().setRegionValues(regionId, { size: "chip" });
 
-// The stored tab strip placement, sidebar side and strip view the preset
-// miniature is drawn from, and the strip's collapsed flag, from
-// `?tabs=top|left|right&sidebar=left|right&view=layered|activity&collapsed=0|1`
-// (default: the shipped `top`, `left`, `layered`, expanded). The driver
-// reopens the page once per variant and compares the miniature's structure
-// with the live canvas's.
+// `?tabs=top|left|right&sidebar=left|right&collapsed=0|1` sets the tab strip
+// placement, sidebar side and collapsed flag. The driver reopens the page
+// per variant to compare the miniature with the live canvas.
 function applyPlacementQuery(): void {
   const params = new URLSearchParams(window.location.search);
   const tabs = params.get("tabs");

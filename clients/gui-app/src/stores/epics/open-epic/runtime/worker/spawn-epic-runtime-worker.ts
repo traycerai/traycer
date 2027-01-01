@@ -2,14 +2,10 @@
  * Starting the runtime worker from the main thread, and everything that has to
  * be true the moment it exists.
  *
- * Four jobs, in order, because each depends on the previous one:
- *
- *  1. construct the worker and put a typed endpoint over it;
- *  2. build the stream proxy host over the session's REAL stream client, so
- *     the worker's `IStreamClient` has something behind it;
- *  3. hand it the bootstrap it validates its protocol against;
- *  4. relay what comes back - logs, a fatal, projections, and the proxy's own
- *     traffic.
+ * Construct the endpoint over the worker and the stream proxy over the
+ * session's real client.
+ * Wire worker faults and bridge handlers before sending bootstrap so even
+ * synchronous replies reach their handlers.
  *
  * The socket is NOT among those jobs, and that is the design rather than an
  * omission: the durable transport stays exactly where it is, because
@@ -137,13 +133,8 @@ export interface RuntimeWorkerLogRelay {
 }
 
 /**
- * Where the body plane's RETURN leg lands.
- *
- * Named and exported because two modules must agree on it and neither owns
- * both ends: the spawner RECEIVES it, and the store PROVIDES it (it is the
- * store that holds the live docs). A structural copy on each side would let
- * one drift without the other noticing - the same reason `projection` is a
- * named contract rather than an inline shape.
+ * The spawner routes worker body events to the store owning the live docs.
+ * Share this contract so the spawner and store cannot drift apart.
  */
 export interface EpicRuntimeBodyReturnTarget {
   readonly onWorkerLost?: () => void;
@@ -211,11 +202,6 @@ export interface SpawnEpicRuntimeWorkerOptions<TProjection> {
   readonly methodSupport: StreamMethodSupportSource<HostStreamRpcRegistry>;
   /**
    * The session's REAL stream client, which stays on this thread.
-   *
-   * The worker gets a proxy over it, never the thing itself: the durable
-   * transport underneath reaches a module-scoped process-wide `RemoteSession`
-   * cache, so a second copy in a worker is a second Noise session and relay
-   * socket per (hostId, userId).
    */
   readonly streams: IStreamClient<HostStreamRpcRegistry>;
   /**
@@ -306,12 +292,8 @@ export interface EpicRuntimeWorkerHandle {
   /**
    * Tell the worker who is signed in.
    *
-   * The worker's projector folds on `getCurrentUserId()`, which is fed by this
-   * event and by nothing else - and until now NOTHING EMITTED IT. The protocol
-   * declared the event and the worker host handled it; the producer was simply
-   * never written, so the fold ran with a null user for the whole session and
-   * a null user is the fail-OPEN direction: foreign chats
-   * are not hidden.
+   * This event supplies the projector's viewer identity. A null viewer
+   * leaves the supplied rows visible regardless of ownership.
    *
    * Pushed rather than answered on demand, because the worker needs it before
    * its first projection and identity arrives on main's own schedule (the auth
@@ -319,7 +301,7 @@ export interface EpicRuntimeWorkerHandle {
    */
   currentUser(userId: string | null, viewerEpoch: number): void;
   /**
-   * Ends the TRANSPORT while the worker lives on - path 2 (`detachTransport`),
+   * Ends the transport while keeping the worker alive for `detachTransport`,
    * where a retained-dirty buffer must stop dialling a host this window has
    * left but keeps its replica. Every real session is reported closed to the
    * worker first. Idempotent.
@@ -330,7 +312,7 @@ export interface EpicRuntimeWorkerHandle {
   detach(): void;
   /**
    * Idempotent. Detaches (so the worker observes every close), then asks the
-   * worker to stop and terminates it. Paths 1, 3, 4 and 5.
+   * worker to stop and terminates it.
    */
   dispose(): void;
 }
@@ -383,15 +365,8 @@ export function spawnEpicRuntimeWorker<TProjection>(
   );
   // The proxy host owns the REAL sessions the worker opens. It is the object
   // this side detaches, not the socket.
-  //
-  // A SLOT rather than a constant only because `detach()` clears it. There used
-  // to be an `attach(streams)` beside it that re-bound a fresh proxy over a new
-  // transport, and this comment justified the slot by that re-attach - but the
-  // member had no callers and could not have worked: it re-detached (emitting a
-  // second detach-transport) and installed a main-side proxy the worker never
-  // reopens through, leaving the worker detached with no sessions. Production
-  // rebinding is a RESPAWN - the retained handle merges into a new session - so
-  // the member was deleted rather than completed.
+  // Detach clears the proxy. A new worker gets its own proxy when the
+  // session is rebuilt.
   const buildProxy = (
     streams: IStreamClient<HostStreamRpcRegistry>,
   ): StreamProxyHost =>
@@ -472,10 +447,6 @@ export function spawnEpicRuntimeWorker<TProjection>(
    * The ONE way a dead runtime is surfaced, reached from both entries: the
    * worker's own `fatal` bridge event, and a fault the worker reports as a DOM
    * event because no code of ours is running to send one.
-   *
-   * Shared rather than duplicated because the three steps are not
-   * independent, and a second copy would drift on whichever one a later
-   * reader thought was the incidental part.
    */
   const surfaceFatal = (message: string, stack: string | null): void => {
     // The runtime behind the bridge is gone, so its books must not stay
@@ -496,29 +467,11 @@ export function spawnEpicRuntimeWorker<TProjection>(
     // ready", so tearing down first would replace the cause with the
     // consequence and hand every awaiter the wrong reason.
     failReady?.(new Error(message));
-    // AND RELEASE THE TRANSPORT. Until this, the fatal path freed the books
-    // and presented Retry while `proxy` kept every real `IStreamSession` the
-    // worker had opened - so a user who neither retried nor reopened the epic
-    // left host subscriptions live indefinitely, forwarding frames toward a
-    // bridge nothing reads. Nothing else collected them: the provider marks
-    // the handle dead rather than disposing it (registry mutation belongs to
-    // the acquire effect), and that pass only runs if the user comes back.
-    // Cap-eviction cannot stand in either: the registry only evicts an
-    // UNMOUNTED entry the cap has pushed past, and a fatal can land on a
-    // mounted one, under the cap, with a frozen state that reads dirty.
-    //
-    // Through `dispose()` rather than a fatal-only teardown, for the reason
-    // `dispose()` itself gives about `detach()`: a second copy of the
-    // close-then-teardown ordering is what got it wrong the first time. It is
-    // idempotent, it is safe from inside a bridge event (the dispatch
-    // iterates a COPY of the listener set precisely so a listener may
-    // unsubscribe during it), and it touches no registry - this is the
-    // runtime worker handle, one level below the session handle the provider
-    // is talking about.
-    //
-    // Deferred when the fatal beat construction to it - see `fatalTeardown`.
-    // The phase is read, not the clock: a fatal on the very first tick and one
-    // an hour later take the same path.
+    // After reporting failure, release the proxy's real sessions. Neither
+    // a later acquire nor cap eviction is guaranteed for a mounted task.
+    // Idempotent runtime disposal preserves close order without touching
+    // the registry. Bridge dispatch copies listeners, so unsubscribe is safe.
+    // Defer until construction completes if a fatal arrives during setup.
     if (fatalTeardown.constructionComplete) {
       disposeHandle();
       return;
@@ -560,13 +513,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
     // than given five labels in the switch below: `complexity` counts case
     // labels, and five sharing a one-line body pushed this dispatch over the
     // cap while adding no decision a reader has to follow.
-    //
-    // The predicate is IMPORTED rather than declared here, and that is the
-    // whole point of this peel now: it is the same rule the proxy host's
-    // parameter type states, so the two cannot disagree. It used to live here
-    // as a local `Extract`, which meant main decided the family by prefix while
-    // the host decided it by five case labels plus a `default` that swallowed
-    // everything else - two lists, one of them checked.
+    // Share the proxy host's predicate so both sides accept the same events.
     if (isStreamProxyEvent(event)) {
       // Every unknown id is dropped inside the host, silently and on purpose:
       // a frame can be in flight when a session closes, and a throw here is an
@@ -614,9 +561,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
         return;
       case "fatal":
         surfaceFatal(event.message, event.stack);
-        // After the teardown, and here rather than in the relay: only this
-        // path is a throw the worker caught, and a worker fault already
-        // reaches the page's `onerror`.
+        // Report bridge failures here. Worker events use onWorkerFault.
         reportRuntimeWorkerFatal(event.message, event.stack);
         return;
       default:
@@ -676,11 +621,8 @@ export function spawnEpicRuntimeWorker<TProjection>(
   function detach(): void {
     // The WORKER first, before main's proxy goes away.
     //
-    // Ending the transport is a fact the worker has to act on - it unbinds the
-    // projector, drops landed overlay entries, and publishes the
-    // transport-detached control state the UI renders. None of that happened
-    // while this function only tore down main's side, which is what left a
-    // detached session still reporting itself connected.
+    // A retained worker must unbind the projector, drop landed overlays and
+    // publish detached state so the UI stops reporting a live connection.
     //
     // Posted BEFORE the proxy is disposed, deliberately: closing the worker's
     // sockets can emit frames back through the proxy, and the proxy's
@@ -702,23 +644,14 @@ export function spawnEpicRuntimeWorker<TProjection>(
     // session gets its `closed` + `caller` report on the way out, and the
     // worker's adapters run their close handling instead of watching a stream
     // go quiet - which is indistinguishable from a slow host.
-    //
-    // This ordering was wrong once, in exactly the way that is invisible: the
-    // teardown ran first, so the reports were posted into a disposed bridge
-    // and dropped, and the pin missed it because it drove the proxy host
-    // directly rather than this handle.
     detaching?.dispose();
   }
 
-  // A hoisted declaration rather than a method on the object below, because
-  // `surfaceFatal` calls it and is defined earlier: the fatal path now
-  // releases the transport, not just the books.
+  // Hoisted for the fatal handler, which must release the transport too.
   function disposeHandle(): void {
     if (disposed) return;
     disposed = true;
-    // Detach FIRST, and through the same function the detach-only path uses -
-    // one copy of the close-then-teardown ordering, because a second copy is
-    // what got it wrong the first time.
+    // Report session closures through the live bridge before teardown.
     detach();
     // Only then stop routing. Unsubscribing before the detach drops every
     // report even on a live bridge.

@@ -36,27 +36,9 @@ afterAll(() => {
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
-// Round-3 finding: the two Commander -> builder bridges for
-// `--defer-if-parked` had NO permanent test.
-//
-// Every acceptance suite for this flag constructs the builders directly
-// (`buildHostRestartCommand({ deferIfParked: true, ... })`), which is the layer
-// BELOW the wiring - so the wiring itself had no detector. Hard-coding both
-// index mappings to `false` left the restart, free-port-and-restart and
-// entrypoint suites fully green, while the shipped binary would have dropped
-// the flag on the floor.
-//
-// What that costs is the round-2 stranding bug, resurrected end to end:
-// Desktop passes `--defer-if-parked` in argv, the callback drops it, a parked
-// record classifies `stop-only`, the builder takes the legacy branch and STOPS
-// the service without relaunching, reports `restarted:false` with no
-// `deferredForParkedActivation`, and Desktop maps a stranded host to
-// `{kind:"ok", value:{activated:false}}`.
-//
-// It is also the same class as the `host-free-port-and-restart.test.ts` HOME
-// sandbox gap found in the previous round: a suite that exercises the layer
-// under the seam cannot see the seam.
-//
+// If Commander drops --defer-if-parked, a parked stop-only record can
+// leave the service stopped while Desktop reports a successful non-activation.
+// Direct builder tests bypass that wiring.
 // So these tests capture what the index callback ACTUALLY passes to the
 // builder. Asserting the option exists, or that `--help` mentions it, is
 // explicitly not enough - an option can parse correctly and still never reach
@@ -240,10 +222,6 @@ describe("--defer-if-parked reaches the builder through the Commander bridge", (
     ]);
   });
 
-  // The exact argv Desktop sends, end to end through the real command tree.
-  // The tests above use the flag in isolation; this one proves the bridge
-  // survives the full invocation Desktop actually produces, which is the thing
-  // whose failure strands a host.
   it("the argv Desktop sends for a force restart arrives as deferIfParked:true", async () => {
     await buildProgram().parseAsync(
       ["host", "restart", "--force", "--defer-if-parked"],

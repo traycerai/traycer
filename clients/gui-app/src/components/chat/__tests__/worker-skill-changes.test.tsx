@@ -110,7 +110,6 @@ function steered(id: string, minute: number): Record<string, unknown> {
   };
 }
 
-/** The person stops the turn `turnId`. */
 function stopped(turnId: string, minute: number): ChatEvent {
   return {
     eventId: `stopped-${turnId}`,
@@ -129,7 +128,6 @@ function stopped(turnId: string, minute: number): ChatEvent {
   };
 }
 
-/** The rows the chat builds from its records. */
 function rowsOf(
   messages: readonly Message[],
   events: readonly ChatEvent[],

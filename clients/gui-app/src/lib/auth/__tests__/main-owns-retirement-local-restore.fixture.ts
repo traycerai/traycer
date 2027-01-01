@@ -83,9 +83,9 @@ export function blockValidationOf(
   let blocked = true;
   let refused = 0;
   const firstRefusal = Promise.withResolvers<void>();
-  pair.host.validateAuthTokenIdentity = (candidate) => {
+  pair.host.validateAuthTokenIdentity = (candidate, signal) => {
     if (!blocked || (token !== null && candidate !== token))
-      return validate(candidate);
+      return validate(candidate, signal);
     refused += 1;
     firstRefusal.resolve();
     return Promise.resolve({ kind: "network-error" });

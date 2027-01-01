@@ -108,7 +108,7 @@ export function chatMoveSwapKey(
   return `${epicId}\n${moveId}\n${chatId}`;
 }
 
-interface TaskMoveDialogState {
+interface TaskMoveDialogData {
   readonly target: TaskMoveDialogTarget | null;
   readonly requestTarget: TaskMoveDialogTarget | null;
   readonly acceptTarget: TaskMoveAcceptTarget | null;
@@ -130,6 +130,9 @@ interface TaskMoveDialogState {
   /** Tasks whose move this window asks for, whatever role it knows. */
   readonly askedTasks: ReadonlySet<string>;
   readonly completedMoves: ReadonlyMap<string, CompletedTaskMove>;
+}
+
+interface TaskMoveDialogState extends TaskMoveDialogData {
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
   readonly closeOverview: () => void;
   readonly openRequest: (target: TaskMoveDialogTarget) => void;
@@ -183,23 +186,7 @@ function samePlace(left: TaskMove["to"], right: TaskMove["to"]): boolean {
   return true;
 }
 
-function emptyDialogFields(): Pick<
-  TaskMoveDialogState,
-  | "target"
-  | "requestTarget"
-  | "acceptTarget"
-  | "draftsByKey"
-  | "suspendedForConnectors"
-  | "resumeOnDetails"
-  | "requests"
-  | "started"
-  | "hiddenMoveIds"
-  | "moveEnds"
-  | "chatMoveSwaps"
-  | "frozenTasks"
-  | "askedTasks"
-  | "completedMoves"
-> {
+function emptyDialogFields(): TaskMoveDialogData {
   return {
     target: null,
     requestTarget: null,
@@ -232,10 +219,7 @@ function sameStringSet(
 function advanceVerifiedSwap(
   current: ChatMoveSwapRecord | undefined,
   update: ChatMoveSwapRecord,
-): {
-  readonly verifiedHostId: string | null;
-  readonly verifiedEpoch: number | null;
-} {
+): Pick<ChatMoveSwapRecord, "verifiedHostId" | "verifiedEpoch"> {
   const heldHostId = current?.verifiedHostId ?? null;
   const heldEpoch = current?.verifiedEpoch ?? null;
   if (update.verifiedHostId === null) {

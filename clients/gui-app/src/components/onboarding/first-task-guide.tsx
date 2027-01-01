@@ -1,3 +1,4 @@
+import { useWindowMove } from "@/hooks/host/use-window-move";
 import { lazy, Suspense, useEffect, type RefObject } from "react";
 import { toast } from "sonner";
 import {
@@ -216,6 +217,7 @@ function MoveInvitationToast({ userId }: { readonly userId: string }) {
 function GettingStartedToast() {
   const userId = useAuthStore(signedInUserId);
   const computer = useThisComputer();
+  const moving = useWindowMove(computer.hostId);
   const completedAt = useOnboardingStore((state) => state.completedAt);
   const invitation = useMoveInvitation(computer, completedAt !== null);
   const outstanding = useMoveInvitationIsOutstanding();
@@ -231,7 +233,7 @@ function GettingStartedToast() {
   );
   const remaining = onboardingGuideCount(shell) - complete;
   useEffect(() => {
-    if (completedAt === null || dismissed) return;
+    if (moving || completedAt === null || dismissed) return;
     if (remaining === 0) return;
     if (invitation !== "not_asked" || outstanding) return;
     const card = publishOnboardingToast("reminder", userId, computer.hostId);
@@ -256,6 +258,7 @@ function GettingStartedToast() {
     });
     return card.retire;
   }, [
+    moving,
     completedAt,
     remaining,
     dismissed,

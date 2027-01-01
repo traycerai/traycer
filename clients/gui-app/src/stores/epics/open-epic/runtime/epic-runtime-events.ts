@@ -34,15 +34,9 @@ export type EpicRoomEvent =
   /**
    * A whole body, with the arm's own account of what it is.
    *
-   * `seed` and `docGuid` are stated by the ARM rather than defaulted here,
-   * which is what lets one rooms replica serve both. The `@1` line has no
-   * offer protocol and no doc identity, so it says `"full"` and `null` - and
-   * saying so explicitly is the point: the tier's replace rule then reads a
-   * value the adapter asserted, not one this type invented on its behalf.
-   *
-   * `hostStateVectorBase64` is nullable for the same reason it is on the seam:
-   * a body can arrive without a watermark, and that is a fact to represent
-   * rather than a field to fill in with `""`.
+   * The adapter states the seed mode and document identity for replacement
+   * decisions. Keep a missing watermark null so it cannot be mistaken for
+   * an empty vector.
    */
   | {
       readonly kind: "room-snapshot";
@@ -69,31 +63,18 @@ export type EpicRoomEvent =
        * The host-side room state AFTER applying {@link update}, or `null` on an
        * arm that does not state one.
        *
-       * `@1` rides this on every update, which is how that arm retires local
-       * divergence. The body lane does not: `doc-update` describes what OTHERS
-       * wrote and carries no vector, and what this client pushed is answered
-       * separately by `room-coverage`. Defaulting this to `""` for the lane
-       * would read as "the host has nothing", which is the one claim that
-       * silently un-retires a body's dirty mark.
+       * `@1` supplies the vector on each update. The body lane reports
+       * coverage separately. An empty string would claim the host has
+       * nothing and could mark a synced body dirty again.
        */
       readonly hostStateVectorBase64: string | null;
       /**
        * The doc identity these bytes describe, or `null` on an arm that states
        * none.
        *
-       * The REPLICA owns the drop, not the adapter - `DocUpdateEvent` says so
-       * in those words, and the reason it gives is that leaving the guid off
-       * the event "would push a core replica invariant into every adapter,
-       * where it would be enforced three times and eventually only twice". The
-       * translation that dropped this field is that prediction coming true: a
-       * delayed update from a generation a reseed has since replaced was
-       * applied on top of the new document, splicing two Yjs histories that
-       * share no ancestor. That is not a lossy merge; no later frame can
-       * separate them again.
-       *
-       * `null` on `@1`, which claims no identity - the same value and the same
-       * meaning `room-snapshot` carries there, so an unstated identity cannot
-       * be found to have changed.
+       * Forward the GUID so the replica can drop delayed updates from a
+       * previous document. Applying one would irreversibly merge unrelated
+       * Yjs histories. A null GUID cannot establish a change of identity.
        */
       readonly docGuid: string | null;
       /**
@@ -105,10 +86,8 @@ export type EpicRoomEvent =
   /**
    * How much of what THIS client pushed the authority now holds.
    *
-   * Only the body lane emits it - `@1` folds the same fact into every update's
-   * post-apply vector - and it exists because without it a lane-served body
-   * would read as permanently unsynced after a successful push: there would be
-   * no event on which its divergence could ever be retired.
+   * The body lane needs separate coverage to clear local divergence after a
+   * push. `@1` supplies coverage on each update.
    */
   | {
       readonly kind: "room-coverage";
@@ -146,15 +125,9 @@ export type EpicRoomEvent =
   /**
    * A room's availability transition, as ONE tri-state value.
    *
-   * The protocol's own type rather than the shared seam's doc events, and the
-   * reason is the same one the rest of this file is built on. The seam models
-   * availability as two separate events (ready / unavailable-with-a-code), each
-   * addressed by `authorityEpoch` and `docGuid`. `epic.subscribe@1` has none of
-   * those: it emits one frame carrying one of three values, on first
-   * observation and on every transition, and the projection stores exactly that
-   * value. Restating it as two events would invent a distinction the wire does
-   * not draw, and both would then have to carry an epoch this line has no
-   * concept of.
+   * Preserve the three states `epic.subscribe@1` reports on first
+   * observation and each transition. Splitting them into lane events would
+   * require an authority epoch and GUID this protocol never supplies.
    */
   | {
       readonly kind: "room-availability";
@@ -253,16 +226,11 @@ export type EpicControlEvent =
       readonly status: StreamConnectionStatus;
       readonly reason: StreamCloseReason | null;
       /**
-       * Whether this connection can report `epic.subscribe@1.4` durability -
-       * delivered with the transport transition rather than probed later,
-       * because the `open` transition atomically establishes the new
-       * subscription cycle and whether its selected schema can report
-       * durability; a later read could race the first status frame. Unlike
-       * the `@1.6` legs, this capability controls the PRE-STATUS branch: a
-       * peer that negotiated `@1.4` or `@1.5` can still report durability and
-       * its initial silence is therefore not legacy reassurance. The lane arm
-       * answers `true`: `epic.status.subscribe` carries the same legs on its
-       * `snapshot` and `cloudSyncStatus` frames.
+       * Capture support on open to avoid racing the first status frame.
+       * epic.subscribe 1.4 and 1.5 can report durability before the 1.6
+       * fields exist, so early silence gives no reassurance. The split
+       * status lane sets this flag even at 1.0. Its snapshot and
+       * cloudSyncStatus frames gain optional durability fields at 1.1.
        */
       readonly durabilityStatusNegotiated: boolean;
       /**
@@ -270,35 +238,20 @@ export type EpicControlEvent =
        * true for every socket that carries the control snapshot itself, false
        * for a lane that merely rides alongside one.
        *
-       * `@1` has one socket and answers `true`. The lane arm has two that open
-       * independently, and only the status lane serves `control-snapshot`; the
-       * records lane forwards its status here as well, because the close
-       * POLICY above is genuinely shared. Without this discriminator that
-       * forwarding also cleared `hasFreshRootSnapshotForOpenCycle`, whose only
-       * writer to `true` is a control snapshot - so a records lane that opened
-       * late or reconnected alone closed the write gate with nothing left that
-       * would ever reopen it, and every queued write was refused for the rest
-       * of the connection.
+       * The single `@1` socket owns the cycle. With split lanes, only status
+       * supplies control snapshots. Records shares the close policy but its
+       * reconnect must never clear the fresh snapshot flag because it cannot
+       * reopen the write gate.
        */
       readonly ownsControlCycle: boolean;
       /**
        * Whether the socket reporting this transition is the one that DELIVERS
        * RECORD ROWS.
        *
-       * A second discriminator rather than a reuse of `ownsControlCycle`,
-       * because the two arms answer them differently: `@1` has one socket and
-       * is `true` for both, while the lane arm splits them - the status lane
-       * owns the control cycle and carries no records, the records lane
-       * carries records and owns no cycle.
-       *
-       * `hostTransportStatus` is written by EVERY lane that reports, which is
-       * right for the close policy ("a required lane going away is the
-       * session's problem whichever lane it was") and wrong for any consumer
-       * asking whether RECORDS are arriving: a records lane reconnecting while
-       * the status lane stays open leaves the blended slot reading `open`. The
-       * comment-thread source selector asked exactly that question and got the
-       * blended answer, so retained stale lane rows kept outranking a poll
-       * that had already refreshed.
+       * `@1` carries records and owns control on one socket. Separate lanes
+       * share close handling but only the records lane supplies rows. Track
+       * that lane directly so comment threads can prefer a fresher poll when
+       * records reconnect.
        */
       readonly carriesRecords: boolean;
     };

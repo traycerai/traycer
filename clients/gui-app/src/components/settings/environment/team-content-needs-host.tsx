@@ -26,26 +26,12 @@ const NEED_OPENING: Readonly<Record<TeamHostNeed, string>> = {
 
 /**
  * A card that only a host running the picked configuration can fill, with no
- * such host picked. Five states:
+ * such host picked.
  *
- * - the host inventory has not answered yet: no line at all, since an unread
- *   inventory is not an empty one;
- * - the host inventory could not be read: that, and Retry. An unread
- *   inventory is not an empty one, so this state claims nothing about where
- *   the configuration runs;
- * - the configuration runs somewhere, but nothing there can be reached right
- *   now: that, and Retry, which reads the host list again;
- * - a host OTHER than the one being viewed can be picked: `Pick one.`, which
- *   opens the picker;
- * - the only host that can be picked is the one already being viewed: the
- *   opening alone. Picking is no remedy when there is nothing to switch to;
- * - nothing runs it at all: a sandbox of the configuration's.
- *
- * Personal on Traycer cloud, with nothing listed that can be reached and no
- * sandbox listed, gets "Start a sandbox" and "Connect a computer" in place of
- * the third and last lines ("can be reached", "a sandbox of the
- * configuration's"). A listed sandbox comes back by its own Resume, so its
- * line stays.
+ * For Personal on Traycer cloud, offer to connect a computer after a
+ * successful read finds no selectable host and no sandbox. A host
+ * binding also lets the card offer to start a sandbox. Keep the usual
+ * status line for listed sandboxes that may need resuming.
  *
  * `Pick one.` is offered on `canSwitchViewingHost` — the same answer the
  * switch itself is drawn on — so the verb is never drawn where the picker
@@ -89,8 +75,6 @@ export function TeamContentNeedsHost(props: {
         unread: scope.hosts.isError,
         listed: hosts.length,
         reachable,
-        // The switch's own answer, not a copy of its rule: `Pick one.` is
-        // drawn exactly where a switch would have somewhere to go.
         pickHost:
           props.onPickHost !== null && canSwitchViewingHost(scope)
             ? props.onPickHost
@@ -101,14 +85,12 @@ export function TeamContentNeedsHost(props: {
   );
 }
 
-/** The line the card reads, by what the host inventory says. */
 function needsHostLine(state: {
   readonly content: TeamHostNeed;
   readonly teamName: string;
   readonly personal: boolean;
   readonly unread: boolean;
   readonly listed: number;
-  /** Whether any listed host can be reached at all. */
   readonly reachable: boolean;
   /** Opens the picker, when it would offer a host other than the one being viewed. */
   readonly pickHost: (() => void) | null;

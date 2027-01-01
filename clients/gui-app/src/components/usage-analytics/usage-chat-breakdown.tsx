@@ -28,14 +28,9 @@ export interface UsageChatBreakdownProps {
 }
 
 /**
- * By-chat/agent breakdown for the epic-scoped panel, as a real table
- * (2026-08-11 feedback round) with the same column styling as
- * `UsageBreakdownTable`. Titles are joined CLIENT-SIDE from the open epic's
- * own tree projection - the summary only carries `chatId`, and the tree
- * already knows every node's title, chat or A2A child agent alike (an A2A
- * child agent is its own chat, so this list doubles as the by-agent view
- * with no separate wire shape) - else from `chatTitles`. The tree is read
- * tolerantly: a bot tab opens this panel with no epic session around it.
+ * Resolve titles by chatId from the open task tree, including child agents
+ * with their own chats. Fall back to `chatTitles` because a bot tab can
+ * open the panel without an epic session.
  *
  * A row with `lineage` is a bot or a thread with its workers' usage counted
  * in: a thread is led by its bot's name, and a second line says how many

@@ -20,13 +20,17 @@ import {
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { responseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   declaredServer,
   hostMcpServer,
   providerState,
+  reachableHost,
 } from "./mcp-skills-test-support";
 
 const NOT_STARTED = "Couldn’t start this command. Check it and try again.";
@@ -55,11 +59,18 @@ function failed(statusDetail: string | null): ProviderMcpServer {
 
 const MISSING = failed("spawn timeout ENOENT");
 
-function mountCommands(options: {
+interface CommandOptions {
   readonly servers: readonly EnvironmentMcpServerDeclaration[];
   readonly start: () => Start;
   readonly applied: boolean;
-}): FormAuthn {
+  /** The computer that is asked; this one by default. */
+  readonly computer?: HostDirectoryEntry;
+  /** The agents it has; Codex by default. */
+  readonly agents?: readonly ProviderId[];
+}
+
+function mountCommands(options: CommandOptions): FormAuthn {
+  const { computer } = options;
   const hostRow = async (name: string): Promise<ProviderMcpServer> => ({
     ...(await options.start()),
     name,
@@ -74,6 +85,11 @@ function mountCommands(options: {
     servers: options.servers,
     secrets: [],
     host: {
+      ...(computer && {
+        "environment.host.list": () => ({
+          hosts: [{ ...reachableHost, hostId: computer.hostId }],
+        }),
+      }),
       "environment.readNow": () => ({ applied: options.applied }),
       "providers.list": async ({ native }) => {
         if (native?.kind === "mcpDiscover")
@@ -86,7 +102,12 @@ function mountCommands(options: {
             },
           };
         return native === null
-          ? { providers: [providerState("codex", ["global"])], native: null }
+          ? {
+              providers: (options.agents ?? ["codex"]).map((id) =>
+                providerState(id, ["global"]),
+              ),
+              native: null,
+            }
           : {
               providers: [],
               native: { ok: true as const, kind: "mcp" as const, servers: [] },
@@ -167,7 +188,8 @@ async function edit(command: string): Promise<void> {
 
 function listReads({ harness }: FormAuthn): number {
   return harness.cloudRequests.filter(
-    ({ method, url }) => method === "GET" && url.endsWith("/mcp-servers"),
+    ({ method, url }) =>
+      method === "GET" && new URL(url).pathname.endsWith("/mcp-servers"),
   ).length;
 }
 
@@ -509,7 +531,7 @@ describe("Adding a command", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("isn't called connected when its arguments changed while it started", async () => {
+  it("isn't called connected, and names no computer, when its arguments changed while it started", async () => {
     const fake = mountCommands({
       servers: [],
       start: () => {
@@ -521,6 +543,7 @@ describe("Adding a command", () => {
         return row({ tools: hostMcpServer("any", ["open"]).tools });
       },
       applied: true,
+      computer: mockRemoteHostEntry,
     });
     fake.render();
     await add(COMMAND);
@@ -528,7 +551,7 @@ describe("Adding a command", () => {
     expect(screen.queryByText("Browser connected")).toBeNull();
   });
 
-  it("isn't called connected by an answer that came after the minute", async () => {
+  it("isn't called connected, and names no computer, after an answer that came after the minute", async () => {
     let restoreClock = () => {};
     onTestFinished(() => restoreClock());
     const fake = mountCommands({
@@ -540,6 +563,7 @@ describe("Adding a command", () => {
         return row({ tools: hostMcpServer("any", ["open"]).tools });
       },
       applied: true,
+      computer: mockRemoteHostEntry,
     });
     fake.render();
     await add(COMMAND);
@@ -548,10 +572,21 @@ describe("Adding a command", () => {
   });
 
   it.each([
-    ["is still starting", failed(null), true],
-    ["no computer could read it", MISSING, false],
-  ])("says it isn't checked yet when it %s", async (_when, start, applied) => {
-    const fake = mountCommands({ servers: [], start: () => start, applied });
+    ["it is still starting", failed(null), true, undefined],
+    [
+      "another computer could not read it, which it doesn't name",
+      MISSING,
+      false,
+      mockRemoteHostEntry,
+    ],
+  ])("says it isn't checked yet when %s", async (...given) => {
+    const [, start, applied, computer] = given;
+    const fake = mountCommands({
+      servers: [],
+      start: () => start,
+      applied,
+      computer,
+    });
     fake.render();
     await add(COMMAND);
     expect(await screen.findByText("Browser added")).toBeTruthy();
@@ -565,7 +600,6 @@ describe("Adding a command", () => {
   it.each([
     ["Needs a key", failed("QA_BROWSER_API_KEY must be set")],
     ["Needs sign-in", failed("You are not logged in")],
-    ["Needs sign-in", row({ status: "needs_auth" })],
   ])("says %s, with a way back to the form", async (words, start) => {
     const fake = mountCommands({
       servers: [],
@@ -582,6 +616,48 @@ describe("Adding a command", () => {
     press("Cancel");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(sent(fake)).toEqual([CREATE]);
+  });
+
+  it.each([
+    [NOT_STARTED, MISSING],
+    ["Needs a key", failed("QA_BROWSER_API_KEY must be set")],
+    ["Needs sign-in", row({ status: "needs_auth" })],
+    ["Not checked yet", failed(null)],
+  ])("names another computer that answered: %s", async (words, start) => {
+    const fake = mountCommands({
+      servers: [],
+      start: () => start,
+      applied: true,
+      computer: mockRemoteHostEntry,
+    });
+    fake.render();
+    await add(COMMAND);
+    expect(
+      await screen.findByText(`On Mock Remote Host · ${words}`),
+    ).toBeTruthy();
+  });
+
+  it.each<[string, Partial<CommandOptions>]>([
+    ["has no agent to ask", { agents: ["antigravity"] }],
+    [
+      "never answered the request",
+      {
+        start: () => {
+          throw new Error("The connection closed.");
+        },
+      },
+    ],
+  ])("names no computer when another one %s", async (_what, options) => {
+    const fake = mountCommands({
+      servers: [],
+      start: () => MISSING,
+      applied: true,
+      computer: mockRemoteHostEntry,
+      ...options,
+    });
+    fake.render();
+    await add(COMMAND);
+    expect(await screen.findByText("Not checked yet")).toBeTruthy();
   });
 });
 

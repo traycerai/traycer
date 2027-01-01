@@ -1,11 +1,8 @@
 /**
  * Synthetic epics with STATED SHAPES, for the tests and the dev bench.
  *
- * A seed is not a definition. An epic generated entirely at random pins
- * nothing: the day a packing change halves the fit, a random fixture answers
- * "well, it depends what it generated". So each shape here is a topology
- * written out in words, with counts that follow from `n` alone, and the seed
- * decides only which agents happen to be busy and what their screens are.
+ * For a given shape and count, reuse the seed to reproduce team membership
+ * and activity across packing changes.
  *
  * The shapes are the ones the real epics come in:
  *
@@ -96,7 +93,6 @@ class Rng {
   }
 
   below(limit: number): number {
-    if (limit <= 0) return 0;
     return this.next() % limit;
   }
 }
@@ -190,9 +186,8 @@ function nodesFor(
 }
 
 interface SpecialAgents {
-  /** Indices, as strings, of the agents that are busy. */
-  readonly hot: ReadonlySet<string>;
-  readonly archived: ReadonlySet<string>;
+  readonly hot: ReadonlySet<number>;
+  readonly archived: ReadonlySet<number>;
 }
 
 /**
@@ -211,14 +206,8 @@ function pickSpecials(count: number, rng: Rng): SpecialAgents {
   }
   const hotCount = Math.floor((count * HOT_PERCENT) / 100);
   const archivedCount = Math.floor((count * ARCHIVED_PERCENT) / 100);
-  const hot = new Set<string>();
-  const archived = new Set<string>();
-  for (let index = 0; index < hotCount; index += 1) {
-    hot.add(String(order[index]));
-  }
-  for (let index = 0; index < archivedCount; index += 1) {
-    archived.add(String(order[hotCount + index]));
-  }
+  const hot = new Set(order.slice(0, hotCount));
+  const archived = new Set(order.slice(hotCount, hotCount + archivedCount));
   return { hot, archived };
 }
 
@@ -240,9 +229,8 @@ export function makeTestEpic(
   let hotSeen = 0;
   for (let index = 0; index < nodes.length; index += 1) {
     const node = nodes[index];
-    const key = String(index);
-    const hot = specials.hot.has(key);
-    const archived = !hot && specials.archived.has(key);
+    const hot = specials.hot.has(index);
+    const archived = !hot && specials.archived.has(index);
     agents.push({
       id: node.id,
       name: node.id,
@@ -315,7 +303,6 @@ function scriptSubjects(
   return best.slice(0, count);
 }
 
-/** `base` with `ids` overridden to `status`. */
 function withStatus(
   base: ReadonlyMap<string, OfficeAgentStatus>,
   ids: ReadonlyArray<string>,

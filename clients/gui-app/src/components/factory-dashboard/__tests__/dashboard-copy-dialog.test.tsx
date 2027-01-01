@@ -331,9 +331,7 @@ describe("<DashboardCopyDialog />", () => {
 
     await user.click(screen.getByRole("button", { name: "Choose a task" }));
 
-    expect(
-      await screen.findByText("No other tasks you can change"),
-    ).toBeTruthy();
+    await screen.findByText("No other tasks you can change");
     expect(screen.queryByRole("option")).toBeNull();
   });
 
@@ -376,7 +374,7 @@ describe("<DashboardCopyDialog />", () => {
 
     await user.click(confirmButton());
 
-    expect(await screen.findByText(why)).toBeTruthy();
+    await screen.findByText(why);
     expect(dialog()).not.toBeNull();
   });
 
@@ -385,15 +383,11 @@ describe("<DashboardCopyDialog />", () => {
       copy: applied,
       layoutDefault: DEFAULT_ON,
     });
-    expect(
-      await screen.findByText(/On since Dec 3, with Overview and Release\./),
-    ).toBeTruthy();
+    await screen.findByText(/On since Dec 3, with Overview and Release\./);
 
     await user.click(screen.getByRole("button", { name: "Turn off" }));
 
-    expect(
-      await screen.findByText("You can turn this off again from any task."),
-    ).toBeTruthy();
+    await screen.findByText("You can turn this off again from any task.");
     expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
     expect(screen.queryByText(/On since/)).toBeNull();
     expect(sent(DEFAULT)).toContainEqual({ action: "clear", epicId: "epic-1" });
@@ -426,7 +420,7 @@ describe("<DashboardCopyDialog />", () => {
     turnedOff.resolve(undefined);
 
     await waitFor(() => expect(sent(DEFAULT)).toHaveLength(asked + 1));
-    expect(screen.getByText(/On since Dec 3/)).toBeDefined();
+    screen.getByText(/On since Dec 3/);
   });
 
   it("sends one copy for two quick presses", async () => {
@@ -468,9 +462,7 @@ describe("<DashboardCopyDialog />", () => {
     held.resolve(APPLIED);
 
     // The toast is said just before the dialog would be closed.
-    expect(
-      await screen.findByText("Layout copied to Release train."),
-    ).toBeTruthy();
+    await screen.findByText("Layout copied to Release train.");
     expect(dialog()).not.toBeNull();
   });
 });

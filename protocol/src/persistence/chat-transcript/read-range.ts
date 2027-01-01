@@ -63,10 +63,9 @@ const OVERSIZED_TURN_EXTRA_BYTES = 32 * 1024;
  *
  * The response is not just the records: it also carries `requestId`, `epoch`,
  * `fromOrdinal`, `reachedStart`, `reachedEnd`, `truncatedAtOrdinal`, and the
- * field names and brackets around all of it. A cold review measured 4,378 small
- * rows served under a 1 MiB budget producing a **1,196,401-byte frame** - 148 KB
- * past the relay threshold with no oversized record anywhere in it, because the
- * budget counted only `JSON.stringify(record)`.
+ * field names and brackets. Charging only `JSON.stringify(record)` for
+ * 4,378 small rows produced a 1,196,401-byte frame under a 1 MiB budget,
+ * about 148 KB over the relay threshold.
  *
  * The per-row overhead is now charged exactly (see {@link sliceTranscriptRange}),
  * so this covers only the fixed envelope. 512 is deliberately generous against a
@@ -144,8 +143,7 @@ export interface TranscriptRangeSlice<
    * A MAP holding only the rows that have something to say, not a parallel
    * array to {@link rowIds}. Most rows render from their own records alone, and
    * a parallel array would spend two bytes plus a separator on `{}` for every
-   * one of them - about 13 KB across the 4,378-row response that already drove
-   * this frame past its budget once.
+   * one of them.
    *
    * Keyed by row id rather than by ordinal offset because that is what the
    * client matches on everywhere else here, and an offset would break the
@@ -420,8 +418,7 @@ function planRowCharge(
   const freshMessageIds: string[] = [];
   const freshEventIds: string[] = [];
   // The row id is a serialized array element too - it costs its JSON string
-  // plus a separator. Charging only the records is what let 4,378 small rows
-  // overshoot a 1 MiB budget by 148 KB.
+  // plus a separator.
   let cost = encodedElementBytes(row.rowId);
   // Context is part of the frame, so it is part of the budget. Charged only
   // when the row has some - an empty one is not serialized at all.
@@ -686,21 +683,9 @@ export type TranscriptTailPlan = Omit<
  *
  * ## The fingerprint memo, for the same reason a range takes one
  *
- * An earlier version of this doc argued the tail did not need a memo because
- * "a tail is measured once per snapshot". That premise is false in the live
- * host, and the correction is worth keeping visible because the reasoning was
- * not obviously wrong: the host's transcript view is memoized on the IDENTITY
- * of its records, so it misses on every commit of a live chat, and the tail is
- * built eagerly inside that view on every miss - immediately after
- * `buildRowSkeleton` has fingerprinted every record in the transcript through
- * the same session memo.
- *
- * So the tail is measured once per CACHE MISS, which is once per commit, and
- * without a memo it re-encodes up to {@link TRANSCRIPT_TAIL_MAX_BYTES} of
- * records whose `byteLength` the skeleton wrote into the memo microseconds
- * earlier - for the whole life of a streaming turn. "Once per snapshot" was a
- * statement about the WIRE frame, and the wire frame is not what decides how
- * often this function runs.
+ * When sizing a tail after buildRowSkeleton, reuse its memo to avoid
+ * re-encoding records. The planner also measures the first row that
+ * would exceed the byte budget.
  *
  * The numbers are the same either way: the memo stores `recordByteLength`'s own
  * answer, so a range and a tail charge one record identically whether or not
@@ -796,8 +781,7 @@ export function planTranscriptTail(
     // Walking backward and unshifting individually reverses a row's own
     // records, and record order is load-bearing: the client rebuilds a folded
     // turn by walking the array and concatenating blocks in that order, so a
-    // reversed multi-record turn renders its content out of order. Caught by a
-    // test written for a different property.
+    // reversed multi-record turn renders its content out of order.
     for (const messageId of charge.freshMessageIds) {
       seenMessageIds.add(messageId);
     }

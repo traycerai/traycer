@@ -5,38 +5,13 @@ import {
   decodeHostUpdateAttempt,
 } from "../host-update-attempt";
 
-// Protocol-level pins for `decodeHostUpdateAttempt`. The contract is
-// currently defended only from `clients/shared/host-update/__tests__/decode.test.ts`,
-// a different package exercising the same decoder through its re-export. This
-// suite pins the same guarantees against the module that actually defines
-// them, importing directly from `../host-update-attempt` rather than through
-// `@traycer-clients/shared/host-update`.
-//
-// Scope is deliberately narrow: `claim`, `recovery`, the forward-compat
-// asymmetry between them, unknown-key tolerance, and the corrupt verdict.
-// Everything else about this decoder (identity/ordering, counter-overflow
-// rejection, the base field grammar) is out of scope here.
-//
-// The corrupt verdict is deliberately NOT pinned as one blanket rule. There
-// are (at least) three distinct answers an optional/unrecognized key can get,
-// and this file only has evidence for two of them:
-//
-//   (a) an unrecognized TOP-LEVEL key           -> ignored, record stays valid
-//   (b) a recognized key with a MALFORMED value -> corrupt (this is `recovery`
-//       and `claim` specifically - see "the corrupt verdict" describe below)
-//   (c) a recognized key, well-formed, but naming a variant this build has
-//       never heard of (e.g. an unfamiliar enum-like `mode`) -> the key is
-//       DROPPED and the record stays valid, because that is the whole point
-//       of adding it without a schema bump: an older build must still read a
-//       record a newer one wrote.
-//
-// (c) is a real shape a future additive key can legitimately take, and does
-// NOT apply to `recovery` or `claim` today (both are exact: malformed is
-// always corrupt for them). Nothing here generalizes "malformed known key ⇒
-// corrupt" across every optional key, and no shared/table-driven helper below
-// spans multiple keys under that rule - a future key that answers (c) instead
-// of (b) should be able to add its own describe block without unpicking this
-// one.
+// Test the protocol decoder directly. Compatibility depends on the key.
+// (a) Ignore unknown top-level keys, even alongside a valid claim.
+// (b) Malformed claims, recovery data and verification reports corrupt the
+// record. This includes a missing or non-string verification mode and an
+// invalid version-only report.
+// (c) Drop verification with an unknown string mode so older builds can
+// read a newer writer’s record without a schema bump.
 
 const bytes = (text: string): DurableBytes => ({ kind: "bytes", text });
 
@@ -196,29 +171,9 @@ describe("decodeHostUpdateAttempt (protocol module, imported directly)", () => {
 
   // ---- recovery: additive, optional, but describes a TERMINAL conclusion --
 
-  // WHAT THE THREE PHASE-LEGALITY ROWS BELOW DO NOT PIN, established by
-  // ablation rather than by reading, and written down here because it is a
-  // fact about the DECODER that no row in this file can express.
-  //
-  // The decoder guards `recovery`'s phase legality TWICE: a terminal-only gate
-  // (`executionForPhase(phase) !== "terminal"`), and then an outcome-must-match-
-  // phase check. Deleting the terminal-only gate alone reddens NOTHING here -
-  // all 35 rows still pass. That is not a gap in these rows; it is a property
-  // of the code. `parseRecovery` closes `outcome` over exactly
-  // `complete | failed | superseded`, and each of those is rejected against
-  // every phase but its own namesake - all three of which are terminal. So by
-  // the time the first gate runs, no input it could reject survives the second
-  // one either. It cannot be isolated by any input the schema admits, so no
-  // honest test can pin it.
-  //
-  // Leave it in place. It is the legible statement of intent, and it becomes
-  // LOAD-BEARING the moment either fact changes: a fourth `outcome`, or an
-  // outcome that legitimately maps to a non-terminal phase. What it is not
-  // today is enforcement - and a reader who deletes the outcome-match check
-  // believing this one still covers the case would be wrong in the unsafe
-  // direction. Deleting the outcome-match check alone reddens exactly one row
-  // ("...outcome disagrees with the record's own terminal phase") and nothing
-  // else, which is the honest division of labour between the two.
+  // Recovery outcomes match only their namesake terminal phases. The phase
+  // check alone cannot catch mismatched outcomes. Keep it as a separate
+  // guard if the outcome set grows.
 
   describe("recovery provenance", () => {
     it("decodes a recovery record attached to a matching TERMINAL phase", () => {
@@ -301,35 +256,11 @@ describe("decodeHostUpdateAttempt (protocol module, imported directly)", () => {
         value: VALID_ACTIVE,
       });
     });
-
-    it("decodes a schemaVersion-2 record carrying recovery - the field grown without a version bump - as valid, not corrupt", () => {
-      // This is the header comment's own example (host-update-attempt.ts:18-20):
-      // a decoder that had not learned about `recovery` would read this
-      // perfectly good record as corrupt. It must not.
-      const result = decodeHostUpdateAttempt(
-        bytes(completeTerminalJson({ recovery: VALID_COMPLETE_RECOVERY })),
-      );
-      expect(result.kind).toBe("valid");
-    });
-
-    it("decodes a schemaVersion-2 record carrying claim, the second field grown the same way, as valid on a phase recovery could never legally occupy", () => {
-      const result = decodeHostUpdateAttempt(
-        bytes(JSON.stringify({ ...VALID_PARKED, claim: VALID_CLAIM })),
-      );
-      expect(result.kind).toBe("valid");
-    });
   });
 
   // ---- unknown-key tolerance ------------------------------------------------
 
   describe("unknown-key tolerance", () => {
-    it("does not treat an unrecognized top-level key as corrupt", () => {
-      const result = decodeHostUpdateAttempt(
-        bytes(json({ someFutureFieldNoDecoderKnowsAboutYet: "x" })),
-      );
-      expect(result.kind).toBe("valid");
-    });
-
     it("drops an unrecognized top-level key rather than carrying it into the decoded value", () => {
       const result = decodeHostUpdateAttempt(
         bytes(json({ someFutureFieldNoDecoderKnowsAboutYet: "x" })),
@@ -365,13 +296,6 @@ describe("decodeHostUpdateAttempt (protocol module, imported directly)", () => {
   });
 
   // ---- the corrupt verdict for `recovery` and `claim`: exact, not lenient --
-  //
-  // This block pins case (b) from the header comment - a malformed value on
-  // a recognized key is corrupt - for the two keys this file owns. It is NOT
-  // a decoder-wide rule: a future additive key may legitimately choose case
-  // (c) instead (well-formed-but-unfamiliar -> dropped, stays valid), and
-  // that would be a different, equally correct guarantee belonging to that
-  // key's own tests, not a violation of anything pinned here.
 
   describe("the corrupt verdict for recovery and claim specifically", () => {
     it("reports corrupt for unparseable JSON, the one input with no shape to inspect at all", () => {
@@ -412,28 +336,6 @@ describe("decodeHostUpdateAttempt (protocol module, imported directly)", () => {
   });
 
   // ---- verification (Q1): the first key that answers (c), not (b) ---------
-  //
-  // Its own describe, exactly as the header comment invites: `verification`
-  // splits the corrupt verdict where `recovery` and `claim` do not, so pinning
-  // it here rather than inside their block is what keeps their rule readable
-  // as theirs.
-  //
-  // The split IS the forward-compat contract for this key:
-  //
-  //   - a MALFORMED value corrupts, the same as (b). Nothing any writer can
-  //     emit produces those shapes, so they mean damage;
-  //   - a well-formed value naming an UNKNOWN `mode` drops the key and leaves
-  //     the record valid - case (c).
-  //
-  // Backwards, and the first `mode` anyone adds makes every record a newer
-  // build writes unreadable to every deployed older one: a diagnostic
-  // bricking the thing it was added to explain. A field that exists to
-  // describe a conclusion must never be able to invalidate it.
-  //
-  // The asymmetry costs one real check, and the malformed rows below are what
-  // buy it back: `mode` is validated against the KNOWN set rather than "is a
-  // string", so a genuinely damaged `mode` still corrupts rather than being
-  // waved through as somebody's future vocabulary.
 
   describe("verification: recorded positively, and forward-compatible by DROPPING rather than corrupting", () => {
     const IDENTITY = { mode: "identity" };

@@ -277,7 +277,6 @@ describe("adding a trigger", () => {
     await user.type(search, "not here");
 
     expect(screen.getByText("No services match “not here”")).toBeDefined();
-    expect(screen.getAllByRole("option")).toHaveLength(1);
     expect(screen.getByRole("option", { name: "All services" })).toBeDefined();
     expect(screen.getByRole("option").textContent).toBe("All services");
     await user.keyboard("{Enter}");

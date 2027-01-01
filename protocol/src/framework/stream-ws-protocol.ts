@@ -55,11 +55,8 @@ export const STREAM_CAPABILITY_MUX_V1 = "stream.mux.v1";
 export const STREAM_CAPABILITY_CREDENTIAL_UPDATE = "credentialUpdate";
 
 /**
- * Capability tag a host advertises in `openAck.capabilities` when it accepts the
- * `hostCredentialProvision` control frame - the delegated host-credential
- * handoff. Same contract as `credentialUpdate`: a client MUST NOT send the frame
- * without seeing this tag, so a newer client against an older host stays silent
- * instead of tripping the unknown-frame guard.
+ * Send the host's own credential only if openAck advertises this tag.
+ * Older hosts can drop the connection on an unknown frame.
  *
  * The two capabilities are deliberately independent. `credentialUpdate` pushes
  * the connection's renewed token onto a live connection; this one hands the host its
@@ -69,29 +66,12 @@ export const STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION =
   "hostCredentialProvision";
 
 /**
- * Capability tag a host advertises in `openAck.capabilities` when it accepts the
- * `cloudVerdictUpdate` control frame - an in-place change to what this session's
- * credential may BUY, with no reconnect and no bearer rotation. Same contract as
- * the two tags above: a client MUST NOT send the frame without seeing this tag,
- * so a newer client against an older host stays silent instead of tripping the
- * unknown-frame guard.
- *
- * Deliberately independent of `credentialUpdate`, and the independence is the
- * whole reason this is a sibling frame rather than a field on that one. The two
- * events do not coincide in either direction:
- *
- *   - A verdict change with NO rotation. A demotion whose store is merely
- *     unavailable leaves the bearer untouched, and a regain after a successful
- *     `validateToken` rotates nothing. Riding the credential frame would make
- *     both transitions unsendable without fabricating a redundant token push.
- *   - A rotation with NO verdict change: every ordinary refresh. Overloading the
- *     frame would make each rotation implicitly re-assert a verdict, so a
- *     refresh racing a demotion could silently re-authorize a session that had
- *     just lost its verdict.
- *
- * "What the token IS" and "what the token may BUY" are two claims, so they get
- * two frames - exactly the split `credentialUpdate` and `hostCredentialProvision`
- * are already documented as being kept apart for.
+ * Enables cloud authorization changes without reconnect or bearer rotation.
+ * Send `cloudVerdictUpdate` only if `openAck` advertises this tag.
+ * An older host may close the connection on an unknown frame.
+ * A demotion during store unavailability or a regain after `validateToken`
+ * can happen without a refresh. Conversely, a refresh must not reassert
+ * a verdict and undo a concurrent demotion.
  */
 export const STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE = "cloudVerdictUpdate";
 
@@ -162,11 +142,8 @@ export const STREAM_SUBSCRIBE_TIMEOUT_FATAL_CODE = "STREAM_SUBSCRIBE_TIMEOUT";
  * Either one means "ask again". Hosts released before these codes were
  * flagged send them as plain fatals without `retryable`, so a client that read
  * only the flag went terminal on a chat its next attempt would have opened.
- * That is the "Still opening this agent" incident: Try again closed the socket
- * while the open was under way, the host tore the session down under the
- * subscribe that was joining it, and that subscribe answered
- * `SESSION_NOT_READY`. See `isRetryableSessionLifecycleFatal` for the method
- * guard both transports apply.
+ * Teardown during subscribe can produce `SESSION_NOT_READY`. Both transports
+ * use the method guard in `isRetryableSessionLifecycleFatal`.
  */
 export const SESSION_NOT_READY_FATAL_CODE = "SESSION_NOT_READY";
 export const SESSION_CLOSED_FATAL_CODE = "SESSION_CLOSED";
@@ -189,23 +166,10 @@ export type ClientStreamOpenFrame = {
    * `token` - the client's own admission/authorization split asserted to the
    * host, so host-side background work inherits it.
    *
-   * PRESENCE IS THE DECLARATION, and that is what makes the default per-connection
-   * rather than global. A peer that omits the field predates the capability and
-   * has no unauthorized state to be in, so the host reads it as authorized; a peer
-   * that sends it has one, and the host uses the value. Neither global default is
-   * right on its own: fail-closed would refuse every released client, CLI and
-   * extension outright, while fail-open would keep a verdict-speaking client
-   * spending after a demotion whose frame went missing.
-   *
-   * It rides `open` rather than waiting for a control frame precisely so there is
-   * no window in which a capable, demoted client is authorized by default - its
-   * verdict is present in its first frame, before any resolver runs. Subsequent
-   * changes travel on `cloudVerdictUpdate`.
-   *
-   * Additive and optional on the wire, so it needs no capability tag to SEND:
-   * zod objects are non-strict, so an older host strips the key and behaves
-   * exactly as it does today. The tag gates the control frame, which is the half
-   * that would otherwise trip an older host's unknown-frame guard.
+   * Omission grants legacy access. Send the verdict on open so a demoted client
+   * gets no default access before the first resolver runs. Older hosts strip
+   * this optional field. Gate later `cloudVerdictUpdate` frames on the
+   * advertised capability so older hosts never see an unknown frame.
    */
   readonly cloudAuthorized?: boolean;
 };
@@ -243,15 +207,10 @@ export type ClientStreamHostCredentialProvisionFrame = {
    * The credential's own refresh family, and when the server recorded it
    * (ISO-8601, millisecond resolution).
    *
-   * **These two ARE the adoption rule.** A host handed two credentials keeps the
-   * one with the greater `(provisionedAt, familyId)` tuple - the same total
-   * order the server's supersede sweep uses, with `familyId` as the tie-break at
-   * equal timestamps. They are on the frame rather than left to be read out of
-   * the token because neither is derivable from it: the access JWS carries no
-   * `familyId`, and its `iat` is a DIFFERENT order (a mint records its row
-   * before it signs, so a stalled request carries the later `iat` on the earlier
-   * row) at one-second resolution. A host ordering by `iat` can adopt exactly
-   * the credential the server retired and then sit tokenless.
+   * Adopt the greater `(provisionedAt, familyId)` tuple to match the server's
+   * supersede order, including ties. The access JWS lacks the family id.
+   * Its second-resolution `iat` can reverse record order when signing stalls,
+   * leaving the host with a retired credential.
    */
   readonly familyId: string;
   readonly provisionedAt: string;
@@ -263,18 +222,10 @@ export type ClientStreamHostCredentialProvisionFrame = {
  * no bearer rotation.
  *
  * Sent only after the host advertised {@link STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE}.
- * A client that sends this frame necessarily speaks verdicts and so also declared
- * `cloudAuthorized` on its `open` frame - but the host does NOT condition on
- * having seen that declaration, and deliberately so. The two ways of being wrong
- * are not symmetric: honouring a verdict from a peer the host had filed as legacy
- * costs at most a refused cloud call the peer asked to have refused, while
- * ignoring one costs a demoted session that keeps spending. Only the second
- * failure direction spends, so the frame is honoured whenever it arrives.
- *
- * Carries the ABSOLUTE verdict rather than an edge. A lost or reordered frame
- * then converges on the next one instead of leaving the two sides disagreeing
- * about how many transitions have happened - the same reason `credentialUpdate`
- * carries the token rather than "rotate now".
+ * Verdict-aware clients declare `cloudAuthorized` on open. Honour an update
+ * even without that declaration. Ignoring a demotion could allow continued
+ * spending. Send the absolute verdict so the next update corrects a lost
+ * or reordered frame.
  */
 export type ClientStreamCloudVerdictUpdateFrame = {
   readonly kind: "cloudVerdictUpdate";
@@ -321,11 +272,8 @@ export type HostStreamOpenAckFrame = {
    * A host at this protocol fills it for every `/stream` client, whatever the
    * client declares in `capabilities`.
    *
-   * `null` is NOT "missing". A client provisions only on an explicit
-   * `missing` / `needs-reauth`, so an unreported state can never trigger the
-   * interactive mint - the failure mode of guessing wrong here is an
-   * unprompted-for OTP challenge, which is exactly what must not happen by
-   * accident.
+   * Only explicit `missing` or `needs-reauth` permits provisioning. Treating
+   * null as missing could trigger an unsolicited OTP challenge.
    */
   readonly hostCredentialState: HostCredentialState | null;
 };
@@ -343,12 +291,8 @@ export const clientStreamOpenFrameSchema = z.object({
   capabilities: z.array(z.string()).optional(),
   // Additive/optional in both directions - same rule as the unary open frame.
   clientIdentity: clientHandshakeIdentitySchema.optional(),
-  // `.optional()` and NOT `.default(true)`. The host has to be able to tell
-  // "this peer says it is authorized" from "this peer does not speak verdicts":
-  // the first may later be withdrawn by a control frame, the second may not, and
-  // a default would erase the distinction at the parse boundary where it is
-  // still recoverable. `undefined` reaching `createRequestContext` is the same
-  // absence, and reads as authorized there.
+  // Legacy peers omit this field. createRequestContext defaults to authorized.
+  // A later cloudVerdictUpdate can change that verdict even after omission.
   cloudAuthorized: z.boolean().optional(),
 });
 
@@ -374,11 +318,8 @@ export const clientStreamHostCredentialProvisionFrameSchema = z.object({
   token: z.string().min(1),
   refreshToken: z.string().min(1),
   familyId: z.string().min(1),
-  // The exact wire form is enforced here, not left to the host: the adoption
-  // rule ORDERS by this value, so a shape it was not written for - a date-only
-  // string, a coarser or finer sub-second resolution - orders wrongly rather
-  // than loudly, and would strand a host on a credential the server had already
-  // retired. Same schema as the HTTP mint response, so the two cannot drift.
+  // Share the HTTP mint schema. Ordering requires exact millisecond precision
+  // or the host could adopt a retired credential.
   provisionedAt: isoMillisecondTimestampSchema,
 });
 
@@ -391,13 +332,9 @@ export const hostStreamOpenAckFrameSchema = z.object({
   kind: z.literal("openAck"),
   manifest: connectionManifestSchema,
   hostInstanceId: hostInstanceIdWireFieldSchema,
-  // Backward-compat: an older host omits `capabilities`; default to none so a
-  // newer client parsing an older host's ack still succeeds and treats every
-  // capability as unsupported.
+  // For older hosts, absent capabilities mean none and absent credential
+  // state must never prompt provisioning.
   capabilities: z.array(z.string()).default([]),
-  // Backward-compat: an older host omits `hostCredentialState`. It defaults to
-  // `null` ("did not report"), which the client treats as "do not provision" —
-  // see the field's doc comment on `HostStreamOpenAckFrame`.
   hostCredentialState: hostCredentialStateSchema.nullable().default(null),
 });
 

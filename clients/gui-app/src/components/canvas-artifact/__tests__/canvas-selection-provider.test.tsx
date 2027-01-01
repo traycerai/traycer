@@ -73,6 +73,7 @@ vi.mock("../canvas-editing-overlay", () => ({
       scope={props.scope}
       boardPath={props.boardPath}
       registry={props.registry}
+      revisions={props.revisions}
       pointerInPage={props.pointerInPage}
       onPick={props.onPick}
       onRetire={props.onRetire}
@@ -620,10 +621,6 @@ describe("CanvasSelectionProvider board selection", () => {
   });
 });
 
-/**
- * A minimal `onCanvasView` report with comment mode wired to the given spy,
- * matching the shape the toolbar/editor's real view supplies.
- */
 /** Stands in for the box of the open draft, to see it given the keyboard. */
 function watchOpenBox(): Mock<() => void> {
   const draftId = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
@@ -780,8 +777,6 @@ describe("CanvasSelectionProvider comment mode", () => {
     ).toBeNull();
   });
 
-  // The board's page answers a click a moment later. A comment started on a
-  // drawn item in the meantime keeps its box.
   it("keeps a drawn item's comment box when an earlier board pick answers late", async () => {
     commentsFlag.enabled = true;
     const provider = mountProvider("artifact-a");

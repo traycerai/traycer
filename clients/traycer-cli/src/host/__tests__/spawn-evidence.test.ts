@@ -19,8 +19,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../pid-metadata", () => ({
-  readHostPidMetadata: (environment: unknown) =>
-    mocks.readHostPidMetadata(environment),
+  readHostPidMetadata: mocks.readHostPidMetadata,
 }));
 
 vi.mock("../../store/paths", () => ({
@@ -74,7 +73,6 @@ describe("spawn-evidence substrate", () => {
 
   describe("file-identity-aware log baseline (rotation interleaving)", () => {
     it("detects starting at offset 0 of a rotated/fresh file as post-baseline", async () => {
-      // Pre-rotation log is large; baseline captures its identity + size.
       const stale =
         "[2026-01-01T00:00:00.000Z] phase=starting shell=/bin/sh\n" +
         "x".repeat(200);
@@ -83,13 +81,11 @@ describe("spawn-evidence substrate", () => {
       expect(baseline.exists).toBe(true);
       expect(baseline.size).toBeGreaterThan(100);
 
-      // host-log-rotation renames the old log and starts a fresh file.
-      // Simulate: rewrite as a shorter fresh file with `starting` at offset 0.
+      // Simulate rotation by rewriting a shorter log.
       const fresh =
         "[2026-01-01T00:01:00.000Z] phase=starting shell=/bin/sh attempt=a1 supervisorPid=99\n";
       await writeFile(mocks.logPath, fresh, "utf8");
 
-      // Size decrease (or identity change after rename) ⇒ read from zero.
       const offset = await resolvePostBaselineReadOffset(baseline);
       expect(offset).toBe(0);
 
@@ -115,7 +111,6 @@ describe("spawn-evidence substrate", () => {
 
       const text = await readPostBaselineLogText(baseline);
       expect(text).toBe(suffix);
-      expect(text).not.toContain("shell=/old");
 
       const markers = await readPostBaselineMarkers(baseline);
       expect(markers).toHaveLength(1);
@@ -197,7 +192,6 @@ describe("spawn-evidence substrate", () => {
       expect(baseline.exists).toBe(true);
       expect(baseline.pid).toBe(401);
 
-      // Same file, same pid, same mtime — not post-baseline.
       const result = await hasPostBaselinePidMetadata(baseline, "production");
       expect(result.evidence).toBe(false);
     });
@@ -247,7 +241,6 @@ describe("spawn-evidence substrate", () => {
       );
 
       const later = new Date(Date.now() + 2_000);
-      // Touch content enough to rewrite, same pid.
       await writeFile(
         mocks.pidPath,
         JSON.stringify({ ...pidMeta(401), version: "1.0.1" }),
@@ -293,12 +286,10 @@ describe("spawn-evidence substrate", () => {
       const line =
         '[2026-01-01T00:00:00.000Z] phase=starting shell=/bin/zsh args=["-lc","host"] bundle=/opt/host code=0 attempt=attempt-uuid supervisorPid=12345';
       const parsed = parseBootstrapLogLine(line);
-      expect(parsed).not.toBeNull();
       expect(parsed?.phase).toBe("starting");
       expect(parsed?.fields.shell).toBe("/bin/zsh");
       expect(parsed?.fields.bundle).toBe("/opt/host");
       expect(parsed?.fields.code).toBe("0");
-      // Additive identity fields land as ordinary key=value strings.
       expect(parsed?.fields.attempt).toBe("attempt-uuid");
       expect(parsed?.fields.supervisorPid).toBe("12345");
     });
@@ -318,14 +309,11 @@ describe("spawn-evidence substrate", () => {
     });
 
     it("tolerates crash-diagnostic fields while still extracting known keys", () => {
-      // Additive fields (exitMeaning/report/stderrTail) must not break
-      // consumers that only project phase + code/error — the same contract
-      // host-status, spawn-evidence, and the GUI bootstrap-attempt summary
-      // rely on.
+      // Status, spawn checks and the GUI rely on phase and code remaining
+      // readable when diagnostic fields are added.
       const line =
         '[2026-01-01T00:00:00.000Z] phase=crashed code=3221226505 exitMeaning="0xC0000409 STATUS_STACK_BUFFER_OVERRUN" report=report.2026.json stderrTail="FATAL ERROR:\\nheap OOM" attempt=a1 supervisorPid=9';
       const parsed = parseBootstrapLogLine(line);
-      expect(parsed).not.toBeNull();
       expect(parsed?.phase).toBe("crashed");
       expect(parsed?.fields.code).toBe("3221226505");
       expect(parsed?.fields.exitMeaning).toContain("0xC0000409");
@@ -391,10 +379,8 @@ describe("spawn-evidence substrate", () => {
       );
       expect(await reader.read()).toHaveLength(1);
 
-      // A burst of marker-shaped host output, larger than the reader's
-      // window. None of it may be trusted, and it must not displace the
-      // real marker either - filtering happens before the cap, so the
-      // burst never occupies the window in the first place.
+      // Filter untrusted output before the cap so a burst cannot evict
+      // the real marker.
       const burst = Array.from(
         { length: 70 },
         (_unused, i) =>
@@ -455,10 +441,8 @@ describe("spawn-evidence substrate", () => {
     });
 
     it("does not let raw output evict an authentic marker from the window", async () => {
-      // `runTaskAndVerifyStart` polls this reader and gives up if no marker
-      // appears. Capping before filtering would let a burst of marker-shaped
-      // host output push the real terminal marker out of the window, so a
-      // spawn that DID leave evidence reports none and the verifier times out.
+      // Evicting the only evidence can make runTaskAndVerifyStart time out
+      // despite a spawn.
       await writeFile(
         mocks.logPath,
         "[2026-01-01T00:00:00.000Z] phase=exited code=0 writer=supervisor\n",
@@ -487,11 +471,8 @@ describe("spawn-evidence substrate", () => {
     });
 
     it("remembers a stamped marker seen in the stream across a rotation", async () => {
-      // The stamped marker arrives POST-baseline (the ordinary case - the
-      // supervisor writes `starting` after the baseline is taken), so the
-      // pre-baseline seed never sees it. If that is not latched, rotation
-      // clears `observed`, the replacement has no stamped prefix to re-seed
-      // from, and a marker-shaped host line in the new file is trusted.
+      // Remember stamps seen after the baseline. A rotated file can start
+      // with host output and have no stamped prefix to seed trust from.
       const baseline = await captureLogFileBaseline(mocks.logPath);
       const reader = createPostBaselineMarkerReader(baseline);
 
@@ -501,8 +482,6 @@ describe("spawn-evidence substrate", () => {
       );
       expect(await reader.read()).toHaveLength(1);
 
-      // Rotation: a brand new file, no stamped prefix, and the host's own
-      // output is the first thing in it.
       await rm(mocks.logPath, { force: true });
       await writeFile(
         mocks.logPath,
@@ -549,9 +528,7 @@ describe("spawn-evidence substrate", () => {
           "[2026-01-01T00:00:02.000Z] phase=starting\n",
       );
 
-      // The first line stays - it precedes the boundary, so demoting it
-      // would delete a genuine older marker on every upgrade. The third
-      // does not: it arrives after the writer proved it stamps.
+      // The first line can belong to an older writer before stamping began.
       const markers = await reader.read();
       expect(markers.map((m) => m.phase)).toEqual(["starting", "crashed"]);
       expect(markers[0]?.writer).toBe("unverified");
@@ -559,12 +536,8 @@ describe("spawn-evidence substrate", () => {
     });
 
     it("keeps the pre-boundary line on later polls of the same file", async () => {
-      // The boundary is positional WITHIN a file. A stamped marker in the
-      // window proves the writer stamps from here on - it does not
-      // retroactively convict the lines before it, which is the whole point
-      // of the N-1 overlap. Re-deriving the era from that marker on the next
-      // poll would delete the previous CLI's evidence one read late, so the
-      // marker would be reported once and then vanish.
+      // Keep the boundary at its original position. Recomputing it on the
+      // next poll could discard evidence from the previous CLI.
       const baseline = await captureLogFileBaseline(mocks.logPath);
       const reader = createPostBaselineMarkerReader(baseline);
 
@@ -578,8 +551,6 @@ describe("spawn-evidence substrate", () => {
         "starting",
       ]);
 
-      // Poll with no new bytes, then a poll with an unrelated append. Neither
-      // may demote the legacy marker.
       expect((await reader.read()).map((m) => m.phase)).toEqual([
         "crashed",
         "starting",

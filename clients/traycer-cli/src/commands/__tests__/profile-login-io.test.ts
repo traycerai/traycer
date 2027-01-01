@@ -25,6 +25,12 @@ import {
   useBoundedFakeClock,
 } from "../../__tests__/support/stored-sign-in";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // Each interface the code under test opens is a real readline interface over
 // an input of its own, so the test drives the real "line" and "close" events
 // without touching the process's stdin.

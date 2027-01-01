@@ -58,7 +58,6 @@ export function encodeSegment(value: Record<string, unknown>): string {
   return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
 }
 
-/** A `fetch` double that answers one JWKS body and counts the calls. */
 export function jwksResponse(
   keys: readonly Record<string, unknown>[],
 ): Response {

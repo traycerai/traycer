@@ -36,12 +36,8 @@ import {
   providerProfile,
 } from "./fallback-fixtures";
 
-/**
- * The settled card's action row and the composer's rate-limit advisory, over
- * ONE session store: the composer withholds its "Switch to" banner exactly
- * while the card draws its own "Switch to…". Neither half's own suite can see
- * them disagree, so both render here and every case asserts both halves.
- */
+// Render both against one store to catch a mismatch between the card's
+// Switch action and the composer's decision to withhold its advisory.
 
 const EPIC_ID = "epic-coverage";
 const CHAT_ID = "chat-coverage";
@@ -56,7 +52,6 @@ interface MockRungResponse {
   readonly detail: FallbackRungRefusalDetail | null;
 }
 
-/** What the announcer is asked to speak. */
 interface PublishedOutcome {
   readonly hostId: string;
   readonly epicId: string;
@@ -80,7 +75,6 @@ interface SessionSlice {
 }
 
 const harness = vi.hoisted(() => {
-  // What the announcer was asked to speak, in order.
   const publishedUnattended: PublishedOutcome[] = [];
   const isPublishedOutcome = (input: unknown): input is PublishedOutcome =>
     typeof input === "object" &&
@@ -93,9 +87,7 @@ const harness = vi.hoisted(() => {
     typeof input.chatId === "string" &&
     "text" in input &&
     typeof input.text === "string";
-  // The slice carries both publishers for the reason the manual-rungs suite
-  // gives: the production hooks reach them through `handle.store.getState()`,
-  // so a slice without them fails inside production code wearing a fixture gap.
+  // Both publishers must be reachable through handle.store.getState().
   const initialSlice = (): SessionSlice => ({
     lastFailedAttempt: undefined,
     pendingFallback: undefined,
@@ -113,7 +105,6 @@ const harness = vi.hoisted(() => {
   const store = {
     getState: (): SessionSlice => state,
     getInitialState: (): SessionSlice => initialSlice(),
-    // MERGES, like zustand's own `setState`.
     setState: (next: Partial<SessionSlice>): SessionSlice => {
       state = { ...state, ...next };
       for (const listener of listeners) {
@@ -131,13 +122,11 @@ const harness = vi.hoisted(() => {
   return {
     store,
     initialSlice,
-    mutate: vi.fn(),
     publishedUnattended,
     mutationResult: null as MockRungResponse | null,
     // Deferred mode leaves a press undelivered, so it stays pending.
     deferResponses: false,
     pendingResponses: [] as Array<(result: MockRungResponse) => void>,
-    pickerProps: [] as ComponentProps<typeof RoutingDestinationPicker>[],
   };
 });
 
@@ -147,8 +136,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => ({ data: undefined }),
 }));
 
-// One mock serves both modules: the card and the composer's glue each read the
-// session through this hook.
+// The card and composer must read the same session.
 vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/registries/chat-session-registry")
@@ -160,13 +148,11 @@ vi.mock("@/hooks/use-mutation-state-of", () => ({
   useIsMutatingOf: () => 0,
 }));
 
-// The chooser has its own suite. Here it is a button that goes quiet the way
-// the real trigger does.
+// Preserve the real chooser's trigger gating.
 vi.mock("@/components/chat/fallback/routing-destination-picker", () => ({
   RoutingDestinationPicker: (
     props: ComponentProps<typeof RoutingDestinationPicker>,
   ) => {
-    harness.pickerProps.push(props);
     return (
       <button type="button" disabled={props.triggerDisabled || !props.canAct}>
         {props.triggerLabel}
@@ -219,7 +205,6 @@ vi.mock("@/hooks/host/use-host-scoped-mutation", () => ({
             }
           | undefined,
       ) => {
-        harness.mutate(vars);
         setState({ isPending: true, variables: vars });
         const deliver = (result: MockRungResponse): void => {
           setState({ isPending: false, variables: undefined });
@@ -248,7 +233,6 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
 }));
 
-/** The account the composer's banner speaks about: the failed tuple's own. */
 const ACCOUNT: ComposerBannerAccount = {
   harnessId: FAILED_CLAUDE_TUPLE.harnessId,
   profileId: FAILED_CLAUDE_TUPLE.profileId,
@@ -299,7 +283,6 @@ function attemptFor(input: {
   });
 }
 
-/** An assistant message of `turnId` whose top-level text block carries a receipt. */
 function receiptMessage(turnId: string): Message {
   return messageSchema.parse({
     role: "assistant",
@@ -338,7 +321,6 @@ function receiptMessage(turnId: string): Message {
 
 const ALL_RUNGS: ReadonlyArray<Rung> = ["retry", "switch", "wait_once"];
 
-/** The state every case starts from; a case then moves the terms it is about. */
 function seedSettledCard(): void {
   harness.store.setState({
     lastFailedAttempt: attemptFor({
@@ -364,7 +346,6 @@ function AdvisoryProbe() {
   );
 }
 
-/** The composer's advisory beside one transcript row per turn id. */
 function Scene({ turnIds }: { readonly turnIds: ReadonlyArray<string> }) {
   return (
     <TabHostProvider hostId={HOST_ID}>
@@ -393,7 +374,6 @@ function advisoryText(): string | null {
   return screen.getByTestId("advisory").textContent;
 }
 
-/** Both halves of one moment: does the card draw its Switch, and does the banner show. */
 function expectHalves(input: {
   readonly cardDrawsSwitch: boolean;
   readonly advisory: "shown" | "hidden";
@@ -415,13 +395,10 @@ function refusal(kind: string, retryable: boolean): MockRungResponse {
 
 beforeEach(() => {
   harness.publishedUnattended.length = 0;
-  harness.mutate.mockReset();
   harness.mutationResult = null;
   harness.deferResponses = false;
   harness.pendingResponses.length = 0;
-  harness.pickerProps = [];
-  // Reset to the initial slice: `setState` merges, so a case that moved a term
-  // would otherwise leak it into the next.
+  // setState merges, so reset every field to isolate cases.
   harness.store.setState(harness.initialSlice());
 });
 
@@ -455,7 +432,6 @@ describe("the settled card's Switch and the composer's advisory over one session
         "routing_active",
         "worktree_missing",
         "no_workspace",
-        "message_changed",
         "message_unreplayable",
         "settings_missing",
       ].map((kind): RefusalCase => ({

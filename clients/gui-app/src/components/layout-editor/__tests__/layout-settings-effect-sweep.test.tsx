@@ -48,14 +48,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 /**
  * EVERY LAYOUT SETTING CHANGES THE APP COLUMN, in jsdom.
  *
- * This used to be the slow half of the retired CDP driver for Settings >
- * Layout ("every setting does something"). That driver clicked each control of the
- * real Settings page in Chrome, one at a time from the shipped layout, and
- * failed when the app column rendered the same afterwards, on the reasoning
- * that a setting nothing reads is exactly a setting whose operation leaves the
- * product unchanged.
- *
- * This file keeps the claim and drops the browser. It mounts the app column
+ * To catch settings nothing reads, this suite mounts the app column
  * ONCE per window - the sample workspace and a task's window, composed from the
  * production components (`layout-sweep-harness.tsx`) - and then, per setting
  * value: puts the stores back to the shipped layout, takes a baseline signature
@@ -102,11 +95,8 @@ const WINDOWS: ReadonlyArray<SweepWindow> = ["sample", "epic"];
  * so does an entry listed here that DOES change something: a stale exemption
  * is a setting that started working with nobody noticing the list.
  *
- * Ported from the driver's `EXPECTED_SILENT`, entry by entry: what still holds
- * in jsdom is kept, what no longer holds is gone (the Pull requests and
- * Comments rule finds no pull requests in either window, but a Shown pin draws
- * the rail icon in the task window, so those are not silent here), and what
- * jsdom adds is new (the parked-readings memory, which nothing draws from).
+ * In jsdom a Shown pin can draw a rail icon even with no pull requests.
+ * Parked readings, by contrast, have no visible effect.
  */
 interface SilentExemption {
   readonly id: string;
@@ -756,12 +746,9 @@ const RAIL_VERBS =
 const EYE_VERBS = /^(Hide|Show) (?!all providers|other providers)/;
 
 /**
- * Every control a person can operate on the mounted Layout tab of Appearance,
- * named as the plan names them: the driver's own inventory - each unchecked
- * option of each radio group, each switch, each checkbox, and the first movable
- * row of each ordered list moved down one and the second moved up one - plus
- * the rail's own buttons, which the driver's `[data-stack-slot]` selector (a
- * marker no production element carries any more) never found.
+ * Match plan names for unchecked radios, switches, checkboxes and buttons,
+ * including rail controls. For ordered lists, move the first movable row
+ * down one and the second up one.
  */
 function pageControls(root: HTMLElement): ReadonlyMap<string, PageControl> {
   const controls = new Map<string, PageControl>();

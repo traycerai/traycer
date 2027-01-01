@@ -40,10 +40,7 @@ import {
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 
-/**
- * Every link surface below reaches the external-link bridge mutation, which
- * needs a `QueryClientProvider` above it.
- */
+/** The external-link bridge mutation needs a QueryClientProvider. */
 function render(ui: ReactNode): RenderResult {
   return renderUi(ui, { wrapper: WithTestQueryClient });
 }
@@ -56,11 +53,8 @@ const PINNED_HOST_ID = "host-pinned";
 const EPIC_ID = "epic-1";
 const VIEW_TAB_ID = "view-1";
 
-/**
- * The two-host fence: which hosts the sessions machinery was acquired for, and
- * which host's stream an `openTab` actually went out on. A tile on a remote
- * host must reach ITS host, never the canvas host's stream.
- */
+// Check both session selection and the actual openTab stream. A remote
+// tile must use its own host even when the canvas has a different host.
 const sessionsHarness = vi.hoisted(() => ({
   openedKeys: [] as BrowserSessionsSessionArgs["key"][],
   sentFrames: [] as Array<{
@@ -146,9 +140,7 @@ vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => sessionsHarness.canvasHostId,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  // `getRequestContextUserId` because the provider asks the client whether
-  // this renderer knows who it is signed in as yet (H10); it never names the
-  // user to main, so `null` is a complete answer here.
+  // The provider checks sign-in readiness. No user is sent to main here.
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null ? null : { hostId, getRequestContextUserId: () => null },
 }));
@@ -206,10 +198,8 @@ vi.mock("@/components/settings/host-scope/host-option-row", () => ({
 vi.mock("@/components/epic-canvas/sidebar/browser-create-picker", () => ({
   BrowserCreatePicker: () => null,
 }));
-// Both exports, because a `vi.mock` factory REPLACES the module: the browser
-// tile body reads `useRunnerHostOrNull` for this renderer's desktop window id,
-// and a factory naming only `useRunnerHost` fails that import at module init
-// rather than at the assertion.
+// vi.mock replaces the module. Keep both exports so the browser tile
+// can import useRunnerHostOrNull for the desktop window id.
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ browserView: null }),
   useRunnerHostOrNull: () => ({ browserView: null }),
@@ -279,10 +269,7 @@ vi.mock("@/components/browser-tile/browser-tab-tile", () => ({
   PendingBrowserTabTile: () => null,
 }));
 
-/**
- * Stands in for any in-tile link surface (Markdown anchors, terminal OSC-8
- * links): it only reads the shared router, with no host knowledge of its own.
- */
+/** A tile link leaves host selection to the shared router. */
 function LinkClickProbe() {
   const openLink = useOpenLink();
   const sessions = useMaybeBrowserSessionsContext();

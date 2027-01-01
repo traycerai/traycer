@@ -16,7 +16,6 @@ export interface BeforeNowChat {
   readonly isUnder: string | null;
   /** The bot a thread belongs to. */
   readonly threadOf: string | null;
-  /** It was not there before. */
   readonly isNew: boolean;
   /**
    * Drawn only while another chat stands under it, so that one keeps its

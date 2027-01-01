@@ -29,8 +29,7 @@ const MIX_SAMPLE_RATE = 48_000;
 // Deliberately NOT `MIX_SAMPLE_RATE`: a context the real constructor call
 // never asked for a rate from would come back at this rate instead, so the
 // "opens at the recording's rate" test can actually fail if production stops
-// requesting it. If this matched `MIX_SAMPLE_RATE`, that test would pass
-// whether or not `openWebAudioPorts` ever passed a `sampleRate` option.
+// requesting it.
 const DEFAULT_FAKE_SAMPLE_RATE = 44_100;
 
 const NO_CAPTURE: MixCapture = {

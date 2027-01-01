@@ -48,12 +48,7 @@ describe("createDialGate: the concurrent-handshake cap and its queueing rules", 
     const gate = createDialGate();
     const started: string[] = [];
 
-    // The reserve caps background at MAX_BACKGROUND_CONNECTING (3), so 6
-    // background dials alone can no longer fill all six slots the way this
-    // case's setup used to. Fill them with 3 interactive + 3 background
-    // instead - still enough to show that interactive drains first - and
-    // leave the "late interactive cuts ahead of earlier-queued background"
-    // half of the claim to the release below.
+    // Background dials can hold only three of the six slots.
     Array.from({ length: 3 }, (_unused, index) =>
       gate.acquire("interactive", () => {
         started.push(`interactive-${index}`);
@@ -74,11 +69,9 @@ describe("createDialGate: the concurrent-handshake cap and its queueing rules", 
       "background-2",
     ]);
 
-    // Three more background dials queue behind the six already connecting...
     gate.acquire("background", () => started.push("background-3"));
     gate.acquire("background", () => started.push("background-4"));
     gate.acquire("background", () => started.push("background-5"));
-    // ...then one interactive dial arrives after all of them.
     gate.acquire("interactive", () => started.push("interactive-3"));
     await flush();
 
@@ -99,7 +92,6 @@ describe("createDialGate: the concurrent-handshake cap and its queueing rules", 
     const gate = createDialGate();
     const started: string[] = [];
 
-    // 6 background dials acquired first...
     Array.from({ length: 6 }, (_unused, index) =>
       gate.acquire("background", () => {
         started.push(`background-${index}`);
@@ -107,13 +99,9 @@ describe("createDialGate: the concurrent-handshake cap and its queueing rules", 
     );
     await flush();
 
-    // ...then 1 interactive acquired after all of them.
     gate.acquire("interactive", () => started.push("interactive-0"));
     await flush();
 
-    // The start ORDER, not just a count, says which dial went first: only 3
-    // of the 6 background dials got a slot before the interactive one did -
-    // background-3..5 are still queued behind it.
     expect(started).toEqual([
       "background-0",
       "background-1",
@@ -191,7 +179,6 @@ describe("createDialGate: the concurrent-handshake cap and its queueing rules", 
     tickets[0].release();
     await flush();
 
-    // One release frees one slot for one queued entry - not two.
     expect(gate.stats().connecting).toBe(6);
     expect(started).toHaveLength(7);
   });
@@ -253,7 +240,6 @@ describe("the WHATWG factories: native construction stays behind the dial gate",
     static readonly CLOSING = 2;
     static readonly CLOSED = 3;
 
-    readonly url: string;
     readyState: number = FakeWebSocket.CONNECTING;
     binaryType = "blob";
     readonly closeCalls: Array<{ code: number; reason: string }> = [];
@@ -267,8 +253,7 @@ describe("the WHATWG factories: native construction stays behind the dial gate",
       close: [],
     };
 
-    constructor(url: string) {
-      this.url = url;
+    constructor() {
       constructedSockets.push(this);
     }
 
@@ -440,7 +425,6 @@ describe("the WHATWG factories: native construction stays behind the dial gate",
     );
     await flush();
 
-    // Six hold the gate; the seventh is queued behind them.
     expect(constructedSockets).toHaveLength(6);
     const native = constructedSockets[0];
     expect(native.readyState).toBe(FakeWebSocket.CONNECTING);

@@ -6,15 +6,9 @@ import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
 /**
- * What a published chat shows when there is no transcript to show.
- *
- * Replaces the tile body rather than sitting above an empty one: unlike a live
- * chat, there is no cached history underneath to keep reading. Each arm has its
- * own remedy, which is why they are not collapsed into one "unavailable" - a
- * host that is too old, a cloud that could not be reached, and a chat this
- * viewer may not read are three different next actions.
+ * Replace the empty transcript with the reason it cannot be shown
+ * and a remedy when one is available.
  */
-
 export interface PublishedChatNoticeProps {
   readonly state: CloudChatTranscriptState;
   readonly ownerLabel: string;
@@ -66,19 +60,14 @@ function describe(props: PublishedChatNoticeProps): {
     };
   }
   if (props.state.kind === "unauthorized") {
-    // Deliberately not "could not reach" - nothing was attempted, and the
-    // remedy is a sign-in rather than a retry. Saying "check your connection"
-    // here sends someone to debug a network that is very likely fine, which
-    // is the same wrong conclusion the bounded host load used to draw.
+    // No cloud read was attempted. Sign-in is required before retrying.
     return {
       title: "Sign in to read this published copy",
       body: `Your session could not be verified, so this device is not asking the cloud for anything. Local work is unaffected; sign in again to read the copy ${props.ownerLabel} published.`,
     };
   }
   if (props.refusal !== null) return props.refusal;
-  // `loading` never reaches here (the tile renders its skeleton for that), and
-  // `ready` is the whole point of the surface - so this is the refusal arm
-  // whose outcome produced no copy the reader can act on.
+  // The caller handles loading and ready copies before showing a notice.
   return {
     title: `This ${chatNoun(props.chatKind)} has no published copy yet`,
     body: `${props.ownerLabel} has not published this ${chatNoun(props.chatKind)}, so there is nothing to read from here.`,

@@ -278,10 +278,8 @@ describe("PaneOpener", () => {
     expect(document.activeElement).toBe(input);
   });
 
-  // Opening an empty pane on a touch device is a tap on a layout, not a
-  // request to type: focusing the opener's search would raise a software
-  // keyboard over the very list of things to open. The INPUT decides, not the
-  // width - a desktop window snapped narrow still types with hardware.
+  // Touch autofocus would cover the list with the software keyboard.
+  // Use pointer type because a narrow desktop can have a hardware keyboard.
   it("leaves the search alone on a coarse pointer", () => {
     stubCoarsePointer(true);
     render(
@@ -330,7 +328,7 @@ describe("PaneOpener", () => {
     vi.useFakeTimers();
     requestPaneOpenerFocus("tab-delayed", "pane-delayed");
 
-    // Mount after the old ten-frame retry window would have expired.
+    // Mount after a ten-frame retry window would have expired.
     await vi.advanceTimersByTimeAsync(1000);
     vi.useRealTimers();
     rendered.rerender(
@@ -705,14 +703,11 @@ describe("PaneOpener", () => {
       />,
     );
 
-    // No back affordance at the root.
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 
-    // Drill into the category sub-page.
     fireEvent.click(screen.getByText("Category"));
     expect(screen.getByText("Inner Leaf")).not.toBeNull();
 
-    // Back button is now visible; clicking it returns to the root list.
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.queryByText("Inner Leaf")).toBeNull();
     expect(screen.getByText("Open Leaf")).not.toBeNull();
@@ -728,7 +723,6 @@ describe("PaneOpener", () => {
         active={false}
       />,
     );
-    // Deep rows are absent while the query is empty.
     expect(
       screen.queryByRole("option", { name: /Deep Create Leaf/ }),
     ).toBeNull();
@@ -782,7 +776,6 @@ describe("PaneOpener", () => {
 
     fireEvent.click(screen.getByRole("option", { name: "Category → Nested" }));
 
-    // Now inside the "Nested" sub-page: its leaf shows, Back is available.
     expect(
       screen.getByRole("option", { name: "Deep Create Leaf" }),
     ).not.toBeNull();
@@ -810,10 +803,8 @@ describe("PaneOpener", () => {
     const paneA = panes[0];
     const paneB = panes[1];
 
-    // Drill into the category in pane A only.
     fireEvent.click(within(paneA).getByText("Category"));
 
-    // Pane A shows the sub-page; pane B is untouched at its root.
     expect(within(paneA).getByText("Inner Leaf")).not.toBeNull();
     expect(within(paneB).queryByText("Inner Leaf")).toBeNull();
     expect(within(paneB).getByText("Category")).not.toBeNull();
@@ -832,7 +823,6 @@ describe("PaneOpener", () => {
 
     expect(screen.getByText("Badged Leaf")).not.toBeNull();
     expect(screen.getByText("Remote Box")).not.toBeNull();
-    // The unbadged row's own container carries no badge text.
     const innerLeafRow = screen
       .getByText("Inner Leaf")
       .closest('[data-slot="command-item"]');

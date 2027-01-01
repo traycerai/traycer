@@ -1,9 +1,3 @@
-/**
- * A "Bots" row carries its resolved bot mascot from the source's live
- * projection, and the palette draws it directly before the row's label with
- * no per-row store or registry subscription. A row with no `botMark` keeps
- * just its label, and a closed task emits no bot rows.
- */
 import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";

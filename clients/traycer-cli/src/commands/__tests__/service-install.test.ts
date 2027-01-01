@@ -265,8 +265,6 @@ describe("buildServiceInstallCommand", () => {
       runtimeVersion: null,
       runtimeWasNull: false,
     });
-    // Every existing test predates the caller needing an explicit default -
-    // set one so only the tests that care about auth override it.
     mocks.runSignInPreflightMock.mockResolvedValue(signedInPreflight());
     mocks.maybeProvisionCredentialMock.mockResolvedValue(null);
   });

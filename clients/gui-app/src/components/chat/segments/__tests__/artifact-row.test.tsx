@@ -17,7 +17,18 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   EpicListHtmlArtifactVersionsResponse,
@@ -149,7 +160,8 @@ const storeMocks = vi.hoisted(() => {
   return state;
 });
 
-vi.mock("@/hooks/use-epic-store", () => ({
+vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
   useEpicStore: (selector: (state: FakeEpicRowState) => unknown) =>
     selector(storeMocks.current),
 }));
@@ -519,6 +531,131 @@ describe("<ArtifactRow />", () => {
     expect(screen.getByTestId("sandbox-frame-mock")).toBeTruthy();
   });
 
+  it("keeps the same frame while the scope has no client, and then another", () => {
+    storeMocks.current = {
+      artifacts: { byId: { [ARTIFACT_ID]: PROJECTION }, allIds: [ARTIFACT_ID] },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    const { rerender } = renderRow(
+      scopeWithClient(makeArtifactReadClient(neverRespond)),
+      STAMP,
+    );
+    const frame = screen.getByTestId("sandbox-frame-mock");
+
+    rerenderRow(rerender, scopeWithClient(null), STAMP);
+
+    expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
+    expect(screen.queryByText("Loading artifact")).toBeNull();
+
+    rerenderRow(
+      rerender,
+      scopeWithClient(makeArtifactReadClient(neverRespond)),
+      STAMP,
+    );
+
+    expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
+  });
+
+  it("keeps a whole-list card mounted while the task cannot say how it is read", () => {
+    storeMocks.current = {
+      artifacts: { byId: { [ARTIFACT_ID]: PROJECTION }, allIds: [ARTIFACT_ID] },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    const opened = openStoreForTest({
+      epicId: "epic-row",
+      userId: null,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => opened.dispose());
+    const wholeList = {
+      pair: "state1",
+      authorityEpoch: "authority-1",
+      replicaGeneration: 1,
+      cycle: 1,
+    } as const;
+    opened.store.setState({ artifactRecordMode: wholeList });
+    const queryClient = new QueryClient();
+    render(
+      <EpicSessionContext.Provider value={opened}>
+        <QueryClientProvider client={queryClient}>
+          <ChatFindForceTileInstanceIdContext value="chat-tile">
+            <TabHostContext.Provider value="host-1">
+              <ChatAttachmentScopeContext.Provider
+                value={scopeWithClient(makeArtifactReadClient(neverRespond))}
+              >
+                <ArtifactRow
+                  toolCallId="tool-call-1"
+                  artifact={STAMP}
+                  fallback={null}
+                />
+              </ChatAttachmentScopeContext.Provider>
+            </TabHostContext.Provider>
+          </ChatFindForceTileInstanceIdContext>
+        </QueryClientProvider>
+      </EpicSessionContext.Provider>,
+    );
+    const frame = screen.getByTestId("sandbox-frame-mock");
+
+    act(() =>
+      opened.store.setState({
+        artifactRecordMode: null,
+        artifactRecordDisplayMode: null,
+      }),
+    );
+
+    expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
+
+    act(() => opened.store.setState({ artifactRecordMode: wholeList }));
+
+    expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
+  });
+
+  it("keeps the reserved card height through loading, crash, reload and deletion", () => {
+    const client = makeArtifactReadClient(neverRespond);
+    const { rerender } = renderRow(scopeWithClient(client), STAMP);
+    const card = screen.getByTestId("artifact-row");
+    const reservedSize = card.style.height;
+    expect(reservedSize).not.toBe("");
+
+    storeMocks.current = {
+      artifacts: { byId: { [ARTIFACT_ID]: PROJECTION }, allIds: [ARTIFACT_ID] },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    rerenderRow(rerender, scopeWithClient(client), STAMP);
+    expect(screen.getByTestId("artifact-row")).toBe(card);
+    expect(screen.getByTestId("sandbox-frame-mock")).toBeTruthy();
+    expect(card.style.height).toBe(reservedSize);
+
+    act(() => latestArtifactFrame().onStatus("crashed"));
+    expect(screen.getByText("This artifact stopped responding.")).toBeTruthy();
+    expect(screen.getByTestId("artifact-row")).toBe(card);
+    expect(card.style.height).toBe(reservedSize);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(screen.getByTestId("sandbox-frame-mock")).toBeTruthy();
+    expect(card.style.height).toBe(reservedSize);
+
+    storeMocks.current = {
+      artifacts: EMPTY_ARTIFACTS,
+      deletedArtifacts: {
+        byId: {
+          [ARTIFACT_ID]: {
+            id: ARTIFACT_ID,
+            kind: "html",
+            title: "My Artifact",
+            deletedAt: "2026-01-01T00:00:00Z",
+            status: null,
+          },
+        },
+        allIds: [ARTIFACT_ID],
+      },
+    };
+    rerenderRow(rerender, scopeWithClient(client), STAMP);
+    expect(screen.getByText("This artifact was deleted.")).toBeTruthy();
+    expect(screen.getByTestId("artifact-row")).toBe(card);
+    expect(card.style.height).toBe(reservedSize);
+  });
+
   it("renders the deleted placeholder once the tombstone is confirmed", () => {
     storeMocks.current = {
       artifacts: EMPTY_ARTIFACTS,
@@ -625,9 +762,30 @@ describe("<ArtifactRow />", () => {
 
     expect(screen.queryByText("Showing latest")).toBeNull();
     const frame = latestArtifactFrame();
-    expect(frame.source.manifest).toBe(STAMP.manifest);
+    expect(frame.source.manifest.files).toEqual(STAMP.manifest.files);
     expect(frame.source.treePath).toBe("my-artifact");
     expect(frame.source.entryPath).toBe("index.html");
+  });
+
+  it("keeps the mounted capture and learns its identical bytes have been published", () => {
+    storeMocks.current = {
+      artifacts: { byId: { [ARTIFACT_ID]: PROJECTION }, allIds: [ARTIFACT_ID] },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    const scope = scopeWithClient(makeEvictionClient());
+    const { rerender } = renderRow(scope, STAMP);
+    const manifest = latestArtifactFrame().source.manifest;
+    expect(manifest.isPublished?.("index.html")).toBeFalsy();
+    storeMocks.current = {
+      artifacts: {
+        byId: { [ARTIFACT_ID]: PROJECTION_STAMP_IS_HEAD },
+        allIds: [ARTIFACT_ID],
+      },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    rerenderRow(rerender, scope, STAMP);
+    expect(latestArtifactFrame().source.manifest).toBe(manifest);
+    expect(manifest.isPublished?.("index.html")).toBe(true);
   });
 
   it("serves the live head and shows 'Showing latest' once the stamped object is confirmed evicted (own-SHA eviction), and reads real head bytes while rejecting an unexpected sha", async () => {
@@ -652,7 +810,12 @@ describe("<ArtifactRow />", () => {
 
     expect(screen.getByText("Showing latest")).toBeTruthy();
     const afterEviction = latestArtifactFrame();
-    expect(afterEviction.source.manifest).toEqual(PROJECTION_WITH_HEAD.head);
+    expect(afterEviction.source.manifest.files).toEqual(
+      PROJECTION_WITH_HEAD.head?.files,
+    );
+    expect(afterEviction.source.manifest.isPublished?.("index.html")).toBe(
+      true,
+    );
 
     // The new source actually serves the head's own bytes, not just a
     // state label - and a sha the test never authorized must reject rather
@@ -751,7 +914,7 @@ describe("<ArtifactRow />", () => {
 
     expect(screen.queryByText("Showing latest")).toBeNull();
     const after = latestArtifactFrame();
-    expect(after.source.manifest).toBe(STAMP.manifest);
+    expect(after.source).toBe(mounted.source);
   });
 
   it("passes a downloading-then-ready response through without marking the object missing", async () => {
@@ -1642,6 +1805,41 @@ describe("<ArtifactRow />", () => {
     });
   });
 
+  function renderLongPage(): HTMLElement {
+    storeMocks.current = {
+      artifacts: {
+        byId: { [ARTIFACT_ID]: PROJECTION_WITH_HEAD },
+        allIds: [ARTIFACT_ID],
+      },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    historyMocks.page = historyOf([V3, V2, V1]);
+    const { container } = render(
+      taskTree(
+        "tab-1",
+        scopeWithClient(makeArtifactReadClient(neverRespond)),
+        STAMP,
+      ),
+    );
+    act(() => {
+      latestArtifactFrame().onSize({
+        width: null,
+        height: 2_000,
+        overflows: true,
+      });
+    });
+    return container;
+  }
+
+  it("leaves a page longer than its card on desktop to take its own presses", () => {
+    const container = renderLongPage();
+
+    expect(
+      screen.getByTestId("sandbox-frame-mock").closest("[inert]"),
+    ).toBeNull();
+    expect(container.querySelector("button[aria-hidden]")).toBeNull();
+  });
+
   describe("on a phone", () => {
     beforeEach(() => setPhoneLayoutOnly(true));
     afterEach(() => setPhoneLayoutOnly(false));
@@ -1682,26 +1880,6 @@ describe("<ArtifactRow />", () => {
     /** The press target laid over a page the preview cuts short. */
     function pageCover(container: HTMLElement): HTMLButtonElement | null {
       return container.querySelector("button[aria-hidden]");
-    }
-
-    function renderLongPage(): HTMLElement {
-      storeMocks.current = {
-        artifacts: {
-          byId: { [ARTIFACT_ID]: PROJECTION_WITH_HEAD },
-          allIds: [ARTIFACT_ID],
-        },
-        deletedArtifacts: EMPTY_DELETED,
-      };
-      historyMocks.page = historyOf([V3, V2, V1]);
-      const { container } = render(
-        taskTree(
-          "tab-1",
-          scopeWithClient(makeArtifactReadClient(neverRespond)),
-          STAMP,
-        ),
-      );
-      act(() => latestArtifactFrame().onSize({ width: null, height: 2_000 }));
-      return container;
     }
 
     it("opens the same older version from a press on a cut page as from Open", () => {

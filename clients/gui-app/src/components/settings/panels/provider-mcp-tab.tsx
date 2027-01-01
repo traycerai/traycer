@@ -3,10 +3,27 @@ import type { RemoteMcpLoginResult } from "@traycer/protocol/host/mcp-remote-log
 import type { NativeAuthResult } from "@traycer/protocol/host/provider-native-schemas";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { isMobileApp } from "@/lib/mobile-app";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
+import { noSubscription } from "@/hooks/use-store-when";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  hostDirectoryEntryNeedsUpdate,
+  MINIMUM_HOST_VERSION,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -173,6 +190,7 @@ function isCurrentMcpConfirmation(args: {
 }
 
 const REMOTE_SIGN_IN_FAILED = "Couldn't finish signing in. Try again.";
+const SIGN_IN_ON_COMPUTER = "Sign in from Traycer on that computer.";
 
 function remoteResult(result: RemoteMcpLoginResult): NativeAuthResult {
   if (result === "done" || result === "denied") return { kind: "done" };
@@ -181,7 +199,7 @@ function remoteResult(result: RemoteMcpLoginResult): NativeAuthResult {
     oldHost: "Update Traycer on that computer to sign in.",
     unsupported: "This server can't sign in from here.",
     timeout: "Sign-in timed out. Try again.",
-    other: "Sign in from Traycer on that computer.",
+    other: SIGN_IN_ON_COMPUTER,
     failed: REMOTE_SIGN_IN_FAILED,
   };
   return { kind: "unsupported", reason: reasons[result] };
@@ -194,6 +212,48 @@ function mcpSignInUnavailable(hostId: string): string | null {
   )
     return "Update Traycer on this computer to sign in.";
   return null;
+}
+
+// Read the selected computer once for the list. A desktop rechecks the
+// service's configuration (including custom callbacks) when sign-in starts.
+function useMobileMcpSignIn(
+  hostId: string | null,
+  providerId: ProviderId,
+): (server: ProviderMcpServer) => string | null {
+  const mobile = isMobileApp();
+  const target = mobile ? hostId : null;
+  const entry = useHostDirectoryEntry(target);
+  const viewer = useAuthStore((state) =>
+    mobile ? state.contextMetadata?.userId : null,
+  );
+  const remote = useNegotiatedStreamMethodVersion(
+    target,
+    "providers.mcpRemoteLogin",
+  );
+  const localAuth = useSyncExternalStore(
+    target === null ? noSubscription : subscribeNegotiatedManifests,
+    () => target !== null && mcpSignInUnavailable(target) === null,
+  );
+  if (!mobile) return () => null;
+  if (entry === null || !isRemoteHostDirectoryEntry(entry))
+    return () => "Sign-in unavailable";
+
+  const onComputer = entry.sandbox === null && localAuth;
+  const fromDesktop =
+    entry.owner?.kind === "user" &&
+    entry.owner.id === viewer &&
+    remote?.major === 1 &&
+    !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION) &&
+    (providerId === "claude-code" ||
+      providerId === "codex" ||
+      providerId === "opencode");
+  return (server) => {
+    const stdio = server.transport.type === "stdio";
+    if (fromDesktop && !stdio) return "Sign in from the Traycer desktop app";
+    if (onComputer && !(stdio && providerId === "claude-code"))
+      return SIGN_IN_ON_COMPUTER;
+    return "Sign-in unavailable";
+  };
 }
 
 function currentMcpConfirmationForRender(args: {
@@ -701,7 +761,7 @@ function ProviderMcpTabBody(props: {
             serverName,
             isSandboxHostId(hostId)
               ? "This sign-in isn't available on cloud computers."
-              : "Sign in from Traycer on that computer.",
+              : SIGN_IN_ON_COMPUTER,
           );
         if (!runner.remoteMcpLogin)
           return setRowError(
@@ -896,6 +956,7 @@ function ProviderMcpTabBody(props: {
       ) : null}
 
       <McpServerList
+        hostId={hostId}
         markTarget={{ providerId, scope: effectiveScope }}
         canAdd={canAddEffective}
         onAdd={() => {
@@ -1240,6 +1301,7 @@ function McpHostNotices(props: {
 }
 
 function McpServerList(props: {
+  readonly hostId: string | null;
   readonly markTarget: PersonalMarkTarget;
   /** Whether the empty state offers to add a server, and how. */
   readonly canAdd: boolean;
@@ -1294,6 +1356,10 @@ function McpServerList(props: {
   ) => void;
   readonly onDelete: (serverName: string) => void;
 }): ReactNode {
+  const mobileSignIn = useMobileMcpSignIn(
+    props.hostId,
+    props.markTarget.providerId,
+  );
   if (props.projectNeedsWorkspace) {
     if (props.workspacesLoading) {
       return (
@@ -1406,6 +1472,7 @@ function McpServerList(props: {
                 canDiscover={props.canDiscover}
                 canAuth={props.canAuth}
                 offerRemoteLogin={props.offerRemoteLogin(server)}
+                signInHint={mobileSignIn(server)}
                 toolsReadOnly={props.toolsReadOnly}
                 markTarget={props.markTarget}
                 onRefresh={() => {
@@ -1534,12 +1601,14 @@ function EmptyState(props: {
   );
 }
 
-function serverRowFlags(
-  server: ProviderMcpServer,
-  capabilities: ProviderMcpCapabilities,
-  canAuth: boolean,
-  offerRemoteLogin: boolean,
-) {
+function serverRowFlags(props: {
+  readonly server: ProviderMcpServer;
+  readonly capabilities: ProviderMcpCapabilities;
+  readonly canAuth: boolean;
+  readonly offerRemoteLogin: boolean;
+  readonly signInHint: string | null;
+}) {
+  const { server, capabilities, canAuth, offerRemoteLogin, signInHint } = props;
   // Auth action buttons require both the action in authActions and the
   // selected scope advertising auth support (actionScopes.auth).
   const showLogin =
@@ -1560,7 +1629,13 @@ function serverRowFlags(
     server.status === "connected" &&
     !server.configOnly &&
     !server.stdioDegraded;
-  return { showLogin, showLogout, showForceReauth, toolsListable };
+  return {
+    showLogin: showLogin && signInHint === null,
+    showLogout,
+    showForceReauth: showForceReauth && signInHint === null,
+    signInHint: showLogin || showForceReauth ? signInHint : null,
+    toolsListable,
+  };
 }
 
 function rowErrorBannerText(
@@ -1615,6 +1690,7 @@ function McpServerRow(props: {
   readonly canApplyRemedy: boolean;
   readonly canDiscover: boolean;
   readonly offerRemoteLogin: boolean;
+  readonly signInHint: string | null;
   readonly canAuth: boolean;
   readonly toolsReadOnly: boolean;
   /** Where the row's Personal mark reads from (`PersonalEntryMark`). */
@@ -1640,7 +1716,6 @@ function McpServerRow(props: {
     canToggleServer,
     canApplyRemedy,
     canDiscover,
-    canAuth,
     toolsReadOnly,
     onRefresh,
     onToggleServer,
@@ -1656,8 +1731,8 @@ function McpServerRow(props: {
   const [subTab, setSubTab] = useState<"tools" | "instructions">("tools");
 
   const statusLabel = statusLabelFor(server);
-  const { showLogin, showLogout, showForceReauth, toolsListable } =
-    serverRowFlags(server, capabilities, canAuth, props.offerRemoteLogin);
+  const { showLogin, showLogout, showForceReauth, toolsListable, signInHint } =
+    serverRowFlags(props);
   // One of the person's settings: the host forwards only Remove and the
   // tool switches for it, so turning the server on or off is the dashboard's.
   const personal = usePersonalEntryApplied(
@@ -1672,7 +1747,11 @@ function McpServerRow(props: {
           <CollapsibleTrigger asChild>
             <button
               type="button"
-              className="flex min-w-[min(10rem,100%)] flex-1 items-center gap-2 text-left"
+              // Beside the phone sentence the name takes nearly all spare room.
+              className={cn(
+                "flex min-w-[min(10rem,100%)] flex-1 items-center gap-2 text-left",
+                signInHint !== null && "grow-999",
+              )}
               aria-label={
                 open ? `Collapse ${server.name}` : `Expand ${server.name}`
               }
@@ -1710,6 +1789,7 @@ function McpServerRow(props: {
             serverEnabled={server.enabled}
             pending={pending}
             confirmationPending={confirmationPending}
+            signInHint={signInHint}
             showLogin={showLogin}
             showLogout={showLogout}
             showForceReauth={showForceReauth}
@@ -1748,11 +1828,7 @@ function McpServerRow(props: {
               <ToolsUnavailableState
                 message={toolsUnavailableMessage(server)}
                 status={server.status}
-                onLogin={
-                  canAuth && capabilities.authActions.includes("login")
-                    ? onLogin
-                    : null
-                }
+                onLogin={showLogin ? onLogin : null}
                 onRefresh={canDiscover ? onRefresh : null}
                 pending={pending}
               />
@@ -1820,12 +1896,55 @@ function ServerRowBadges(props: {
   );
 }
 
+// The controls at the end of a service row. With the phone's sign-in sentence
+// among them the group fills its line, so the controls end at the row's edge.
+function ServerRowActionGroup(props: {
+  readonly pending: boolean;
+  readonly signInHint: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        "flex max-w-full shrink-0 flex-wrap items-center gap-1",
+        props.signInHint !== null && "grow",
+      )}
+    >
+      {props.pending && props.signInHint === null ? (
+        <MutedAgentSpinner />
+      ) : null}
+      {props.signInHint === null ? null : (
+        // Takes what the controls leave, so the sentence wraps and the
+        // switch stays in their row.
+        <span className="min-w-24 flex-1 basis-0 text-ui-xs text-muted-foreground">
+          {props.signInHint}
+        </span>
+      )}
+      {props.children}
+    </div>
+  );
+}
+
+// Beside the phone sentence a busy mark of its own would take the sentence's
+// width and move the rows below, so there it stands where Refresh's icon does.
+function RefreshIcon(props: {
+  readonly pending: boolean;
+  readonly signInHint: string | null;
+}): ReactNode {
+  return props.pending && props.signInHint !== null ? (
+    <MutedAgentSpinner />
+  ) : (
+    <RefreshCw className="size-3.5" />
+  );
+}
+
 function ServerRowActions(props: {
   readonly serverName: string;
   readonly serverEnabled: boolean;
   readonly pending: boolean;
   readonly confirmationPending: boolean;
   readonly showLogin: boolean;
+  readonly signInHint: string | null;
   readonly showLogout: boolean;
   readonly showForceReauth: boolean;
   readonly canRemove: boolean;
@@ -1843,8 +1962,7 @@ function ServerRowActions(props: {
   readonly onRemedy: () => void;
 }): ReactNode {
   return (
-    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
-      {props.pending ? <MutedAgentSpinner /> : null}
+    <ServerRowActionGroup pending={props.pending} signInHint={props.signInHint}>
       {props.showLogin ? (
         <Button
           type="button"
@@ -1889,7 +2007,7 @@ function ServerRowActions(props: {
           onClick={props.onRefresh}
           aria-label={`Refresh ${props.serverName}`}
         >
-          <RefreshCw className="size-3.5" />
+          <RefreshIcon pending={props.pending} signInHint={props.signInHint} />
         </Button>
       ) : null}
       {props.canRemove ? (
@@ -1946,7 +2064,7 @@ function ServerRowActions(props: {
           }
         />
       ) : null}
-    </div>
+    </ServerRowActionGroup>
   );
 }
 

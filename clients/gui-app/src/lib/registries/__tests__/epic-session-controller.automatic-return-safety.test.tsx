@@ -1,4 +1,3 @@
-/** Safety and progress edges for a retried automatic return. */
 import { describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";

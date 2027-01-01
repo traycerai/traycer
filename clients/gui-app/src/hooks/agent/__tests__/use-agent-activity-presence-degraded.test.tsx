@@ -1,3 +1,5 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import type { AgentActivityCloudSyncStatus } from "@traycer/protocol/host/agent/activity";
@@ -12,20 +14,11 @@ const GRACE_MS = 2_000;
 const STREAM_GRACE_MS = 2_000;
 const CLOUD_GRACE_MS = 15_000;
 
-/**
- * The store is keyed by host. The hook no longer takes one - it resolves the
- * SERVING host itself - so this is both what the writes below key on and what
- * the mocked serving-host entry returns. They must agree, or the hook reads an
- * empty slice and every case degrades to `stream-down`.
- */
+/** Store writes must use the same id as the mocked serving host. */
 const HOST_ID = "host-1";
 /**
- * Annotated rather than `"host-1" as string | null` on each field. The
- * assertion form does not survive the lint step: `eslint --fix` runs with
- * `no-unnecessary-type-assertion`, strips both assertions, and the fields
- * narrow to `string` - which then fails the `= null` writes below, and turned
- * a `=== null` comparison into a "types have no overlap" error. An annotation
- * expresses the same widening and is not a fixable offence.
+ * Annotate nullable ids explicitly. Lint can remove casts and leave fields
+ * too narrow for the null assignments below.
  */
 interface HostRouting {
   localHostId: string | null;
@@ -36,15 +29,8 @@ const hostRouting = vi.hoisted((): HostRouting => ({
   servingHostId: "host-1",
 }));
 
-/**
- * Deliberately HOOK-SHAPED, and the `useState` is the whole point rather than
- * incidental detail. The real `useActivityServingHostId` consumes several
- * hooks; a mock that consumes none is invisible to React's hook counter, so a
- * conditional call site would reorder nothing and the transition test below
- * would pass against the very defect it exists to catch. Consuming one real
- * hook restores the property being asserted: call this conditionally and the
- * render throws.
- */
+// Consume a real hook so React detects conditional serving-host reads
+// when the local host appears.
 vi.mock("@/hooks/host/use-notifications-serving-host-entry", async () => {
   const { useState } = await import("react");
   return {
@@ -59,11 +45,6 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
   useReactiveLocalHostId: () => hostRouting.localHostId,
 }));
 
-/**
- * Writes THIS host's slice, creating it on first use. `byEpic` is irrelevant
- * here - the reading under test is the health of the stream, not the union it
- * carried.
- */
 function setHostHealth(patch: {
   readonly connectionStatus?: StreamConnectionStatus;
   readonly cloudSyncStatus?: AgentActivityCloudSyncStatus | null;
@@ -122,6 +103,30 @@ describe("useAgentActivityPresenceDegraded", () => {
     expect(result.current).toBe("stream-down");
   });
 
+  it("keeps an unrelated computer's stream warning through a task move", () => {
+    const { contextMetadata } = useAuthStore.getState();
+    useAuthStore.setState({
+      contextMetadata: { userId: "viewer", username: "Viewer" },
+    });
+    try {
+      const { result, unmount } = renderHook(() =>
+        useAgentActivityPresenceDegraded(),
+      );
+      act(() => {
+        vi.advanceTimersByTime(GRACE_MS);
+      });
+      moveComputer("other", "viewer", "team");
+      expect(result.current).toBe("stream-down");
+      const finish = moveComputer(HOST_ID, "viewer", "team");
+      expect(result.current).toBeNull();
+      finish();
+      expect(result.current).toBe("stream-down");
+      unmount();
+    } finally {
+      useAuthStore.setState({ contextMetadata });
+    }
+  });
+
   it("flips back to null immediately once the stream reports 'open'", () => {
     const { result } = renderHook(() => useAgentActivityPresenceDegraded());
 
@@ -137,12 +142,7 @@ describe("useAgentActivityPresenceDegraded", () => {
   });
 
   it("survives the local host arriving mid-mount, which a short-circuited serving-host read cannot", () => {
-    // The regression: `localHostId ?? useActivityServingHostId()` drops
-    // the second hook the instant the first answers, so the hook order changes
-    // between these two renders and React throws "Rendered fewer hooks than
-    // expected". A booting local host publishing its id IS that edge, and it
-    // is reached on every cold start of a local-capable shell - so the defect
-    // is a crash on the ordinary path, not a corner case.
+    // A local id arriving during startup must not short-circuit a hook.
     hostRouting.localHostId = null;
     hostRouting.servingHostId = "relay-serving-host";
     const { result, rerender } = renderHook(() =>
@@ -160,21 +160,14 @@ describe("useAgentActivityPresenceDegraded", () => {
       rerender();
     }).not.toThrow();
 
-    // Lane 9 item 2 changed what an absent slice means for the SERVING host:
-    // right after the rerender above, "durable-local-host" has no slice yet,
-    // and "relay-serving-host" still does - so the reason is null (no claim),
-    // not "stream-down", until this write creates the new host's own slice.
-    // Split from the timer advance below into its own `act`, or the grace
-    // effect for the reason this write produces has not committed yet when
-    // the fake clock moves - the exact race a combined `act` would hide.
+    // Write the new host’s slice in a separate act so its grace effect
+    // commits before advancing the fake clock.
     act(() => {
       setHostHealthFor("durable-local-host", { connectionStatus: "closed" });
     });
     act(() => {
       vi.advanceTimersByTime(GRACE_MS);
     });
-    // And the answer moved to the newly-arrived local host, proving the
-    // rerender re-resolved rather than merely surviving.
     expect(result.current).toBe("stream-down");
   });
 
@@ -462,11 +455,8 @@ describe("useAgentActivityPresenceDegraded", () => {
     expect(result.current).toBe("stream-down");
   });
 
-  /**
-   * Lane 9 item 2: an absent slice for the SERVING host is two different
-   * facts, and reading both as `stream-down` was this hook asserting a down
-   * stream that was not down.
-   */
+  // A missing serving slice can coexist with a healthy alternate stream.
+  // An empty store has no alternate health reading to use.
   describe("absent slice for the serving host", () => {
     it("stays null past the grace when the sole alternate slice is open and healthy - that slice is OPEN and healthy, so null", () => {
       setHostHealthFor("some-other-host", { connectionStatus: "open" });
@@ -602,9 +592,6 @@ describe("useAgentActivityPresenceDegraded", () => {
       act(() => {
         vi.advanceTimersByTime(GRACE_MS);
       });
-      // The store is still completely empty here - the one case an absent
-      // slice keeps the pre-fix reading, because nothing has opened a stream
-      // anywhere, pre-boot or otherwise.
       expect(useAgentActivityStore.getState().byHost.size).toBe(0);
       expect(result.current).toBe("stream-down");
     });

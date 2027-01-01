@@ -31,7 +31,6 @@ interface HeldVerify {
 }
 
 interface AuthBus {
-  readonly sets: DesktopAuthSessionSnapshot[];
   holdTokens: Set<string>;
   heldCount(): number;
   inflight(): number;
@@ -55,8 +54,6 @@ interface WindowAuthSession {
 interface OpenedWindow {
   readonly service: AuthService;
   readonly auth: typeof import("@/stores/auth/auth-store");
-  readonly storage: typeof import("@/lib/persist/preference-storage");
-  readonly surface: typeof import("@/stores/host/surface-host-selection-store");
   readonly unmount: () => void;
 }
 
@@ -201,7 +198,6 @@ function createBus(
     (snapshot: DesktopAuthSessionSnapshot) => void
   >();
   const holds: HeldVerify[] = [];
-  const sets: DesktopAuthSessionSnapshot[] = [];
   const holdTokens = new Set<string>();
   let pendingSets = 0;
   session.on("change", (snapshot) => {
@@ -212,7 +208,6 @@ function createBus(
   ): Promise<
     DesktopAuthSessionSetResult | { readonly outcome: "superseded" }
   > => {
-    sets.push(snapshot);
     const token = snapshot.token;
     const profile = snapshot.profile;
     if (token === null || profile === null) {
@@ -261,7 +256,6 @@ function createBus(
     },
   });
   return {
-    sets,
     holdTokens,
     heldCount: () => holds.length,
     inflight: () => pendingSets,
@@ -323,7 +317,7 @@ async function openWindow(
   const auth = await import("@/stores/auth/auth-store");
   const storage = await import("@/lib/persist/preference-storage");
   const edge = await import("@/providers/account-preference-edge");
-  const surface = await import("@/stores/host/surface-host-selection-store");
+  await import("@/stores/host/surface-host-selection-store");
   const windows = await import("@/providers/windows-bridge-auth-session");
   const { QueryClient, QueryClientProvider } =
     await import("@tanstack/react-query");
@@ -366,8 +360,6 @@ async function openWindow(
   return {
     service,
     auth,
-    storage,
-    surface,
     unmount: () => {
       stopEdge();
       view?.unmount();
@@ -383,16 +375,14 @@ async function seedBoth(main: DesktopStateTestMain): Promise<void> {
   await seedDistinct(main, "user-2", "saved-b");
 }
 
-async function bootPair(prime: boolean, pairs: Pair[]): Promise<Pair> {
+async function bootPair(pairs: Pair[]): Promise<Pair> {
   const host = makeHost();
   await host.tokenStore.signIn(
     { token: "account-a-token", refreshToken: "account-a-refresh" },
     ACCOUNT_A,
   );
   const session = new DesktopAuthSession();
-  if (prime) {
-    session.set(signedInSnapshot("account-a-token", PROFILE_A));
-  }
+  session.set(signedInSnapshot("account-a-token", PROFILE_A));
   const main = await DesktopStateTestMain.createWithSession(session);
   await seedBoth(main);
   const bus = createBus(session, (handler) => main.onAccountRetired(handler));
@@ -405,15 +395,11 @@ async function bootPair(prime: boolean, pairs: Pair[]): Promise<Pair> {
   );
   const pair: Pair = { host, main, session, bus, first, second };
   pairs.push(pair);
-  if (prime) {
-    await vi.waitFor(() => {
-      expect(session.get().verified).toBe(true);
-      expect(first.auth.useAuthStore.getState().profile?.userId).toBe("user-1");
-      expect(second.auth.useAuthStore.getState().profile?.userId).toBe(
-        "user-1",
-      );
-    });
-  }
+  await vi.waitFor(() => {
+    expect(session.get().verified).toBe(true);
+    expect(first.auth.useAuthStore.getState().profile?.userId).toBe("user-1");
+    expect(second.auth.useAuthStore.getState().profile?.userId).toBe("user-1");
+  });
   return pair;
 }
 
@@ -568,7 +554,7 @@ describe("named account retirement", () => {
   });
 
   it("does not retire on EIO, and a tokenless write does not move the session", async () => {
-    const verified = await bootPair(true, pairs);
+    const verified = await bootPair(pairs);
     const version = verified.session.get().credentialVersion;
     const admission = verified.main.admissions.current();
     const originalGet = verified.host.tokenStore.get.bind(
@@ -667,7 +653,7 @@ describe("named account retirement", () => {
     await expectAccount(offlineMain, "user-1", true);
     await expectAccount(offlineMain, "user-2", true);
 
-    const pending = await bootPair(true, pairs);
+    const pending = await bootPair(pairs);
     const before = pending.session.get();
     pending.bus.holdTokens.add("account-b-token");
     await beginSignIn(pending.second, pending.host, "account-b-token");
@@ -719,7 +705,7 @@ describe("named account retirement", () => {
   });
 
   it("keeps both windows signed in through a failed attempt, then both move to B", async () => {
-    const pair = await bootPair(true, pairs);
+    const pair = await bootPair(pairs);
     const stagingKey = stage("user-1", "staged-attempt");
     const siblingStatuses: string[] = [];
     const stopSibling = pair.second.auth.useAuthStore.subscribe((state) => {
@@ -754,7 +740,7 @@ describe("named account retirement", () => {
   });
 
   it("drops a stale inbound A after B commits, including a local switch", async () => {
-    const overtaken = await bootPair(true, pairs);
+    const overtaken = await bootPair(pairs);
     overtaken.bus.holdTokens.add("fresh-a-token");
     await beginSignIn(overtaken.first, overtaken.host, "fresh-a-token");
     await waitUntilHeld(overtaken.bus, overtaken.first, "fresh-a-token");
@@ -774,7 +760,7 @@ describe("named account retirement", () => {
     await expectAccount(overtaken.main, "user-1", true);
     await expectAccount(overtaken.main, "user-2", true);
 
-    const local = await bootPair(true, pairs);
+    const local = await bootPair(pairs);
     const inboundCompletions: Promise<void>[] = [];
     let firstInboundStarted = 0;
     let secondInboundStarted = 0;

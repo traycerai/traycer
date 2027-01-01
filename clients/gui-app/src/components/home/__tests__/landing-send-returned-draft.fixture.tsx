@@ -265,7 +265,11 @@ export function checkReturnedLandingDraft(minor: 0 | 1): void {
             draft: newer,
             hasBinaryPayload: false,
           });
-          await waitFor(() => expect(applied).toHaveBeenCalledWith([newer]));
+          await waitFor(() =>
+            expect(applied).toHaveBeenCalledWith([
+              { ...newer, mirrorStoreId: storeId },
+            ]),
+          );
           expect.soft(content()).toEqual(initial);
           await session.refresh();
           expect.soft(content()).toEqual(initial);

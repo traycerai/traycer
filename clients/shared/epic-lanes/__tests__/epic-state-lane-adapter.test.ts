@@ -29,16 +29,8 @@ import {
   type EpicStateStreamClientFactory,
 } from "../epic-state-lane-adapter";
 
-/**
- * `epic.state.subscribe@1.0` adapter - records-lane decode, lane strip/stamp,
- * resume/replacement signalling, and generation-guard dropping.
- *
- * Every server frame fed to the adapter is built by parsing a plain object
- * through the REAL wire schema and narrowing on `kind` - never hand-typed -
- * so a fixture that drifts from the contract fails at construction rather
- * than passing silently. See the module's own note on two independently
- * green halves of a wire contract both being wrong together.
- */
+// Parse fixtures with the wire schema and narrow by kind so contract drift
+// fails during construction.
 
 // ─── Frame builders (parsed through the real schema) ───────────────────────
 
@@ -67,12 +59,8 @@ function snapshotFrame(
 }
 
 /**
- * `reconciledWithCloud` is REQUIRED on `resumed`, and that is the one field a
- * resuming client cannot carry over from its previous session: rows are row
- * state and survive the gap by definition, but trust describes the SERVING
- * HOST'S replica, which may have restarted seed-only since the cursor was
- * persisted. Defaulted here rather than made a parameter on every call site,
- * with the one test that cares passing it explicitly.
+ * A resumed frame must supply reconciledWithCloud. Rows survive the gap, but
+ * the serving host may have restarted from seed since we saved the cursor.
  */
 function resumedFrame(
   authorityEpoch: string,
@@ -388,7 +376,6 @@ describe("createEpicStateLaneAdapter - resume offer", () => {
           entry.channel === "reportResume",
       )
       .map((entry) => entry.outcome);
-    // Watermark on the snapshot's reseed outcome.
     expect(resumeOutcomes[0]).toEqual({
       kind: "reseeded",
       reason: "no-offer",
@@ -398,7 +385,6 @@ describe("createEpicStateLaneAdapter - resume offer", () => {
         position: 9,
       },
     });
-    // `resumed`'s `from` cursor.
     expect(resumeOutcomes[1]).toEqual({
       kind: "resumed",
       from: { authorityEpoch: "e1", lane: EPIC_STATE_LANE_ID, position: 11 },
@@ -976,14 +962,9 @@ describe("createEpicStateLaneAdapter - generation guard", () => {
 });
 
 /**
- * The seed-trust marker, and the frame that exists because nothing else could
- * carry it.
- *
- * A background reconcile commits no row, so a `delta` envelope has nothing to
- * carry (and refuses to be empty), and a re-`snapshot` would have to claim a
- * `basis` that is not true. Before `trustChanged` existed, a seed-served client
- * labelled its data stale for the life of the subscription - found end to end
- * by the capture/replay harness, with both halves green in isolation.
+ * A background reconcile can change trust without committing any rows. A delta
+ * cannot be empty and a new snapshot would misstate its basis, so the host
+ * sends trustChanged.
  */
 describe("createEpicStateLaneAdapter - seed trust", () => {
   it("labels a snapshot from the wire's boolean, both ways", () => {
@@ -1068,10 +1049,6 @@ describe("createEpicStateLaneAdapter - seed trust", () => {
     const { host, log } = createRecordingHost();
     adapter.attach(host);
 
-    // Rows are row state and survive the gap by definition. Trust describes the
-    // SERVING HOST'S replica, which may have restarted seed-only since the
-    // cursor was persisted - so a client that kept its old value would resume
-    // believing it is reconciled against a host that is not.
     latest().callbacks.onResumed(resumedFrame("epoch-1", 7, false));
 
     const events = emittedEvents(log);

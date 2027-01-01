@@ -150,17 +150,13 @@ export function WorkspaceFileTile(props: {
   const { node } = props;
   const tabHostId = useTabHostId();
   const reachability = useHostReachability(tabHostId);
-  // Read the target here (not just in the live body) so the dead-tile / inactive
-  // states - which return BEFORE the live preview mounts - can still evict a
-  // stranded entry. Scoped to this tab so a click meant for one tab's preview
-  // doesn't move another tab's preview of the same file (CL-6).
+  // Scope targets to the tab so a click cannot move another preview
+  // of the same file.
   const revealTarget = useWorkspaceFileRevealTarget(props.viewTabId, node.id);
   const isDeadTile = reachability.status === "unreachable";
 
-  // A reveal target on a dead / inactive tile can never be consumed: the live
-  // preview that runs the consume effect never mounts. Drop it so these
-  // states don't strand entries on the channel (CL-5). Keyed on the target so a
-  // fresh click while the tile stays dead still evicts.
+  // Dead tiles never mount the preview that consumes the target.
+  // Watch the target too so each new click gets evicted.
   useEffect(() => {
     if (isDeadTile && revealTarget !== null) {
       clearWorkspaceFileRevealTarget(props.viewTabId, node.id);
@@ -187,11 +183,8 @@ export function WorkspaceFileTile(props: {
 }
 
 /**
- * Extension gate BEFORE any RPC:
- * a non-image extension takes the untouched text path below unconditionally.
- * `.svg` is the one format with a source view - it defaults to image with a
- * per-tile, non-persisted toggle back to `WorkspaceFileTileLive`'s existing
- * (fully-functional, including editing) text path.
+ * Choose the preview by extension before requesting file contents. SVG
+ * defaults to image mode. The editable source toggle is local to the tile.
  */
 function WorkspaceFileTileRouter(props: {
   readonly node: WorkspaceFileRef;
@@ -378,12 +371,6 @@ function WorkspaceImageFileTile(props: {
   );
 }
 
-/**
- * Document mode (PDF, Word) for a workspace file tile: same shape as the
- * image mode above - `useFileAsset` for the bytes, `BinaryPlaceholder` for
- * any fallback, uniformly - but the ready state hands the blob to the
- * format's lazy-loaded viewer instead of an `<img>`.
- */
 function WorkspaceDocumentFileTile(props: {
   readonly node: WorkspaceFileRef;
   readonly kind: DocumentAssetKind;
@@ -589,12 +576,17 @@ function WorkspaceFileTileLive(props: {
   const supportsWrite = useHostSupportsMethod(tabHostId, "workspace.writeFile");
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const queryClient = useQueryClient();
-  const query = useWorkspaceReadFile(
-    tabHostClient,
-    node.workspacePath,
-    node.filePath,
-    undefined,
+  const editIdentity = useMemo(
+    () => ({
+      userId,
+      hostId: tabHostId,
+      workspacePath: node.workspacePath,
+      filePath: node.filePath,
+    }),
+    [node.filePath, node.workspacePath, tabHostId, userId],
   );
+  const query = useWorkspaceReadFile(tabHostClient, editIdentity);
+  const acceptDiskRead = useAcceptWorkspaceFileRead(query);
   const rawContent = readFileContent(query.data);
   const payloadError = readFilePayloadError(query.data);
   const displayError = readFileDisplayError(
@@ -623,15 +615,6 @@ function WorkspaceFileTileLive(props: {
   );
   const [viewMode, setViewMode] = useState<WorkspaceFileViewMode>("source");
   const { wordWrap, setWordWrap } = useWorkspaceFileWordWrap();
-  const editIdentity = useMemo(
-    () => ({
-      userId,
-      hostId: tabHostId,
-      workspacePath: node.workspacePath,
-      filePath: node.filePath,
-    }),
-    [node.filePath, node.workspacePath, tabHostId, userId],
-  );
   const editSurfaceId = `${props.viewTabId}:workspace-file:${node.instanceId}`;
   // A later payload error must never yank ownership away from a surface that
   // already owns this file's runtime (an active or dirty draft) - only gate
@@ -662,6 +645,7 @@ function WorkspaceFileTileLive(props: {
     client: tabHostClient,
     identity: editIdentity,
     diskContent: sessionDiskContent,
+    acceptDiskRead,
     surfaceId: editSurfaceId,
     autoAttach: editEnabled,
   });
@@ -734,11 +718,8 @@ function WorkspaceFileTileLive(props: {
     [],
   );
 
-  // The preview content has loaded into a state the consume effect never runs
-  // from - a host/payload error, or an empty/failed read (`renderedContent === null`).
-  // Neither mounts the Diffs source renderer, so evict any pending target here rather
-  // than strand it on the channel (CL-5). The loading state is excluded: the
-  // content may still resolve to code and consume the target normally.
+  // Errors and missing content leave no Diffs renderer to consume the
+  // target. Wait for loading to finish because code may still arrive.
   const settledUnconsumable = isSettledUnconsumableWorkspaceFile({
     isLoading: query.isLoading,
     hasError: displayError !== null,
@@ -817,7 +798,13 @@ function WorkspaceFileTileLive(props: {
     if (conflictDiskContent !== null && conflictDiskContent !== undefined) {
       return conflictDiskContent;
     }
-    const refreshed = await query.refetch();
+    let refreshed = await query.refetch();
+    if (
+      refreshed.error === null &&
+      refreshed.data?.isCurrentRead?.() === false
+    ) {
+      refreshed = await query.refetch();
+    }
     if (refreshed.error !== null) {
       throw new Error(transportErrorMessage(refreshed.error));
     }
@@ -1129,6 +1116,26 @@ function WorkspaceFileSettingsMenu(props: {
   );
 }
 
+function useAcceptWorkspaceFileRead(query: {
+  readonly data?: { readonly isCurrentRead?: () => boolean };
+  readonly refetch: (options: {
+    readonly cancelRefetch: boolean;
+  }) => Promise<unknown>;
+}): () => boolean {
+  const isCurrentRead = query.data?.isCurrentRead;
+  const { refetch } = query;
+  const acceptDiskRead = useCallback(() => {
+    if (isCurrentRead?.() !== false) return true;
+    // A detached writer can finish without a mounted tile to invalidate the read.
+    void refetch({ cancelRefetch: false });
+    return false;
+  }, [isCurrentRead, refetch]);
+  useEffect(() => {
+    acceptDiskRead();
+  }, [acceptDiskRead]);
+  return acceptDiskRead;
+}
+
 function readFileContent(
   data: { readonly content?: string | null } | undefined,
 ): string | null {
@@ -1214,10 +1221,6 @@ function WorkspaceFilePreviewContent(props: {
   if (props.viewMode === "preview") {
     return (
       <MarkdownFilePreview
-        // `props.content` is raw (see workspace-file-tile.tsx's
-        // renderedContent) so the Diffs editor never receives normalized
-        // text; the read-only markdown renderer still gets a normalized
-        // copy, matching its prior behavior.
         markdown={normalizeWorkspaceFileContent(props.content)}
         fileName={props.fileName}
         onRootChange={props.onMarkdownPreviewRootChange}
@@ -1251,9 +1254,7 @@ function transportErrorMessage(error: unknown): string {
  * The preview fails in two unrelated ways, and the filed report has to say
  * which: a payload error means the host answered and named a file-level
  * problem, while a transport error means the request never reached a verdict
- * at all (host unreachable, session rejected, method unsupported). Reporting
- * the second as "could not be read" sent one field report's triage hunting an
- * `ENOENT` that never existed - the failure was an auth-plane outage.
+ * at all (host unreachable, session rejected, method unsupported).
  *
  * Neither arm may carry error text: `createReportIssueContext` deliberately
  * does not redact, the payload string can embed the user's absolute path, and

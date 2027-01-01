@@ -113,8 +113,7 @@ describe("user record bridge (2 to 1 and 1 to 2)", () => {
       1,
       v200,
     );
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error("unreachable");
+    if (result.ok !== true) throw new Error("Downgrade failed");
     const parsed = userRecordV100.schema.parse(result.value);
     expect(parsed).toEqual({ ...v200, providerType: "EMAIL" });
   });
@@ -153,8 +152,7 @@ function assertPassthrough(
     1,
     v200,
   );
-  expect(downgraded.ok).toBe(true);
-  if (!downgraded.ok) throw new Error("unreachable");
+  if (downgraded.ok !== true) throw new Error("Downgrade failed");
   expect(userRecordV100.schema.parse(downgraded.value)).toEqual(v200);
 
   const v100 = userRecordV100.schema.parse(v200);
@@ -176,8 +174,7 @@ describe("authenticated-user-response bridge (2 to 1)", () => {
       1,
       v200,
     );
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error("unreachable");
+    if (result.ok !== true) throw new Error("Downgrade failed");
     const parsed = authenticatedUserResponseRecordV100.schema.parse(
       result.value,
     );
@@ -262,8 +259,7 @@ describe("authenticated-user-response major 3 bridges", () => {
       2,
       v300,
     );
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error("unreachable");
+    if (result.ok !== true) throw new Error("Downgrade failed");
     expect(result.value).toStrictEqual(
       authenticatedUserResponseFixtureWithoutHostId("APPLE"),
     );
@@ -320,14 +316,8 @@ describe("a record with no downgrade path", () => {
   });
 });
 
-/**
- * The three cloud-ui-only envelopes were bumped to major 2 solely to keep
- * cloud-ui's TypeScript type truthful (plan, "Protocol" section) - they have
- * no downgrade path, so that promise rests entirely on the major-2 schema
- * actually ACCEPTING `APPLE` and the major-1 schema actually REJECTING it.
- * Both halves are asserted below; acceptance alone would still pass if V100
- * and V200 were wired to the same schema by mistake.
- */
+// These cloud-ui envelopes have no downgrade path. Check both majors so
+// accidentally sharing the APPLE-accepting schema cannot pass unnoticed.
 describe("cloud-ui-only envelopes: major 2 accepts APPLE, major 1 rejects it", () => {
   it("provider-login-response", () => {
     const applePayload: ValueOf<typeof providerLoginResponseRecordV200> = {

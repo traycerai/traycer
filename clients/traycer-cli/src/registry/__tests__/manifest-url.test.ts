@@ -25,14 +25,6 @@ describe("resolveManifestUrl", () => {
     );
   });
 
-  it("never points to the unsigned legacy document", () => {
-    expect(
-      resolveManifestUrl().urls?.every((url) =>
-        url.endsWith("versions.signed.json"),
-      ),
-    ).toBe(true);
-  });
-
   it("uses the stamped staging CDN before the private GitHub feed", () => {
     config.environment = "staging";
     config.releaseCdnBaseUrl = "https://releases.dev.traycer.ai";

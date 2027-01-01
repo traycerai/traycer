@@ -59,8 +59,8 @@ export { environmentListFailed, environments, hostClient, narrow };
 export const VIEWER = "viewer-A";
 
 /**
- * The window's real `AuthService`, on 05's harness: the queue takes its
- * sign-in's lifetime from it, and a sign-in on it is what changes the viewer.
+ * The window's real `AuthService` controls the queue's sign-in lifetime
+ * and viewer changes.
  */
 let harness: TeamPageHarness | null = null;
 let accounts: SignInAccounts | null = null;
@@ -71,7 +71,6 @@ interface SignInAccounts {
     family: string,
     serial: string,
   ) => Promise<void>;
-  readonly signOut: () => Promise<void>;
 }
 
 function requireHarness(): TeamPageHarness {
@@ -87,12 +86,6 @@ export async function signInAs(
 ): Promise<void> {
   if (accounts === null) throw new Error("the queue harness is not set up");
   await accounts.signInAs(viewerId, family, serial);
-}
-
-/** Signs the window out. */
-export async function signOutWindow(): Promise<void> {
-  if (accounts === null) throw new Error("the queue harness is not set up");
-  await accounts.signOut();
 }
 
 type ListAnswer = (
@@ -329,15 +322,12 @@ function requiredRow(reviewId: string): HTMLElement {
   return row;
 }
 
-/** The row's own checkbox, found within the row. */
 export const checkboxOf = (reviewId: string): HTMLElement =>
   within(requiredRow(reviewId)).getByRole("checkbox");
 
-/** The button that reads the row, found within the row. */
 export const openRowButton = (reviewId: string): HTMLElement =>
   within(requiredRow(reviewId)).getByTestId("a2a-review-queue-row-open");
 
-/** Reads the row's message, as a click on it does. */
 export function openRow(reviewId: string): void {
   fireEvent.click(openRowButton(reviewId));
 }
@@ -352,11 +342,9 @@ export const readerId = (): string | null =>
 export const readerBody = (): string | null =>
   screen.queryByTestId("a2a-review-queue-message")?.textContent ?? null;
 
-/** The latest decision's one-line result. */
 export const receiptText = (): string =>
   screen.getByTestId("a2a-review-queue-receipt").textContent;
 
-/** The tab's whole text, label and count. */
 export const tabText = (tab: "waiting" | "decided"): string =>
   screen.getByTestId(`a2a-review-queue-tab-${tab}`).textContent;
 
@@ -541,7 +529,6 @@ export const selectAllShown = (): void => {
   fireEvent.click(screen.getByTestId("a2a-review-queue-select-all"));
 };
 
-/** Presses "Load more" until `total` rows are shown. */
 export function pressLoadMore(): void {
   fireEvent.click(screen.getByTestId("a2a-review-queue-load-more"));
 }

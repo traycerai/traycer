@@ -60,8 +60,7 @@ export const EMPTY_STAGING_CONTENTS: StagingContents = {
 };
 
 export const PENDING_FORK_CHAT_OWNER_ID = "__pending_fork_chat__";
-// Per-row slot for the folders picked while one queued message is edited:
-// `<prefix><chatId>:<queueItemId>`.
+// Scratch slot per queued message and edit session.
 export const QUEUE_EDIT_OWNER_PREFIX = "__queue_edit__:";
 
 // "This owner id backs a one-shot scratch slot and must never persist": the

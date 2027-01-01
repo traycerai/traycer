@@ -90,7 +90,6 @@ export function openBotTab(
   );
 }
 
-/** A chat's drag (`chatRow`), as its payload names the chat. */
 type DraggedTaskChat = Pick<
   EpicCanvasSidebarNodeDragData,
   "epicId" | "viewTabId" | "nodeId" | "hostId" | "ownerUserId" | "rowKind"
@@ -355,7 +354,7 @@ export function openTaskChat(
   if (role === null) return null;
   if (role === "bot") {
     const bot = taskChatRowOf(chat, state.chatRecordStarters);
-    return openBotTab(taskId, bot, handle.hostId, null);
+    return openBotTab(taskId, bot, handle.hostId, mobileTarget);
   }
   return openTaskChatInPane(
     {

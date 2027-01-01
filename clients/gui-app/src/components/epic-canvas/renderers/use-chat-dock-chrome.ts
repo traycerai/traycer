@@ -150,10 +150,8 @@ function managedCommandFailed(status: ManagedCommandStatus): boolean {
  * Which dock rows are folded into a chip, what those chips say, and how the
  * user gets a row back.
  *
- * Expansion is component state, so it dies with the tile and is never written
- * to the setting: `compact` is a statement about how a chat OPENS, and having
- * one glance at a row silently redefine that for every chat is the failure a
- * per-tile reveal exists to avoid.
+ * Keep expansion per chat across tile remounts. Revealing a row must
+ * not change the compact setting for other chats.
  */
 export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   const courierLine = useCourierLine();
@@ -348,8 +346,6 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     hasContent: sandboxesHaveContent,
   });
 
-  // Todo is a dock member too (L-139): same Full row / Chip / Hidden
-  // semantics, same reordering, same pill treatment.
   const todo = input.todo;
   const todoCounts = useMemo(() => {
     if (todo === null) return null;

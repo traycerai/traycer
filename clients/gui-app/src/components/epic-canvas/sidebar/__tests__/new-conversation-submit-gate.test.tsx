@@ -375,11 +375,6 @@ vi.mock("@/lib/host", () => ({
   useHostClient: () => stubHostClient,
   // The modal's per-host memory key for the unpinned path subscribes through
   // the binding. Without a host, reads use legacy memory and writes do nothing.
-  //
-  // This comment used to name `useAddressableHostId` as the subscriber. That
-  // hook no longer exists anywhere in the tree; the sentence is left describing
-  // the binding it actually mocks rather than being re-pointed at a successor
-  // nobody has verified. What is asserted here is the `null`, not the reader.
   useHostBinding: () => null,
 }));
 vi.mock("@/lib/host/runtime", () => ({
@@ -472,12 +467,7 @@ vi.mock("@/providers/use-runner-host", () => ({
   }),
 }));
 
-// Recording the call, not just retargeting the mock's module path, is
-// deliberate: a mock that intercepts nothing looks identical to one that
-// works (this is exactly how the stale mock survived the modal's move to the
-// hash-only paste adapter unnoticed). Asserting the stub actually ran is what
-// fails loudly the next time this hook is renamed or re-homed, instead of
-// silently handing the test the real hook again.
+// Record calls so a stale mock cannot silently leave the real hook in use.
 const useComposerHashPasteCalls = vi.fn();
 
 vi.mock("@/hooks/composer/use-composer-paste", async () => {
@@ -777,9 +767,6 @@ describe("NewConversationModalBody direct submit gate", () => {
       { wrapper: QueryWrapper },
     );
 
-    // The modal must actually be wired to the hash-first paste hook, not
-    // silently running the real one because a stale mock stopped
-    // intercepting anything (see the mock's own comment above).
     expect(useComposerHashPasteCalls).toHaveBeenCalled();
 
     const installEditor = testState.installEditor;
@@ -1151,11 +1138,6 @@ describe("NewConversationModalBody submit generation guard", () => {
 // a host already working in it, and a conversation that starts counts as having
 // heard it. This drives the REAL hook through the real modal body, so the seen
 // mark is the one the modal's own submit writes.
-//
-// REGRESSION case, not a red one: the modal already marks the line seen on a
-// successful start today. It pins that behavior while the hook underneath is
-// reshaped (group-composed names, a rehydrating store), so it may be green on
-// code that has not changed yet.
 describe("NewConversationModalBody mirror line", () => {
   const VIEWER_ID = "user-mirror-viewer";
   const TEAM = { kind: "team", id: "team-acme" } as const;
@@ -1292,6 +1274,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,

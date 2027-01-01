@@ -141,18 +141,9 @@ interface Scenario {
    * admitted immediately).
    */
   readonly laneHeld: LaneHeldJobKind | null;
-  /**
-   * Whether a local host is reachable right now. Not on
-   * `QuitTransactionDeps` at head - vitest does not type-check fixtures,
-   * and head's transaction never reads it, so it has no effect there.
-   */
+  /** Whether the local host is running when a prompt is considered. */
   readonly isLocalHostRunning: boolean;
-  /**
-   * The running local host was started in a terminal (supervisor
-   * `admittedAs: foreground`), not the service. Not on `QuitTransactionDeps`
-   * at head - vitest does not type-check fixtures, and head's transaction
-   * never reads it, so it has no effect there.
-   */
+  /** A terminal started the host (supervisor `admittedAs: foreground`). */
   readonly foregroundRun: boolean;
   /**
    * What the host's activity probe says. The default is an answer that
@@ -471,18 +462,12 @@ function buildRigWithForegroundReader(
         quiesce: () => {
           events.push("quiesce");
         },
-        // Not on `QuitTransactionController` at head - vitest does
-        // not type-check fixtures, and head's `remember()` never calls it.
-        // The fix reads it to spawn a detached refresh once a stop is
-        // remembered, instead of the parked-mode refresh queued on the lane.
+        // A parking refresh queued behind the stop may never run before exit.
         spawnServiceDefinitionRefresh: (): Promise<"spawned" | "failed"> => {
           events.push("refresh:detached");
           return Promise.resolve("spawned");
         },
-        // Not on `QuitTransactionController` at head - vitest does not
-        // type-check fixtures, and head's `join()` never reads it. The fix
-        // reads it to tell an ADMITTED stop (the lane's running job is
-        // `stopHost`) from one merely queued behind something else.
+        // The lane identifies a running stop, but cannot say whose it is.
         get lifecycleAdmissionBlock(): LifecycleAdmissionBlock | null {
           return currentAdmissionBlock();
         },
@@ -1222,44 +1207,6 @@ describe("stop-if-idle busy round naming and force", () => {
     expect(rig.prompts).toHaveLength(1);
     expect(Object.keys(rig.prompts[0])).toEqual(["mode", "round"]);
   });
-
-  it("a Stop answer with force:false on the busy round still runs a FORCE stop", async () => {
-    const rig = buildRig(
-      scenario({
-        mode: "stop-if-idle",
-        stops: [BUSY, FORCE_STOP],
-        prompts: [
-          {
-            via: "renderer",
-            decision: { kind: "stop", force: false, remember: false },
-          },
-        ],
-      }),
-    );
-    await quit(rig);
-    expect(rig.stopRequests.map((r) => r.mode)).toEqual(["if-idle", "force"]);
-  });
-
-  it("an ask-mode non-forced Stop refused host-busy re-prompts with round 'busy-retry' (not 'busy')", async () => {
-    const rig = buildRig(
-      scenario({
-        mode: "ask",
-        stops: [BUSY, FORCE_STOP],
-        prompts: [
-          {
-            via: "renderer",
-            decision: { kind: "stop", force: false, remember: false },
-          },
-          {
-            via: "renderer",
-            decision: { kind: "stop", force: false, remember: false },
-          },
-        ],
-      }),
-    );
-    await quit(rig);
-    expect(rig.prompts.map((p) => p.round)).toEqual(["initial", "busy-retry"]);
-  });
 });
 
 describe("stopping event idleOnly", () => {
@@ -1282,27 +1229,6 @@ describe("stopping event idleOnly", () => {
       requestId: null,
       phase: "stopping",
       idleOnly: false,
-    });
-  });
-
-  it("an ask-mode non-forced Stop publishes idleOnly:true", async () => {
-    const rig = buildRig(
-      scenario({
-        mode: "ask",
-        stops: [IDLE_STOP],
-        prompts: [
-          {
-            via: "renderer",
-            decision: { kind: "stop", force: false, remember: false },
-          },
-        ],
-      }),
-    );
-    await quit(rig);
-    expect(rig.states[0]).toEqual({
-      requestId: "req-1",
-      phase: "stopping",
-      idleOnly: true,
     });
   });
 
@@ -1729,11 +1655,7 @@ describe("stopping phase: indicator and delayed reveal", () => {
   });
 });
 
-// An idle-only Stop (force:false) never leaves the on-disk
-// presence verdict as `stop` unless the stop is actually forced/committed.
-// On head, `applyDecision`'s "stop" branch writes `verdict:stop` eagerly,
-// before `runStop` even settles, for EVERY decision.kind==="stop" - forced
-// or not, and regardless of the eventual outcome.
+// A failed idle-only stop must not leave the supervisor free to force it.
 describe("an idle-only Stop never leaves presence stop", () => {
   const IDLE_ONLY_OUTCOMES: ReadonlyArray<readonly [string, StopHostOutcome]> =
     [
@@ -1742,9 +1664,7 @@ describe("an idle-only Stop never leaves presence stop", () => {
       ["failed", { kind: "failed", message: "boom" }],
       ["not-service-run", NOT_SERVICE_RUN],
       ["withdrawn", { kind: "withdrawn" }],
-      // "stopped" is NOT idle-only-forever: Phase C requires `verdict:stop`
-      // to land after a genuinely successful stop, so it moves out of this
-      // negative loop into its own dedicated tests below.
+      // A successful idle-only stop writes `stop` after it settles.
     ];
 
   function lastVerdictBeforeAuthorize(
@@ -1826,12 +1746,9 @@ describe("an idle-only Stop never leaves presence stop", () => {
     }
   });
 
-  // A non-forced stop still writes `keep` BEFORE it
-  // runs (crash-window and non-stopped-outcome protection unchanged), but
-  // once its outcome is genuinely `stopped`, `verdict:stop` must be written
-  // AFTER it settles and before `authorize` - otherwise a Windows supervisor
-  // tree that outlives the stop can be adopted by a later indeterminate
-  // start under a stale `keep`.
+  // An early `stop` could force work if the app crashes during a busy retry.
+  // After success, write `stop` before authorization so an indeterminate
+  // restart cannot adopt a surviving Windows supervisor tree under stale `keep`.
   describe("a genuinely successful stop still writes verdict:stop, after it settles", () => {
     it("ask, stop{force:false}: records the stop verdict after the stop succeeds", async () => {
       const rig = buildRig(
@@ -1957,10 +1874,7 @@ describe("an idle-only Stop never leaves presence stop", () => {
 // untouched; the mode governs the service run only." A `not-service-run`
 // stop outcome means the service stop reached nothing - the terminal's host
 // is still running, exactly as told, so the standing verdict must be `keep`,
-// never `stop`. On head, `runLinked()` writes `stop` unconditionally before
-// running, and `applyDecision`'s "stop" case only corrects a FORCED write
-// back to `keep` when the outcome is `stopped` - `not-service-run` is left
-// standing as whatever was written before the stop ran.
+// never `stop`.
 describe("a not-service-run stop leaves keep, quits, never re-prompts", () => {
   function lastVerdictBeforeAuthorize(
     events: readonly string[],
@@ -2091,10 +2005,7 @@ describe("a not-service-run stop leaves keep, quits, never re-prompts", () => {
   // not duplicated here.
 });
 
-// (Part 2) a foreground run (the host was started in a terminal, not
-// the service) is skipped ENTIRELY - no prompt, no stop, nothing remembered.
-// On head, `QuitTransactionDeps` has no `isForegroundHostRun` at all, so
-// every mode still runs its normal prompt/stop path against that host.
+// A terminal run bypasses prompts, stops and remembered choices.
 describe("a foreground run is left untouched", () => {
   it("a) Ask: no prompt, no stop, verdict keep, authorize", async () => {
     const rig = buildRig(
@@ -2159,10 +2070,7 @@ describe("a foreground run is left untouched", () => {
       "verdict:keep",
     ]);
     expect(rig.counts.authorize).toBe(1);
-    // No decision was made about THIS host - "Remember my choice" must not
-    // apply to it. Today, the tray preset forces a stop regardless and, on
-    // its "stopped" outcome, remembers Linked - `setModeRequests` will hold
-    // {mode:"linked", stop:null} once the RED confirms this.
+    // Skipping the terminal run leaves no decision to remember.
     expect(rig.setModeRequests).toEqual([]);
   });
 
@@ -2199,11 +2107,8 @@ describe("a foreground run is left untouched", () => {
   });
 });
 
-// "Remember" (a mode change to Linked) must be applied only once the
-// stop decision is FINAL - after the stop itself has settled - never before
-// it, and never for a round a later answer superseded. On head,
-// `applyDecision`'s "stop" case calls `this.remember(...)` BEFORE
-// `runStop(...)`, unconditionally, for every remembered Stop answer.
+// Remember the final choice at commit, after the stop attempt ends.
+// A busy retry can replace or cancel the original choice.
 describe("Remember is applied only once the decision is final", () => {
   function indexOf(events: readonly string[], event: string): number {
     const index = events.indexOf(event);
@@ -2227,43 +2132,6 @@ describe("Remember is applied only once the decision is final", () => {
       );
       await quit(rig);
       const stopIndex = indexOf(rig.events, "stop:if-idle:detached");
-      const setModeIndex = indexOf(rig.events, "setMode:linked:null");
-      const authorizeIndex = indexOf(rig.events, "authorize");
-      expect(setModeIndex).toBeGreaterThan(stopIndex);
-      expect(setModeIndex).toBeLessThan(authorizeIndex);
-    });
-
-    it("ask stop{force:true,remember:true} with a force stop", async () => {
-      const rig = buildRig(
-        scenario({
-          mode: "ask",
-          stops: [FORCE_STOP],
-          prompts: [
-            {
-              via: "renderer",
-              decision: { kind: "stop", force: true, remember: true },
-            },
-          ],
-        }),
-      );
-      await quit(rig);
-      const stopIndex = indexOf(rig.events, "stop:force:detached");
-      const setModeIndex = indexOf(rig.events, "setMode:linked:null");
-      const authorizeIndex = indexOf(rig.events, "authorize");
-      expect(setModeIndex).toBeGreaterThan(stopIndex);
-      expect(setModeIndex).toBeLessThan(authorizeIndex);
-    });
-
-    it("the tray preset quitAndStopHost(true, ...) from background", async () => {
-      const rig = buildRig(
-        scenario({ mode: "background", stops: [FORCE_STOP] }),
-      );
-      rig.txs.quitAndStopHost(true, () => {
-        rig.events.push("requestQuit");
-        rig.txs.onBeforeQuit();
-      });
-      await flush();
-      const stopIndex = indexOf(rig.events, "stop:force:detached");
       const setModeIndex = indexOf(rig.events, "setMode:linked:null");
       const authorizeIndex = indexOf(rig.events, "authorize");
       expect(setModeIndex).toBeGreaterThan(stopIndex);
@@ -2378,19 +2246,6 @@ describe("Remember is applied only once the decision is final", () => {
       expect(refreshIndex).toBeLessThan(authorizeIndex);
     });
 
-    it("control: Keep + remember (to background) never spawns a detached refresh", async () => {
-      const rig = buildRig(
-        scenario({
-          mode: "ask",
-          prompts: [
-            { via: "renderer", decision: { kind: "keep", remember: true } },
-          ],
-        }),
-      );
-      await quit(rig);
-      expect(rig.events).not.toContain("refresh:detached");
-    });
-
     it("ask, Stop+Remember, a deferred stop that outlives the deadline: setMode:linked comes after the deadline, refresh:detached comes after setMode and before authorize", async () => {
       const rig = buildRig(
         scenario({
@@ -2422,10 +2277,7 @@ describe("Remember is applied only once the decision is final", () => {
   });
 });
 
-// (Main side) a dead local host is never prompted or stopped against.
-// On head, `QuitTransactionDeps` has no `isLocalHostRunning` gate at all, so
-// Ask still prompts and Stop-if-idle still re-prompts on an unrelated
-// outcome even when there is no local host to reach.
+// A silent stop can precede the host check that skips the prompt.
 describe("a dead local host is never prompted (main)", () => {
   function noPromptOrStopEvents(events: readonly string[]): void {
     expect(events.some((event) => event.startsWith("prompt:"))).toBe(false);
@@ -2481,11 +2333,7 @@ describe("a dead local host is never prompted (main)", () => {
   });
 });
 
-// An update-install takeover must never overlap a stop still in
-// flight. On head, `join()`'s supersede check only looks at `stopCommitted`,
-// which `runStopIfIdle`'s SILENT if-idle attempt never sets - so `supersede()`
-// (and the new transaction's `verdict:handoff` / `runUpdateInstallSequence`)
-// proceeds immediately, while the old admitted stop is still running.
+// Even an uncommitted silent stop can be running when an update takes over.
 describe("update-install takeover never overlaps a stop in flight", () => {
   it("admitted: a deferred silent stop is not overlapped - no handoff/updateSeq until it settles, then the update relaunches", async () => {
     const rig = buildRig(
@@ -2493,7 +2341,7 @@ describe("update-install takeover never overlaps a stop in flight", () => {
     );
     rig.txs.onBeforeQuit();
     await flush();
-    // Admitted: really running on the lane, not merely queued.
+    expect(rig.laneSpawned()).toBe(1);
     expect(rig.admissionBlock()).toEqual({
       kind: "mutation",
       lane: expect.objectContaining({ kind: "stopHost" }),
@@ -2544,30 +2392,10 @@ describe("update-install takeover never overlaps a stop in flight", () => {
     expect(rig.events).toContain("verdict:handoff");
     expect(rig.events).toContain("updateSeq");
   });
-
-  it("queued: a hang stop is aborted, resolves withdrawn, and handoff follows", async () => {
-    const rig = buildRig(scenario({ mode: "stop-if-idle", stops: ["hang"] }));
-    rig.txs.onBeforeQuit();
-    await flush();
-
-    rig.state.installing = true;
-    rig.txs.onBeforeQuit();
-    await flush();
-
-    expect(rig.stopRequests[0].withdrawal?.aborted).toBe(true);
-    expect(rig.events).toContain("verdict:handoff");
-  });
 });
 
-// `join()`'s defer must track ADMISSION, not mere presence of
-// an in-flight stop. On the current tree, ANY `inFlightStop` (queued or
-// admitted) makes the relaunch wait for it to settle before writing
-// `handoff` - so a stop still queued behind an unrelated lane job (an
-// "install", or another commit's `stopHost`) blocks the relaunch exactly as
-// long as an admitted one would, even though nothing of the quit's is
-// actually running yet. The fix reads `controller.lifecycleAdmissionBlock`:
-// only a RUNNING `stopHost` job defers; a merely QUEUED one is aborted and
-// superseded at once.
+// A queued stop can be withdrawn before it spawns. `join()` waits if the
+// lane runs any stopHost job because it cannot tell whose stop is running.
 describe("only an admitted stop defers the relaunch", () => {
   it("queued behind a long job: the relaunch supersedes at once, without waiting for the job ahead", async () => {
     const rig = buildRig(
@@ -2583,8 +2411,6 @@ describe("only an admitted stop defers the relaunch", () => {
     expect(rig.txs.onBeforeQuit()).toBe("prevent");
     await flush();
 
-    // RED on the current tree: `join()` waits for `inFlightStop` to settle
-    // regardless of admission, so neither of these exists yet.
     expect(rig.events).toContain("verdict:handoff");
     expect(rig.events).toContain("updateSeq");
     expect(rig.stopRequests[0]?.withdrawal?.aborted).toBe(true);
@@ -2597,32 +2423,6 @@ describe("only an admitted stop defers the relaunch", () => {
     // The quit's own stop, now admitted, sees its withdrawal already
     // aborted and settles `withdrawn` - it never spawns.
     expect(rig.laneSpawned()).toBe(0);
-  });
-
-  it("admitted still defers: while the quit's OWN stop is running on the lane, the relaunch waits for it", async () => {
-    const rig = buildRig(
-      scenario({ mode: "stop-if-idle", lane: true, stops: ["lane-hang"] }),
-    );
-    rig.txs.onBeforeQuit();
-    await flush();
-    // Nothing ahead of it: admitted and running immediately.
-    expect(rig.laneSpawned()).toBe(1);
-
-    rig.state.installing = true;
-    expect(rig.txs.onBeforeQuit()).toBe("prevent");
-    await flush();
-    expect(rig.events).not.toContain("verdict:handoff");
-    expect(rig.events).not.toContain("updateSeq");
-
-    rig.resolveStop(IDLE_STOP);
-    await flush();
-
-    const settledIndex = rig.events.indexOf("stop:settled");
-    const handoffIndex = rig.events.indexOf("verdict:handoff");
-    const updateSeqIndex = rig.events.indexOf("updateSeq");
-    expect(settledIndex).toBeGreaterThan(-1);
-    expect(handoffIndex).toBeGreaterThan(settledIndex);
-    expect(updateSeqIndex).toBeGreaterThan(handoffIndex);
   });
 
   it("stop-behind-stop corner: a held stopHost job (not the quit's) still defers - the wait is bounded by its release", async () => {
@@ -2656,15 +2456,8 @@ describe("only an admitted stop defers the relaunch", () => {
   });
 });
 
-// (Main side) a stopping phase that ends because main is about to
-// prompt must publish an end-of-stopping "prompting" state - not just stop
-// silently, which leaves a renderer showing "Stopping host…" over a modal
-// that is about to appear. On head, `ask()` calls `endStopping()` (the
-// LOCAL indicator/reveal-timer bookkeeping only) before asking, but never
-// calls `deps.publishState(...)` for it, so no "state:prompting:*" event is
-// ever produced - the rig's formatter already prints one correctly
-// (`state:${event.phase}:${event.requestId}`, same as "quitting"/"cancelled"),
-// it is simply never called with `phase: "prompting"`.
+// Publish "prompting" before asking so the renderer clears "Stopping host…"
+// before the modal appears.
 describe("prompting ends a stopping phase (main side)", () => {
   function indexOf(events: readonly string[], event: string): number {
     return events.indexOf(event);

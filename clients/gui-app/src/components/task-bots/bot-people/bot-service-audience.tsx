@@ -61,7 +61,6 @@ export function BotServiceAudience(props: {
   const { bot, provider, locked } = props;
   const read = useBotServiceAudienceQuery(bot, provider);
   const save = useBotServiceAudienceSave(bot, provider);
-  // Holds the choice being saved, which is drawn until its save has settled.
   const slot = useWriteSlot<BotAudience["choice"]>();
   const phone = useBotEditorSheet();
   const [open, setOpen] = useState(false);

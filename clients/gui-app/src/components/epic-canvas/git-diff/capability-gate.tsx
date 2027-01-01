@@ -13,7 +13,6 @@ import { HostUnsupported } from "./empty-states/host-unsupported";
 function isMethodNotFoundError(error: unknown): boolean {
   if (error instanceof Error && "code" in error) {
     const rpcError = error as HostRpcError;
-    // Heuristic: RPC_ERROR code + message containing "method" suggests an unknown method
     if (
       rpcError.code === "RPC_ERROR" &&
       rpcError.message.toLowerCase().includes("method")

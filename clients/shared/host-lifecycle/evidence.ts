@@ -1,5 +1,3 @@
-// Evidence algebra for the host lifecycle world probe (plan F10 / annex §1.2).
-//
 // Every external boundary is total over three outcomes. Callers must never
 // collapse `indeterminate` into a boolean that looks like "absent" or a
 // concrete value — that is the failure mode the annexes enumerate in
@@ -16,19 +14,16 @@ export type Evidence<T, Cause extends string = string> =
   | { readonly kind: "absent" }
   | { readonly kind: "indeterminate"; readonly cause: Cause };
 
-/** Construct `observed`. */
 export function observed<T, Cause extends string>(
   value: T,
 ): Evidence<T, Cause> {
   return { kind: "observed", value };
 }
 
-/** Construct `absent`. */
 export function absent<T, Cause extends string>(): Evidence<T, Cause> {
   return { kind: "absent" };
 }
 
-/** Construct `indeterminate(cause)`. */
 export function indeterminate<T, Cause extends string>(
   cause: Cause,
 ): Evidence<T, Cause> {
@@ -38,14 +33,8 @@ export function indeterminate<T, Cause extends string>(
 /**
  * Compile-time exhaustiveness guard for `if`-chain narrowing.
  *
- * TypeScript checks `switch` exhaustiveness but not `if` chains, and this
- * module is almost entirely `if` chains over discriminated unions. Adding an
- * arm to `ProcessTreeScan` / `PidAttestation` / `Evidence` therefore compiled
- * clean and routed silently into whichever branch happened to be last — with
- * `planKill` and `attestRecordedPid`, into the exact branches whose comments
- * warn against it. Calling this at a terminal fallthrough makes the totality
- * claim mechanical: a new arm stops being assignable to `never` and the build
- * fails at the site that must decide what to do with it.
+ * Call this at the end of an `if` chain. An unhandled union member cannot
+ * narrow to `never`, so adding one fails compilation at the missing case.
  *
  * The throw is unreachable by construction; it exists so a value that slipped
  * past the type system at runtime (untyped JSON, a version skew across a

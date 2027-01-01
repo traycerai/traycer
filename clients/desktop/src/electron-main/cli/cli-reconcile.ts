@@ -50,12 +50,8 @@ import { log } from "../app/logger";
  *     that cannot answer is not a Traycer CLI (oss #872: the name squatted
  *     by a desktop-app launcher) and routes to bundled staging instead.
  *
- *   - If no installed CLI exists, leave staging to the first-launch
- *     setup flow (it already calls `installBundledCli`).
- *
- *   - If the manifest is malformed but a binary is reachable on PATH,
- *     fall back to the PATH binary. If neither exists, the function
- *     returns `kind: "none"`.
+ *   - With a missing or malformed manifest, try eligible PATH candidates.
+ *     If none is usable, stage the bundled CLI when available.
  *
  * The reconciliation must run **before** host-dependent setup or
  * Settings actions pick which CLI to invoke - `discoverCli()` is
@@ -218,7 +214,6 @@ export async function reconcileCli(
   const bundledPath = await deps.resolveBundledCliPath();
   const bundledVersion = await deps.readBundledCliVersion();
 
-  // Case 1: no manifest at all. PATH-only or nothing.
   if (manifest === null) {
     const discovery = await deps.discoverCli();
     if (discovery.kind === "path") {
@@ -312,13 +307,7 @@ export async function reconcileCli(
       // space-free `~/.traycer/cli[/<slot>]/bin/traycer` to put on PATH for
       // the host's CLI hooks. Nothing else self-heals
       // this slot.
-      //
-      // Said "a symlink on POSIX" until now, which is what it was before the
-      // pre-copy era ended and is no longer true of any platform. Left
-      // uncorrected it reads as a live design note rather than history, and
-      // it has already been cited that way in review - the link is exactly
-      // what was removed, because a bundle remove/replace left it DANGLING
-      // with no healer but the next successful app launch.
+      // A symlink into the bundle could dangle after an app update.
       const installed = await deps.installBundledCli({
         bundledCliPath: bundledPath,
         version: bundledVersion,
@@ -351,14 +340,9 @@ export async function reconcileCli(
     return { kind: "no-cli-anywhere" };
   }
 
-  // Case 2a: manifest outlived its binary. An uninstall (or manual cleanup)
-  // can remove the slot symlink while `manifest.json` lingers - its recorded
-  // version still "trusts equal/newer" in the compare below, so without this
-  // guard reconcile hands back a dead `binaryPath` and the bundle-blind host
-  // never gets a `traycer` on PATH (the host's CLI hooks all exit 127). When the manifest points at our own slot symlink and that
-  // symlink is gone, re-stage the bundled CLI to recreate it before trusting
-  // the manifest. PATH / package-manager manifests point outside our slot, so
-  // they never match here and keep their existing semantics.
+  // Case 2a: a manifest can outlive the slot binary and leave host hooks
+  // without a CLI. Restore the slot before trusting its recorded version.
+  // External installer paths are outside this repair.
   if (
     manifest.binaryPath === deps.stableCliBinaryPath() &&
     bundledPath !== null &&
@@ -419,13 +403,11 @@ export async function reconcileCli(
   // worth preserving, so route it through the upgrade path below - which
   // re-stages the app's own bundled CLI and already owns the
   // binary-locked/pendingUpgrade fallbacks - instead of the trust branch.
-  // A transiently failing probe (the 2s timeout under cold-launch I/O)
-  // merely re-stages bytes the desktop owns anyway; the next launch probes
-  // the healthy copy and trusts it again.
+  // A transient probe failure can trigger a reinstall, but only for a
+  // Desktop-owned slot. The next reconciliation probes that slot again.
   const slotBinaryUnresponsive =
     manifest.source === "desktop" && probedManifestVersion === null;
 
-  // Case 2: manifest present. Compare versions.
   const cmp = compareSemver(installedVersion, bundledVersion);
   if (slotBinaryUnresponsive) {
     deps.logger.warn(
@@ -470,7 +452,6 @@ export async function reconcileCli(
     );
   }
 
-  // Case 3: installed is older than bundled. Branch on source.
   if (isPackageManagerCliSource(manifest.source)) {
     const upgradeHint = await persistPackageManagerUpgradeHint(deps, {
       source: manifest.source,

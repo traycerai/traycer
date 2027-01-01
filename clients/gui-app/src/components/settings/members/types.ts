@@ -1,8 +1,4 @@
-/**
- * View models for Settings ▸ Members. Field names follow
- * `environment.members@1.1` and the remove-preview answer so a later hook
- * can pass the wire through unchanged.
- */
+/** View models for the Members settings page. */
 
 import type { ConfigurationRemovalComputers } from "@traycer-clients/shared/environment/configuration-members";
 

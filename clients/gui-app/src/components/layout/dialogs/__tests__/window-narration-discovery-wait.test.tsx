@@ -77,12 +77,8 @@ const NEVER_READY_HOST_CLIENT = vi.hoisted(() => ({
  * The binding seam, in the shape the hooks under this tree narrow it to:
  * `binding?.directory`, and the never-ready `hostClient` above.
  *
- * Replacing `useHostBinding` rather than providing a real `HostRuntimeContext`
- * value is what keeps the fixture honest without a cast: a genuine binding
- * carries a messenger and a registry that nothing here touches, and asserting
- * one into existence would be a much larger surface to keep in step than the
- * few methods this actually needs. The hook under test still runs its
- * OWN logic - the subscribe, the re-read, the null-binding arm.
+ * Mock the binding hook to avoid fabricating a messenger and registry.
+ * The subscription, re-read and null-binding handling stay real.
  */
 const mocks = vi.hoisted(() => ({
   directory: null as {
@@ -108,11 +104,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
  * The directory as this hook uses it: a concluded attempt, and the change
  * stream that announces one.
  *
- * Deliberately NOT the real `HostDirectoryService`. Standing one up needs a
- * fetcher, an auth era and a poll timer, none of which this hook can see - it
- * reads one predicate and one subscription - so a full service would test the
- * service's own commit rules a second time while telling us nothing new about
- * the hook. What the fake must keep honest is the ORDER: `hasConcludedDiscovery()`
+ * The discovery hook subscribes to changes. `hasConcludedDiscovery()`
  * is re-read on every emit, never cached from the first read. That a FAILED
  * fetch also counts as a conclusion is the service's own rule, pinned against
  * the real service in `host-directory-service.test.ts`.
@@ -165,10 +157,8 @@ class FakeDirectory {
   /**
    * A FAILED fetch: the question was put and did not come back. The registry's
    * contents stay unknown - `hasSettledFleet()` would still be false - but an
-   * attempt has concluded, which is the only thing this hook reads. That rule
-   * is the service's own and is pinned against the real service in
-   * `host-directory-service.test.ts`; modelled here so the chain from a failed
-   * conclusion to a rendered card can be exercised end to end.
+   * attempt has concluded. The narrator reads the failure separately so
+   * it can offer a retry for the host list.
    */
   concludeByFailedFetch(): void {
     this.concluded = true;

@@ -1,3 +1,4 @@
+import { log } from "../../app/logger";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -89,6 +90,7 @@ const sentLanding = {
   hostId: "mirror-1",
   landing: {
     storeId: "70e92a44-6a36-49cd-8253-7c612b8d72ad",
+    baseRevision: 7,
     expectedRevision: 7,
     operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
     contentFingerprint: "submitted",
@@ -746,6 +748,31 @@ describe("a new sandbox send in two windows", () => {
       expect(w.drafts()[0]?.id).not.toBe(draft.id);
       expect(w.siblingDrafts()).toEqual([]);
       expect(w.thirdDrafts()).toEqual([]);
+      w = await w.reload();
+      const legacy = { kind: "check-drafts" as const, draftIds: [draft.id] };
+      expect(w.landingSends.call(legacy, OTHER, {}).response).toEqual({
+        kind: "drafts-checked",
+        allowedIds: [draft.id],
+      });
+      expect(
+        w.landingSends.call(
+          { ...legacy, includeReturns: "landing-return-v1" },
+          OTHER,
+          {},
+        ).response,
+      ).toEqual({
+        kind: "drafts-checked",
+        allowedIds: [draft.id],
+        returns: [
+          {
+            kind: "landing-return-v1",
+            draftId: draft.id,
+            hostId: sentLanding.hostId,
+            storeId: sentLanding.landing.storeId,
+            revision: 7,
+          },
+        ],
+      });
     } finally {
       await w.close();
     }
@@ -993,12 +1020,28 @@ describe("an accepted create's receipt while another window saves", () => {
         const saving = save === "running" ? w.store.flush() : null;
         expect(w.store.durableWindowSnapshots()).toBeNull();
         const token = driverToken(w.prepareDriver());
+        const written = vi.spyOn(log, "info");
         expect(w.recordReceipt(token)).toBe("recorded");
         expect(JSON.parse(w.served(pendingKey) ?? "null")).toEqual({
           ...claimed,
           dispatch: null,
           delivery: claim.delivery,
         });
+        // The renderer is blocked until the reply: nothing is written before it.
+        expect(written).not.toHaveBeenCalledWith(
+          "[sandbox-delivery] receipt write",
+          expect.anything(),
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(written).toHaveBeenCalledWith(
+          "[sandbox-delivery] receipt write",
+          {
+            // This fixture uses a non-UUID pending id, which stays out of the log.
+            receiptWriteMs: expect.any(Number),
+            recorded: "recorded",
+          },
+        );
+        written.mockRestore();
         await saving;
         await queued;
       })();

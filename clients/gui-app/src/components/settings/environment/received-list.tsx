@@ -36,7 +36,6 @@ import { useUsageBotLinks } from "./use-usage-bot-links";
 export function ReceivedList(props: {
   readonly bot: ConnectorUsageBot;
   readonly from: ConnectorReceivedFrom;
-  /** The button that opens it. */
   readonly children: ReactElement;
 }): ReactNode {
   const { bot, from } = props;

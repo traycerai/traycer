@@ -33,6 +33,7 @@ import {
 import { markDraftOnSandbox } from "@/stores/host/in-use-sandboxes";
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import type { SentRun } from "@/stores/composer/model-stand-in-store";
 
 interface DraftBody {
   content: JsonContent;
@@ -109,6 +110,8 @@ export interface ChatDraft extends DraftTarget, DraftBody {
     /** The box as it was sent. `undefined` in a draft an earlier build sent. */
     typed?: JsonContent;
     files: LocalDraftFile[];
+    /** `undefined` until the thread's settings are read, and in earlier builds. */
+    run?: SentRun;
   } | null;
   destination: string | null;
   transfer: ChatDraftAddress | null;
@@ -126,7 +129,27 @@ export const useChatDrafts = create<ReadonlyMap<string, ChatDraft>>(
   () => new Map(),
 );
 
+// A frozen request can survive several definite refusals. Only carry that
+// proof to its next attempt in this window. A missing reply breaks the chain.
+const refusedAttempts = new Map<string, string>();
+
+export function knownUnsentDraft(draft: ChatDraft): boolean {
+  return (
+    draft.submission === null || refusedAttempts.get(draft.id) === draft.token
+  );
+}
+
+export function noteDraftRefusal(draft: ChatDraft): void {
+  if (
+    draft.token &&
+    useChatDrafts.getState().get(draft.id)?.token === draft.token
+  )
+    refusedAttempts.set(draft.id, draft.token);
+}
+
 function publish(id: string, draft: ChatDraft | undefined): void {
+  if (!draft || draft.token !== refusedAttempts.get(id))
+    refusedAttempts.delete(id);
   if (
     draft === undefined ||
     boundAccountPreferences()?.accountId === draft.userId

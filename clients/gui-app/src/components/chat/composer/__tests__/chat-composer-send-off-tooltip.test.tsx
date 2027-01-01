@@ -574,6 +574,45 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
     expect(toast.info).not.toHaveBeenCalled();
   });
 
+  it("keeps a literal code fence through a repeated Enter and converts it on a fresh Enter", async () => {
+    const { editor } = await mountComposer(idle);
+    const tiptap = editorOf(editor);
+    act(() => {
+      tiptap.commands.clearContent();
+    });
+    typeInto(editor, "```js");
+    expect(tiptap.getText()).toBe("```js");
+
+    fireEvent.keyDown(editor, { key: "Enter", repeat: true });
+
+    expect(tiptap.getText()).toBe("```js");
+    expect(sent).not.toHaveBeenCalled();
+
+    pressEnter(editor);
+
+    expect(tiptap.getJSON().content.map((node) => node.type)).toEqual([
+      "codeBlock",
+      "paragraph",
+    ]);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("ignores a held Enter in a sendable box when the tooltip is disabled, then accepts a fresh press", async () => {
+    const { editor, setSendOff } = await mountComposer(idle);
+    setSendOff(false);
+
+    fireEvent.keyDown(editor, { key: "Enter", repeat: true });
+
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+    pressEnter(editor);
+
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    expect(sent).toHaveBeenCalledWith(
+      expect.objectContaining({ contentText: "hello" }),
+    );
+  });
+
   it("forgets the tooltip once there is no reason for Send to be off", async () => {
     const { editor, setSendOff } = await mountComposer(idle);
     vi.useFakeTimers();

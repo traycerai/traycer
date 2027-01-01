@@ -24,7 +24,7 @@ import { sandboxHome } from "../../__tests__/sandbox-home";
 
 vi.mock("electron", () => ({
   app: {
-    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
+    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")), // home-use HOME read Electron user data path
     isPackaged: false,
     getAppPath: vi.fn(() => "/tmp"),
     getVersion: vi.fn(() => "9.9.9"),
@@ -42,6 +42,10 @@ vi.mock("electron-log", () => ({
 }));
 
 vi.mock("../../cli/traycer-cli", () => ({
+  resolveBundledTraycerCliInvocation: vi.fn(async () => ({
+    command: "fixture",
+    args: [],
+  })),
   runBundledTraycerCliJson: vi.fn(async () => ({})),
   streamBundledTraycerCliJson: vi.fn(async () => ({ data: {} })),
   spawnDetachedBundledTraycerCliJson: vi.fn(async () => ({
@@ -77,6 +81,8 @@ vi.mock("../../app/host-login-item", () => ({
   hasUnappliedPendingLoginItemRevision: vi.fn(async () => false),
   readHostStartLoginItemStatus: vi.fn(() => "enabled"),
   readHostLoginItemStatus: vi.fn(() => "enabled"),
+  readHostLaunchdJobTarget: vi.fn(async () => ({ kind: "absent" })),
+  readLegacyHostLaunchdJobTarget: vi.fn(async () => ({ kind: "absent" })),
   readParkedRegistrationTakeover: vi.fn(async () => ({
     kind: "no-takeover",
     reason: "primary-manageable",
@@ -167,8 +173,7 @@ import {
 import { readHostInstallRecordAtPath } from "@traycer/protocol/config/installation";
 import { NO_SUPERVISOR_RUN } from "./fixtures/no-supervisor-run";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ORIGINAL_DEV_DESKTOP_SLOT = process.env[DEV_DESKTOP_SLOT_ENV];
 const ORIGINAL_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform");
 const TEARDOWN_INSTALL_VERSION = "1.7.0";
@@ -176,7 +181,7 @@ let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-controller-lifecycle-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   delete process.env[DEV_DESKTOP_SLOT_ENV];
   mkdirSync(join(workHome, ".traycer", "cli"), { recursive: true });
   __resetHostRemovalStateForTest();
@@ -214,16 +219,7 @@ afterEach(() => {
   if (ORIGINAL_PLATFORM !== undefined) {
     Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
   }
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   if (ORIGINAL_DEV_DESKTOP_SLOT === undefined) {
     delete process.env[DEV_DESKTOP_SLOT_ENV];
   } else {
@@ -819,10 +815,7 @@ describe("quiesce", () => {
     expect(totalSpawns()).toBe(0);
   });
 
-  // An explicit start after an in-session `none` brings the host back
-  // unmanaged, so a user-repair converge must ALSO stay off the CLI while
-  // quiesced (see the "explicit start-capable intents" describe below) - this positive control moved
-  // onto a FRESH, unsuspended controller instead of the quiesced one above.
+  // Explicit starts while quiesced would bring the host back unmanaged.
   it("positive control: a fresh, unsuspended controller's user-repair converge still spawns", async () => {
     const controller = newReachableController();
     writeInstallRecord("1.7.0");
@@ -881,9 +874,6 @@ describe("quiesce", () => {
     expect(totalSpawns()).toBe(0);
   });
 
-  // An explicit "Update now" is a start-capable intent too, so it must
-  // ALSO stay off the CLI while quiesced (see the "explicit start-capable intents" describe below) -
-  // this positive control moved onto a FRESH, unsuspended controller.
   it('positive control: a fresh, unsuspended controller applies applyStaged("manual")', async () => {
     const controller = newReachableController();
     writeInstallRecord("1.7.0");
@@ -915,10 +905,6 @@ describe("quiesce", () => {
     expect(totalSpawns()).toBe(0);
   });
 
-  // The explicit form (a person clicking Restart/Update) is a
-  // start-capable intent too, so it must ALSO stay off the CLI while
-  // quiesced (see the "explicit start-capable intents" describe below) - this positive control moved
-  // onto a FRESH, unsuspended controller.
   it("positive control: a fresh, unsuspended controller's explicit activateInstalled(false, true) still spawns restart", async () => {
     const controller = newReachableController();
     writeInstallRecord("1.7.0");
@@ -1076,12 +1062,8 @@ describe("suspended background converge names its cause", () => {
 
 // ---- deferMutationsUntil -----------------------------------------------------
 
-// The barrier itself is the invariant, not a race against a real
-// timer - `enqueueMutation`'s job body cannot run until `mutationTail`
-// settles, and `mutationTail` cannot settle until the barrier does, however
-// long that takes. So the negative needs no wall-clock wait at all: draining
-// a handful of microtask ticks proves as much as 30ms of real time did,
-// without a chance of passing vacuously under load.
+// The mutation lane waits for the barrier, so draining microtasks suffices
+// to check admission without racing a wall-clock timer.
 async function drainMicrotasks(): Promise<void> {
   for (let tick = 0; tick < 10; tick += 1) {
     await Promise.resolve();
@@ -1098,14 +1080,8 @@ describe("deferMutationsUntil", () => {
 
     const pending = converge(controller, BACKGROUND);
     await drainMicrotasks();
-    // Admission, not spawns: `mutationStatus` (and so `lifecycleAdmissionBlock`)
-    // is set SYNCHRONOUSLY on the job's first line, before any fs I/O - see
-    // `enqueueLaneJob`. That makes this deterministic in both directions: held,
-    // there is no admission no matter how long we wait; ablated, the job is
-    // admitted within a couple of microtasks, well before it could reach the
-    // CLI's own fs reads. A spawn-count check alone cannot tell "still blocked"
-    // from "unblocked but not there yet", which is why the earlier version of
-    // this test passed vacuously under the deferMutationsUntil-no-op mutation.
+    // Admission is synchronous before filesystem I/O. A zero spawn count
+    // alone could mean the admitted job is still reading files.
     expect(controller.lifecycleAdmissionBlock).toBeNull();
     expect(totalSpawns()).toBe(0);
 
@@ -1136,14 +1112,6 @@ describe("deferMutationsUntil", () => {
       expect(streamCallsWith("ensure")).toBe(1);
     });
     await pending;
-  });
-
-  it("positive control: without a barrier the same converge spawns immediately", async () => {
-    const controller = newReachableController();
-    writeInstallRecord("1.7.0");
-    vi.mocked(streamBundledTraycerCliJson).mockResolvedValue(ENSURE_NOOP);
-    await converge(controller, BACKGROUND);
-    expect(streamCallsWith("ensure")).toBe(1);
   });
 });
 
@@ -1200,11 +1168,7 @@ describe("the launch presence lands before the first CLI spawn", () => {
 
     const launchPresence = service.holdLaneOnLaunchPresence();
     const convergePromise = converge(controller, BACKGROUND);
-    // Admission, not spawns - see the barrier-vs-race note above: `lifecycleAdmissionBlock`
-    // is set synchronously on the job's first line, before any fs I/O, so a
-    // drained microtask queue is enough to prove nothing was admitted while
-    // the identity gate (which we control and never resolves on its own) is
-    // still held.
+    // The identity gate stays closed until we release it below.
     await drainMicrotasks();
     expect(controller.lifecycleAdmissionBlock).toBeNull();
     expect(totalSpawns()).toBe(0);
@@ -1318,6 +1282,9 @@ describe("withDesktopLifecycleOrigin", () => {
   });
 });
 
+const PREPARE_REMOVAL =
+  "host uninstall --prepare-removal --lifecycle-origin desktop";
+
 type PackagedMacTeardownRoute = readonly [
   string,
   (controller: HostController) => Promise<MutationOutcome<unknown>>,
@@ -1345,7 +1312,7 @@ const PACKAGED_MAC_TEARDOWN_ROUTES: readonly PackagedMacTeardownRoute[] = [
 describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
   "packaged macOS %s with a durable update attempt",
   (routeName, runRoute, submitsFullUninstall) => {
-    it("refuses an active apply before unregister or CLI uninstall and preserves its record", async () => {
+    it("refuses an active apply before unregister or full uninstall and preserves its record", async () => {
       usePackagedMacHost();
       const expectedBytes = await seedTeardownAttempt("active-applying");
       const events: string[] = [];
@@ -1356,25 +1323,21 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       vi.mocked(streamBundledTraycerCliJson).mockImplementation(
         async (opts) => {
           events.push(opts.args.join(" "));
-          return {
-            data: { removedInstallDir: true, serviceUninstalled: true },
-          };
+          return { data: { stopped: true } };
         },
       );
 
       const outcome = await runRoute(newReachableController());
 
       expect(outcome.kind).toBe("deferred");
-      expect(events).toEqual([]);
-      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
-      expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
+      expect(events).toEqual(submitsFullUninstall ? [PREPARE_REMOVAL] : []);
       expect(teardownAttemptBytes()).toBe(expectedBytes);
       if (routeName === "removeTraycer") {
         expect(await isHostRemovedByUser()).toBe(false);
       }
     });
 
-    it("advances only the matching activation park sequence and orders full uninstall after unregister", async () => {
+    it("advances only the matching activation park sequence and orders a full uninstall as stop, unregister, uninstall", async () => {
       usePackagedMacHost();
       const previousBytes = await seedTeardownAttempt(
         "matching-activation-park",
@@ -1385,7 +1348,7 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       }
       const expected = { ...previous, sequence: 8 };
       const events: string[] = [];
-      const attemptsAtUninstall: string[] = [];
+      const attemptAtCliCall: string[] = [];
       vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
         async (revalidate, confirmRegistrationAbsent) => {
           events.push("unregister");
@@ -1394,10 +1357,12 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       );
       vi.mocked(streamBundledTraycerCliJson).mockImplementation(
         async (opts) => {
-          attemptsAtUninstall.push(teardownAttemptBytes());
+          attemptAtCliCall.push(teardownAttemptBytes());
           events.push(opts.args.join(" "));
           return {
-            data: { removedInstallDir: true, serviceUninstalled: true },
+            data: opts.args.includes("--prepare-removal")
+              ? { stopped: true }
+              : { removedInstallDir: true, serviceUninstalled: true },
           };
         },
       );
@@ -1407,20 +1372,17 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       expect(outcome.kind).toBe("ok");
       expect(events).toEqual(
         submitsFullUninstall
-          ? ["unregister", "host uninstall --all --lifecycle-origin desktop"]
+          ? [
+              PREPARE_REMOVAL,
+              "unregister",
+              "host uninstall --all --require-stopped --lifecycle-origin desktop",
+            ]
           : ["unregister"],
       );
-      expect(unregisterHostLoginItemGuarded).toHaveBeenCalledTimes(1);
-      expect(streamBundledTraycerCliJson).toHaveBeenCalledTimes(
-        submitsFullUninstall ? 1 : 0,
-      );
-      if (submitsFullUninstall) {
-        expect(
-          attemptsAtUninstall.map((bytes): unknown => JSON.parse(bytes)),
-        ).toEqual([expected]);
-      } else {
-        expect(JSON.parse(teardownAttemptBytes())).toEqual(expected);
-      }
+      expect(
+        attemptAtCliCall.map((bytes): unknown => JSON.parse(bytes)),
+      ).toEqual(submitsFullUninstall ? [previous, expected] : []);
+      expect(JSON.parse(teardownAttemptBytes())).toEqual(expected);
       if (routeName === "removeTraycer") {
         expect(await isHostRemovedByUser()).toBe(true);
       }
@@ -1701,7 +1663,6 @@ describe("explicit start-capable intents are refused while the local host is sus
     const hold = controller.holdAutomaticIntents();
 
     const held = await controller.respawn(userRepair(), "force");
-    expect(held.kind).toBe("deferred");
     if (held.kind !== "deferred") throw new Error("expected deferred");
     expect(held.message).toBe(AUTOMATIC_INTENTS_HELD_MESSAGE);
     expect(totalSpawns()).toBe(0);

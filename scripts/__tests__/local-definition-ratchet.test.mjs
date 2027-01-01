@@ -1,5 +1,3 @@
-// Tests for scripts/local-definition-ratchet.mjs: the per-source scanner, the
-// pure ratchet/baseline helpers, and CLI contracts in temp repos.
 // Every fixture is an inline source string; the real tree is never scanned.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -27,7 +25,6 @@ const SCRIPT_PATH = join(
   "local-definition-ratchet.mjs",
 );
 
-/** `scanSource` as a plain object, for readable `toEqual` assertions. */
 function scan(text, fileName = "src/example.ts") {
   return Object.fromEntries(scanSource(fileName, text));
 }
@@ -392,11 +389,10 @@ describe("CLI", () => {
       child.stdout.on("data", (chunk) => stdout.push(chunk));
       child.stderr.on("data", (chunk) => stderr.push(chunk));
       child.once("error", reject);
-      child.once("close", (status, signal) => {
+      child.once("close", (status) => {
         runningChildren.delete(child);
         resolve({
           status,
-          signal,
           stdout: Buffer.concat(stdout).toString("utf8"),
           stderr: Buffer.concat(stderr).toString("utf8"),
         });

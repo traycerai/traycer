@@ -1,3 +1,4 @@
+import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
 import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
 import {
@@ -1816,11 +1817,17 @@ export function HostOverviewPanel(props: {
   //    other direction. `offersForceRestart` is half the test because it is
   //    what decides the button RENDERS: at a zero count it does not, which is
   //    the observed hardware case and must still substitute.
+  //
+  // Only the CLI's floor: an attempt that waits for work continues without
+  // asking the release list, so an old app does not hold it back. A stage
+  // without an attempt is refused at the next update. The Updates tab names
+  // the app then, this card does not.
   const cliFloorBlocked =
     operationView !== null &&
     remedyRowRendered &&
     !(parkForceControl !== null && offersForceRestart(operationView)) &&
-    updates.cliFloorForVersion(operationView.targetVersion) !== null;
+    updates.cliFloorForVersion(operationView.targetVersion)?.needsNewerApp ===
+      false;
 
   // The header is one cluster for every host. The verbs that need a live host
   // to answer are left out while it can't be reached rather than disabled:
@@ -1973,7 +1980,10 @@ export function HostOverviewPanel(props: {
   // A placed local computer can still answer while refusing this account.
   const membershipRefused = localDoor?.kind === "not-a-member";
   let offlineNotice = null;
-  if (previousAccount === null && (offline || membershipRefused)) {
+  if (
+    previousAccount === null &&
+    ((host.movingFrom === undefined && offline) || membershipRefused)
+  ) {
     if (membershipRefused) {
       offlineNotice = {
         message: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
@@ -2315,7 +2325,7 @@ export function HostOverviewPanel(props: {
   );
 
   return (
-    <>
+    <MoveBackdrop>
       <HostIdentityCard
         host={
           previousAccount === null
@@ -2782,7 +2792,7 @@ export function HostOverviewPanel(props: {
               }
         }
       />
-    </>
+    </MoveBackdrop>
   );
 }
 

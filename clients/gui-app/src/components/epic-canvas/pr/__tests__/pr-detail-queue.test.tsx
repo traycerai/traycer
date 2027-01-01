@@ -71,8 +71,7 @@ afterEach(cleanup);
 
 describe("PrDetailQueue", () => {
   it("keeps the window caveat as an icon rather than a bright banner", () => {
-    // It used to be a full-width warning-toned row: the least urgent thing on
-    // the page was the first thing the eye reached.
+    // A low-priority warning should not dominate the page.
     renderQueue(queue({ isWindowTruncated: true }), () => undefined);
 
     const note = screen.getByTestId("pr-detail-queue-truncated");
@@ -100,8 +99,7 @@ describe("PrDetailQueue", () => {
   });
 
   it("offers no per-row GitHub link beside Send to", () => {
-    // The header already carries one for the PR; a second external-link glyph
-    // on every row competed with the action that matters here.
+    // The header already links to GitHub. Keep the focus on Send to.
     renderQueue(queue({}), () => undefined);
 
     expect(

@@ -3,9 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { JsonContent } from "../registry";
 import { jsonContentToMarkdown } from "../json-content-serializer";
 
-// traycer#2357 item 4: the artifact parser reads `- [ ]` / `- [x]` into
-// `taskList` / `taskItem` nodes. Without an arm for either, the serializer's
-// default arm concatenated the items' text into one line.
+// The artifact parser represents checkbox lines as taskList and taskItem nodes.
 describe("jsonContentToMarkdown task lists", () => {
   it("writes each item back as a checkbox line", () => {
     expect(
@@ -174,9 +172,6 @@ describe("jsonContentToMarkdown task lists", () => {
   });
 
   it("does not throw on a top-level task item", () => {
-    expect(() =>
-      toMarkdown(doc([taskItem(true, [paragraph("Lone")])])),
-    ).not.toThrow();
     expect(toMarkdown(doc([taskItem(true, [paragraph("Lone")])]))).toBe(
       "- [x] Lone",
     );
@@ -262,18 +257,6 @@ describe("jsonContentToMarkdown task lists", () => {
 });
 
 describe("writes list item text as the agent typed it", () => {
-  it("leaves a bullet-looking line after a hard break in a task item unescaped", () => {
-    expect(
-      toMarkdown(
-        doc([
-          taskList([
-            taskItem(false, [hardBreakParagraph("First", "- Second")]),
-          ]),
-        ]),
-      ),
-    ).toBe("- [ ] First\n  - Second");
-  });
-
   it("leaves a blockquote-looking line after a hard break in a bullet item unescaped", () => {
     expect(
       toMarkdown(

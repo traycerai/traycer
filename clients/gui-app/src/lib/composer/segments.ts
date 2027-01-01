@@ -53,12 +53,6 @@ function pushTextSegment(
   segments: ComposerPromptSegment[],
   text: string,
 ): void {
-  if (!text) return;
-  const last = segments.length > 0 ? segments[segments.length - 1] : null;
-  if (last && last.type === "text") {
-    last.text += text;
-    return;
-  }
   segments.push({ type: "text", text });
 }
 
@@ -92,7 +86,6 @@ export function splitPromptIntoComposerSegments(
   const matches = collectMentionMatches(prompt);
   let cursor = 0;
   for (const match of matches) {
-    if (match.start < cursor) continue;
     if (match.start > cursor) {
       pushTextSegment(segments, prompt.slice(cursor, match.start));
     }

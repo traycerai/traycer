@@ -62,11 +62,8 @@ export function messageFromError(error: unknown): string {
  * nothing to report because the user dismissed the dialog or chose to sign in
  * again.
  *
- * A cancel reaches a catch block the same way a transport failure does, but it
- * is the user's own answer - surfacing it in an alert-styled banner tells them
- * their deliberate choice went wrong. Callers that render a failure surface go
- * through this rather than {@link messageFromError} directly, which would
- * otherwise fall through to the `StepUpCanceledError` message text.
+ * Calling messageFromError directly would display a cancellation as a
+ * failure even though the user chose it.
  */
 export function actionErrorFromStepUpError(error: unknown): string | null {
   return isStepUpCanceledError(error) || error instanceof StepUpSignInAgainError

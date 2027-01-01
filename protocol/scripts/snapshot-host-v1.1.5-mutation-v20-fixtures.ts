@@ -478,10 +478,8 @@ export async function importTaggedProviderSchemas(
     if (zodPath === null) {
       throw new Error("Could not locate zod package for tag schema import");
     }
-    // `node:fs` rather than spawning `test -d` / `ln -sfn`: neither binary is
-    // guaranteed off POSIX, and `spawnSync("ln")`'s exit status went unchecked,
-    // so a failed link surfaced later as a confusing module-resolution error
-    // instead of here. `symlinkSync` throws at the real cause.
+    // POSIX test and ln may be unavailable. symlinkSync reports a failed
+    // link here, before it surfaces as a module-resolution error.
     const zodLink = join(dir, "node_modules", "zod");
     rmSync(zodLink, { recursive: true, force: true });
     symlinkSync(

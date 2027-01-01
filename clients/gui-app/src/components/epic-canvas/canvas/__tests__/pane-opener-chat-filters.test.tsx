@@ -1,22 +1,10 @@
 /**
- * The pane opener's keyboard, focus and filter contract on the real root,
- * held by this file:
- *
- * - Back: Enter and Escape on the focused Back button return to the root, never
- *   reach the list's selected row, and hand focus to the search input on a fine
- *   pointer.
- * - Clicking a category keeps the search input focused on a fine pointer, so
- *   typing filters at once, and does not focus it on a coarse one.
- * - `aria-activedescendant` names the DOM id of the option that is selected,
- *   on the root, after clearing a search and in ranked results.
- * - A split that mounts late and inactive never takes focus from the pane the
- *   person is typing in.
- * - The first filter on Bots and Threads (a paste or one typed
- *   letter, including a match that is only archived, and a match count that
- *   stays the same) always selects the first visible enabled match, and
- *   `aria-activedescendant` names that option's DOM id, so Enter opens it.
- * - Legacy combined queries ("agents <name>", "agent <name>") reach the moved
- *   Bots and Threads leaves, and no visible label says "Agents".
+ * Enter or Escape on Back returns to the root without opening a result.
+ * Fine pointers refocus search on Back and category clicks. Coarse pointers
+ * skip category autofocus. A late inactive split must never steal focus.
+ * The active descendant names the selected option's DOM id. The first
+ * filter on Bots or Threads selects the first visible enabled match, even
+ * if archived. Legacy agent queries reach both without an Agents label.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -246,7 +234,6 @@ describe("PaneOpener first filter on the moved chat pages", () => {
     expect(searchInput().getAttribute("placeholder")).toBe(page);
   }
 
-  /** The one option that is selected, with the input's active descendant on its id. */
   function expectSelected(label: string): void {
     const selected = selectedOptions();
     expect(selected).toHaveLength(1);

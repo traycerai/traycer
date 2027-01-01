@@ -8,11 +8,6 @@ import { displayPersonName } from "@/lib/identity/person-name";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { listWords } from "@/lib/task-move/task-move-overview";
 
-/**
- * Pure models for the task-scoped moving progress overlay, hidden bar,
- * pending request bar, and terminal move notices.
- */
-
 /** Why a task's own controls are off while it moves. */
 export const TASK_MOVING_REASON = "This task is moving";
 
@@ -49,15 +44,7 @@ function canCancelTaskMoveRequest(
   move: TaskMove,
   viewer: TaskMoveViewer,
 ): boolean {
-  return (
-    move.state === "requested" &&
-    move.from.kind === "team" &&
-    startedByViewer(move.from, viewer)
-  );
-}
-
-function isTaskMoveRecipient(move: TaskMove, viewer: TaskMoveViewer): boolean {
-  return move.state === "requested" && acceptedByViewer(move, viewer);
+  return move.from.kind === "team" && startedByViewer(move.from, viewer);
 }
 
 function startedByViewer(from: TaskMovePlace, viewer: TaskMoveViewer): boolean {
@@ -68,7 +55,6 @@ function startedByViewer(from: TaskMovePlace, viewer: TaskMoveViewer): boolean {
   return false;
 }
 
-/** What the app knows of the task's chats, computers, and viewer permissions. */
 export interface TaskMoveSurroundings {
   readonly toName: string;
   readonly agentTitles: ReadonlyMap<string, string>;
@@ -267,7 +253,7 @@ export function taskMoveRequestLine(
   if (move.state !== "requested") return null;
   const teamName = moverName(move, surroundings);
   const expiry = expiresWords(move.expiresAt, now);
-  if (isTaskMoveRecipient(move, surroundings.viewer)) {
+  if (acceptedByViewer(move, surroundings.viewer)) {
     const asker =
       move.requestedByUserId === null
         ? null
@@ -360,7 +346,6 @@ export function taskMoveHiddenLine(model: TaskMoveMovingModel): string {
   return `${title} · ${String(model.moved)} of ${String(model.total)} chats`;
 }
 
-/** The one line a move that ended without moving leaves. */
 export function taskMoveEndedLine(move: TaskMove, toName: string): string {
   switch (move.endReason) {
     case "cancelled":

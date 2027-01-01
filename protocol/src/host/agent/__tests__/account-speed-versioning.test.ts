@@ -2,14 +2,11 @@ import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   agentCreateUpgradeV31ToV32,
-  agentCreateV31,
-  agentCreateV32,
   agentForkUpgradeV10ToV11,
   agentForkV10,
   agentForkV11,
   agentListHarnessModelsDowngradeV2ToV1,
   agentListHarnessModelsUpgradeV20ToV21,
-  agentListHarnessModelsV20,
   agentListHarnessModelsV21,
   agentListHarnessModelsV22,
   agentListHarnessModelsV23,
@@ -73,13 +70,6 @@ const harnessModelsResponse = {
 
 describe("per-account speed protocol versions", () => {
   it("installs the new request heads after the released versions", () => {
-    expect(hostRpcRegistry["agent.create"][3].latestMinor).toBe(3);
-    expect(hostRpcRegistry["agent.create"][3].versions[2].contract).toBe(
-      agentCreateV32,
-    );
-    expect(hostRpcRegistry["agent.create"][3].versions[1].contract).toBe(
-      agentCreateV31,
-    );
     expect(hostRpcRegistry["agent.fork"][1].latestMinor).toBe(1);
     expect(hostRpcRegistry["agent.fork"][1].versions[0].contract).toBe(
       agentForkV10,

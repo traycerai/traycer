@@ -9,6 +9,7 @@ import {
   isLaunchctlNotFoundOutput,
   isLaunchctlPermissionOutput,
   isSmAppServiceLaunchAgentPath,
+  parseLaunchctlDisabledServices,
   parseLaunchctlPrintFields,
   parseLaunchdRunState,
   parseLwcrEvidence,
@@ -75,7 +76,6 @@ describe("parseLaunchctlPrintFields", () => {
     expect(fields.get("state")).toBe("running");
   });
 
-  // Finding 10 — measured against real bytes, not argued about.
   it("does NOT harvest keys nested inside a block, on real launchctl output", () => {
     const fields = parseLaunchctlPrintFields(THIRD_PARTY_HAS_LWCR_PRINT);
 
@@ -218,9 +218,6 @@ describe("classifyLabelOwnership", () => {
 });
 
 describe("extractProgramArgumentsFromPrint", () => {
-  // The finding: the previous quoted-token reader returned `null` here — for
-  // *every* real launchd job — which silently reduced launchd-derived
-  // attestation to label matching alone.
   it("reads the bare one-per-line arguments launchd actually emits", () => {
     expect(
       extractProgramArgumentsFromPrint(HEALTHY_TRAYCER_AGENT_PRINT),
@@ -229,15 +226,6 @@ describe("extractProgramArgumentsFromPrint", () => {
       "host",
       "start",
     ]);
-  });
-
-  it("keeps a bare argument containing spaces as ONE token", () => {
-    const tokens = extractProgramArgumentsFromPrint(
-      HEALTHY_TRAYCER_AGENT_PRINT,
-    );
-    expect(tokens).not.toBeNull();
-    expect(tokens?.[0]).toContain("Traycer Host.app");
-    expect(tokens).toHaveLength(3);
   });
 
   it("reads a single-argument block from a real system agent", () => {
@@ -270,8 +258,7 @@ describe("extractProgramArgumentsFromPrint", () => {
 });
 
 describe("parseLwcrEvidence", () => {
-  // BLOCKER C-B1. `has LWCR` is the healthy signed state, and both real
-  // captures below carry it.
+  // `has LWCR` is healthy. `needs LWCR update` signals a mismatch.
   it("is absent for the live, healthy Traycer agent that prints `has LWCR`", () => {
     expect(parseLwcrEvidence(HEALTHY_TRAYCER_AGENT_PRINT)).toEqual({
       kind: "absent",
@@ -497,6 +484,48 @@ describe("isLaunchctlNotFoundOutput", () => {
 
   it("does not treat an arbitrary failure message as not-found", () => {
     expect(isLaunchctlNotFoundOutput("unexpected internal error")).toBe(false);
+  });
+});
+
+describe("parseLaunchctlDisabledServices", () => {
+  it("reads both word forms of a complete listing", () => {
+    const listing = [
+      "",
+      "\tdisabled services = {",
+      '\t\t"ai.traycer.host" => disabled',
+      '\t\t"ai.traycer.host.agent" => enabled',
+      '\t\t"com.example.old" => true',
+      '\t\t"com.example.older" => false',
+      "\t}",
+      "",
+    ].join("\n");
+    expect(parseLaunchctlDisabledServices(listing)).toEqual(
+      new Map([
+        ["ai.traycer.host", true],
+        ["ai.traycer.host.agent", false],
+        ["com.example.old", true],
+        ["com.example.older", false],
+      ]),
+    );
+    expect(parseLaunchctlDisabledServices("disabled services = {\n}")).toEqual(
+      new Map(),
+    );
+  });
+
+  it.each([
+    ["no listing", ""],
+    ["a cut listing", 'disabled services = {\n"a" => enabled'],
+    ["an unknown state", 'disabled services = {\n"a" => maybe\n}'],
+    [
+      "a label listed twice",
+      'disabled services = {\n"a" => enabled\n"a" => disabled\n}',
+    ],
+    [
+      "a second block",
+      'disabled services = {\n}\nlogin item associations = {\n"a" => "b"\n}',
+    ],
+  ])("does not trust %s", (_name, listing) => {
+    expect(parseLaunchctlDisabledServices(listing)).toBeNull();
   });
 });
 

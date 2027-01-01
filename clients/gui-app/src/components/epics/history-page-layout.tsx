@@ -56,6 +56,7 @@ export function HistoryPageLayout(props: {
   const { inputRef } = searchBox;
   const [frame, setFrame] = useState<HTMLElement | null>(null);
   const sections = useHistoryFilterSections({
+    visible: controls.filters.visible === true,
     search,
     onSearchChange,
     facets: controls.facets,
@@ -129,6 +130,7 @@ export function HistoryPageLayout(props: {
             {kinds === null ? null : <HistoryKindSegments view={kinds} />}
             {sections.length === 0 ? null : (
               <HistoryFilterDrawer
+                onVisibilityChange={controls.filters.onVisibilityChange}
                 frame={frame}
                 sections={sections}
                 count={filterCount}

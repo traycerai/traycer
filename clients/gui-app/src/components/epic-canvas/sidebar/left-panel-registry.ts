@@ -104,8 +104,6 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
       supportsHeaderSearch: true,
     },
     {
-      // Presence-gated: a machine that cannot run simulators, in a task that
-      // holds none on any other machine, has nothing to list here.
       id: "simulators",
       title: "Mobile simulators",
       icon: Smartphone,

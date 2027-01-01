@@ -904,10 +904,6 @@ export type EmailOtpResponse = RecordValue<
   AuthRecordRegistry,
   "email-otp-response"
 >;
-// Response envelopes that embed MCPServer / MCPTool derive their shape
-// directly from the registered record schema - the embedded
-// `inputSchema` / `outputSchema` remain `Record<string, unknown>` in
-// lockstep with the runtime `mcpToolSchema`.
 export type InstallMCPServerResponse = RecordValue<
   AuthRecordRegistry,
   "install-mcp-server-response"

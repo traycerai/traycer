@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 // which treats a leading backslash as a literal filename character, not a
 // path separator - silently missing the real `emitter-goldens/` directory
 // entirely.
-import { posix } from "node:path";
+import { posix, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliInvocation } from "../../cli-binary";
 import { serviceLabelFor } from "../../label";
@@ -23,25 +23,9 @@ import { serviceLabelFor } from "../../label";
  * make every OTHER path in the process backslash-separated too, which is
  * wrong for the Linux/macOS goldens - hence the split.
  *
- * `buildScheduledTaskXml`'s launcher path
- * (`hiddenHostLauncherPath` -> `cliInstallHomeDir` -> protocol's
- * `installation.ts` -> `join(homedir(), ".traycer", "cli")`) is reached
- * through several modules, all importing the bare `"node:path"` specifier -
- * this file's `vi.mock("node:path", ...)` is hoisted before every one of
- * those imports resolves, so `join`/`dirname`/etc. are win32-flavoured
- * everywhere in the graph these two emitters reach, not just in
- * `windows.ts` itself. `node:os`'s `homedir()` is mocked the same way, to
- * the Windows placeholder home, so the WHOLE resolved path - not just its
- * separators - is deterministic and platform-independent.
+ * Both emitters use the same fixed data root. Their imports of node:path
+ * must all see Windows semantics for the installed CLI and host paths.
  */
-
-vi.mock("node:os", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:os")>();
-  return {
-    ...actual,
-    homedir: () => PLACEHOLDER_HOME_WINDOWS,
-  };
-});
 
 vi.mock("node:path", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:path")>();
@@ -53,6 +37,12 @@ vi.mock("node:path", async (importOriginal) => {
     default: actual.win32,
   };
 });
+
+// The formatter embeds a synthetic data root without consulting disk.
+vi.mock("@traycer/protocol/config/data-root", async (load) => ({
+  ...(await load<typeof import("@traycer/protocol/config/data-root")>()),
+  traycerDataRoot: () => win32.join(PLACEHOLDER_HOME_WINDOWS, ".traycer"),
+}));
 
 const PLACEHOLDER_HOME_WINDOWS = "C:\\Users\\golden-user";
 
@@ -108,7 +98,7 @@ describe("Windows: buildScheduledTaskXml and buildWindowsHiddenHostLauncher (win
     expect(vbs).toBe(golden("hidden-host-launcher.vbs"));
   });
 
-  it("only a marked guest tries to release a regular reserve before the first probe and nonce write", async () => {
+  it("only a marked guest tries to release a regular reserve before the first capability probe and host start", async () => {
     const { buildWindowsHiddenHostLauncher } = await import("../windows");
     const marker = vi
       .spyOn(spool, "isSandboxHostDataDir")
@@ -131,10 +121,7 @@ describe("Windows: buildScheduledTaskXml and buildWindowsHiddenHostLauncher (win
     expect(release).toContain("[IO.File]::Delete");
     expect(vbs).toContain(release);
     expect(vbs.indexOf(release)).toBeLessThan(
-      vbs.indexOf("probeStatus = shell.Run"),
-    );
-    expect(vbs.indexOf(release)).toBeLessThan(
-      vbs.indexOf("nonceStatus = shell.Run"),
+      vbs.indexOf("findsAdoptionStatus = shell.Run"),
     );
     expect(vbs.replace(release, "")).toBe(golden("hidden-host-launcher.vbs"));
   });

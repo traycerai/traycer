@@ -8,10 +8,8 @@ import { parseLeadingSlashCommand } from "@/lib/composer/tiptap-json-content";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 
 /**
- * The next steps the person has sent from each bot reply in a chat, by the
- * reply's block id. Read from the transcript, not kept by the buttons, so a
- * used step stays used across a reload, in both views and on every device,
- * and a click on it again is never a second send of the same message.
+ * Track used steps by the reply's segment key. Read the transcript and
+ * pending sends so remounting the buttons does not reset them.
  */
 export type UsedReplyNextSteps = ReadonlyMap<string, ReadonlySet<string>>;
 
@@ -34,12 +32,9 @@ export const UsedReplyNextStepsContext =
   createContext<UsedReplyNextSteps>(NONE_USED);
 
 /**
- * A step under a reply is used once a message the person sent after that
- * reply has exactly the step's text ({@link asCompared}), whether it is in the
- * transcript or still `unsent`. The same words offered again under a
- * later reply are a fresh step there until they are sent again. "After" is
- * by when each was sent, not by row order: a message the person sent while
- * the turn still ran is drawn at the turn's start.
+ * Count matching text ({@link asCompared}) sent after the reply, including
+ * queued messages. Compare send times because mid-turn messages can appear
+ * at the start of a turn. A later reply can offer the same text anew.
  */
 export function usedReplyNextSteps(
   messages: ReadonlyArray<ChatMessage>,

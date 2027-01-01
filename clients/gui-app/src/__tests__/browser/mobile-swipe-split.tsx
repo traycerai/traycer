@@ -6,6 +6,8 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
+import { systemBack } from "./system-back";
+import { useSystemBack } from "@/components/layout/shell/use-system-back";
 import { useMobileEdgeSwipes } from "@/components/layout/shell/use-mobile-edge-swipes";
 import {
   setMobileApp,
@@ -85,6 +87,8 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 
+Object.assign(runnerHost, { systemBack });
+
 const epicHandle = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
@@ -157,6 +161,7 @@ const router = createRouter({
   history,
 });
 export function SwipeSplit() {
+  useSystemBack();
   useMobileEdgeSwipes();
   return (
     <div className="h-safe-dvh">

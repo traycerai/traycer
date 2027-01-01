@@ -24,6 +24,7 @@ export const RunnerHostInvoke = {
   sandboxArtifactUnregister: "runnerHost:sandboxArtifact:unregister",
   sandboxArtifactRespond: "runnerHost:sandboxArtifact:respond",
   validateAuthTokenIdentity: "runnerHost:auth:validateTokenIdentity",
+  cancelAuthTokenValidation: "runnerHost:auth:cancelTokenValidation",
   // Device Authorization Grant (RFC 8628) - the only interactive login. `start`
   // runs `/device/authorize` + the `/device/token` poll loop in main (CORS-safe,
   // resilient to renderer sleep) and returns the authorization; the terminal
@@ -408,14 +409,8 @@ export const RunnerHostInvoke = {
   // `preventSleepWhileRunning && anyLocalAgentActive` and pushes the boolean
   // here; main holds a single `powerSaveBlocker` while any window wants it.
   powerSetSleepBlocked: "runnerHost:power:setSleepBlocked",
-  // Host management - Settings → Host, Doctor failure card, registry
-  // update notice. Each handler invokes a `traycer host …` subcommand
-  // (NDJSON) and projects the terminal `result.data` payload to the
-  // renderer. Long-running invokes also fan out progress on
-  // `cliOperationProgress` keyed by `operationId`.
-  // Two-lane canonical `HostController` status (Host Update Layer Redesign
-  // Tech Plan). Read once on mount; live updates arrive on
-  // `hostControllerStatusChange`.
+  // Read both HostController lanes on mount. Live updates arrive on
+  // hostControllerStatusChange.
   traycerHostControllerStatusGet:
     "runnerHost:traycer:host:controllerStatus:get",
   // Idempotent "converge the host to reachable" (post-auth provisioning,
@@ -436,6 +431,7 @@ export const RunnerHostInvoke = {
   // In-app "Remove Traycer" (Settings → General → Danger Zone). Orchestrates
   // the full background-component teardown (sentinel + login item + `host
   // uninstall --all`); distinct from the host-only `traycerHostUninstall`.
+  traycerRemovalCheck: "runnerHost:traycer:removal:check",
   traycerAppUninstall: "runnerHost:traycer:app:uninstall",
   // Read / clear the persisted "removed by user" sentinel that gates
   // auto-provisioning after an in-app removal.
@@ -511,21 +507,16 @@ export const RunnerHostInvoke = {
   browserViewCancelDownload: "runnerHost:browserView:cancelDownload",
   browserViewTrustCertificate: "runnerHost:browserView:trustCertificate",
   browserViewCapturePage: "runnerHost:browserView:capturePage",
-  // Clear cookies for one site (keychain refactor ticket 07): the user's
-  // tile-menu action, which reports the emptied slice to the host. There is no
-  // receiving half - universal-sign-in ticket 08 retired the host-driven
-  // eviction along with the `primaryProfileEvict` frame that drove it.
+  // Clear one site's cookies after confirmation. A real tab clears its own
+  // partition. For saved logins, record the removal and clear primary jars.
   browserViewClearSite: "runnerHost:browserView:primaryProfile:clearSite",
   // Saved browser logins: on by default, off only if the user says so in
   // Settings. `...Set` switches the partition and brings the live tiles back.
   browserViewSaveLoginsGet: "runnerHost:browserView:saveLogins:get",
   browserViewSaveLoginsSet: "runnerHost:browserView:saveLogins:set",
-  // "Forget all browser logins" (keychain refactor ticket 08). Driven by
-  // Settings, alongside the `forgetLogins` frame that shreds each connected
-  // host's slice: this half empties the local jars and records the forget in
-  // the ledger, which is what reaches the hosts that were not connected
-  // (universal-sign-in decision 6).
   browserViewDirectRemoval: "runnerHost:browserView:directRemoval",
+  // Main confirms before recording the removal for disconnected hosts.
+  // Clear local logins and send forgetLogins to connected hosts.
   browserViewForgetLogins: "runnerHost:browserView:forgetLogins",
   // A task stopped being editable in this window: main closes that task's
   // real tabs in the sending window, and acts on nothing else in the message.
@@ -566,10 +557,8 @@ export const RunnerHostEvent = {
   connectorAppLinkAvailable: "runnerHost:event:connectorAppLinkAvailable",
   connectorLinkAvailable: "runnerHost:event:connectorLinkAvailable",
   webhookLinkAvailable: "runnerHost:event:webhookLinkAvailable",
-  // Credentials-file change broadcast (tech plan §3/§4). Fired by the main
-  // `FileTokenStore`'s owned watcher on every observed change (external writes
-  // AND self-writes) so each renderer's reconcile worker re-reads the file. The
-  // watcher itself lands in §4; the channel + preload subscription ship now.
+  // Main's FileTokenStore watcher broadcasts external and self-writes
+  // so each renderer rereads the credentials file.
   authTokenStoreChange: "runnerHost:event:auth:tokenStore:change",
   hostTokensChange: "runnerHost:event:auth:hostTokens:change",
   authSignInStorageLowChanged:
@@ -658,19 +647,12 @@ export const RunnerHostEvent = {
   // `HostTrayCommandListener`. Payloads match the shared
   // `HostTrayCommand` union.
   hostTrayCommand: "runnerHost:event:host:trayCommand",
-  // Canonical two-lane `HostController` status broadcast (Host Update Layer
-  // Redesign Tech Plan). Fired on every mutation-lane progress/status
-  // change (push) and on a download-lane poll tick while a download is
-  // active (see `host-controller-status-broadcast.ts`), so every open
-  // window's gate/banner/Settings/tray stay in lockstep.
+  // Keep all windows in sync on mutation progress and status changes
+  // and on poll ticks during active downloads.
   hostControllerStatusChange: "runnerHost:event:host:controllerStatusChange",
-  // ONE registry read per app, fanned out to every window (redesign P4.1/F22,
-  // connection registry §1b/§6). The 60s `GET /api/v3/hosts` cadence used to
-  // be a per-window renderer timer, so N windows meant N timers and N fetches
-  // against one endpoint; main owns the cadence now and pushes the rows it
-  // already fetches for the selection authority's fleet port. The renderer
-  // keeps its own timer ONLY where there is no main process to own one
-  // (browser/dev, the single-window topology D16 names).
+  // Main shares the fleet registry read across windows to avoid one
+  // GET /api/v3/hosts per window every 60 s. Browser and dev renderers
+  // without main keep their own timer.
   registeredHostsChange: "runnerHost:event:host:registeredHostsChange",
   zoomChange: "runnerHost:event:zoom:change",
   // macOS trackpad finger-sequence transitions (NSEvent scroll phase) for the
@@ -752,9 +734,7 @@ export const RunnerHostEvent = {
 } as const;
 
 /**
- * Synchronous preload -> main reads. The preload calls
- * `ipcRenderer.sendSync` at module load to snapshot values the renderer
- * exposes as plain `readonly` strings on its `IRunnerHost`.
+ * Synchronous preload-to-main requests via ipcRenderer.sendSync.
  */
 export const RunnerHostSync = {
   authnBaseUrl: "runnerHost:sync:authnBaseUrl",

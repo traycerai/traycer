@@ -65,23 +65,10 @@ import {
 } from "@/stores/auth/auth-store";
 
 /**
- * What the tab strip knows about one open epic's History pin.
- *
- * `pinned` alone was the whole answer, and that is gap 4: pin is a CLOUD-ONLY
- * personal preference, a local-homed epic has no cloud row to carry one, and a
- * bare `false` is indistinguishable from "in the cloud and not pinned". So the
- * tab context menu offered Pin on a local epic, fired the mutation, and the
- * toast claimed it had pinned it.
- *
- * `home` is `undefined` when NEITHER source said - the queried host did not
- * (an older host, a pre-`@1.1` negotiation, or an epic it does not own) and no
- * live session is reporting local durability for the epic either. That reads
- * as cloud-or-unknown and keeps today's behaviour, which is the only safe
- * direction for an absence.
- *
- * The two sources are the queried host's `localHomedTaskIds` and the epic's
- * own open session, merged by {@link overlayLocalHomedPinnedStates}; read it
- * before treating this field as one host's answer.
+ * The tab strip combines the host's `localHomedTaskIds` with live session
+ * reports via {@link overlayLocalHomedPinnedStates}. Without local evidence
+ * (including older hosts that omit the field), treat `home` as cloud or
+ * unknown. Both local and cloud tasks can have personal History pins.
  */
 export type TaskPinnedState = {
   readonly pinned: boolean;
@@ -94,19 +81,8 @@ export type TaskPinnedState = {
    */
   readonly hostId: string | null;
   /**
-   * Whether {@link pinned} is a READING from a host that resolved this epic,
-   * rather than the `false` {@link overlayLocalHomedPinnedStates} fills in for
-   * an epic only a live session knows is local-homed.
-   *
-   * This field exists because that filler stopped being inert.
-   * `epic.setPinned@1.1` makes a local-homed row pinnable, so the tab menu no
-   * longer short-circuits on `home === "local"` - and the moment it stops, an
-   * unresolved epic's filler `false` becomes the thing the menu renders
-   * ("Pin", for an epic that may already be pinned) and the thing a click
-   * inverts. The old comment here predicted exactly that ("If a future
-   * consumer reads `pinned` without consulting `home`, this value becomes
-   * load-bearing and is wrong"); this is the flag that keeps it honest instead
-   * of leaving the warning in prose.
+   * A pin value is safe to display or invert only when known. An unresolved
+   * task can have `pinned: false` even when its actual pin is set.
    */
   readonly pinnedKnown: boolean;
 };
@@ -240,26 +216,10 @@ export function useEpicTaskPinnedStates(
   const { hostId } = useReactiveHostReadiness(client);
   const localHomedEpicIds = useLocalHomedOpenEpicIds(epicIds);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  // `contextMetadata.userId` admits the local plane and is deliberately not
-  // the spend gate. `epic.getTaskContexts` can reach the account's servers,
-  // and the host connection does not carry the renderer's verdict - so a
-  // withdrawn verdict would otherwise still spend cloud capability to paint
-  // pin state on the tab strip.
-  //
-  // Withholding the batch under an unverified session is still right, but the
-  // reason it is SAFE has changed and the old one is gone. It used to be "the
-  // sole consumer announces `unverified-session` anyway", which stopped being
-  // true the moment `epic.setPinned@1.1` made a local-homed row pinnable: the
-  // menu's local-home arm returns before that check, so an absent entry became
-  // something it does render. That comment outlived its premise for two
-  // commits.
-  //
-  // What holds now: a local-homed row does not NEED this batch. Its pin lives
-  // in the owning host's `local_epic.pinnedByUserId`, and
-  // `epicPinReadingListQueryOptions` below reads it over the local-first list
-  // line the unverified session is already admitted on. A cloud-homed row
-  // still needs the batch, still does not get it here, and is still reported
-  // `pinnedKnown: false` - honest, because for that row nothing answered.
+  // A local user ID cannot authorize epic.getTaskContexts. It can reach
+  // account servers and the connection lacks the renderer's verdict.
+  // Unverified sessions can still read local_epic.pinnedByUserId through
+  // the owning host's local-first list. No cloud pin can be inferred from it.
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
@@ -377,23 +337,10 @@ export function useLocalHomedOpenTaskRows(
 ) {
   const binding = useHostBinding();
   const localHomedByHost = useLocalHomedOpenEpicHostIds(epicIds);
-  // Each host's reading is keyed by the POPULATION it has to answer for, not by
-  // the host alone, and that is R8: the params are constant and
-  // `staleTime: Infinity`, so one key per host meant exactly one list RPC per
-  // host for the life of the session. A local-homed epic that appeared after
-  // that page - created here, created in another window, or simply learned from
-  // another session - was absent from the cached response forever, and absent is
-  // what `pinnedKnown: false` reports. The tab was stuck claiming nobody had
-  // answered until something invalidated the cache by hand.
-  //
-  // Keyed on MEMBERSHIP and never on missingness, which is the distinction that
-  // keeps this terminating. An epic entering the population changes the key once
-  // and costs one fetch; a row the host genuinely omits (it is not that host's,
-  // or it has no durable pin) is then still absent and nothing asks again on its
-  // own, because the population has not changed. A policy of "refetch while some
-  // open epic has no reading" would read its own output and never stop. The one
-  // re-ask is demand-driven: opening that tab's menu
-  // (`useRetryUnansweredTaskPinReading`), which is not an output of this query.
+  // Include open local epic IDs in each host's key. With infinite
+  // freshness, a host-only key could keep omitting new epics. Keying on
+  // missing answers could loop if a host keeps omitting a row. Retry
+  // unanswered reads on menu open.
   const pinReadingPopulations = useMemo(() => {
     const byHost = new Map<string, Array<string>>();
     for (const [epicId, hostId] of localHomedByHost) {
@@ -414,22 +361,10 @@ export function useLocalHomedOpenTaskRows(
     }),
     [],
   );
-  // The reading dispatches by HOST ID through the list module's own client
-  // registry, so the owning host's client has to be IN that registry or the
-  // fetch rejects with `No host client registered for <owner>` before any
-  // transport is touched. Nothing else registers it for this path: the two route
-  // loaders and the History hook register the WINDOW's client, and the tab
-  // reconciler's all-host registration is gated on `signed-in` - which is the
-  // one verdict this query exists to work without.
-  //
-  // Registered during render, matching `useCloudEpicTasksQuery`'s own
-  // `registerCloudEpicTasksClientIfAvailable` call: the registry is a Map, the
-  // write is idempotent, and it has to be in place before the query below
-  // dispatches in this same pass. An effect would run after it.
-  //
-  // `resolveNamedHostClient` is the sanctioned binding resolver (AGENTS.md) and
-  // is a plain function, which is what lets this run per host rather than one
-  // `useHostClientForHostId` per component.
+  // List queries dispatch by host ID. The window's client may differ and
+  // all-host registration requires sign-in. Register each available owner
+  // during render so an unverified session can dispatch in the same pass.
+  // The Map write is idempotent. An effect would run too late.
   for (const { hostId } of pinReadingPopulations) {
     const ownerClient = resolveNamedHostClient(binding, hostId);
     if (ownerClient !== null) {
@@ -450,16 +385,11 @@ export function useLocalHomedOpenTaskRows(
               hostId,
               userId,
               params: pinReadingParams,
-              // THIS host's local-homed epics only. A population built from every
-              // host would re-key - and so re-fetch - each host's reading
-              // whenever any other host's tabs changed, which is a fan-out the
-              // per-host shape exists to avoid.
+              // Key by this host's local tasks so other hosts' tab changes
+              // leave this population unchanged.
               population,
             }),
-            // NOT gated on the cloud verdict, and that is the point of using
-            // this line: the local rows are synthesized from the host's own
-            // registry with no cloud read, which is why an unverified session
-            // may have them.
+            // Local registry rows require no cloud authorization.
             enabled: true,
             staleTime: Infinity,
           })),
@@ -499,25 +429,15 @@ function combineLocalTaskRows(
 }
 
 /**
- * Enough rows to carry every local-homed epic the host has.
- *
- * The local rows ride the cursorless page without consuming the cloud `limit`,
- * so this number bounds the CLOUD half of the page only - the local half is
- * whole regardless. Kept small for that reason: the cloud rows fetched here are
- * incidental, and History owns the real paged read.
+ * The limit belongs to the list query key. The host-local History read
+ * uses the filters alone and returns local rows without cloud pagination.
  */
 const LOCAL_HOME_PIN_READING_LIMIT = 1;
 
 /**
- * The durable pin for each row a host reports as `home: "local"`.
- *
- * `home` is the discriminator and the only one that is safe. A row with
- * `home: "cloud"` carries `pinned: false` as "the absence of a claim, not a
- * claim of unpinned" (the resolver's own words, for mirror and orphan rows), so
- * reading `pinned` off one of those would reintroduce exactly the false-as-an-
- * answer defect `pinnedKnown` exists to prevent. A row with `home: "local"`
- * carries `record.pinnedByUserId === userId` from the durable registry,
- * compared against the asking account - a real reading.
+ * Local rows compare the registry's pinnedByUserId with the requester.
+ * Ignore cloud rows here because mirrors and orphans can report false
+ * without knowing the user's pin.
  */
 export function combineLocalPinReadings(
   results: ReadonlyArray<
@@ -530,14 +450,8 @@ export function combineLocalPinReadings(
       if (task.home !== "local") continue;
       const epicId = task.epic?.light?.id;
       if (epicId === undefined) continue;
-      // `pinned` is OPTIONAL on the wire (`z.boolean().optional()`), and an
-      // absent one is the same kind of silence as a cloud-homed row's `false`:
-      // the host stated no pin. It must not enter the map, because membership is
-      // what `pinnedKnown` reports - an `undefined` value stored here would make
-      // `readings.has(epicId)` true while the reading says nothing, and the
-      // overlay would then call the answer KNOWN. The observable state happened
-      // to come out right through `??`, which is precisely what made this a type
-      // error rather than a visible bug.
+      // The wire field is optional. Map membership means a known value,
+      // so omit rows that say nothing.
       if (task.pinned === undefined) continue;
       readings.set(epicId, task.pinned);
     }
@@ -546,36 +460,9 @@ export function combineLocalPinReadings(
 }
 
 /**
- * Overlays what the open sessions know onto what the queried host answered.
- *
- * The batch above goes to the app-wide host for every open epic id. That host
- * answers `pinned` correctly whatever it is - pin is a cloud-only preference
- * and every host proxies it to the cloud - but it can only report local-home
- * for epics it OWNS (`getTaskContextsResponseSchema@1.3` overlays owned rows).
- * So a local-homed epic on another host is not resolved by the batch: it gets
- * the batch's UNANSWERED entry at best, which carries no `home` - so without
- * this overlay the menu could not tell it is local-homed at all.
- *
- * The session wins on `home` where the two are both present, deliberately. A
- * live session is the epic's own stream, and the store's own rule is that
- * where an epic is durable is a property of the EPIC rather than of whichever
- * host was asked. `pinned` is never overridden - the queried value is the
- * cloud's, which is the only thing that can answer it.
- *
- * `pinned: false` for an epic the host never resolved is FILLER, not a
- * reading, and `pinnedKnown: false` is what says so. It used to be safe by
- * accident: `TabContextMenuContent` computed `pinUnavailable` from
- * `home === "local"`, which short-circuited both the label and the spinner, so
- * nothing ever read the value. `epic.setPinned@1.1` removed that
- * short-circuit - a local-homed row is now pinnable - so the guard is the flag
- * rather than the coincidence. A consumer that reads `pinned` while
- * `pinnedKnown` is false is reading "not pinned" out of "nobody answered".
- *
- * ONLY covers epics with a live session. An open tab whose session was never
- * mounted since reload, or was pruned past the five-live MRU cap, is absent
- * from `localHomedEpicIds` and renders from the batch alone - "pin state
- * unknown" once it settles without resolving the epic, not a spinner - see
- * {@link useLocalHomedOpenEpicIds} for what telling it apart would take.
+ * The queried host may miss local tasks owned elsewhere. A live session can
+ * supply their home even without a mounted view. Without a session the tab
+ * relies on the batch, whose settled misses remain unknown.
  */
 export function overlayLocalHomedPinnedStates(
   queried: ReadonlyMap<string, TaskPinnedState>,
@@ -590,23 +477,11 @@ export function overlayLocalHomedPinnedStates(
   for (const epicId of localHomedEpicIds) {
     const resolved = overlaid.get(epicId);
     const localReading = localPinReadings.get(epicId);
-    // ORDERING, stated because three sources meet here and the precedence is
-    // not symmetric:
-    //
-    // 1. `home` - the SESSION wins, unconditionally. Where an epic is durable
-    //    is a property of the epic, not of whichever host was asked.
-    // 2. `pinned` - the LOCAL REGISTRY wins when it answered, because for a
-    //    local-homed epic it is the only authority: the cloud has no row for
-    //    that epic, so a cloud answer about it would be an absence dressed as
-    //    `false`. This is the reverse of the old rule ("the queried value is
-    //    the cloud's, which is the only thing that can answer it"), which was
-    //    correct while every pin was a cloud pin and stopped being correct when
-    //    the host gained a durable local arm.
-    // 3. Neither answered - the cloud batch because it is withheld or the row
-    //    is not its to resolve, the list because it has not landed yet - and
-    //    `pinnedKnown: false` says so. The menu renders unavailable, which is
-    //    the honest state for "nobody has answered", and resolves itself when
-    //    the list query settles rather than never.
+    // 1. The session identifies local storage regardless of the host asked.
+    // 2. The owner's durable pin wins because the cloud has no local row.
+    //    Fall back to the queried value when the list has no reading.
+    // 3. If neither answered, pinnedKnown stays false and the menu must
+    //    treat the filler as unavailable.
     const pinned = localReading ?? resolved?.pinned ?? false;
     overlaid.set(epicId, {
       pinned,
@@ -624,7 +499,6 @@ export function overlayLocalHomedPinnedStates(
   return overlaid;
 }
 
-/** A stand-in supplies only its own chunk's ids that no current answer resolved. */
 function standInSupplies(
   chunk: ReadonlySet<string>,
   resolved: ReadonlyMap<string, TaskPinnedState>,
@@ -634,18 +508,9 @@ function standInSupplies(
 }
 
 /**
- * The batch's readings, plus an UNANSWERED entry for every requested id whose
- * batch has settled without resolving it.
- *
- * Absent and unanswered are different facts, and conflating them was the
- * forever-spinner: the host leaves an id out of `found` for a cloud leg that
- * hit the discovery deadline, a 5xx, a denied row or an indeterminate local
- * lookup, and a whole chunk can error - and with `staleTime: Infinity` nothing
- * asks again. An absent entry renders "still loading", so the menu spun on a
- * question nobody was answering. Absent is now reserved for an id whose batch
- * is actually in flight (or not yet enabled); a settled miss is reported as
- * `pinnedKnown: false`, which the menu renders as an unavailable reading and
- * {@link useRetryUnansweredTaskPinReading} re-asks when the menu opens.
+ * Leave misses absent while pending, fetching or using a placeholder. Mark
+ * settled misses unknown so the menu stops spinning and retries on open.
+ * Infinite freshness can leave misses cached.
  */
 export function combineTaskPinnedStateResults(
   results: ReadonlyArray<
@@ -688,15 +553,10 @@ export function combineTaskPinnedStateResults(
         !standInSupplies(chunk, pinnedStates, epicId)
       )
         continue;
-      // Carried through rather than collapsed into the boolean. Collapsing it
-      // is exactly how the tab strip lost it.
       pinnedStates.set(epicId, {
         pinned: task.pinned ?? false,
         home: localHomedSet?.has(epicId) === true ? "local" : undefined,
-        // The batch cannot name a host: its `localHomedTaskIds` is merged
-        // across every queried host into one flat set, so which host answered
-        // is gone by the time a row is built. The overlay below supplies it
-        // from the session, which is the only source that still has it.
+        // A live local session can supply the missing host ID in the overlay.
         hostId: null,
         // The host RESOLVED this epic, so `pinned` is its answer. (`?? false`
         // above is the wire's absent-means-not-pinned, not a stand-in for a
@@ -707,13 +567,8 @@ export function combineTaskPinnedStateResults(
     }
   }
   results.forEach((result, index) => {
-    // In flight (first fetch or a retry): absent, so the menu keeps its
-    // spinner for a question that is being asked. Never enabled (no host, no
-    // verdict yet) is absent too - nothing has been asked, but nothing has
-    // failed either, and the gates that hold it resolve on their own; an
-    // unverified session is labelled by the menu before this is read. A
-    // stand-in is not an answer either: a query that cannot run yet reports
-    // its placeholder as settled.
+    // A placeholder can look settled even when the query cannot run.
+    // Wait for the real batch before marking missing IDs unanswered.
     if (
       result.isFetching ||
       result.status === "pending" ||
@@ -735,7 +590,6 @@ export function combineTaskPinnedStateResults(
   return pinnedStates;
 }
 
-/** Whether a cached `epic.getTaskContexts` response resolved this epic. */
 function taskContextsResponseAnswers(
   response: GetTaskContextsResponse | undefined,
   epicId: string,
@@ -748,7 +602,6 @@ function taskContextsResponseAnswers(
   );
 }
 
-/** Whether this `epic.getTaskContexts` key asks for exactly `chunk`'s ids. */
 function taskContextsQueryAsksForChunk(
   queryKey: readonly unknown[],
   chunk: ReadonlyArray<string>,
@@ -784,34 +637,9 @@ function pinReadingQueryAsksFor(
 }
 
 /**
- * Re-asks for one tab's pin reading when the source that renders it settled
- * without an answer - called when the tab's context menu opens, which is the
- * moment the reading is needed.
- *
- * Two sources, because two authorities render the pin:
- *
- * - a CLOUD-homed row reads the window host's `epic.getTaskContexts` batch -
- *   the tab strip's OWN chunk for this epic, named exactly through
- *   {@link taskPinReadingChunks}, never another surface's title lookup that
- *   happens to contain the id;
- * - a LOCAL-homed row reads its owning host's pin-reading list page
- *   (`overlayLocalHomedPinnedStates`), and the window's batch cannot stand in
- *   for it - that host does not own the epic, so it cannot resolve it.
- *
- * Exactly one source is re-asked per row, and only a query that asks for this
- * epic AND whose cached answer does not cover it - judged by the same readers
- * the renderer uses, so a query that already answered is never re-asked.
- *
- * Demand-driven rather than a poll on purpose: an id a host keeps leaving
- * unanswered (a denied row, a cloud that stays unreachable, a local row with
- * no durable pin) would otherwise cost a round trip forever, and an open menu
- * is a bounded number of asks. This is also what keeps the pin-reading key's
- * membership-not-missingness rule terminating: that rule forbids refetching
- * because a reading is MISSING, which would read its own output; a person
- * opening a menu is not an output of the query. An in-flight fetch is joined
- * rather than restarted (`cancelRefetch: false`), and a disabled one - no
- * verdict, no host - is skipped by `refetchQueries`, which keeps each query's
- * own gate the only one.
+ * Retry on menu open so permanently omitted rows never trigger a poll.
+ * Revisit only active queries whose cached result lacks this epic's
+ * reading. Join in-flight requests and respect disabled queries.
  */
 export function useRetryUnansweredTaskPinReading(
   epicIds: ReadonlyArray<string>,
@@ -831,12 +659,8 @@ export function useRetryUnansweredTaskPinReading(
     (epicId: string) => {
       if (userId === null) return;
       const scope = { hostId: null, userId };
-      // Which authority renders this row. A pin-reading population exists
-      // exactly for the local-homed epics a live session reports, which is the
-      // same set the overlay marks `home: "local"` - so its presence picks the
-      // owning host's read, and the window's batch is left alone: that host
-      // does not own the epic, and re-asking it would spend a cloud round trip
-      // on a question it cannot answer.
+      // Prefer the owner's active local list over a window batch that
+      // might spend a cloud request on a task owned elsewhere.
       const asksForPinReading = (query: Query): boolean =>
         epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) &&
         pinReadingQueryAsksFor(query.queryKey, epicId);
@@ -879,12 +703,8 @@ export function useRetryUnansweredTaskPinReading(
 }
 
 /**
- * The id chunks the tab strip's batch asks in, one per `epic.getTaskContexts`
- * request. Shared by {@link useEpicTaskPinnedStates} and
- * {@link useRetryUnansweredTaskPinReading} so the retry can name the strip's
- * OWN queries exactly: other surfaces run `epic.getTaskContexts` title
- * lookups over the same method and user, and a predicate that matched any
- * query containing the id would re-spend their cloud batches too.
+ * Share exact sorted chunks with the retry predicate. Matching on one
+ * ID alone would refetch unrelated title lookups for the same user.
  */
 export function taskPinReadingChunks(
   epicIds: ReadonlyArray<string>,
@@ -903,7 +723,6 @@ export function taskPinReadingChunks(
 const ACCESS_ANSWER_REASONS: ReadonlySet<TaskContextUnknownReason> =
   new Set<TaskContextUnknownReason>(["denied", "not-found-or-not-permitted"]);
 
-/** See the `structuralSharing` note in {@link useEpicTaskPinnedStates}. */
 export function keepAnsweredOverTransientUnknown(
   previous: unknown,
   incoming: unknown,

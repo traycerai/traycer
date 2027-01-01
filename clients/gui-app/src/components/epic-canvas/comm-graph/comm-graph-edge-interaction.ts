@@ -1,10 +1,8 @@
 /**
  * What makes a comm-graph edge an interactive control, in ONE place.
  *
- * In React Flow that single fact is several unrelated knobs on two different
- * objects, and dropping any of them silently returns the edge to inert ink -
- * which is exactly how it shipped. So both halves are built here, together, and
- * the canvas cannot take one without the other.
+ * Keep the canvas click handler and the edge's keyboard handler together
+ * so both pointer and keyboard users can open the messages.
  *
  * WHY EACH KNOB EXISTS - all of it is React Flow behavior, none of it visible
  * from the canvas:

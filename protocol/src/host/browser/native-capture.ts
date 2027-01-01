@@ -29,9 +29,8 @@
  * Not chunk-forbidden: a full-size JPEG spans several mux chunks, and the
  * stream never leaves the machine, so no QoS list names it either.
  *
- * A new method name, absent from every host shipped before it, so a desktop
- * whose host does not advertise it has no native capture to offer; and the
- * host only starts one on a binding that declared `nativeCapture`.
+ * Desktop can offer native capture only if the host advertises it. The host
+ * also requires the binding to declare `nativeCapture`.
  */
 import { z } from "zod";
 import { browserDocumentTextFocusSchema } from "./document-observer";

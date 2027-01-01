@@ -17,7 +17,6 @@ export function PlacesCell(props: {
   readonly places: readonly ListPlace[];
   /** The heading over the row says it already. */
   readonly said: boolean;
-  /** Its column of the table. */
   readonly className: string;
 }): ReactNode {
   const { environment, places } = props;

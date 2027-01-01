@@ -18,12 +18,7 @@ import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-f
  * that version's wire schema or excluded by the central
  * `visibleHostNotificationKinds` projection - never neither, never both.
  *
- * This is the tripwire the `host.operation.finished` cloud-feed bug proved
- * missing. The kind shipped with a complete LOCAL compat ladder on 2026-07-28;
- * the cloud feed shipped two days later pinning the frozen V1 union, and no
- * test tied "kinds the enum knows" to "kinds each read path can carry" - so
- * for a month the relay counted rows into the badge that no client could
- * render. The invariant this file pins is exactly the one that broke:
+ * Otherwise the badge can count rows that the client cannot render.
  *
  *   representable(surface, version, kind) ⇔ visible(surface, version, kind)
  *
@@ -776,10 +771,8 @@ describe("notification kind ↔ surface conformance", () => {
   });
 
   it("covers exactly the entry-carrying methods the registries actually serve", () => {
-    // Detected from the wire schemas, not hand-listed. A new
-    // `host.notifications.*` method that carries entries fails here until it
-    // gets an embedding above AND a `HostNotificationsSurface` arm - the two
-    // things the cloud feed shipped without.
+    // A new entry-carrying method needs both an embedding and a
+    // `HostNotificationsSurface` arm.
     const expected = Object.entries(SERVING_PATHS)
       .map(([method, path]) => `${path.registry}:${method}`)
       .sort();
@@ -800,10 +793,6 @@ describe("notification kind ↔ surface conformance", () => {
         for (const kind of ALL_HOST_NOTIFICATION_KINDS) {
           const candidate = path.embed(REPRESENTATIVE_ENTRIES[kind]);
           const representable = wireSchema.safeParse(candidate).success;
-          // The one line the cloud-feed bug would have tripped:
-          // `cloudFeed.subscribe@1.0` could not represent
-          // `host.operation.finished`, but nothing hid the kind from that
-          // surface, so it was counted, then silently dropped.
           expect
             .soft(
               representable,

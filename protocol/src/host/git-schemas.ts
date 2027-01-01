@@ -16,8 +16,7 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
- * The file status per `git status --porcelain=v2`: modified, added, deleted,
- * renamed, copied, untracked, conflicted. Orthogonal to `stage`.
+ * Status from `git status --porcelain=v2` is independent of `stage`.
  */
 export const gitFileStatusSchema = lazySchema(() =>
   z.enum([
@@ -32,10 +31,6 @@ export const gitFileStatusSchema = lazySchema(() =>
 );
 export type GitFileStatus = z.infer<typeof gitFileStatusSchema>;
 
-/**
- * The stage axis: staged, unstaged, untracked, conflicted.
- * Per Q5 lock: four values, not {staged, unstaged}.
- */
 export const gitStageSchema = lazySchema(() =>
   z.enum(["staged", "unstaged", "untracked", "conflicted"]),
 );
@@ -80,10 +75,7 @@ export type GitChangedFileV10 = z.infer<typeof gitChangedFileV10Schema>;
 export const gitChangedFileSchema = gitChangedFileV10Schema;
 export type GitChangedFile = GitChangedFileV10;
 
-/**
- * Discriminated union of seven repo state kinds per Q17 lock.
- * Covers: clean, merge (in progress), rebase, cherry-pick, revert, am, bisect.
- */
+/** `merge` denotes a merge in progress. */
 export const repoStateSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("clean") }),
@@ -426,12 +418,9 @@ export type GitSubscribeStatusRequestV12 = z.infer<
 
 // ---- Submodule-aware v1.1 ------------------------------------------------ //
 //
-// Everything below is exclusive to the v1.1 surfaces: the unary
-// `git.listChangedFiles@1.1` response and the `git.subscribeStatus@1.1` stream
-// frames (defined further below). None of it may reach a peer negotiated at
-// minor 0 - `git.subscribeStatus@1.0` stays frozen and parent-only via
-// resolver-side projection. The host composes one nested snapshot: the parent
-// changeset plus a `submodules[]` array of working-tree changesets.
+// v1.1 introduced the parent changeset plus `submodules[]` in the unary
+// `git.listChangedFiles` response and `git.subscribeStatus` frames. Keep
+// v1.0 parent-only by projecting stream frames in the resolver.
 // `git.getFileDiff`/`git.getFileDiffs` stay v1.0-only - a submodule's
 // working-tree files are diffed by pointing `runningDir` at the submodule repo
 // root (plain stage-based diff, no request change). See plan §2.
@@ -525,13 +514,9 @@ export type GitChangedFileV11 = z.infer<typeof gitChangedFileV11Schema>;
  * deliberate side effect: `.catch` also absorbs a MISSING `reason`, defaulting it
  * to `"git-error"` instead of rejecting the payload.
  *
- * UNION-EVOLUTION RULE: the `.catch` tolerance covers ONLY the `reason` enum
- * axis. Adding a `state` variant is NOT an additive minor change - a
- * discriminated union hard-rejects an unknown discriminator VALUE, so a v1.1
- * caller re-parsing a response carrying a new `state` fails and the whole
- * `listChangedFiles` response 500s. A new `state` must ship as a MAJOR bump, or
- * the newer side must explicitly project it onto `ok`/`unavailable` before the
- * payload reaches a peer negotiated at 1.1.
+ * UNION-EVOLUTION RULE: only `reason` has a fallback. As with
+ * `submodulePointerSchema`, new `state` variants require a major bump or
+ * explicit projection to `ok` or `unavailable` for 1.1 peers.
  */
 export const submoduleAvailabilitySchema = lazySchema(() =>
   z.discriminatedUnion("state", [
@@ -606,11 +591,6 @@ export type GitListChangedFilesResponseV11 = z.infer<
   typeof gitListChangedFilesResponseSchemaV11
 >;
 
-// `git.getFileDiff` / `git.getFileDiffs` have NO v1.1 schema - they stay
-// v1.0-only. A submodule's working-tree files are diffed stage-based by pointing
-// `runningDir` at the submodule repo root, so the v1.0 request/response shapes
-// are unchanged.
-
 // ---- Stream v1.1: git.subscribeStatus nested-snapshot frames ------------- //
 //
 // `git.subscribeStatus@1.1` folds the SAME host-composed nested snapshot the
@@ -651,13 +631,7 @@ export type SubmoduleChangesetUpdatedV11 = z.infer<
  * - `nestedFingerprint` - the rich-slot identity (see section note above).
  * The `error` variant is unchanged.
  *
- * COMPAT POSTURE: `gitlink` inside `files[]` rows is a WITHIN-FIELD change the
- * minor-additivity checker does not inspect (it only detects dropped fields).
- * It is wire-safe via two independent guards: the host resolver projects
- * frames for minor-0 connections onto the frozen v1.0 schema (v1.0 file rows,
- * no `submodules`/`nestedFingerprint`), and released clients parse frames with
- * non-strict zod, which strips unknown fields. See the matching comment on the
- * `gitSubscribeStatusV11` contract.
+ * COMPAT POSTURE: keep both guards on `gitSubscribeStatusV11` for `gitlink`.
  */
 export const gitSubscribeStatusEventSchemaV11 = lazySchema(() =>
   z.discriminatedUnion("type", [
@@ -805,10 +779,8 @@ export type GitWatcherStatus = z.infer<typeof gitWatcherStatusSchema>;
  * `snapshot`/`updated`. The `error` variant is unchanged: a git-compute failure
  * says nothing about watcher health, and the two degrade independently.
  *
- * COMPAT POSTURE: additive, same two independent guards as v1.1's `submodules`
- * - the host resolver projects frames onto the negotiated minor's frozen shape
- * (explicit field picks, never a spread), and released clients parse with
- * non-strict zod, which strips unknown fields. Do not remove either guard.
+ * Keep resolver projection and non-strict parsing for older peers. See
+ * `gitSubscribeStatusV11` for both guards.
  *
  * Frames are NOT emitted per watcher transition: the field rides the ordinary
  * snapshot/updated cadence, so a transition surfaces on the next frame. The

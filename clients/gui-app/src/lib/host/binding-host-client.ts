@@ -5,48 +5,17 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 
 /**
- * The ONE home for "given a runtime binding, which host client does it mean".
+ * Use a subtree's pinned client before considering the app-wide selection. Only
+ * a string names a host. Mocks can omit hostId, so a null check alone would
+ * mistake undefined for a pin.
  *
- * Ten call sites used to spell this inline, character for character
- * (`binding === null ? null : binding.hostClient.createRequesterForHostId(id)`),
- * and every one of them was the same bug: the CLIENT came from the binding
- * while the NAME came from `useEffectiveHostId()` beside it, so a subtree that
- * re-provided a pinned client had it immediately rebuilt for the ambient host.
- * A copied idiom also guarantees the eleventh copy, which is why the decision
- * lives here rather than being fixed ten times.
- *
- * PURE FUNCTIONS, NOT HOOKS, and that is deliberate rather than stylistic. A
- * hook would have to call `useHostBinding()` itself, which moves that call out
- * of the consumer and into this module - and roughly forty suites inject their
- * binding by overriding `useHostBinding` on `@/lib/host` or `@/lib/host/runtime`.
- * A hook here reads the module-local import instead of the consumer's, so every
- * one of those injections is silently bypassed: the suite's binding is ignored,
- * the real hook answers `null` outside a provider, and the test fails as a
- * missing RPC rather than as a wiring error. Taking the binding as an ARGUMENT
- * keeps the read at the call site, where the suite's override still reaches it.
- */
-
-/**
- * The client for THIS SUBTREE.
- *
- * A binding that NAMES a host has already answered the question - that is a
- * re-provided (host-scoped) binding, and `hostClient` is the pinned client. Only
- * the app-wide binding names none, and only then does the selection layer's
- * effective host decide.
- *
- * The ORDER is the whole fix. Composing it the other way - take the binding's
- * client, then resolve the ambient name against it - is what shipped, and it
- * silently discarded the pin: `createRequesterForHostId` is not one of the six
- * members `createPinnedRequester` intercepts, so calling it on a pinned client
+ * Calling createRequesterForHostId on the pinned proxy
  * falls through `Reflect.get` to the spine. Every host-scoped panel in the app
- * re-provided a client that was then thrown away.
+ * that needs the pin should use the subtree client directly.
  *
- * `typeof === "string"`, NOT `!== null`: a `vi.mock` factory's return is not
- * checked against `HostRuntimeBinding`, so a mock written before `hostId`
- * existed supplies `undefined` - which `!== null` would read as "this binding
- * names a host" and pin the subtree to a name that is not one. A string is the
- * only thing that names a host; anything else falls through to the app-wide
- * resolution these callers had before.
+ * Keep useHostBinding at the call site and pass its result explicitly. A hook
+ * here would bypass tests that override the consumer's import and could
+ * silently return null outside a provider.
  */
 export function resolveSubtreeHostClient(
   binding: HostRuntimeBinding<HostRpcRegistry> | null,
@@ -62,19 +31,9 @@ export function resolveSubtreeHostClient(
 }
 
 /**
- * The APP-WIDE host, DELIBERATELY, whatever subtree the caller is in.
- *
- * Separate from {@link resolveSubtreeHostClient} because the callers are
- * separate: several consumers are app-wide by intent, not by accident, and
- * before this they were spelled identically to the ones that were simply wrong.
- * Reading a call site could not tell you which. Now it can, and a future copy
- * of the raw idiom has nowhere to hide.
- *
- * Correct even beneath a re-provided binding, and only because of the same
- * unintercepted fall-through described above: called on a pinned client,
- * `createRequesterForHostId` reaches the spine and resolves the ambient host
- * from there. That fall-through is the DEFECT in the pinned case and the
- * MECHANISM in this one. Do not "fix" one without the other.
+ * Resolve the app-wide host even inside a pinned subtree. This relies on
+ * createRequesterForHostId passing through the proxy to the shared client.
+ * Preserve that behavior when changing subtree resolution.
  */
 export function resolveAppWideHostClient(
   binding: HostRuntimeBinding<HostRpcRegistry> | null,
@@ -87,12 +46,8 @@ export function resolveAppWideHostClient(
 }
 
 /**
- * A requester for a host ID explicitly named by the caller.
- *
- * Kept at the binding boundary for the same reason as the two resolvers above:
- * a host-scoped subtree may hand us a pinned facade, but explicit resolution
- * must still reach the shared spine's live directory and must never borrow the
- * subtree's ambient host identity.
+ * Resolve the caller's explicit ID through the shared live directory even when
+ * a pinned subtree supplies the client.
  */
 export function resolveNamedHostClient(
   binding: Pick<HostRuntimeBinding<HostRpcRegistry>, "hostClient"> | null,
@@ -105,19 +60,13 @@ export function resolveNamedHostClient(
 }
 
 /**
- * The client an ACCOUNT-WIDE or pool-only family (`host-rpc-routing.ts`) is
- * served through: in a build with a pool, the pool's requester, whatever
- * subtree the caller is in, and otherwise `surfaceClient`, the client the
- * surface already holds. The second branch is a fact of the build, not a
- * fallback: no request-time condition ever reaches it.
+ * The build plan chooses the requester for account-wide and pool-only calls. A
+ * pool is dialable without a serving computer. Only builds without a pool
+ * use the surface client here.
  *
- * The pool's requester is the family's carrier, not its answerer: dispatch
- * sends each call to the peer that answers it - the serving computer when it
- * negotiated the method and may answer it for this caller, the pool
- * otherwise - whichever requester carries it, and the family's keys and
- * capability reads name that same peer (`hostRpcServingTierHostId`). The pool
- * entry is the carrier because it is dialable whether or not a computer
- * serves, so the family's readiness never waits on one.
+ * In pool builds, an eligible computer can answer negotiated account-wide
+ * calls. The pool handles the rest of this family, including pool-only
+ * calls. Align keys and capabilities via hostRpcServingTierHostId.
  */
 export function resolvePoolTierHostClient(
   surfaceClient: HostClient<HostRpcRegistry>,

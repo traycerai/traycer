@@ -12,11 +12,8 @@ import {
 } from "@/stores/layout/layout-store";
 
 /**
- * Model has two style rows sharing one component (`region-grammar.ts`): its
- * chip Style and its picker footer's Reasoning control. This covers the
- * second one - its checked example, a click writing the example's patch, and
- * the per-row revert only appearing once the value has actually moved off the
- * last-applied preset (L-133).
+ * Model's chip Style and picker footer Reasoning control share a renderer.
+ * These tests exercise the second row.
  */
 
 function modelStyleRow(key: string) {
@@ -101,7 +98,6 @@ describe("<StyleRow /> Model's Reasoning control", () => {
     const revert = screen.getByRole("button", {
       name: "Revert Reasoning control",
     });
-    expect(revert).not.toBeNull();
 
     fireEvent.click(revert);
 

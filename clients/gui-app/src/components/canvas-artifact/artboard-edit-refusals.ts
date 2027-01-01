@@ -1,5 +1,3 @@
-// The reasons an element edit is refused for, by what can be done about them.
-
 /**
  * The refusals after which only a new pick helps: the page no longer has the
  * element, or may have an id for it that this app was not told.

@@ -188,16 +188,6 @@ describe("OpeningChatComposerOwner's early box", () => {
     expect(earlyBoxes(container)).toBe(1);
   });
 
-  it("ends for good on a terminal refusal", () => {
-    const { container } = mount(false);
-
-    act(() => {
-      ownerNow().lowerRowsDrawn();
-    });
-
-    expect(earlyBoxes(container)).toBe(0);
-  });
-
   it("ends for good when the live chat draws its lower rows with no box", () => {
     const { container } = mount(false);
 

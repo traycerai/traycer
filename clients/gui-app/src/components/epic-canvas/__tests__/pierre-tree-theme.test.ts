@@ -8,10 +8,8 @@ import {
 /**
  * `@pierre/trees` paints `--trees-bg` on its list container, on every row and
  * on the sticky-header overlay, so that value has to be the surface the tree is
- * mounted on. It used to be the literal `var(--background)`, which is the
- * desktop sidebar's surface and therefore invisible there - and a visible slab
- * of the wrong colour anywhere else, which is what the mobile switcher sheet
- * (`bg-popover`) showed.
+ * mounted on. The mobile switcher sheet uses `bg-popover` instead of the
+ * desktop sidebar's `bg-background`.
  *
  * Both halves are asserted because each one alone is satisfiable by a wrong
  * value: the indirection without the fallback would change desktop, and the
@@ -27,13 +25,7 @@ describe("Pierre file-tree theme surface", () => {
     return entry === undefined ? null : String(entry[1]);
   };
 
-  it("takes its background from the host-declared surface", () => {
-    expect(String(read(PIERRE_FILE_TREE_THEME_STYLE))).toContain(
-      "var(--pierre-tree-surface",
-    );
-  });
-
-  it("falls back to the desktop sidebar's surface when no host declares one", () => {
+  it("uses the host surface with a desktop sidebar fallback", () => {
     // Desktop mounts the tree in a `bg-background` column and declares nothing,
     // so this fallback is what keeps it rendering identically.
     expect(String(read(PIERRE_FILE_TREE_THEME_STYLE))).toBe(

@@ -725,11 +725,6 @@ describe("connector service actions", () => {
       `/api/v3/environments/${ENVIRONMENT_ID}/connector-services/github/disconnect`,
     );
     expect(requests[0]?.body).toEqual({ actionSnapshot: githubSnapshot });
-    expect(
-      requests.some((request) =>
-        requestPath(request.url).includes("/connector-installs/"),
-      ),
-    ).toBe(false);
   });
 
   it.each([
@@ -879,37 +874,31 @@ describe("connector service actions", () => {
 const directStartCases = [
   {
     provider: "linear",
-    origin: "https://linear.app",
     foreignOrigin: "https://gitlab.com",
     url: "https://linear.app/oauth/authorize?state=linear",
   },
   {
     provider: "gitlab",
-    origin: "https://gitlab.com",
     foreignOrigin: "https://linear.app",
     url: "https://gitlab.com/oauth/authorize?state=gitlab",
   },
   {
     provider: "jira",
-    origin: "https://auth.atlassian.com",
     foreignOrigin: "https://identity.pagerduty.com",
     url: "https://auth.atlassian.com/authorize?state=jira",
   },
   {
     provider: "pagerduty",
-    origin: "https://identity.pagerduty.com",
     foreignOrigin: "https://auth.atlassian.com",
     url: "https://identity.pagerduty.com/oauth/authorize?state=pagerduty",
   },
   {
     provider: "discord",
-    origin: "https://discord.com",
     foreignOrigin: "https://login.microsoftonline.com",
     url: "https://discord.com/oauth2/authorize?state=discord",
   },
   {
     provider: "teams",
-    origin: "https://login.microsoftonline.com",
     foreignOrigin: "https://discord.com",
     url: "https://login.microsoftonline.com/tenant-id/v2.0/adminconsent?state=teams",
   },

@@ -20,8 +20,7 @@
  * host can tell a straggler from a dead process apart from the live one, and
  * retire everything an older incarnation held when a newer one appears.
  *
- * Every method here is brand-new and unknown to every host shipped before it,
- * so each degrades as `unsupported`.
+ * These optional methods degrade as `unsupported` on hosts that lack them.
  */
 import {
   defineRpcContract,
@@ -162,12 +161,8 @@ export type OwnedPortForward = z.infer<typeof ownedPortForwardSchema>;
  *
  * Only `active` and `interrupted` ever appear: a `binding` forward has no id
  * its agent knows yet, and a `stopped` one is gone.
- */
-/**
- * The only two states a chat row can be in, as a schema of its own so an
- * invalid frame is REJECTED rather than rendered: a row reusing the four-value
- * {@link portForwardStateSchema} let `binding` and `stopped` through to a
- * renderer that shows every non-interrupted state as forwarding.
+ * Reject other states here because the renderer shows every state except
+ * `interrupted` as forwarding.
  */
 export const chatPortForwardStateSchema = lazySchema(() =>
   z.enum(["active", "interrupted"]),

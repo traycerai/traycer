@@ -21,11 +21,12 @@ import {
   resetUndeliveredSendsForTests,
 } from "@/lib/persist/undelivered-sends-port";
 import { followOpeningSends } from "@/lib/sandboxes/opening-send-delivery";
+import * as sandboxTiming from "@/lib/sandboxes/sandbox-delivery-timing";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { pendingSandboxSendChatId } from "@/lib/sandboxes/pending-sandbox-send";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import * as drafts from "@/stores/home/landing-draft-store";
 import {
   clearOpeningSends,
   readOpeningSend,
@@ -54,7 +55,7 @@ function desktopHandoff() {
     current: () => true,
     consume: () => {
       state = "consumed";
-      useLandingDraftStore.setState((state) => ({
+      drafts.useLandingDraftStore.setState((state) => ({
         drafts: state.drafts.filter(({ id }) => id !== SOURCE_DRAFT_ID),
         activeDraftId: null,
       }));
@@ -79,7 +80,7 @@ function desktopHandoff() {
 let sentEpicId: string | null = null;
 
 function showDraftTab(draftId: string): void {
-  useLandingDraftStore.getState().createDraftWithId(draftId, null);
+  drafts.useLandingDraftStore.getState().createDraftWithId(draftId, null);
   const ref = { kind: "draft" as const, id: draftId };
   useTabsStore.setState((state) => ({
     items: [...state.items, { kind: "tab", id: tabItemId(ref), ref }],
@@ -111,7 +112,9 @@ async function refuseCreate(
 /** Main's Start-page draft for the returned message reaches this window. */
 function deliverReturnedDraft(): void {
   act(() => {
-    useLandingDraftStore.getState().createDraftWithId(RETURNED_DRAFT_ID, null);
+    drafts.useLandingDraftStore
+      .getState()
+      .createDraftWithId(RETURNED_DRAFT_ID, null);
   });
 }
 
@@ -135,12 +138,10 @@ function epicRef(epicId: string): TabRef {
   return { kind: "epic", id: tabId };
 }
 
-/** The strip key of the tab another task was opened in. */
 function epicTabKey(epicId: string): string {
   return tabRefKey(epicRef(epicId));
 }
 
-/** Another task's tab beside the source draft's. */
 function showEpicTab(epicId: string): void {
   useEpicCanvasStore.getState().openEpicTab(epicId, "Other task");
 }
@@ -161,12 +162,21 @@ function taskCanvas() {
   };
 }
 
-async function sendWhileCreating(
+interface SurroundingTabs {
+  readonly before: ReadonlyArray<string>;
+  readonly after: ReadonlyArray<string>;
+}
+
+async function sendWhileCreating(signal: AbortSignal, around: SurroundingTabs) {
+  const send = await pressSend(signal, around, null);
+  await send.createAsked;
+  return send;
+}
+
+async function pressSend(
   signal: AbortSignal,
-  around: {
-    readonly before: ReadonlyArray<string>;
-    readonly after: ReadonlyArray<string>;
-  },
+  around: SurroundingTabs,
+  write: Promise<void> | null,
 ) {
   const attachment = await createLandingAttachmentFixture({
     userId: "user-landing",
@@ -176,7 +186,7 @@ async function sendWhileCreating(
   });
   onTestFinished(() => attachment.dispose());
   landingMocks.writePressBinding = { auth: attachment.auth };
-  await openBoundLandingWindow(signal, {
+  const bound = await openBoundLandingWindow(signal, {
     accountId: "user-landing",
     windowId: "default",
     directory: null,
@@ -222,6 +232,17 @@ async function sendWhileCreating(
   const { result } = renderHook(() => useLandingComposerActions(target), {
     wrapper,
   });
+  if (write !== null) {
+    const windows = bound.desktop.windows;
+    const update = windows.update.bind(windows);
+    const held = vi
+      .spyOn(windows, "update")
+      .mockImplementation(async (...args) => {
+        await write;
+        return update(...args);
+      });
+    onTestFinished(() => held.mockRestore());
+  }
   const current = (): boolean => true;
   const pressed: { done: Promise<unknown> } = { done: Promise.resolve() };
   act(() => {
@@ -256,8 +277,12 @@ async function sendWhileCreating(
       }),
     );
   });
-  await createAsked.promise;
-  return { desktop, refuse: created, pressed };
+  return {
+    desktop,
+    refuse: created,
+    pressed,
+    createAsked: createAsked.promise,
+  };
 }
 
 describe("a desktop Send opens the new task on its first message", () => {
@@ -307,6 +332,61 @@ describe("a desktop Send opens the new task on its first message", () => {
     expect(taskCanvas()?.tiles).toEqual([]);
   });
 
+  it.for(["saved", "rejected"])(
+    "starts timing before the draft flush and ends it once when the write is %s",
+    async (outcome, { signal }) => {
+      const watched = vi.spyOn(sandboxTiming, "watchSandboxFlush");
+      const dropped = vi.spyOn(sandboxTiming, "dropSandboxCreateTiming");
+      const marked = vi.spyOn(sandboxTiming, "markSandboxCreate");
+      const completed = () =>
+        marked.mock.calls.filter(([, step]) => step === "draftFlushed");
+      const flushing = deferred<void>();
+      const write = deferred<void>();
+      const flush = drafts.flushLandingDraftProjection;
+      const barrier = vi
+        .spyOn(drafts, "flushLandingDraftProjection")
+        .mockImplementation(() => {
+          const pending = flush();
+          flushing.resolve();
+          return pending;
+        });
+      onTestFinished(() => {
+        write.resolve();
+        barrier.mockRestore();
+        marked.mockRestore();
+        dropped.mockRestore();
+        watched.mockRestore();
+      });
+      const { refuse, pressed, createAsked } = await pressSend(
+        signal,
+        { before: [], after: [] },
+        write.promise,
+      );
+      await flushing.promise;
+      expect(watched).toHaveBeenCalledExactlyOnceWith(SEND_ID);
+      expect(completed()).toEqual([]);
+      expect(dropped).not.toHaveBeenCalled();
+
+      if (outcome === "rejected") {
+        const failure = new Error("draft write rejected");
+        await act(async () => {
+          write.reject(failure);
+          await expect(pressed.done).rejects.toBe(failure);
+        });
+        expect(completed()).toEqual([]);
+      } else {
+        await act(async () => {
+          write.resolve();
+          await createAsked;
+        });
+        expect(completed()).toEqual([[SEND_ID, "draftFlushed"]]);
+        expect(dropped).not.toHaveBeenCalled();
+        await refuseCreate(refuse, pressed);
+      }
+      expect(dropped).toHaveBeenCalledExactlyOnceWith(SEND_ID);
+    },
+  );
+
   it("says it couldn't finish when the source row is back by the time the task is created", async ({
     signal,
   }) => {
@@ -316,7 +396,9 @@ describe("a desktop Send opens the new task on its first message", () => {
       pressed,
     } = await sendWhileCreating(signal, { before: [], after: [] });
     act(() => {
-      useLandingDraftStore.getState().createDraftWithId(SOURCE_DRAFT_ID, null);
+      drafts.useLandingDraftStore
+        .getState()
+        .createDraftWithId(SOURCE_DRAFT_ID, null);
     });
 
     await act(async () => {

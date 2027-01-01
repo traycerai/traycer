@@ -50,6 +50,17 @@ describe("fetchClaimedComputers", () => {
     expect(init?.redirect).toBe("manual");
   });
 
+  it("keeps the viewer’s own claim separate from an earlier claimant", async () => {
+    const claims = [true, false].map((own) => ({
+      ...CLAIM,
+      own,
+    }));
+    stubFetch(async () => jsonResponse(200, { claims }));
+    await expect(
+      fetchClaimedComputers(BASE, TOKEN, ENVIRONMENT_ID, null),
+    ).resolves.toEqual({ kind: "ok", claims });
+  });
+
   it.each([
     [401, { kind: "unauthorized" }],
     [404, { kind: "not-found" }],

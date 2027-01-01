@@ -80,20 +80,9 @@ export type TierGroup = z.infer<typeof tierGroupSchema>;
  * The two answer different questions and must stay separate - a family word is
  * a vendor vocabulary guess, a pattern is exactly what the user typed.
  *
- * A plain `includes()` is wrong for short family names: `omp` is a substring of
- * "c-omp-uter" and `pi` of "co-pi-lot". The boundary is letter-vs-non-letter
- * rather than `\b` so digit-adjacent slugs still match - `gpt` must keep
- * matching `gpt4` and `gpt-4o`, which a token split on alphanumerics would have
- * broken.
- *
- * `family` is interpolated into a regular expression, so it is escaped first.
- * That was inert while the only families were the selection guide's own two
- * literals; it stopped being inert when the fallback tier rung began matching a
- * family the USER typed into a tier group. Unescaped, `.*` would match every
- * model in every catalog and `(a+)+$` would hang the fallback path on the input
- * that failed to match. Callers also lower-case `family` themselves for the
- * same reason the haystack is lower-cased: the boundary class is `[^a-z]`, so
- * an upper-case letter inside `family` could never match at all.
+ * Use lowercase inputs and letter boundaries to reject `omp` in computer and
+ * `pi` in copilot while accepting `gpt` in gpt4 and gpt-4o. Escape the family
+ * as a literal to prevent unintended matches and regex backtracking.
  */
 export function haystackHasFamilyWord(
   haystack: string,
@@ -143,10 +132,6 @@ export type TierModelIdentity = {
  * characters, not a catastrophic regex on the failure path. Placing each middle
  * piece at its LEFTMOST occurrence is exact for `*`-only globs, since a later
  * placement can only leave less room for the pieces after it.
- *
- * Not {@link haystackHasFamilyWord}, which stays the agent-selection guide's
- * whole-word family test. There is no word boundary here, by design: `*pi*`
- * matches "copilot", and the editor shows what a pattern really catches.
  */
 export function modelMatchesPattern(
   pattern: string,
@@ -160,7 +145,6 @@ export function modelMatchesPattern(
   );
 }
 
-/** The pattern lower-cased and split on `*`; `null` for a blank pattern. */
 function patternPieces(pattern: string): readonly string[] | null {
   const needle = pattern.trim().toLowerCase();
   if (needle.length === 0) return null;
@@ -193,12 +177,14 @@ function piecesMatchWhole(pieces: readonly string[], subject: string): boolean {
 
 /**
  * Every model of `catalog` that `pattern` matches, as ids, in the order they
- * are tried: an exact id first, then the rest in catalog order. `[]` when
- * nothing matches or the pattern is blank.
+ * are tried: an exact id first, then the rest in catalog order, with a
+ * `default` row last. `[]` when nothing matches or the pattern is blank.
  *
  * Exact first because a pattern that IS an id is the person naming one model,
  * and another model that only has that text as its display name must not go
- * ahead of it. The Model routing page numbers a pattern's matches with this,
+ * ahead of it. `default` last because it names no model: Claude lists it first
+ * and decides per account, and over time, what it runs. It still counts, for an
+ * account that offers the model through it alone. The Model routing page numbers a pattern's matches with this,
  * and the host tries them with this, so the two orders cannot differ.
  */
 export function resolveModelFamilyAgainstCatalog(
@@ -209,7 +195,11 @@ export function resolveModelFamilyAgainstCatalog(
   if (needle.length === 0) return [];
   const exact = catalog.find((model) => model.slug.toLowerCase() === needle);
   const ordered = exact === undefined ? [] : [exact.slug];
-  for (const model of catalog) {
+  const isDefault = (model: TierModelIdentity) => model.slug === "default";
+  for (const model of [
+    ...catalog.filter((entry) => !isDefault(entry)),
+    ...catalog.filter(isDefault),
+  ]) {
     if (ordered.includes(model.slug)) continue;
     if (modelMatchesPattern(pattern, model)) ordered.push(model.slug);
   }
@@ -267,11 +257,8 @@ export function failedModelRoutingIdentity(
  * A model is meant to be in one group. When more than one group matches it
  * anyway - a new release, a catalog the editor could not read, a policy saved
  * before patterns - the FIRST-LISTED group handles it, and
- * {@link findTierConflicts} is how a surface shows the overlap. This retires
- * the most-specific-match rule (D128), which existed because family WORDS
- * nested (`gpt` is a whole word in every codex slug, `spark` included). A
- * pattern is the user's own claim, the editor refuses a choice that would
- * overlap, and list order is the one tiebreak a user can see.
+ * {@link findTierConflicts} exposes overlaps. List order is visible even when
+ * the editor could not detect a conflict.
  *
  * In the PROTOCOL because three surfaces ask it and must not disagree: the
  * engine's hop, the destination menu behind it, and the settings ladder
@@ -299,14 +286,6 @@ export function findTierGroupForFailedTuple(
 /**
  * The group a failed tuple ROUTES to: its own group under the first-listed
  * match above, else the user's default group, else nothing.
- *
- * The default is a CONFIGURATION, not a guess. A model in no group used to be
- * a dead end for the "equivalent model" step - `no-group`, straight to the
- * next rung - and a user who had set up a group of models they were happy to
- * fall to had no way to say "and use that one for anything I haven't listed".
- * `defaultTierGroupId` is that sentence. It is consulted only when the
- * specific match finds nothing, so a model that IS listed keeps routing to its
- * own group even when a default is set.
  *
  * One function for both consumers - the engine's scoping and the frozen
  * error-card verdict ({@link tierGroupsNameDestinationFor}) - so the two cannot
@@ -526,13 +505,9 @@ export function findTierConflicts(
  * pattern". There is deliberately no reason for "in two tiers": a conflict is a
  * fact about the policy ({@link findTierConflicts}), not a verdict on a row.
  *
- * `already-tried` is not a property of the candidate either: it is a fact about
- * the traversal that is asking. It is in this union so a surface rendering "why
- * not" has ONE vocabulary; a caller with no traversal (the settings preview
- * passes no failed tuple and no tried set) simply never produces it, along with
- * `same-as-failed` and `tuple-unusable`, which are equally unreachable without
- * a chat. Those three staying in the union is deliberate: the copy exists on
- * both surfaces, so neither has to special-case a reason the other can emit.
+ * Share skip reasons between previews and live traversals. A match is
+ * already-tried when the caller marks its tuple as tried. An ordinary
+ * preview has no failed tuple to compare and builds no target tuple.
  *
  * IMPORTANT - this enum is the VOCABULARY, not the wire encoding. Response
  * fields carrying a reason are `z.string()` beside a rendered `label`, so a
@@ -595,12 +570,8 @@ export const fallbackPolicySchema = lazySchema(() =>
        * The group the "equivalent model" step uses for a model that is in NO
        * group, by id, or `null` for none - see {@link routeTierGroupForFailedTuple}.
        *
-       * `.default(null)` rather than required, for the reason the since-removed
-       * exclusion list carried one: a policy stored by a build that predates the
-       * field must still parse, and a required field would turn every such row
-       * into `storedPolicyUnreadable` on upgrade. The refinement below is at the
-       * OBJECT level because it relates two fields: the id has to name one of the
-       * groups beside it.
+       * Default to null so older policies still parse. Validate membership
+       * against the sibling groups at object level.
        */
       defaultTierGroupId: z.string().trim().min(1).nullable().default(null),
     })
@@ -711,9 +682,7 @@ export function createDefaultFallbackPolicy(): FallbackPolicy {
     returnToPreferred: "prompt",
     // Tier seeding owns the distinction between never seeded and user emptied.
     tierGroups: [],
-    // No groups, so no group to name. The host's tier seeding owns the seeded
-    // default, set alongside the seeded groups and only when the user has not
-    // chosen one; this bare default must not name a group that is not in it.
+    // Seed the default alongside groups only if the user has no choice set.
     defaultTierGroupId: null,
   };
 }
@@ -747,10 +716,7 @@ export const providersFallbackPolicyGetResponseSchema = lazySchema(() =>
     storedPolicyUnreadable: z.boolean(),
     // Derived from active traversals, never part of the persisted policy.
     inFlightCount: z.number().int().nonnegative(),
-    // Whose policy this is; see the schema. A host below 2.1 never says, and
-    // the 2.0 upgrade path answers `own` for it - which is what such a host
-    // means: it has no notion of a computer whose routing belongs to a team,
-    // so every policy it serves is the caller's own to change.
+    // Upgrade @2.0 to `own` because those hosts predate team policies.
     source: fallbackPolicySourceSchema,
   }),
 );
@@ -837,8 +803,8 @@ const FALLBACK_POLICY_REQUIRES_NEWER_CLIENT = {
 };
 
 /**
- * Which rungs can possibly help each failure reason - the parent plan's seeded
- * matrix, and the single source both the engine and the settings UI read.
+ * The fallback engine and manual rung UI share the eligible steps for
+ * each failure reason.
  *
  * The reasoning behind each row is "would the rung change the outcome?" rather
  * than "is the rung available?":
@@ -861,14 +827,8 @@ const FALLBACK_POLICY_REQUIRES_NEWER_CLIENT = {
  *
  * ## Why this lives in the protocol package
  *
- * It is not a wire schema and nothing sends it. It is here because it has two
- * readers that must agree and cannot import each other: the host engine, which
- * narrows a user's ladder per failure, and the GUI's per-failure overrides
- * matrix, which draws a chip per (reason, rung) cell and has to distinguish
- * "turned off" from "cannot help". A second copy on the GUI side would render
- * a policy the engine does not execute the first time a row moves, and the
- * divergence would show as chips that lie rather than as a failure anyone
- * notices.
+ * The host and GUI cannot import each other. Share the matrix so settings
+ * distinguishes disabled rungs from those the engine cannot use.
  *
  * `notify` never appears in a row. It is eligible for every reason that arms at
  * all, so listing it would say nothing; the ladder filter admits it
@@ -900,20 +860,12 @@ export const REASON_ELIGIBLE_RUNGS: Readonly<
  *
  * ## Why a total record and not a hand-kept set
  *
- * This decision used to live directly in a `ReadonlySet` literal, which made it
- * the ONE edit of a new reason's five that could be forgotten silently. The
- * other four are all exhaustive `Record`s or `switch`es and fail to compile when
- * skipped; a set does not, and the omission's effect is the largest of the five
- * - a reason that should arm nothing instead arms a traversal, and the user gets
- * a cancellable window whose only possible outcome is "Nothing else to try".
- * Missing a row here is now a type error like the rest.
+ * A total record makes a missing arming decision a type error when a reason is
+ * added.
  *
- * `"arms"` is not the same statement as a non-empty
- * {@link REASON_ELIGIBLE_RUNGS} row, which is why this is a second record rather
- * than a derivation from that one. `provider_connection_failed` arms with an
- * empty rung list on purpose (the transient pre-retry runs and the ladder
- * exhausts honestly to `notify`), so "no eligible rung" and "do not arm" have to
- * stay separately sayable.
+ * Keep arming separate from {@link REASON_ELIGIBLE_RUNGS}. Despite its
+ * empty row, a transient `provider_connection_failed` can arm retries
+ * before `notify` when the configured ladder includes it.
  *
  * ## The arguments behind the `"excluded"` rows
  *
@@ -963,10 +915,7 @@ const FALLBACK_REASON_ARMING: Readonly<
  * Reasons that arm NO traversal at all - not even a notify hold. The reasoning
  * per reason is on {@link FALLBACK_REASON_ARMING}, which this projects.
  *
- * Derived rather than declared, so the set cannot disagree with the record and a
- * new reason cannot reach it by omission. Built by filtering the taxonomy tuple
- * rather than by `Object.entries`, which would widen the key back to `string`
- * and force the exported type through a cast.
+ * Filter the taxonomy tuple to preserve the key type without a cast.
  */
 export const EXCLUDED_FALLBACK_REASONS: ReadonlySet<HostNotificationStoppedReason> =
   new Set(
@@ -1142,11 +1091,7 @@ export const providersFallbackPolicySetDowngradeV20ToV11 = defineDowngradePath<
 // down belongs to the settings surface and not to the engine's vocabulary or
 // to the batch-2 policy read.
 //
-// All three are ADDITIVE on the live line: none is in `RELEASED_FLOOR_METHOD_
-// NAMES` and none goes into `__fixtures__/released-baseline-surface.json`,
-// exactly as `providers.fallbackPolicy.get`/`.set` were kept out. A released
-// client never calls them; a host that predates them answers `unsupported`,
-// which is what the registry's `degrade` says.
+// Older hosts can return unsupported for these settings methods.
 // ---------------------------------------------------------------------------
 
 /**
@@ -1231,11 +1176,8 @@ export const providersFallbackPolicyResetResponseSchemaV10 = lazySchema(() =>
  *     status would go stale on screen with nothing to refresh it. Where a limit
  *     is the actual reason a candidate is out, `skipReason` already says so.
  *
- * `skipReason` is `z.string()` beside a rendered `skipLabel`, NOT
- * {@link tierRungSkipReasonSchema}, for the reason recorded on that enum: a
- * strict enum would fail the whole response on a client that has not heard of a
- * newly added reason, blanking a preview that was otherwise fine. Parse it with
- * that schema to branch; render `skipLabel` when it does not match.
+ * Parse skipReason with {@link tierRungSkipReasonSchema} to branch. Render
+ * skipLabel for unknown reasons so older clients keep the preview.
  *
  * Frozen: the `previewTierGroups@1.0` row, `harnessId` pinned to the ids the
  * 1.5.0 tags shipped. {@link tierCandidatePreviewSchemaV11} is the released 1.1
@@ -1266,8 +1208,8 @@ export type TierCandidatePreviewV10 = z.infer<
 >;
 
 /**
- * One model a row's pattern matched, in the provider's catalog order - which is
- * the order the walk tries them in - with its own verdict. `skipReason` /
+ * Each match has its own verdict. Try an exact ID first, then remaining
+ * matches in catalog order. `skipReason` /
  * `skipLabel` follow the row-level rule above: an open string beside a
  * host-rendered label.
  */
@@ -1380,11 +1322,8 @@ export type TierPreviewBlockedTuple = z.infer<
  * being read from the stored policy: the editor draws each row's verdict as it
  * is edited, and a preview of what is saved would lag every change by a save.
  *
- * Uncapped, deliberately. Each candidate costs a catalog read, so the temptation
- * is a `.max()` here - but the cost is already bounded by what this same user
- * can persist through `.set`, whose `tierGroups` is uncapped too. A cap only
- * here would produce a policy that can be saved and then not previewed, which is
- * a worse failure than a slow preview.
+ * A candidate can cost a catalog read. Keep groups uncapped like .set
+ * so a preview limit cannot exclude a saved policy.
  *
  * Frozen: the `previewTierGroups@1.0` request, whose rows need a non-blank
  * pattern.

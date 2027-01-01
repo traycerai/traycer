@@ -695,7 +695,6 @@ describe("useTerminalSessionHandle viewer intent", () => {
     expect(streams).toHaveLength(1);
     expect(streams[0].viewer).toBe("cache");
     expect(streams[0].closeCount).toBe(0);
-    // Mounting states no intent change: nothing is restated on the stream.
     expect(streams[0].frames).toEqual([]);
     expect(result.current?.store.getState().viewer).toBe("cache");
   });
@@ -729,14 +728,11 @@ describe("useTerminalSessionHandle viewer intent", () => {
       viewerFrame("cache"),
     ]);
     expect(handle.store.getState().viewer).toBe("cache");
-    // Still the one stream the tile opened with: no reopen in either
-    // direction, and the same handle throughout.
     expect(recorded.streams()).toHaveLength(1);
     expect(openStreams(recorded.streams())).toEqual([stream]);
     expect(stream.closeCount).toBe(0);
     expect(result.current).toBe(handle);
 
-    // A re-render with an unchanged intent restates nothing.
     rerender("cache");
     expect(stream.frames).toHaveLength(2);
   });

@@ -70,8 +70,6 @@ describe("landing draft runtime wiring", () => {
 describe("landing budget store import order", () => {
   it("store-first cold start: root read and reserve do not throw", async () => {
     vi.resetModules();
-    // Realistic entry: something that pulls the draft store (and therefore
-    // gc → budget) before anything else touches the budget module alone.
     const draft = await import("@/stores/home/landing-draft-store");
     const budget = await import("@/lib/composer/landing-image-budget");
 
@@ -103,10 +101,7 @@ describe("landing budget store import order", () => {
 
   it("budget-first then store: root read does not throw a TDZ ReferenceError", async () => {
     vi.resetModules();
-    // Reverse of cold-start: budget (or a consumer that only needs admission
-    // math) loads before the draft store ever registers the root source.
     const budget = await import("@/lib/composer/landing-image-budget");
-    // Before registration: empty, never a crash against an unregistered source.
     expect(budget.landingLiveImageRootHashes()).toEqual(new Set());
 
     const draft = await import("@/stores/home/landing-draft-store");
@@ -132,8 +127,7 @@ describe("landing budget store import order", () => {
 
   it("gc-first then store: reconcile-shaped live-root read stays safe", async () => {
     vi.resetModules();
-    // GC is the other mid-cycle importer of budget; loading it first used to
-    // be enough to hit a half-initialized store via the old static import.
+    // GC imports the budget module before the store registers its roots.
     const gc = await import("@/lib/composer/landing-image-gc");
     const budget = await import("@/lib/composer/landing-image-budget");
     expect(budget.landingLiveImageRootHashes()).toEqual(new Set());
@@ -155,7 +149,6 @@ describe("landing budget store import order", () => {
       activeDraftId: "gc-first-draft",
     });
 
-    // Same shape as reconcile(): read live roots after the store is up.
     expect(() => budget.landingLiveImageRootHashes()).not.toThrow();
     expect(budget.landingLiveImageRootHashes()).toEqual(new Set([liveHash]));
     // Touch a GC export so the import is not dead-code-eliminated and so a

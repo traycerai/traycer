@@ -13,7 +13,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 /**
  * What a fallback action did, or the reason it did nothing.
  *
- * One vocabulary across all three verbs rather than one enum each, because the
+ * Fallback verbs share one vocabulary because the
  * refusals are not verb-specific facts about the request - they are facts about
  * the traversal, and the same client menu can be looking at a traversal that
  * advanced under it whichever action it was about to send. Each verb documents
@@ -45,10 +45,10 @@ export const FALLBACK_ACTION_OUTCOMES = [
    */
   "no_active_traversal",
   /**
-   * The lease token is absent, foreign, or no longer live. Only
-   * `chat.fallback.chooseTarget`, and only from the grace-card menu, which
-   * holds a lease; the waiting-card menu carries no token because there is
-   * nothing to freeze.
+   * Only `chat.fallback.chooseTarget`. The `choosing` state requires a
+   * live lease. A waiting-card pick can proceed without one.
+   * A live lease requires its matching token, and a supplied token
+   * requires a live lease. Revoked leases also fail this check.
    */
   "choice_lease_stale",
   /**
@@ -57,12 +57,8 @@ export const FALLBACK_ACTION_OUTCOMES = [
    * failed attempt, a dispatch-holding traversal is live, or the replacement
    * turn could not be prepared. Only `chat.fallback.runManualRung`.
    *
-   * **The NEUTRAL residue, and it must be rendered as one.** It used to carry
-   * the advancement cases as well, so a card had exactly one string for "this
-   * chat has moved on" and printed it for a destination that had merely stopped
-   * validating - a cause the host had established nothing about. The two facts
-   * the host CAN prove now have their own values below; anything that reaches
-   * this one gets "that action isn't available right now" and nothing more.
+   * This outcome alone does not prove the chat advanced. Use neutral
+   * wording when no specific refusal detail is available.
    */
   "rung_unavailable",
   /**
@@ -75,14 +71,9 @@ export const FALLBACK_ACTION_OUTCOMES = [
    * client's `{ userMessageId, turnId }` pair against the chat's latest durable
    * attempt.
    *
-   * Deliberately the SAME word `chat.fallback.listTargets` already uses for the
-   * same fact - an ids mismatch against the chat's latest attempt. The two
-   * enums are separate types and could have spelled it differently. Only this
-   * one is rendered: the chooser reads the listing's outcome solely to decide
-   * whether to preselect from its rows (anything but `listed` opens on the
-   * tuple it was entered from) and draws no copy for it. One spelling keeps
-   * one meaning across both, so a surface that ever does render the listing's
-   * outcome cannot read the pair as two different situations.
+   * `chat.fallback.listTargets` uses the same outcome for an ID mismatch.
+   * Only the action outcome is displayed. The chooser preselects from the
+   * rows when `listed` and otherwise opens on the original tuple.
    */
   "attempt_not_latest",
   /**
@@ -106,9 +97,7 @@ export const FALLBACK_ACTION_OUTCOMES = [
    *
    * Distinct from `applied` because the two are opposite outcomes for the user:
    * `applied` means the chat is back on the preferred provider, this means it
-   * is still on the fallback. Answering `applied` here closed the banner over a
-   * chat that had not moved, with nothing anywhere saying why - which is what
-   * this arm exists to stop. Only `chat.fallback.returnToPreferred`.
+   * is still on the fallback. Only `chat.fallback.returnToPreferred`.
    */
   "return_unavailable",
 ] as const;
@@ -241,17 +230,9 @@ export const chatFallbackRunManualRungRequestSchema = lazySchema(() =>
        * The key is present on every rung and non-null on `switch` alone - see the
        * refinement below, which is what enforces the pairing.
        *
-       * A `rung`-discriminated union would carry that rule in the TYPE, and was
-       * rejected for what it costs the two peers, neither of which wants the
-       * fork: it splits {@link ChatFallbackRunManualRungRequest} into three
-       * branches, and both ends hold this request as ONE value. The GUI sends all
-       * three rungs through a single mutation and its `onSuccess` reads
-       * `variables.rung` and `variables.target` off the same object, after the
-       * surface that sent them has unmounted; the host resolver forwards
-       * `params.target` into the domain action without inspecting the rung at
-       * all. A union would make both of them narrow in order to read a field
-       * neither branches on, and it refuses exactly the same wire values this
-       * does - so the fork buys nothing at the boundary and costs at every read.
+       * One mutation serves every rung. On success it can read both fields
+       * even after the caller unmounts. The host forwards the target without
+       * branching on the rung.
        */
       target: chatRunSettingsSchemaPreUltracode.nullable(),
       /** The failed attempt's identity. Both fields, for the reason above. */
@@ -259,26 +240,10 @@ export const chatFallbackRunManualRungRequestSchema = lazySchema(() =>
       turnId: z.string().trim().min(1),
     })
     .superRefine((request, ctx) => {
-      // Both halves of the coupling, because both halves fail SILENTLY without it.
-      //
-      // `{ rung: "switch", target: null }` parsed and reached the engine, which
-      // had nothing to switch to and could only answer `rung_unavailable` - the
-      // NEUTRAL residue, whose entry in {@link FALLBACK_ACTION_OUTCOMES} promises
-      // the host is not claiming to know why. Spending it on a request that was
-      // malformed is exactly the conflation that value was split out to end, and
-      // it renders as "that action isn't available right now" over a menu the user
-      // just picked from.
-      //
-      // The other direction never even produced an outcome: `retry` re-sends the
-      // failed tuple and `wait_once` parks on that tuple's reset boundary, so both
-      // read the chat's own settings and DISCARD anything sent here. A client that
-      // believed it had chosen a destination would instead watch the chat carry on
-      // against the tuple that just failed, with no refusal to contradict it.
-      //
-      // Free to tighten only because nothing has shipped: `chat.fallback.*` is off
-      // the released floor and this is its first line, so no released peer can be
-      // emitting the combinations this now refuses. Once a release pins v1.0 the
-      // same edit becomes a breaking narrowing and needs a new major.
+      // A switch without a target would look like an unavailable action.
+      // Retry and wait_once use the failed tuple, so accepting a target
+      // would silently discard the user's choice. Reject both mismatches
+      // here. Narrowing a released request would require a new major.
       if (request.rung === "switch") {
         if (request.target === null) {
           ctx.addIssue({
@@ -368,8 +333,8 @@ export type FallbackRungRefusalKind = z.infer<
  * Why a manual rung was refused, beside the outcome that says it was
  * (`chat.fallback.runManualRung@1.1`).
  *
- * `kind` is an OPEN string, for the reason written at the top of this file and
- * on {@link fallbackTargetSkipSchema}: a strict enum is strict on the CLIENT,
+ * Keep `kind` open as in {@link fallbackTargetSkipSchema}. A strict
+ * enum would also constrain the client,
  * so a kind a released build has never heard of would fail the whole response
  * over a field that is only rendered. A client parses it with
  * {@link fallbackRungRefusalKindSchema}, maps the kinds it knows to its own
@@ -434,7 +399,6 @@ export const chatFallbackRunManualRungResponseSchema = lazySchema(() =>
       detail: fallbackRungRefusalDetailSchema.nullable(),
     })
     .superRefine((response, ctx) => {
-      // The two refusals a detail may ride on, and only those.
       const isRefusal =
         response.outcome === "rung_unavailable" ||
         response.outcome === "rung_target_unavailable";
@@ -457,12 +421,8 @@ export type ChatFallbackRunManualRungResponse = z.infer<
  * Outcomes: `applied`, `traversal_advanced`, `no_active_traversal`,
  * `return_unavailable`.
  *
- * `return_unavailable` answers `switch_back` alone, and only when the offer
- * closed with the chat NOT moved - the preferred tuple stopped validating, or
- * its settings commit threw. It is the opposite outcome to `applied` for the
- * user, which is why it is not folded into it: `applied` means the chat is back
- * on the preferred provider, this means it is still on the fallback and a
- * durable notice says why.
+ * Only `switch_back` can return `return_unavailable`. The chat stays on
+ * fallback with a durable notice. See {@link FALLBACK_ACTION_OUTCOMES}.
  *
  * A {@link fallbackTraversalRefSchema} like `cancel` and `chooseTarget`,
  * because the record it acts on is still live: a successful traversal whose
@@ -610,8 +570,7 @@ export const chatFallbackProceedV10 = defineRpcContract({
 /**
  * Why a target is not offered, or a note attached to one that is.
  *
- * An OPEN string beside a rendered label, not an enum, and the reason is the
- * one written at the top of this file: a strict enum is strict on the CLIENT,
+ * Keep `reason` open. A strict enum would also constrain the client,
  * so a reason a released build has never heard of would fail the whole
  * response - blanking an entire menu over one unrecognised row. `label` is
  * always safe to render verbatim; parse `reason` with
@@ -643,13 +602,9 @@ export type FallbackTargetSkip = z.infer<typeof fallbackTargetSkipSchema>;
  * mode, permission mode and agent mode. There is nothing for the engine to
  * re-derive, so there is no engine answer for a client to drift from.
  *
- * The model row is the opposite case, which is why it carries a `target` and
- * says "never reconstruct this client-side": it crosses to ANOTHER provider,
- * whose catalog may not offer the failed tuple's effort or fast mode at all, so
- * the engine re-derives both against the target's catalog and drops what does
- * not survive (reported in `warnings`). A client copying those fields across
- * would send a tuple the target cannot honour, and would go stale on the next
- * catalog change - the drift this method exists to remove.
+ * A model switch can cross providers. Use the engine's `target` from
+ * {@link fallbackModelTargetSchema} because the new catalog may require
+ * dropping effort or fast mode, as reported in `warnings`.
  *
  * So: the rule is not "clients never build tuples", it is "clients never build
  * a tuple whose fields the engine DERIVED". If a future profile row ever gains a

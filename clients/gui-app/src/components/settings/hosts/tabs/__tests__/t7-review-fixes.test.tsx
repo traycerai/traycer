@@ -214,7 +214,7 @@ function hangPut(
   return { release: (row) => release(savedOverride(row)) };
 }
 
-describe("T7 review fixes", () => {
+describe("host override saves, refreshes, and form switches", () => {
   it.each([
     { laterDraft: false, expectedRevision: "2" },
     { laterDraft: true, expectedRevision: null },

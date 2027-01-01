@@ -268,14 +268,15 @@ export function rateLimitModelSlugIsAlias(modelSlug: string): boolean {
 }
 
 /**
- * Whether a limited window's `family` gates the model described by
- * `modelTokens` (the union of its slug's and label's tokens).
+ * Whether a limited window's `family` gates the model named by `modelSlug`.
+ * The underlying matcher also accepts tokens from a GUI display label.
  *
  * `null` is a shared window and gates everything. Otherwise the window applies
  * when any INFORMATIVE family token appears among the model's tokens: "Fable"
  * -> `claude-fable-5`, "opus" -> `opus[1m]`, "Claude Opus" -> `claude-opus-4-7`
  * but NOT `claude-fable-5`. Purely numeric family tokens are version noise and
- * provider-generic tokens match everything, so both are ignored.
+ * provider-generic tokens can match unrelated families. Ignore both,
+ * except that a shared Claude/GPT pool keeps the family token `claude`.
  *
  * Every uncertain path INCLUDES the window - a family with no informative token
  * left, and a model that is only an unresolved alias. The asymmetry is
@@ -291,18 +292,13 @@ export function rateLimitModelSlugIsAlias(modelSlug: string): boolean {
  * from this whether to WAIT for a window, and the GUI renders from it what the
  * user is told about the same window. A divergence shows up as a chat that
  * waits on a limit the UI says does not apply.
- */
-/**
+ *
  * The SLUG-side wrapper, which is the shape both peers can always form: a model
  * is named by a bare slug on the host, and by a slug plus a display label in the
  * GUI.
  *
- * This exists so the host does not keep a private copy of the two-line wrapper.
- * It used to, and the GUI's agreement suite could only reproduce that copy
- * rather than call it - so a change to the host's own token derivation would
- * have left both suites green while the peers silently stopped meaning the same
- * thing. One exported implementation makes that drift impossible instead of
- * merely detectable.
+ * Use this same wrapper in the host and the GUI agreement tests. A test
+ * that copies the host logic cannot detect drift in token derivation.
  *
  * A `null` slug is unknown and therefore INCLUDES the window, the same
  * err-toward-the-blocker direction as every other uncertain path here.

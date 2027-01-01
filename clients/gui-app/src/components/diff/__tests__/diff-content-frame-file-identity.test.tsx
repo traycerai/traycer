@@ -1,14 +1,5 @@
-/**
- * `DiffContentFrame` is the shared host boundary behind every editable Diffs
- * surface (workspace file, single Git diff, bundle section). Before this,
- * only the bundle section's own outer wrapper (`DiffBundleFileSectionFrame`)
- * stamped `data-diff-find-file`/`data-bundle-diff-file-id` - a single-file
- * Git or workspace host carried only the generic `data-diffs-host` marker,
- * so neither automation nor the app's own find/focus/ownership logic could
- * bind to it unambiguously. This suite proves the shared `fileIdentity` prop
- * closes that gap and maps every host one-to-one, including a host an LRU
- * keep-alive tab hides (via CSS) rather than unmounts.
- */
+// Find, focus and automation need a unique fileIdentity on every workspace,
+// Git and bundle host, including retained tabs hidden by CSS.
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { DiffContentFrame } from "@/components/diff/diff-content-primitive";

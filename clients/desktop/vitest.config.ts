@@ -20,6 +20,7 @@ const DOM_TEST_FILES = [
 const projectExclude = [...configDefaults.exclude];
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   resolve: {
     alias: [

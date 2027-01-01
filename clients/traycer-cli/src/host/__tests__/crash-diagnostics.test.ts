@@ -730,7 +730,6 @@ describe("isWindowsSessionEndExit / isWindowsExternalTerminationExit", () => {
 
   it("counts only DBG_TERMINATE_PROCESS as an external termination", () => {
     expect(isWindowsExternalTerminationExit(0x40010004)).toBe(true);
-    expect(isWindowsExternalTerminationExit(1073807364)).toBe(true);
     expect(isWindowsExternalTerminationExit(0xc000026b)).toBe(false);
     expect(isWindowsExternalTerminationExit(0xffffffff)).toBe(false);
     expect(isWindowsExternalTerminationExit(1)).toBe(false);

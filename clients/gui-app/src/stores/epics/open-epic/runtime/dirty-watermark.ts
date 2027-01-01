@@ -2,10 +2,6 @@
  * The renderer's local divergence arithmetic: has the host seen everything this
  * replica has written?
  *
- * Re-homed verbatim from the open-epic closure. It is pure state-vector
- * comparison over base64 payloads and has no dependency on a store, a socket
- * or React - it only ever lived beside them.
- *
  * Read direction matters and is the reason nothing here rounds: coverage
  * decides whether local work is durable, so over-reporting dirty work costs a
  * redundant reconcile while under-reporting it would claim unsynced edits are

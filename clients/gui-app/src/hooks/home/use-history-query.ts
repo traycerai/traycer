@@ -30,6 +30,7 @@ import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-st
 import {
   useCloudEpicTasksQuery,
   type CloudEpicTasksFirstPageQuery,
+  type CloudEpicTasksQueryResult,
 } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -143,7 +144,7 @@ export interface UseHistoryQueryResult {
    * The read a list on screen makes of itself; see `refetchOnScreen` in
    * `useCloudEpicTasksQuery`.
    */
-  readonly refetchOnScreen: (minAgeMs: number) => Promise<unknown>;
+  readonly refetchOnScreen: CloudEpicTasksQueryResult["refetchOnScreen"];
   fetchNextPage: () => void;
   fetchAllItems: (
     signal: AbortSignal,

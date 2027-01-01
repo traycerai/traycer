@@ -100,8 +100,9 @@ rerun CI.
   hashes only the file it lints. `build` keeps the desktop renderer's
   React-compiled modules instead (`TRAYCER_REACT_COMPILER_CACHE_DIR`, read by
   `clients/desktop/scripts/react-compiler-plugin.ts`), keyed on each module's
-  code, the compiler options and `bun.lock`, so a renderer change recompiles
-  only the modules it changed. A failed compile is never stored. `test.yml`'s macOS
+  code, compiler options, configuration and installed compiler dependencies.
+  Both jobs can restore an older lock’s archive because each module checks
+  these inputs before reuse. A failed compile is never stored. `test.yml`'s macOS
   packaging job restores the same cache from `main` and never saves it; an
   entry is keyed on the module's path from the Vite root, so the Linux entries
   hit there. The build

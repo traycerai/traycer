@@ -10,8 +10,8 @@ import type { AmountMode } from "@/lib/layout/layout-values";
  * reader and a screen end up disagreeing.
  *
  * Remaining is the complement of the ROUNDED used percentage, not the rounding
- * of the complement: computed the other way, 33.4% used reads as 33% used and
- * 67% remaining, and the two numbers in one bar fail to add up.
+ * of the complement. Rounding both separately turns 33.5% used into 34%
+ * used and 67% remaining.
  */
 export function windowPercentText(
   usedPercent: number,

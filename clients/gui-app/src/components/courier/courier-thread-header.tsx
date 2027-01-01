@@ -46,8 +46,7 @@ interface ThreadHeaderFacts {
 /**
  * The line over a thread: its bot, which opens the bot's chat, and the
  * thread's title. A thread started from another thread names the whole way
- * there ({@link CourierThreadPathRow}). Nothing for any other chat. The
- * thread's Detailed view eye is under its composer, as every chat's is.
+ * there ({@link CourierThreadPathRow}). Nothing for any other chat.
  */
 export function CourierThreadHeader(props: {
   readonly taskId: string;

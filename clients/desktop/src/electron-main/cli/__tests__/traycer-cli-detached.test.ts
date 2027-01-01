@@ -54,14 +54,6 @@ interface SpawnCall {
 
 const spawnCalls: SpawnCall[] = [];
 let spawnedChild: FakeDetachedChild | null = null;
-// Set by a test to simulate a REAL spawn failure (e.g. ENOENT): Node emits
-// `error` on the child on the next tick after `spawn()` returns, not after
-// whatever the caller does next. Firing it from inside the mock itself,
-// synchronously with the child's creation, reproduces that timing - unlike
-// a test-driven `emit()` issued after the whole async spawn helper has
-// already resolved, which cannot tell "listener attached before the
-// production code's `await`s" from "listener attached after" (see the
-// `error`-surfacing test below).
 let nextSpawnErrorMessage: string | null = null;
 
 vi.mock("node:child_process", () => {
@@ -214,16 +206,9 @@ describe("spawnDetachedBundledTraycerCliJson", () => {
 
   it("surfaces a spawn error event through completion, not synchronously", async () => {
     const mod = await loadModule();
-    // A real ENOENT fires as an `error` event on the NEXT TICK after
-    // `spawn()` returns - not after the caller has gone on to do more
-    // async work. Scheduling it from inside the spawn mock itself, rather
-    // than emitting it by hand once `spawnDetachedBundledTraycerCliJson`
-    // has already resolved, is what actually exercises the production
-    // ordering: the `error` listener must be attached in the same
-    // synchronous stretch as `spawn`, before the `await stderrFile.close()`
-    // that follows it. An emitter `error` with no listener throws, so this
-    // also proves a listener was there in time - not just that a fake
-    // emitted-later event was eventually observed.
+    // ENOENT arrives on the next tick. Attach the error listener before
+    // awaiting stderrFile.close() or the unhandled event can throw.
+    // Emitting after the helper resolves would miss that race.
     nextSpawnErrorMessage = "spawn ENOENT";
 
     const run = await mod.spawnDetachedBundledTraycerCliJson<unknown>({

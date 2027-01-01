@@ -193,6 +193,84 @@ describe("HostPageConnection", () => {
     expect(resets).toHaveLength(1);
     expect(view.closes).toEqual([]);
     expect(connection.refusedByHost).toBe(false);
+    expect(connection.refusedOpeningPort("http://localhost:5173/")).toBe(5173);
+    expect(connection.refusedOpeningPort("http://localhost:4173/")).toBeNull();
+  });
+
+  it("does not identify a port when retries have mixed refusal or response data", async () => {
+    const { connection, client, view } = harness();
+    await dial(connection, view);
+    latestSession(client).emitFatalWithCode(
+      LOOPBACK_TARGET_REFUSED_CODE,
+      "refused",
+    );
+    const received = new Deferred<void>();
+    await connection.connect(
+      LOCALHOST,
+      {
+        ...idleHandlers(),
+        onData: () => received.resolve(undefined),
+      },
+      view,
+    );
+    const session = latestSession(client);
+    session.emit({ kind: "accept", hasBinaryPayload: false }, null);
+    session.emit({ kind: "data", hasBinaryPayload: true }, Uint8Array.of(1));
+    await received.promise;
+    session.emitFatalWithCode(LOOPBACK_TARGET_REFUSED_CODE, "late refusal");
+
+    expect(connection.refusedOpeningPort("http://localhost:5173/")).toBeNull();
+  });
+
+  it("requires every attempt to refuse the same host and port", async () => {
+    const dropped = harness();
+    await dial(dropped.connection, dropped.view);
+    latestSession(dropped.client).emitFatalWithCode(
+      LOOPBACK_TARGET_REFUSED_CODE,
+      "refused",
+    );
+    await dial(dropped.connection, dropped.view);
+    expect(
+      dropped.connection.refusedOpeningPort("http://localhost:5173/"),
+    ).toBeNull();
+    latestSession(dropped.client).emitClosed(CALLER_CLOSED);
+    expect(
+      dropped.connection.refusedOpeningPort("http://localhost:5173/"),
+    ).toBeNull();
+
+    const changedTarget = harness();
+    await dial(changedTarget.connection, changedTarget.view);
+    latestSession(changedTarget.client).emitFatalWithCode(
+      LOOPBACK_TARGET_REFUSED_CODE,
+      "refused",
+    );
+    await dialAt(changedTarget.connection, changedTarget.view, {
+      ...IPV6,
+      port: 5173,
+    });
+    latestSession(changedTarget.client).emitFatalWithCode(
+      LOOPBACK_TARGET_REFUSED_CODE,
+      "refused",
+    );
+    expect(
+      changedTarget.connection.refusedOpeningPort("http://localhost:5173/"),
+    ).toBeNull();
+  });
+
+  it("identifies the port when both matching opening attempts refuse", async () => {
+    const { connection, client, view } = harness();
+    await dial(connection, view);
+    latestSession(client).emitFatalWithCode(
+      LOOPBACK_TARGET_REFUSED_CODE,
+      "refused",
+    );
+    await dial(connection, view);
+    latestSession(client).emitFatalWithCode(
+      LOOPBACK_TARGET_REFUSED_CODE,
+      "refused",
+    );
+
+    expect(connection.refusedOpeningPort("http://localhost:5173/")).toBe(5173);
   });
 
   it("opens a new stream for the next connection after the link drops", async () => {

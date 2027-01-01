@@ -1517,7 +1517,6 @@ describe("<SandboxTileStateFrame /> on a row that advertises capacity waiting", 
 });
 
 describe("<SandboxTileStateFrame /> while the host lists catch up with a wake", () => {
-  /** The directory says `state`; the sandbox's own row says `rowState`. */
   function setRowAheadOfDirectory(
     state: HostSandboxState,
     frozen: boolean,

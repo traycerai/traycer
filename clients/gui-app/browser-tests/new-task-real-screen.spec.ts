@@ -326,7 +326,6 @@ function controlProblems(drawn: readonly Frame[]): string[] {
       );
     }
   }
-  // The sweep reaches the canvas strip: the chat's tab and a strip action.
   const loadedKeys = [...loaded.keys()];
   expect(loadedKeys, "the chat's tab is in the sweep").toContain("strip/tab#0");
   expect(
@@ -520,7 +519,6 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
   // are whole in every frame.
   const first = frames.findIndex((frame) => frame.shell);
   expect(first).toBeGreaterThanOrEqual(0);
-  // The frame after the press is the first with the shell.
   expect(frames[first].stage).toBe("pre-ack");
   expect(
     frames.slice(0, first).map((frame) => frame.stage),

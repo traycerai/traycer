@@ -1,7 +1,3 @@
-/**
- * Regression suite for the pane opener's filtering, ranking, split-pane focus,
- * browser empty-state parity, and whitespace-only root query contracts.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import {
@@ -579,7 +575,7 @@ describe("PaneOpener whitespace-only root query", () => {
     ).toEqual([
       "Bots",
       "Threads",
-      "Workers",
+      "Workers in 3D",
       "Office",
       "Files",
       "Diff",

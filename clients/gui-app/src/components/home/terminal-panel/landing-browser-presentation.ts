@@ -3,15 +3,8 @@ import type { LandingBrowserTabRef } from "@/stores/home/landing-panel-store";
 import { LANDING_BROWSER_WATCHED_HOST_CAP } from "./landing-browser-open-reservations";
 import { defaultLandingBrowserTitle } from "./use-landing-browser-reconciliation";
 
-/**
- * Re-exported, not defined here.
- *
- * The cap is an invariant of the reservation SET - `reserve` decides and
- * inserts against it in one synchronous step - so it lives with the set, which
- * every jsdom suite's setup imports and which must therefore stay a leaf. It
- * is re-exported because this module is where the bound is read from: the
- * selector below spends it, and its callers have always taken it from here.
- */
+// Keep the cap in the React-only reservation module so jsdom setup can
+// reset holds without importing the selector's dependencies.
 export { LANDING_BROWSER_WATCHED_HOST_CAP };
 
 /**
@@ -112,32 +105,14 @@ export function landingBrowserWatchedHostIds(args: {
   // is worse than the leak, so nothing already accepted may be evicted by
   // anything below.
   //
-  // Ordering it after the target was a real defect and not a hypothetical: at
-  // the cap's worth of pending devices with the target elsewhere, the target
-  // took a slot and the last accepted open was dropped.
-  //
   // NOT capped here, and that is deliberate. The cap belongs where the set is
   // MUTATED - `reserveLandingBrowserOpen` decides and inserts in one
   // synchronous step, so `size <= cap` is an invariant of the set rather than a
   // claim about its callers, and truncating here could only ever undo an
   // admission that had already been granted.
-  //
-  // A backstop whose failure mode IS the catastrophe it guards against is
-  // worse than none: the previous shape broke the loop at the cap, so a
-  // pending set that ever exceeded it lost an accepted hold - silently, and
-  // chosen by sort order rather than by age. If this list is somehow over the
-  // budget, this window now holds one stream too many, which is bounded and
-  // recoverable; it never drops a device that is still answering.
-  //
-  // What the bound is worth stating plainly, because the version this replaces
-  // was argued rather than counted: "an open is only dispatched against a
-  // device the panel had mounted, so this is a subset of what the cap already
-  // allowed" was FALSE. Being mounted at DISPATCH says nothing about the union
-  // of devices mounted at DIFFERENT times - opens on different devices run
-  // concurrently by design and nothing times them out, so twelve successive
-  // targets held twelve streams and kept all twelve after a background. That
-  // is the entire per-window allowance, spent on exactly the later canvas tile
-  // or panel this release exists to protect.
+  // Opens can outlive several target changes, so the devices mounted at any
+  // one time cannot bound all pending opens. If the set exceeds the cap,
+  // retain the extra streams until settlement to avoid losing accepted opens.
   for (const hostId of args.pendingOpenHostIds) add(hostId);
   if (args.paneVisible && watched.length < LANDING_BROWSER_WATCHED_HOST_CAP) {
     add(args.targetHostId);

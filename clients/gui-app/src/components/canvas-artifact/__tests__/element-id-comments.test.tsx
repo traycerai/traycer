@@ -471,5 +471,3 @@ describe("a lost save the board later refuses", () => {
     expect(screen.getAllByRole("article")).toHaveLength(1);
   });
 });
-
-/** `<p><b>…` markup whose first `<b>` cannot take an attribute. */

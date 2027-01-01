@@ -21,19 +21,24 @@ import { serviceLabelFor } from "./label";
 import type { Environment } from "../runner/environment";
 import {
   createLinuxController,
+  linuxRemovalState,
   linuxServiceMayRespawn,
   linuxSystemdManagerAbsent,
   linuxUserManagerUnreachable,
 } from "./platforms/linux";
 import {
   createMacosController,
+  macRemovalSlotEmpty,
   macosServiceMayRespawn,
 } from "./platforms/macos";
 import {
   createWindowsController,
+  windowsRemovalSlotEmpty,
+  windowsCrashAncestryKnown,
   epochMicrosNow,
   type WindowsServiceController,
 } from "./platforms/windows";
+import { removalRecordsClear } from "../host/windows-restart-incumbent";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
   OS_HOME_PROBE,
@@ -114,7 +119,11 @@ export interface InstallServiceOptions {
 
 export interface UninstallServiceOptions {
   readonly label: ServiceLabel;
-  /** Full host uninstall can explicitly force the Windows teardown. */
+  /** The removal claim already stopped the host. A second stop could hit a successor. */
+  readonly removalStopped?: true;
+  /** Called immediately before the first change to the registration. */
+  readonly onRemovalStarted?: () => void;
+  /** An explicit forced uninstall must still refuse an unrelated successor. */
   readonly force?: true;
   /**
    * A host a person started in a terminal, found live under the caller's lock
@@ -124,9 +133,8 @@ export interface UninstallServiceOptions {
    * live beside it in one slot (a start declines to a live incumbent), so
    * there is nothing of the service's left to take down.
    *
-   * `null` when the caller read none, or when it takes the host down itself
-   * (`host uninstall --all`): the uninstall then also ends whatever the
-   * service runs, as it always has.
+   * `null` when the caller read none. Host removal first stops the
+   * identified host, then refuses a successor before deregistration.
    */
   readonly leaveForegroundRun: ForegroundHostRun | null;
 }
@@ -251,6 +259,8 @@ export interface RestartStop {
   readonly shutdownMode?: HostShutdownMode;
   readonly stopIntent?: StopIntentIdentity;
   readonly macosRawCooperativeStop?: true;
+  /** launchd's process for the job before the stop: the old supervisor. */
+  readonly macosSupervisor?: { readonly pid: number; readonly labelId: string };
   // True when the host could not be asked to stand down - its RPC endpoint
   // was unreachable, or it acknowledged the claim and then outlived its own
   // force-exit watchdog. The old process may still be running, so the
@@ -273,6 +283,8 @@ export type BeforeCooperativeCommit = () => Promise<
 >;
 
 export interface UpdateShutdownOptions {
+  /** The replacement may already have a successor, which must not be recycled. */
+  readonly restartForUpdate?: true;
   readonly shutdownMode?: HostShutdownMode;
   readonly expectedShutdownHost?: RestartTargetHost;
 }
@@ -280,8 +292,6 @@ export interface UpdateShutdownOptions {
 export interface StopServiceOptions extends UpdateShutdownOptions {
   /** Whether the stop precedes a swap from the staged host. */
   readonly stagedUpdate: boolean;
-  /** The forced update can start the agent without recycling a confirmed successor. */
-  readonly restartForUpdate?: true;
   readonly force: boolean;
   /** Announces a granted strict stop immediately before commit. */
   readonly onBeforeCooperativeCommit?: BeforeCooperativeCommit;
@@ -373,18 +383,13 @@ export interface ServiceController {
   // exists, and Desktop's `retireLegacyLabelRegistrations` only runs inside
   // a full SMAppService register cycle).
   //
-  // Best-effort by contract: never throws. A launchctl that hangs or cannot
-  // spawn reads as "not loaded" and the repair is skipped, exactly like the
-  // advisory probes in `uninstallService` / `assertNotDesktopAgentManaged`.
+  // Backend repair is best effort. If the Desktop agent ownership probe
+  // fails, skip repair. The surrounding removal transaction can still throw.
   retireCompetingRegistration(
     label: ServiceLabel,
   ): Promise<CompetingRegistrationRetirement>;
 }
 
-// Shared human-readable warning suffix for the host install/update
-// commands when the post-swap service action (start/restart/install)
-// fails. The host bytes are in place but the OS service didn't come
-// back up cleanly - direct the operator at the doctor.
 /**
  * The job a command's closing line names: the one the service manager runs
  * for this label, which on a Desktop-managed Mac is Desktop's agent, not the
@@ -404,6 +409,7 @@ export async function serviceJobIdFor(
   }
 }
 
+// After a swap, the host bytes can be installed even if service startup fails.
 export function formatServiceLifecycleWarning(
   action: "restart" | "start" | "install" | "none",
   error: string,
@@ -411,11 +417,6 @@ export function formatServiceLifecycleWarning(
   return `warning: service ${action} failed: ${error} - run 'traycer host doctor'`;
 }
 
-// Cross-platform service-controller facade. Lifted from the Desktop
-// implementation and re-shaped around the CLI's "manifest invokes the
-// CLI binary with `host start`" model - there is no Electron
-// `SMAppService` path here. The dispatch is fixed at construction time
-// so callers don't re-resolve per call.
 /**
  * Announce a deliberate stop before it happens, and withdraw the announcement
  * only when the host turns out to have SURVIVED it.
@@ -477,7 +478,7 @@ async function announceStop(
   // only thing telling it the death was asked for. Proceeding without it
   // means the kill lands, the supervisor reads a crash, and the host comes
   // back while `--force` reports success - the win32 failure mode, imported.
-  mode: "ordinary" | "force" | "cooperative-restart",
+  mode: "ordinary" | "force" | "cooperative-restart" | "removal",
 ): Promise<StopIntent | null> {
   const persisted = await writeStopIntent(environment, reason);
   if (persisted) return persisted;
@@ -493,6 +494,15 @@ async function announceStop(
       exitCode: 1,
     });
   }
+  if (mode === "removal") {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
+      message:
+        "Could not record the removal request. Check that the Traycer host directory is writable, then try again.",
+      details: { environment, reason },
+      exitCode: 1,
+    });
+  }
   const why =
     mode === "force"
       ? "a forced stop kills only the host process, so that record is the only thing that stops the supervisor bringing it back"
@@ -503,6 +513,47 @@ async function announceStop(
     details: { environment, reason },
     exitCode: 1,
   });
+}
+
+export async function canRequestCrashExit(
+  environment: Environment,
+  supervisor: number,
+): Promise<boolean> {
+  return (
+    process.platform !== "win32" ||
+    windowsCrashAncestryKnown(serviceLabelFor(environment), supervisor)
+  );
+}
+
+export async function removalSlotEmpty(
+  environment: Environment,
+  recovery: {
+    explain: (message: string) => void;
+    macScheduled: string;
+  } | null,
+): Promise<boolean> {
+  const explain = recovery?.explain ?? null;
+  if (!removalRecordsClear(environment)) return false;
+  if (process.platform === "win32")
+    return windowsRemovalSlotEmpty(serviceLabelFor(environment), explain);
+  if (process.platform === "darwin")
+    return macRemovalSlotEmpty(serviceLabelFor(environment), () =>
+      recovery?.explain(recovery.macScheduled),
+    );
+  return (
+    process.platform === "linux" &&
+    (await linuxRemovalState(serviceLabelFor(environment), null, explain)) !==
+      null
+  );
+}
+
+export async function announceRemoval(
+  environment: ServiceLabel["environment"],
+): Promise<(() => Promise<void>) | undefined> {
+  return undoUncommittedStop(
+    environment,
+    await announceStop(environment, "uninstall", "removal"),
+  );
 }
 
 function undoUncommittedStop(
@@ -555,10 +606,6 @@ async function retireIntentIfHostSurvived(
  * remove it only after a confirmed matching uninstall. Wrapped HERE, at the
  * production factory, so Linux/macOS/Windows emitters stay unchanged and no
  * future install/uninstall path can skip the transaction.
- *
- * Inner relative to `withStopIntent`: a stop-intent write still precedes the
- * OS uninstall, and the invocation record is removed only after that
- * uninstall resolves.
  */
 export function withCliInvocationRecord(
   controller: ServiceController,
@@ -597,11 +644,30 @@ export function withCliInvocationRecord(
       // it is `withStopIntent`'s own contract for any composition that lacks
       // this decorator, and a second cgroup read costs nothing.
       await assertNotInsideHostUnit();
+      const begin = options.onRemovalStarted;
       return runServiceUninstallWithInvocationRecord({
         environment: options.label.environment,
         hostHomeDir: hostHomeDir(options.label.environment),
         serviceLabel: options.label.id,
-        uninstall: () => controller.uninstall(options),
+        uninstall: async () => {
+          if (begin === undefined) return controller.uninstall(options);
+          // A preflight refusal inside the transaction leaves the live
+          // registration intact. Only a started teardown can make it stale.
+          let started = false;
+          try {
+            await controller.uninstall({
+              ...options,
+              onRemovalStarted: () => {
+                started = true;
+                begin();
+              },
+            });
+            return;
+          } catch (cause) {
+            if (started) throw cause;
+            return { refused: cause };
+          }
+        },
         waitMs: CLI_INVOCATION_TXN_WAIT_MS,
         pollIntervalMs: CLI_INVOCATION_TXN_POLL_MS,
       });
@@ -656,14 +722,10 @@ export function withStopIntent(
     // it (the process being retired) is silenced, and the one started after it
     // treats it as served and spawns normally. It then expires on its own.
     //
-    // The starts used to clear it in `finally`, on the reasoning that "a
-    // leftover intent would suppress the NEXT crash's recovery". The invocation
-    // cutoff had already made that false, and the clear was doing real damage:
-    // on win32 the killed host's supervisor SURVIVES as an orphan, and
-    // `restartService` returns once the replacement's `starting` marker is
-    // written - before it has spawned a child or published `pid.json`. Clearing
-    // there hands the old supervisor a window in which it sees neither intent
-    // nor an incumbent, and it relaunches. One restart, two hosts.
+    // On Windows the old supervisor can survive as an orphan. A restart
+    // can return after the replacement writes its starting marker but before
+    // it publishes pid.json. Clearing intent in that gap lets the orphan
+    // see no incumbent and launch a second host.
     //
     // Each route also carries the Linux self-protection guard, BEFORE its
     // announcement so a refusal leaves no record of a stop that never happened.
@@ -760,7 +822,7 @@ export function withStopIntent(
       // behind would tell that host's own supervisor its child's next exit
       // was asked for. Nor is any existing intent retired on a failure: it
       // is not this uninstall's.
-      if (options.leaveForegroundRun !== null) {
+      if (options.leaveForegroundRun !== null || options.removalStopped) {
         return controller.uninstall(options);
       }
       await announceStop(options.label.environment, "uninstall", "ordinary");
@@ -793,9 +855,8 @@ export function withStopIntent(
  * A launch (`start`, `restart`, the restart halves) would start or restart the
  * other home's host, and stopping this home's host for a restart that cannot
  * relaunch it would leave it down; so they are refused with the same sentence
- * as a registration. `retireCompetingRegistration` keeps
- * its never-throws contract and answers `not-applicable`: from this home there
- * is no registration of its own to repair.
+ * as a registration. `retireCompetingRegistration` returns `not-applicable`
+ * because this home has no registration of its own to repair.
  *
  * `relaunchRegistration` answers the backend's registration for this home
  * too. Its callers ask it before a launch, or after a launch went through,
@@ -889,6 +950,8 @@ export function withServiceHomeBinding(
 }
 
 /**
+ * Select the platform backend once per controller.
+ *
  * Decorator order is load-bearing: the invocation-record decorator is the
  * OUTER one. Its uninstall first validates the state directory and acquires
  * the record transaction, and either can fail before the OS backend is ever

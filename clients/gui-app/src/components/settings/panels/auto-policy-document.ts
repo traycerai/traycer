@@ -49,10 +49,6 @@ export function autoPolicyReadStateFor(
  * `pending` and `failed` collapse to the same answer for Save - "this window
  * cannot yet tell whether another device has moved the policy" - but they are
  * different sentences on screen, so the third state is not a boolean.
- *
- * It lives in this module rather than beside either component because BOTH the
- * row that drives the read and the dialog that gates on it need the name, and a
- * module exporting a component may export nothing else (see the header).
  */
 export type AutoPolicyOpeningRead = "pending" | "settled" | "failed";
 
@@ -335,9 +331,7 @@ export function autoPolicyByteLength(body: string): number {
 /**
  * Whether the record moved under the editor while it was open.
  *
- * The two `null` sides are NOT symmetric, and treating them as if they were is
- * what let a real overwrite through. `updatedAt: null` means two different
- * things depending on which side it is on:
+ * The two `null` sides are NOT symmetric:
  *
  * - **`currentUpdatedAt === null`** is "cannot tell". The protocol sends it both
  *   for a policy that was never saved and for one the host is serving from a
@@ -347,8 +341,6 @@ export function autoPolicyByteLength(body: string): number {
  * - **`loadedAt === null` with a concrete `currentUpdatedAt`** is the opposite:
  *   the editor opened on no policy, and there is one now. That is a CREATION by
  *   another device, and saving over it destroys a record this window never saw.
- *   It is exactly the case the refetch on open was added to catch, and the
- *   symmetric `null` check was swallowing it.
  *
  * `null -> null` stays `false`: nothing appeared.
  *

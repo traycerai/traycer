@@ -264,13 +264,11 @@ export class MobilePushRegistration {
   } | null = null;
   /**
    * `userId:deviceToken:<sorted muted set>` last accepted by the server (see
-   * `registrationKey`), or `null` when that is not known. A routine bearer
-   * rotation (which also fires the token-store change event) leaves all
-   * three unchanged, so it re-sends nothing; a provider-token rotation or a
-   * muted-set change is a mismatch, and every path that compares the key
-   * sends again. Resume periodically bypasses this key because the server can
-   * prune a row without notifying the app. Cleared while a request is on the wire and set only on an
-   * accepted response, so a failed or lost request stays a mismatch for the
+   * `registrationKey`), or null if unknown. Outside native binding a
+   * matching key skips registration after bearer rotation. A provider token
+   * or mute change alters the key. Resume can bypass it because the server can
+   * prune a row without notifying the app. Clear the key during a request
+   * and set it only on acceptance, so a failed or lost request leaves the
    * next edge to retry (see `registerCurrentToken`).
    */
   private lastRegisteredKey: string | null = null;
@@ -541,8 +539,8 @@ export class MobilePushRegistration {
     const credentials = commit.credentials;
     const familyId =
       credentials === null ? null : readAccessTokenFamilyId(credentials.token);
-    // A bearer without a family claim cannot be stamped for: the login before
-    // it closes as on sign-out, and this one registers on the released path.
+    // Without a family claim, close the previous login as on sign-out.
+    // Native registration cannot stamp the new login.
     const bound =
       credentials !== null && familyId !== null ? credentials : null;
     let result: {
@@ -1396,9 +1394,7 @@ export class MobilePushRegistration {
           return;
         }
         const familyId = readAccessTokenFamilyId(bearer);
-        // Only a login that cannot be bound (native unavailable at boot, or a
-        // bearer without a family claim) takes the released, unstamped path.
-        // A bindable one is stamped or sends nothing.
+        // Only non-native mode may send without a binding stamp.
         const bootId = await this.bindingBoot;
         if (bootId === null || this.bindingMode === null) return;
         if (this.bindingMode === "native" && familyId === null) return;
@@ -1652,9 +1648,8 @@ export class MobilePushRegistration {
       outcome !== "applied" &&
       !(nativeRegister !== null && outcome === "replay")
     ) {
-      // Only an applied write is what the server now holds. A replay or a
-      // superseded stamp sends again from the current native state at the
-      // next edge; anything else is a failure to show.
+      // Supersession and non-native replay leave the next edge to retry.
+      // Other refusals here are visible failures.
       if (outcome !== "replay" && outcome !== "superseded") {
         if (
           this.bearerToken === bearer &&
@@ -1819,13 +1814,9 @@ export class MobilePushRegistration {
     }
     if (bearer === null || token === null) return;
     try {
-      // This remove is the PRIMARY cleanup, not a nicety: plain sign-out is
-      // local-only (the credential is deleted, the session family is NOT
-      // revoked), so the retained bearer is normally still valid - which is
-      // exactly what lets this call succeed. If it fails, the row lingers
-      // deliverable until the family is revoked from the sessions panel, the
-      // token rebinds to another login, or authn's reaper collects it after
-      // the family's sessions expire.
+      // Local sign-out leaves the family live, so the retained bearer can
+      // still remove the row. Failure can leave it deliverable until family
+      // revocation, token rebinding or reaping after session expiry.
       const result = await this.options.removeToken(
         this.options.authnBaseUrl,
         bearer,

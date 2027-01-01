@@ -326,20 +326,12 @@ const EARLIER_INSTALL_ARRANGEMENT: Pick<
 const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
 
 /**
- * One translation per stored version, straight to this build's shape, and then
- * one step every translation shares: a rail still as an earlier build shipped
- * it moves to today's ({@link withFormerShippedRailMoved}).
- *
- * A version-0 launch with no legacy record either is a fresh install, and
- * the only launch that gets the shipped defaults as they are. 0 with a legacy
- * record and 1 are the same translation: a missing record is a v1.4.0 record
- * with no layout data in it, and both take the values that shipped in the
- * settings and sidebar records alongside. 7 is this store's own record from
- * before `sidebarStartCollapsed`, and 8 adds that field. Both use the earlier
- * defaults when translating their records. 9 and 10 are this shape before the
- * rail gained Bots and Threads. Anything else - a pre-release 2 to
- * 6, or a newer build's record after a downgrade - resets to the defaults
- * rather than guessing at a shape this build never defined.
+ * With no layout or legacy records, use fresh defaults. Otherwise a
+ * missing layout shares the v1 translation from settings and sidebar.
+ * Versions 7 and 8 use earlier defaults. Versions 9 and 10 predate the
+ * Bots and Threads rail. Move unchanged shipped rails after translation.
+ * Unknown versions, including newer builds after downgrade, reset to
+ * defaults because their shape is unknown.
  */
 interface LegacyLayoutSources {
   readonly present: boolean;

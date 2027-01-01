@@ -35,28 +35,20 @@ export function getAgentActivitySnapshot(localHostId: string | null): boolean {
   return false;
 }
 
-interface StoreHandle<State> {
-  readonly store: {
-    getState(): State;
-    subscribe(listener: (state: State, prevState: State) => void): () => void;
-  };
-}
-
 /**
  * Subscribe each live handle to a level predicate, firing `onChange` only when
  * that predicate flips. Membership churn is handled by the shared
  * `reconcileStoreSubscriptions`; this adds the per-handle activity edge.
  */
-function reconcileHandleSubs<H extends StoreHandle<State>, State>(
-  handles: readonly H[],
-  subs: Map<H, () => void>,
-  isActive: (state: State) => boolean,
+function reconcileHandleSubs(
+  handles: readonly ChatSessionStoreHandle[],
+  subs: Map<ChatSessionStoreHandle, () => void>,
   onChange: () => void,
 ): void {
   reconcileStoreSubscriptions(handles, subs, (handle) => {
-    let previousActive = isActive(handle.store.getState());
+    let previousActive = chatSessionActive(handle.store.getState());
     return handle.store.subscribe((state) => {
-      const nextActive = isActive(state);
+      const nextActive = chatSessionActive(state);
       if (nextActive === previousActive) return;
       previousActive = nextActive;
       onChange();
@@ -78,7 +70,6 @@ export function subscribeAgentActivity(
             (handle) => getChatSessionHandleHostId(handle) === localHostId,
           ),
       chatSubs,
-      chatSessionActive,
       onChange,
     );
     onChange();

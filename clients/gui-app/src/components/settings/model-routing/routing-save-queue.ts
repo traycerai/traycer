@@ -8,6 +8,8 @@ export interface RoutingSaved {
 
 export type RoutingWriteResult =
   | { readonly kind: "saved"; readonly saved: RoutingSaved }
+  /** The write was accepted, but the computer has not confirmed the policy. */
+  | { readonly kind: "accepted" }
   /** Someone else saved first; the store reads their values again. */
   | { readonly kind: "conflict"; readonly changedBy: string | null }
   /** Nothing was saved. */
@@ -26,19 +28,23 @@ export type RoutingWrite = (
   revision: number | null,
 ) => Promise<RoutingWriteResult>;
 
+type RoutingSaveOutcome =
+  | { readonly kind: "saved" }
+  | { readonly kind: "failed"; readonly message: string };
+
 export type RoutingSaveStatus =
   | { readonly kind: "idle" }
   | { readonly kind: "saving" }
-  | { readonly kind: "saved" }
+  | RoutingSaveOutcome
   | { readonly kind: "conflict"; readonly changedBy: string | null }
-  | { readonly kind: "failed"; readonly message: string }
   | {
       readonly kind: "unknown";
       readonly message: string;
       readonly sent: FallbackPolicy;
+      /** A match can confirm an earlier write while the latest edit was refused. */
+      readonly onMatch: RoutingSaveOutcome;
     };
 
-/** One write and the policy it sends. */
 interface QueuedWrite {
   readonly policy: FallbackPolicy;
   readonly write: RoutingWrite;
@@ -48,6 +54,8 @@ const UNCONFIRMED = "Couldn't confirm your changes were saved.";
 
 export interface RoutingSaveQueueState {
   readonly saved: RoutingSaved;
+  /** The last accepted policy still waiting for the computer to catch up. */
+  readonly accepted: FallbackPolicy | null;
   readonly status: RoutingSaveStatus;
   /** A write is out or waiting, so a re-read must not replace the page. */
   readonly busy: boolean;
@@ -62,10 +70,16 @@ export class RoutingSaveQueue {
   private state: RoutingSaveQueueState;
   private waiting: QueuedWrite | null = null;
   private inFlight = false;
+  private readDuringWrite: RoutingSaved | null = null;
   private readonly listeners = new Set<() => void>();
 
   constructor(saved: RoutingSaved) {
-    this.state = { saved, status: { kind: "idle" }, busy: false };
+    this.state = {
+      saved,
+      accepted: null,
+      status: { kind: "idle" },
+      busy: false,
+    };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -87,6 +101,14 @@ export class RoutingSaveQueue {
   }
 
   /**
+   * An overlapping read can replace the rollback value only on refusal.
+   * A success supersedes it and an uncertain write needs a fresh read.
+   */
+  rememberForRefusal(read: RoutingSaved): void {
+    if (this.inFlight) this.readDuringWrite = read;
+  }
+
+  /**
    * Takes in a read begun when the queue stood at `since`. False, with nothing
    * taken, once a write has gone since: the read may be older than it.
    */
@@ -97,7 +119,7 @@ export class RoutingSaveQueue {
   ): boolean {
     if (this.state !== since || this.inFlight || this.waiting !== null)
       return false;
-    this.update({ saved, status });
+    this.update({ saved, accepted: null, status });
     return true;
   }
 
@@ -121,23 +143,35 @@ export class RoutingSaveQueue {
             : "Couldn't save this change.",
       }));
     this.inFlight = false;
+    const rollback = this.readDuringWrite ?? this.state.saved;
+    this.readDuringWrite = null;
     const next = this.waiting;
     this.waiting = null;
     switch (result.kind) {
       case "saved":
-        this.update({ saved: result.saved });
+        this.update({ saved: result.saved, accepted: null });
         if (next !== null) {
           void this.send(next, false);
           return;
         }
         this.update({ status: { kind: "saved" }, busy: false });
         return;
+      case "accepted":
+        if (next !== null) {
+          this.update({ accepted: entry.policy });
+          void this.send(next, false);
+          return;
+        }
+        this.awaitConfirmation(entry.policy, { kind: "saved" });
+        return;
       case "abandoned":
         if (next !== null) {
           void this.send(next, afterLost);
           return;
         }
-        this.update({ status: { kind: "idle" }, busy: false });
+        if (this.state.accepted !== null)
+          this.awaitConfirmation(this.state.accepted, { kind: "saved" });
+        else this.update({ status: { kind: "idle" }, busy: false });
         return;
       case "conflict":
         this.update({
@@ -146,10 +180,21 @@ export class RoutingSaveQueue {
         });
         return;
       case "failed":
+        // A later refusal cannot undo a write the service already accepted.
+        if (this.state.accepted !== null) {
+          this.awaitConfirmation(this.state.accepted, result);
+          return;
+        }
         // With an earlier answer lost, only a read says what is saved.
         this.update({
+          saved: afterLost ? this.state.saved : rollback,
           status: afterLost
-            ? { kind: "unknown", message: UNCONFIRMED, sent: entry.policy }
+            ? {
+                kind: "unknown",
+                message: UNCONFIRMED,
+                sent: entry.policy,
+                onMatch: { kind: "saved" },
+              }
             : { kind: "failed", message: result.message },
           busy: false,
         });
@@ -160,9 +205,28 @@ export class RoutingSaveQueue {
           void this.send(next, true);
           return;
         }
-        this.update({ status: result, busy: false });
+        this.update({
+          status: { ...result, onMatch: { kind: "saved" } },
+          busy: false,
+        });
         return;
     }
+  }
+
+  private awaitConfirmation(
+    accepted: FallbackPolicy,
+    onMatch: RoutingSaveOutcome,
+  ): void {
+    this.update({
+      accepted,
+      status: {
+        kind: "unknown",
+        sent: accepted,
+        message: onMatch.kind === "failed" ? onMatch.message : UNCONFIRMED,
+        onMatch,
+      },
+      busy: false,
+    });
   }
 
   private update(change: Partial<RoutingSaveQueueState>): void {

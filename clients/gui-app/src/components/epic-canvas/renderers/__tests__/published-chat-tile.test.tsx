@@ -636,7 +636,6 @@ describe("PublishedChatTile - dead-tile host banner", () => {
     );
 
     const banner = screen.getByTestId("published-chat-dead-tile-chat-1");
-    expect(banner).not.toBeNull();
     // The Change host affordance, not just the banner chrome.
     expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
     // The banner sits ABOVE the transcript, not under it.
@@ -1041,7 +1040,6 @@ describe("PublishedChatTile - head-keyed refresh", () => {
     rerenderTile(rerender);
 
     const loadingView = screen.getByTestId("chat-tile-session-view");
-    expect(loadingView).not.toBeNull();
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
     expect(loadingView.textContent).toContain("A newer copy is being fetched.");
 
@@ -1085,7 +1083,6 @@ describe("PublishedChatTile - head-keyed refresh", () => {
     rerenderTile(rerender);
 
     const view = screen.getByTestId("chat-tile-session-view");
-    expect(view).not.toBeNull();
     expect(view.textContent).toContain("could not be fetched");
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
   });
@@ -1104,7 +1101,6 @@ describe("PublishedChatTile - head-keyed refresh", () => {
     rerenderTile(rerender);
 
     const view = screen.getByTestId("chat-tile-session-view");
-    expect(view).not.toBeNull();
     expect(view.textContent).toContain("A newer copy could not be read");
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
     // A copy is already on screen, so the replica fallback - which exists

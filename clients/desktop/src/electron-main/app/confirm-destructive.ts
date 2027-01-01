@@ -4,10 +4,9 @@ import { dialog, type MessageBoxOptions } from "electron";
  * A destructive or trust-changing action confirmed by the process that owns
  * the data.
  *
- * Main decides, not the renderer (browser security review, root cause C): a
- * forget-all, a per-site clear and a durable certificate trust were all
- * reachable from any code running in a renderer. The renderer may ASK; a native
- * dialog it cannot draw over or dismiss is what turns the ask into a decision.
+ * Treat renderer requests to forget logins, clear a site or trust a
+ * certificate permanently as unconfirmed. Main shows a native dialog
+ * that the renderer cannot draw over or dismiss.
  *
  * Cancel is both the default and the escape key's answer, so a dialog raced or
  * dismissed refuses.
@@ -20,19 +19,9 @@ export interface MainConfirmation {
 }
 
 /**
- * ASYNC, and awaited before the first mutation it authorises.
- *
- * Main owns every `browser.sessions` socket now (H10), including their ping and
- * pong: a modal `showMessageBoxSync` blocks this process's event loop for as
- * long as the dialog is open, and a dialog left up past the 60 s pong timeout
- * dropped every jar stream on the machine. Nothing runs between the answer and
- * the action because the caller awaits it and mutates next, not because the
- * loop was frozen.
- *
- * There is no synchronous form, on purpose. The download path had one, on the
- * belief that a save path must be chosen by a dialog inside `will-download`;
- * it is chosen from the Downloads folder there instead
- * (`browser-view/browser-download.ts`), and
+ * Await confirmation immediately before the first mutation. Main handles
+ * browser.sessions socket pings, so a synchronous dialog can block pongs
+ * past the 60 s timeout and drop every jar stream.
  * `browser-view/__tests__/no-sync-dialog.test.ts` fails on a synchronous
  * dialog anywhere on the browser plane.
  */

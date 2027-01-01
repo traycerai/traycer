@@ -46,11 +46,8 @@ vi.mock("../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../store/paths")>();
   return { ...actual, hostHomeDir: () => state.home };
 });
-// R3: `refuseUpdateOverUnstartableService` reads ownership through the gate
-// (`readWindowsServiceTaskOwnership`), not the removed
-// `readOwnServiceRegistrationDisabled`. `state.disabled` drives a caller task
-// whose `<Enabled>` matches it; only the disabled/not-disabled axis is this
-// file's concern (the not-owned axis is `update-service-unstartable.test.ts`'s).
+// Model a disabled caller task or an absent task. Ownership refusals
+// are covered in `update-service-unstartable.test.ts`.
 vi.mock("../../service/platforms/windows", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../service/platforms/windows")>();

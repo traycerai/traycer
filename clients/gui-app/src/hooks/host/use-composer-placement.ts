@@ -1,3 +1,4 @@
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useCallback, useMemo } from "react";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -16,9 +17,7 @@ export interface ComposerPlacement {
   /** The window's composer pin. Write it from the picker; read below for use. */
   readonly pin: SurfaceHostPin;
   /**
-   * READ scope: the client this composer's queries (catalog, mentions,
-   * workspace resolution, usage) run on. Mutable while following, which is
-   * correct for reads - they should re-point when derivation moves.
+   * Read queries follow changes to the displayed host.
    */
   readonly target: LandingPlacementTarget;
   /**
@@ -44,6 +43,7 @@ export interface LandingComposerPlacement extends ComposerPlacement {
   readonly named: boolean;
   /** `newBotHost` chose the host, and it does not serve the app. */
   readonly placedByRule: boolean;
+  readonly connecting?: boolean;
 }
 
 /**
@@ -54,29 +54,15 @@ export interface LandingComposerPlacement extends ComposerPlacement {
  * `overrideHostId` is a caller-supplied host that outranks the pin: the
  * new-conversation modal's row-scoped request names one, and the picker goes
  * inert for it. `null` means "this surface owns its placement": the
- * landing composer resolves its WINDOW-keyed pin ?? the rule of `newBotHost`
+ * landing composer resolves its WINDOW-keyed pin ?? its held computer ?? the rule of `newBotHost`
  * for a new task, given what is staged for `draftId` (this hook);
  * a task's New bot dialog resolves its draft's own host ?? the task's pin ??
  * the rule of `newBotHost` (`useEpicConversationPlacement` below).
  *
- * **Two clients, deliberately.**
- *
- * `target.client` addresses the tier that answered: a composer that is
- * unpinned - or pinned to a host that has died, which resolves the same way -
- * reads through the app-wide bound client and re-points when derivation moves;
- * one that anything else answered for reads that host.
- * That is right for queries and wrong for creates: the app-wide client rebinds IN
- * PLACE, so a multi-RPC submit chain (`epic.create` → `epic.createChat`) that awaits between steps can have later steps land
- * on host B against an epic created on host A. Nothing in the chain would
- * notice, because the client object never changed identity.
- *
- * `submitTarget.client` therefore resolves the RESOLVED host id, not the pin -
- * `useHostClientForHostId(resolvedHostId)` returns a pinned requester whose
- * `getActiveHostId()` is frozen to that id for life, so every RPC in a chain
- * provably targets the host the placement resolved, even while following. When
- * that host cannot be addressed at all the requester is `null`, which
- * `resolveLandingPlacement` refuses on - an honest refusal instead of a
- * silently re-pointed create.
+ * Reads may follow placement changes. Freeze the submit requester to the
+ * resolved host so a switch between `epic.create` and `epic.createChat`
+ * cannot split one submission across machines. Refuse an unaddressable
+ * target instead of redirecting the write.
  */
 export function useComposerPlacement(
   overrideHostId: string | null,
@@ -90,6 +76,7 @@ export function useComposerPlacement(
   );
   return {
     ...placement,
+    connecting: overrideHostId === null && pin.connecting,
     nothingCanTake: overrideHostId === null && pin.nothingCanTake,
     named: overrideHostId !== null,
     placedByRule:
@@ -155,12 +142,8 @@ function useComposerPlacementForPin(
   pinFollowsEffective: boolean,
 ): ComposerPlacement {
   const resolvedHostId = overrideHostId ?? pin.resolvedHostId;
-  // The read client addresses the host the chip is SHOWING: the resolved host
-  // when anything but `effective` answered, and the following (ambient) client
-  // - which IS the effective host - only when `effective` did, so that reads
-  // keep following a derivation move exactly as the chip does. A deposed pin
-  // has already re-resolved, so reading `selection` here would point every
-  // composer query at the dead machine.
+  // Follow the chip's resolution. The raw selection may name a dead host
+  // after the pin has fallen back.
   const hostClient = useHostClientForHostId(
     overrideHostId ?? (pinFollowsEffective ? null : pin.resolvedHostId),
   );
@@ -196,9 +179,10 @@ function useComposerPlacementForPin(
     }),
     [entries, isPinned, namedHostDead, readClient, resolvedHostId],
   );
+  const moving = useMovingHost(resolvedHostId);
   const submitTarget = useMemo<LandingPlacementTarget>(
-    () => ({ ...target, client: submitClient }),
-    [submitClient, target],
+    () => ({ ...target, client: moving ? null : submitClient }),
+    [moving, submitClient, target],
   );
   const followsEffective = overrideHostId === null && pinFollowsEffective;
   return { pin, target, submitTarget, hostLabelFor, followsEffective };

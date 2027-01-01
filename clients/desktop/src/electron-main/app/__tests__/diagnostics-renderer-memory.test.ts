@@ -98,7 +98,7 @@ describe("startRendererMemorySampler", () => {
   beforeEach(() => {
     // The real flag, not a mock: it is a one-way boolean and the sampler's
     // Sentry branch is exactly what these cases are about.
-    markSentryEnabled();
+    markSentryEnabled(vi.fn());
     vi.useFakeTimers();
     vi.mocked(app.getAppMetrics).mockReturnValue([]);
     electronState.live.length = 0;

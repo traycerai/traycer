@@ -511,8 +511,6 @@ describe("status polling while a computer's move runs", () => {
   });
 
   it("normal path: the planes flip before done, so the row clears while the move runs and the poll ends at done", async () => {
-    // The settle re-read answers running with the planes local, the next poll running
-    // with them moved, the one after done.
     const rig = mountStatuses([MOVED_HOST], (read) => {
       if (read === 1) return answer("local", null);
       if (read === 2) return answer("local", "running");

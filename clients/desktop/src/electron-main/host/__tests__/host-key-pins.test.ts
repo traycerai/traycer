@@ -334,11 +334,7 @@ describe("desktop host key pins", () => {
   });
 
   it("reports a first-sight pin the disk refused, and stays unpinned for the retry", async () => {
-    // A swallowed write logged a pin nothing persisted: `onPinWriteFailed`
-    // never ran, and the mutated in-memory map made every later read look
-    // pinned, so the retry the next registry read would perform could not
-    // happen and the pin was simply gone after a restart. TOFU protection for
-    // this host is the whole of what that costs.
+    // Caching a failed write blocks retry and loses TOFU on restart.
     storeState.saveError = new Error("EROFS: read-only file system");
 
     // Still admitted - nothing is pinned, so nothing disagrees.
@@ -376,10 +372,7 @@ describe("desktop host key pins", () => {
   });
 
   it("R3-9: two hosts' first-sight pins started before either load settles both survive", async () => {
-    // RULE: the load is memoised on the PROMISE, not on its settled result -
-    // two first-sight pins racing the same cold load must not let the second
-    // write clobber the first. Before the fix, both saw an empty map and the
-    // second save dropped the first pin.
+    // Share the pending load so racing writes preserve both hosts' pins.
     let releaseLoad: () => void = () => undefined;
     storeState.loadGate = new Promise<void>((resolve) => {
       releaseLoad = resolve;
@@ -399,9 +392,7 @@ describe("desktop host key pins", () => {
   });
 
   it("R3-10: two concurrent first-sight pins for the SAME host pin exactly one key and refuse the other", async () => {
-    // RULE: the enrolment race this pin exists to make one-shot must not be
-    // winnable twice. Before the fix both reads saw an unpinned host and the
-    // later `pin` overwrote the earlier key, so a raced impostor was trusted.
+    // Once one key wins the race, the other must not overwrite its pin.
     const surfaced: HostKeyPinMismatch[] = [];
     setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
     let releaseLoad: () => void = () => undefined;

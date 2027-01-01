@@ -551,7 +551,6 @@ describe("desktop app update UI", () => {
       expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
     });
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
-    // The event the deleted modal used to own now rides the gesture.
     expect(track).toHaveBeenCalledWith(AnalyticsEvent.UpdateRestartRequested, {
       source: "direct_ui",
     });

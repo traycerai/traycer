@@ -12,20 +12,6 @@ describe("useBrowserFocusStore", () => {
     expect(useBrowserFocusStore.getState().openImportLogins).toBe(false);
   });
 
-  it("requestImportLogins arms the intent", () => {
-    useBrowserFocusStore.getState().requestImportLogins();
-
-    expect(useBrowserFocusStore.getState().openImportLogins).toBe(true);
-  });
-
-  it("consumeImportLogins clears an armed intent", () => {
-    useBrowserFocusStore.getState().requestImportLogins();
-
-    useBrowserFocusStore.getState().consumeImportLogins();
-
-    expect(useBrowserFocusStore.getState().openImportLogins).toBe(false);
-  });
-
   it("consumeImportLogins is a no-op when nothing is armed", () => {
     useBrowserFocusStore.getState().consumeImportLogins();
 

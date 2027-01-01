@@ -966,9 +966,9 @@ function createDesktopTabsPersistenceController(
   let activeRoute: string | null = null;
   let latestSequence = 0;
   let acknowledgedSequence = 0;
-  // One floor spans negotiated handshake revisions, durable local write acks,
-  // and main snapshots actually applied to the local layout. The public move
-  // barrier only accepts an acknowledgement strictly above this floor.
+  // Track one floor across the handshake, durable writes and applied main
+  // snapshots. A write may acknowledge the floor captured before dispatch
+  // unchanged, but must never go below it.
   let revisionFloor = initialRevision;
   let pending: {
     readonly sequence: number;

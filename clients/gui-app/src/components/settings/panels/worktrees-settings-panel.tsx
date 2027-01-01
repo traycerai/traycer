@@ -103,6 +103,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ScriptsReviewDialog } from "@/components/workspaces/scripts-review-dialog";
 import { TeardownForceDeleteDialog } from "@/components/worktree/teardown-force-delete-dialog";
+import { WorktreeInsideDeleteDialog } from "@/components/worktree/worktree-inside-delete-dialog";
 import { WorktreePrPills } from "@/components/worktree/worktree-pr-metadata";
 import { type RepoScriptsSeed } from "@/components/workspaces/repo-scripts-form";
 import {
@@ -136,8 +137,11 @@ import { invalidateWorktreeListingAndBindingCaches } from "@/hooks/worktree/inva
 import {
   backgroundForegroundWorktreeDeleteForHost,
   clearSettledWorktreeDeleteSuccessesForHostIfQuiescent,
+  consentWithAnswer,
+  NO_WORKTREE_DELETE_CONSENT,
   summarizeWorktreeDeleteRuns,
   useWorktreeDeleteRun,
+  type WorktreeDeleteConsent,
   type WorktreeDeleteRunState,
 } from "@/components/settings/panels/use-worktree-delete-run";
 import { WorktreeDeleteProgressStrip } from "./worktree-delete-progress-strip";
@@ -147,6 +151,7 @@ import { WorktreeAutoCleanupChip } from "@/components/settings/panels/worktree-a
 import { WorktreeAgentCreateChip } from "@/components/settings/panels/worktree-agent-create-chip";
 import { WorktreeRecoverMissingChip } from "@/components/settings/panels/worktree-recover-missing-chip";
 import { WorktreeCleanupHistory } from "@/components/settings/panels/worktree-cleanup-history";
+import { setBotConfirmSkipped } from "@/stores/task-bots/bot-rules-list-store";
 import { useWorktreeCleanupViewStore } from "@/stores/settings/worktree-cleanup-view-store";
 import { WorktreeListRenderProfiler } from "@/components/settings/panels/worktree-list-render-profiler";
 import {
@@ -378,13 +383,8 @@ function WorktreesToolbar(props: {
     timeoutMs: WORKTREES_REFRESH_TIMEOUT_MS,
   });
 
-  // One toolbar at every width, including a phone. Policy chips, selection,
-  // and refresh stay on the action row with the age stamp. Search, filter,
-  // and sort are the grid under that row.
   return (
     <div className="@container/worktrees-toolbar flex min-w-0 max-w-full flex-col gap-2 border-b border-border/40 px-5 py-2.5">
-      {/* The host's policy chips lead, and wrap onto their own line with the
-          row at narrow widths. */}
       <div className="flex max-w-full flex-wrap items-center gap-2">
         {policies}
         <div
@@ -474,10 +474,8 @@ function WorktreesFilterControls(props: {
   readonly filters: WorktreesFilterState;
 }): ReactNode {
   const { filters } = props;
-  // Search fills the row at every width. Filter and sort share the next row:
-  // equal columns while the toolbar is narrow, with inactivity on a row of its
-  // own, and each control's own label width once it is wide. The empty last
-  // column keeps the three from stretching across the page.
+  // The empty last column keeps the three controls from stretching across the
+  // wide grid.
   return (
     <div className="grid min-w-0 grid-cols-1 items-center gap-2 @xs/worktrees-toolbar:grid-cols-2 @lg/worktrees-toolbar:grid-cols-[auto_auto_auto_minmax(0,1fr)]">
       <WorktreesSearchField
@@ -723,12 +721,8 @@ function WorktreesBody(props: {
 }): ReactNode {
   const { client, openStreamTransport, hostId, scope, onOpenHistory } = props;
   const reachability = useHostReachability(hostId ?? "");
-  // Two reachability opinions used to disagree here. `useHostReachability` is
-  // the TAB-binding check and can call a host reachable that this settings
-  // scope cannot dial (a registry row with no websocket URL), which surfaced
-  // as a bogus "Sign in to manage worktrees" on a host that was simply not
-  // routable from here. The scope's verdict wins: it is the one that knows
-  // whether a client exists.
+  // Tab reachability alone can include a registry host without a websocket URL.
+  // The settings scope must also have a usable client.
   const scopeUsable = isHostScopeUsable(scope.status);
   const reachable =
     scopeUsable && hostId !== null && reachability.status === "reachable";
@@ -792,9 +786,8 @@ function WorktreesBody(props: {
     ),
     onRefresh,
     // Only the explicit Refresh mutation locks the button - NOT enrichment.
-    // A cold fleet enriches for tens of seconds; gating on that stranded the
-    // manual escape hatch (and the "Updated Xm ago" label) for the whole
-    // convergence, which is exactly when the user most wants to re-pull.
+    // A cold fleet can take tens of seconds to enrich. Keep manual refresh
+    // available throughout.
     refreshing: listing.isRefreshPending,
     canRefresh,
     lastUpdatedAt: listing.lastUpdatedAt,
@@ -886,22 +879,9 @@ function WorktreesBody(props: {
           filters={null}
         />
       ) : null}
-      {/* The gate owns every state where the scope has no client: it names
-          the host, distinguishes deregistered from unroutable, and offers the
-          way back to the active host — the old `hostId === null` branch
-          flattened all of that into "Select a host". The reachability/listing
-          content renders as the gate's CHILDREN (not beside it) so the list —
-          a script review mid-read, an armed delete, selection and collapse
-          state — is preserved through a transient same-host disconnect
-          instead of being unmounted, exactly as the other host-scoped panels
-          do. The partial-listing banner is a child too: today it could not
-          outlive a disconnect either way (a scope with no client drops the
-          listing data, and `isPartial` with it — measured), but it is
-          host-scoped content, and behind the boundary its concealment stays
-          correct even if the listing cache ever learns to survive a client
-          loss. A usable scope is `following` or `ready`, both of which
-          require a resolved host, so no "Select a host" branch is needed
-          inside. */}
+      {/* Let the gate distinguish removed hosts from unreachable ones. Keep
+          the listing inside it to preserve selection, review and delete state
+          during same-host disconnects and hide any cached partial banner. */}
       <HostScopeGate
         scope={scope}
         skeleton={
@@ -1745,7 +1725,7 @@ export function WorktreesList(props: {
       start(
         kept[0],
         reviewedScriptsByPath.get(kept[0].worktreePath) ?? null,
-        false,
+        NO_WORKTREE_DELETE_CONSENT,
       );
     } else if (kept.length > 1) {
       startBatchBackgrounded(kept, reviewedScriptsByPath);
@@ -1854,9 +1834,6 @@ export function WorktreesList(props: {
       }),
     [virtualItems, flatItems],
   );
-  // Report only when the on-screen SET actually changes. `onScreenPaths` gets a
-  // fresh identity on every scroll tick (a new `virtualItems`), so guard on the
-  // joined value to avoid re-reporting an unchanged set; the owner also debounces.
   const onScreenPathsKey = onScreenPaths.join("\n");
   const lastReportedPathsRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1883,12 +1860,12 @@ export function WorktreesList(props: {
           confirmed={confirmed}
           run={run}
           reviewedScriptsByPath={reviewedScriptsByPath}
-          onForceDelete={(target, scripts) => {
+          onAnswer={(target, scripts, consent) => {
             if (!canEditNow()) return;
             close();
-            start(target, scripts, true);
+            start(target, scripts, consent);
           }}
-          onDismissForceDelete={close}
+          onDismissQuestion={close}
           onCloseProgress={handleCloseModal}
         />
 
@@ -2136,36 +2113,54 @@ function WorktreeDeleteForegroundSurface(props: {
   readonly confirmed: WorktreeHostEntry | null;
   readonly run: WorktreeDeleteRunState | null;
   readonly reviewedScriptsByPath: ReadonlyMap<string, WorktreeEntryScripts>;
-  readonly onForceDelete: (
+  readonly onAnswer: (
     target: WorktreeHostEntry,
     scripts: WorktreeEntryScripts | null,
+    consent: WorktreeDeleteConsent,
   ) => void;
-  readonly onDismissForceDelete: () => void;
+  readonly onDismissQuestion: () => void;
   readonly onCloseProgress: () => void;
 }): ReactNode {
-  const { canEdit, confirmed, run, onDismissForceDelete } = props;
-  const holders = run?.pendingBusyHolders ?? null;
-  const needsConsent = holders !== null && holders.length > 0;
-  // A busy result asks for a new delete that stops holders. Dismiss just
+  const { canEdit, confirmed, run, onDismissQuestion } = props;
+  const viewerId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const question = run?.question ?? null;
+  // A question asks for a new delete with one more consent. Dismiss just
   // that offer from the run store, leaving active streams and progress alone.
   useLayoutEffect(() => {
-    if (needsConsent && !canEdit) onDismissForceDelete();
-  }, [needsConsent, canEdit, onDismissForceDelete]);
+    if (question !== null && !canEdit) onDismissQuestion();
+  }, [question, canEdit, onDismissQuestion]);
   if (confirmed === null || run === null) return null;
-  if (needsConsent) {
+  if (question !== null) {
     if (!canEdit) return null;
+    const answer = (always: boolean): void =>
+      props.onAnswer(
+        confirmed,
+        props.reviewedScriptsByPath.get(confirmed.worktreePath) ?? null,
+        consentWithAnswer(run.consent, question, always),
+      );
+    if (question.kind === "busy")
+      return (
+        <TeardownForceDeleteDialog
+          open
+          worktreeLabel={branchLabel(confirmed)}
+          holders={question.holders}
+          onConfirm={() => answer(false)}
+          onDismiss={onDismissQuestion}
+        />
+      );
     return (
-      <TeardownForceDeleteDialog
-        open
+      <WorktreeInsideDeleteDialog
         worktreeLabel={branchLabel(confirmed)}
-        holders={holders}
-        onConfirm={() => {
-          const scripts =
-            props.reviewedScriptsByPath.get(confirmed.worktreePath) ??
-            confirmed.scripts;
-          props.onForceDelete(confirmed, scripts);
+        refusal={question.refusal}
+        onConfirm={() => answer(false)}
+        onAlwaysAllow={() => {
+          if (viewerId !== null)
+            setBotConfirmSkipped(viewerId, "inner-worktrees", true);
+          answer(true);
         }}
-        onDismiss={onDismissForceDelete}
+        onDismiss={onDismissQuestion}
       />
     );
   }
@@ -3066,9 +3061,7 @@ function WorktreeTaskAssociation(props: {
  * True-AND Task merge rollup - a QUIET caption beside a resolved Task chip, never
  * a colored Badge: the row's own worktree tier pill is the row's one loud signal,
  * and this rollup speaks to the Task's aggregate progress across every worktree it
- * owns, a different scope that must not compete with or be mistaken for that pill
- * (it previously reused the tier pill's exact green/GitMerge treatment for
- * `merged`, which read as a second worktree-tier signal). Plain muted text, no
+ * owns. Keep it distinct from the worktree pill. Plain muted text, no
  * icon, no border/background. The caption leads with "Task" so it is not read
  * as that row's tier. `Merged` means every owned branch - the superproject
  * binding branch and each
@@ -3316,6 +3309,7 @@ function WorktreeScriptReviewDialog(props: {
       path={{ label: "Worktree path", value: target.worktreePath }}
       scriptSeed={props.scriptSeed}
       seedPending={false}
+      followSeed={false}
       errorNote={null}
       scriptsNote={null}
       repositoryDefaultsSlot={null}

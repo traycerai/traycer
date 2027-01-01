@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   chmodSync,
   existsSync,
@@ -23,22 +24,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Environment } from "../../runner/environment";
 import type { CliInstallSource } from "../../manifest/cli-manifest";
 
-// `store/paths` binds its home root from `os.homedir()` at module load -
-// mirror the established pattern
-// (`commands/__tests__/cli-finalize-upgrade.test.ts`) so each test's dynamic
-// import of `../well-known-cli` (and the `../paths` it pulls in) binds to a
-// fresh tmp HOME instead of the real one.
+// Keep each test's CLI files in its own temporary home.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-// `node:sea` is absent under interpreter runs (bun, tsx); `isPackagedRun` in
-// `well-known-cli.ts` treats an import failure as "not packaged". Mock it
-// with mutable state so individual tests can flip "packaged" on and off -
-// mirrors `service/__tests__/cli-binary.test.ts`, which mocks the same
-// module for the same reason.
+// Simulate both packaged and interpreter runs without a packaged CLI.
 const seaState = vi.hoisted(() => ({ current: false }));
 vi.mock("node:sea", () => ({ isSea: () => seaState.current }));
 
@@ -62,35 +55,14 @@ const renameControl = vi.hoisted(() => ({
 const RACE_REPLACEMENT_MTIME = vi.hoisted(
   () => new Date("2099-06-15T12:00:00.000Z"),
 );
-// Lets the mtime-mirroring race test (Fix 2: `stageWellKnownCliBinary` stats
-// `source` on BOTH sides of the copy) intercept exactly one `copyFile` call
-// by its `src` path. After performing the REAL copy - so the staged file
-// gets the ORIGINAL bytes, exactly like a copy that started just before an
-// installer landed - it atomically replaces the source out from under it
-// (write to a sibling temp path, stamp it with the distinctive mtime above,
-// then `rename` over the source), which changes ino/dev/mtimeMs the same
-// way a package manager's atomic install would. Cleared after it fires once
-// so it never fires for any OTHER `copyFile` call in the same or a later
-// test. Every other test in this file leaves `raceSourcePath` null, so
-// every `copyFile` call is a plain passthrough.
+// Copy the original bytes, then replace the source once by atomic rename.
+// This simulates a package install between the two source stats.
 const copyFileControl = vi.hoisted(() => ({
   raceSourcePath: null as string | null,
 }));
-// Lets the mtime-reproducibility probe test (`canReproduceMtime`) simulate a
-// filesystem that cannot mirror timestamps at all - `utimes` unsupported, or
-// coarser granularity than the source's - by making every `utimes` call a
-// pure no-op: it resolves without touching the target, so the probe file
-// keeps whatever mtime `writeFile` gave it and the round-trip comparison
-// fails exactly like it would on such a filesystem. A control flag cleared
-// in `beforeEach`, same as the controls above, so it can never leak into
-// another test's real `utimes` calls - including `stageWellKnownCliBinary`'s
-// own mtime-mirroring step, which every "stages successfully" test in this
-// file depends on.
+// Leave mtime unchanged to simulate a filesystem that cannot reproduce
+// the source timestamp. Reset before each test so real staging can mirror it.
 const utimesControl = vi.hoisted(() => ({ noop: false }));
-// Lets the manifest-binary-stat-fault test intercept `stat` for exactly one
-// path - the manifest's nominated binary - and throw a non-ENOENT error
-// (EACCES), passthrough for every other path. `null` (the `beforeEach`
-// default) means no interception at all.
 const statControl = vi.hoisted(() => ({
   failEaccesForPath: null as string | null,
 }));
@@ -171,20 +143,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-// The downgrade guard (`slotOutranksRunning`) spawns `<slot> --version`
-// before an UNANCHORED stage over an existing regular-file slot. Mocked the
-// same way `service/__tests__/cli-binary.test.ts` mocks this module:
-// callback-style, PLUS `util.promisify.custom` on the mock function -
-// without that, production's `promisify(execFile)` would fall back to the
-// plain callback convention, resolve `undefined` for `{ stdout }`, and every
-// probe would hang or throw for the wrong reason rather than exercising the
-// version-comparison logic this suite pins.
+// The downgrade guard probes the slot with --version. Provide
+// promisify.custom so promisified execFile returns { stdout, stderr }
+// instead of just the callback's first result.
 //
-// Driven from `slotProbeControl.versionForPath`. The DEFAULT for any path
-// NOT in the map is a spawn failure - simulating what actually happens when
-// `execFile` is pointed at one of this suite's plain-text fixture binaries -
-// so every EXISTING test in this file (none of which populate the map) keeps
-// staging after a failed probe exactly as it did before this guard existed.
+// Unmapped paths with no matching fixture bytes simulate a plain-text
+// fixture that cannot execute.
 //
 // `spawnedPaths` records every probe the planner actually issues. Some
 // properties here are about a spawn NOT happening - probing a slot that is
@@ -192,15 +156,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 // verdict assertion cannot see that: the recursive and the non-recursive
 // plan agree on the bytes, and differ only in what they spawned.
 //
-// `onSpawn` is what a path assertion still cannot reach: WHAT THE CHILD DOES.
-// A probe launches a packaged CLI, and a packaged CLI runs this same refresh
-// before commander parses `--version` - so "which path was spawned" and "does
-// spawning it recurse" are different questions, and a mock that only prints a
-// canned version answers the first while silently passing the second. A test
-// that cares installs a child here that re-enters the real entry point under
-// the spawned binary's identity, which is the only shape that can fail on
-// recursion. Default `null` - a process that merely prints - keeps every
-// other test in this file at one level.
+// A packaged child refreshes before parsing --version. Use onSpawn
+// to re-enter the refresh under the child's identity and expose recursion
+// that a canned version or path check would miss.
 const slotProbeControl = vi.hoisted(() => ({
   versionForPath: new Map<string, string>(),
   spawnedPaths: [] as string[],
@@ -281,16 +239,14 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, execFile: mockExecFile };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ENVIRONMENT: Environment = "production";
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-cli-well-known-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   seaState.current = false;
   renameControl.callCount = 0;
   renameControl.publishAttempts = 0;
@@ -308,16 +264,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
 });
 
@@ -1041,18 +988,9 @@ describe("refreshWellKnownSlotIfStale", () => {
     expect(readFileSync(wellKnownPath, "utf8")).toBe("matching binary bytes");
   });
 
-  // A mirrored slot with no staging record used to be a TRAP with no exit.
-  // The timestamp fallback answered "already fresh", "already fresh" means
-  // "do not stage", and staging was the only thing that wrote a record - so
-  // the slot consulted the size/mtime proxy for the rest of its life and
-  // could never improve on it. Every slot published by Desktop, by a CLI
-  // predating the record format, or by a stage whose best-effort record write
-  // failed, starts in exactly that state.
-  //
-  // Adoption is the exit: write the record from the very stat that proved the
-  // mirror. It must not re-copy to do it - a ~100 MB restage per installed
-  // machine is the cost this avoids - so the slot's inode is the assertion
-  // that matters here, not just its bytes.
+  // Desktop and older slots may lack a record. Adopt the matching stat
+  // without copying ~100 MB. Check the inode to catch a staged replacement
+  // even when its bytes are identical.
   it("packaged, slot mirrors its source but carries NO record: adopts one without re-copying the binary", async () => {
     seaState.current = true;
     const { refreshWellKnownSlotIfStale, wellKnownCliBinaryPath } =
@@ -1304,18 +1242,8 @@ describe("refreshWellKnownSlotIfStale", () => {
     expect(readFileSync(wellKnownPath, "utf8")).toBe("CCCCCCCCCC");
   });
 
-  // The shape no metadata comparison can see, and the reason the record
-  // stores inode identity rather than only size and mtime.
-  //
-  // This is a REAL upgrade shape, not a contrived one: rpm and dpkg both
-  // restore the archive's recorded mtime onto the file they install, and two
-  // builds of the same SEA routinely pad to the same length - so a same-size
-  // upgrade can reproduce BOTH numbers the record used to hold. Everything
-  // here is arranged to make that happen deliberately: identical length,
-  // identical mtime pinned onto the replacement, published by `rename` the
-  // way every package manager installs. Only `ino`/`dev` differ, and if the
-  // record does not carry them the slot is declared current forever and the
-  // service stays on the previous CLI.
+  // rpm and dpkg can restore the archive mtime and two SEA builds can
+  // have the same size. Rename exposes the change through inode identity.
   it.skipIf(process.platform === "win32")(
     "packaged, the source is atomically replaced by a same-size file carrying the SAME mtime: re-stages",
     async () => {
@@ -1508,14 +1436,8 @@ describe("refreshWellKnownSlotIfStale", () => {
     );
   });
 
-  // The P1 this fix exists for: `process.execPath` IS the well-known slot
-  // (the Desktop / already-registered-service case), which used to be an
-  // unconditional "nothing to do" returned BEFORE the manifest was ever
-  // read. If a manifest has since been anchored to a DIFFERENT executable
-  // (e.g. `cli re-anchor`, or a homebrew upgrade whose formula writes a new
-  // keg path), the slot must follow the manifest - otherwise the machine
-  // stays pinned to the stale binary under the slot forever, because the
-  // "running IS slot" fast path never lets the manifest disagree.
+  // Consult the manifest before accepting the running slot as current.
+  // A re-anchor or Homebrew upgrade can point to a different executable.
   it("packaged, running binary IS the slot, but the manifest names a different existing binary: re-stages from the manifest's binary", async () => {
     seaState.current = true;
     const { refreshWellKnownSlotIfStale, wellKnownCliBinaryPath } =
@@ -1549,11 +1471,6 @@ describe("refreshWellKnownSlotIfStale", () => {
     );
   });
 
-  // Sibling P1 case: the slot is not the running binary itself, but a
-  // faithful COPY of it (an ordinary staged install). That copy used to be
-  // enough to short-circuit before the manifest was consulted too - so a
-  // manifest anchored to yet another binary was silently ignored for as
-  // long as the running process kept matching what it had last staged.
   it("packaged, slot mirrors the running binary, but the manifest names a different existing binary: re-stages from the manifest's binary", async () => {
     seaState.current = true;
     const { refreshWellKnownSlotIfStale, wellKnownCliBinaryPath } =
@@ -1639,15 +1556,8 @@ describe("refreshWellKnownSlotIfStale", () => {
     expect(slotStat.mtime.getTime()).toBe(statSync(source).mtime.getTime());
   });
 
-  // Fix 2's negative direction: `stageWellKnownCliBinary` now stats `source`
-  // on BOTH sides of the copy, and only mirrors the source's mtime onto the
-  // staged file when the two stats say the source did NOT change. Simulate a
-  // package manager atomically replacing the source mid-copy (real copy,
-  // then a sibling-temp-file `rename` over the source, which changes
-  // ino/dev/mtimeMs) and confirm the slot's mtime does NOT end up equal to
-  // the (new) source's mtime - without this the staged copy would wear a
-  // stale bytes/fresh-looking-mtime combination that `refreshWellKnownSlotIfStale`
-  // could never detect again.
+  // Compare source stats across the copy. Mirroring a replacement's
+  // timestamp onto the original bytes could hide a stale slot.
   it("does not mirror the source's mtime onto the slot when the source is atomically replaced between the copy and the post-copy stat", async () => {
     const { stageWellKnownCliBinary, wellKnownCliBinaryPath } =
       await import("../well-known-cli");
@@ -1691,17 +1601,8 @@ describe("refreshWellKnownSlotIfStale", () => {
     expect(slotStat.mtime.getTime()).not.toBe(past.getTime());
   });
 
-  // The same race, followed through to the staging RECORD - which is now the
-  // authority `refreshWellKnownSlotIfStale` consults first, so leaving the
-  // mtime un-mirrored is no longer sufficient on its own.
-  //
-  // A record written here would describe the REPLACEMENT (the only thing left
-  // to stat once the race has fired) while the slot holds the ORIGINAL bytes.
-  // Every later refresh would then stat the replacement, match the record it
-  // wrote, and conclude the slot is current - permanently, because the
-  // replacement's identity never changes again. Writing no record is what
-  // keeps the mistake recoverable: the next run finds none, falls back to
-  // `mirrors`, and re-stages.
+  // A record for the replacement would certify the original bytes as
+  // current. Without a record, the next refresh can detect the mismatch.
   it("writes NO staging record when the source is atomically replaced mid-copy, and the next refresh re-stages", async () => {
     seaState.current = true;
     const { refreshWellKnownSlotIfStale, wellKnownCliBinaryPath } =
@@ -1733,8 +1634,6 @@ describe("refreshWellKnownSlotIfStale", () => {
       refreshWellKnownSlotIfStale(ENVIRONMENT),
     );
 
-    // Re-staged, and now from a source nobody is racing: the slot ends up
-    // holding the replacement's bytes rather than the stale originals.
     expect(second?.staged).toBe("staged");
     expect(readFileSync(wellKnownPath, "utf8")).toBe(
       "bytes from a racing installer that replaced the source mid-copy",
@@ -1983,14 +1882,8 @@ describe("refreshWellKnownSlotIfStale", () => {
     expect(readFileSync(wellKnownPath, "utf8")).toBe(runningBytes);
   });
 
-  // Fix 2: staleness is now decided via `lstat`, not `stat`, specifically
-  // so a legacy SYMLINK slot (an older Desktop's staging strategy) is never
-  // read as "already fresh". Under the old `stat`-based check this would
-  // follow the link to the authoritative binary and compare that binary
-  // against itself, report a faithful mirror, and leave the link in place
-  // forever - a content check alone can't tell the two outcomes apart,
-  // since reading THROUGH a live symlink looks correct either way. Only
-  // inspecting the slot's own directory entry (lstat) does.
+  // Inspect the slot with lstat. Following a legacy symlink compares
+  // the target with itself and cannot prove the slot became a real file.
   it.skipIf(process.platform === "win32")(
     "packaged, slot is a legacy SYMLINK to the authoritative binary: restages it into a real file",
     async () => {
@@ -2032,11 +1925,8 @@ describe("refreshWellKnownSlotIfStale", () => {
     },
   );
 
-  // Fix 3: staging runs under `withCliLock`, and for an ordinary command with
-  // `waitMs: 0`, so a busy lock makes the whole refresh a no-op rather than
-  // blocking startup behind another process's staging. Simulated here by
-  // holding the exact same lock (same environment -> same `cliLockPath`) from
-  // this test itself before calling the refresh.
+  // Hold the same CLI lock to exercise the ordinary command's zero wait.
+  // Staging in another process must not block startup.
   //
   // Reported as `deferred-busy` rather than as `null`, and the distinction is
   // the point: `null` means the slot is already what it should be, while this
@@ -2616,23 +2506,10 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-// The three cases above pin WHICH path is probed. None of them can fail on
-// the thing that actually costs users a machine, because their spawned child
-// only prints: a probe launches a packaged CLI, that CLI runs this refresh
-// before commander parses `--version`, and whether IT probes in turn is a
-// question no canned answer is asked.
-//
-// So this one runs the real child. `onSpawn` re-enters the real entry point
-// under the spawned binary's identity - exactly what the operating system
-// would do - and the assertion is on nesting DEPTH, because that is what
-// distinguishes the two outcomes. A planner that lets a child probe does not
-// merely repeat work: each level is a fresh ~100 MB process, `execFile`'s
-// timeout can only kill the level it launched, and every deeper descendant
-// is orphaned. The depth cap is what keeps a regression from hanging this
-// suite instead of failing it; the recursion is otherwise unbounded.
-//
-// A child that spawns nothing is the fix stated as a measurement: maximum
-// depth 1 means every probe in the run was issued by the top-level process.
+// Simulate a packaged child's refresh before it parses --version.
+// Measure nesting because a probe timeout reaches only its direct child,
+// leaving deeper descendants orphaned. Depth 1 means only the original
+// process issued probes.
 it.skipIf(process.platform === "win32")(
   "packaged, no manifest, legacy SYMLINK to a REAL CLI: the spawned child probes nothing",
   async () => {
@@ -2656,11 +2533,8 @@ it.skipIf(process.platform === "win32")(
       liveDepth += 1;
       maxDepth = Math.max(maxDepth, liveDepth);
       try {
-        // Past this the run is already a fork bomb and the only question
-        // left is whether the suite reports it or hangs. Thrown rather than
-        // returned because the production catch turns any spawn failure into
-        // `false`, which would otherwise let an unfixed planner unwind
-        // quietly - `maxDepth` is what fails the test either way.
+        // Bound re-entry so recursion fails on maxDepth without hanging.
+        // A thrown spawn failure could be swallowed by the planner.
         if (liveDepth <= 3) {
           await withExecPath(file, () =>
             refreshWellKnownSlotIfStale(ENVIRONMENT),
@@ -2772,11 +2646,9 @@ async function canonicalBinaryPathOf(path: string): Promise<string> {
   return canonicalBinaryPath(path);
 }
 
-// The restart decision asks whether THIS process's image came from the slot,
-// and it has to be answered before the slot is replaced. These pin the
-// spellings that must reduce to "yes", the legacy-symlink case above all:
-// there `process.execPath` reports the link's TARGET, so the running binary
-// and the slot are one file under two names, and only resolving both sees it.
+// Check whether the supervisor launched from the slot before replacing
+// it. Node reports a legacy symlink's target as execPath, so resolving
+// both paths afterward could miss a needed restart.
 describe("isRunningFromWellKnownSlot", () => {
   it("is true when the running binary IS the slot", async () => {
     const { isRunningFromWellKnownSlot, wellKnownCliBinaryPath } =
@@ -2792,12 +2664,6 @@ describe("isRunningFromWellKnownSlot", () => {
     ).resolves.toBe(true);
   });
 
-  // The case the restart guard used to miss entirely. An older Desktop left
-  // the slot as a SYMLINK; the service launches through it, and Node reports
-  // the resolved TARGET as `process.execPath`. Comparing the target's path
-  // against the slot path finds two different strings and concludes this
-  // process was not the one replaced - so the supervisor keeps running the
-  // old image after the refresh swaps the link for a real copy.
   it.skipIf(process.platform === "win32")(
     "is true when the slot is a legacy SYMLINK and the process runs its target",
     async () => {

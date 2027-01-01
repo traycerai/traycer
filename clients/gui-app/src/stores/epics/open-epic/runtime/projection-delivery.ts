@@ -9,9 +9,7 @@
  *
  * ## Why the batch window is not optional
  *
- * The block this replaces wrote one `set(...)` per wire frame, folding record
- * slices, projected slices, dirty state and connection legs into a single
- * object. Zustand notifies every subscriber on every `set`, and each
+ * Each store update that changes state notifies subscribers. Each
  * notification re-runs the selector of every mounted `useStore` consumer - so
  * splitting one frame into three writes is three full notification rounds over
  * an epic's entire component tree. Selectors would still skip the renders, but
@@ -42,10 +40,6 @@ export interface EpicRuntimeDelivery {
   batch(body: () => void): void;
 }
 
-/**
- * @param commit Applies one merged patch to whatever holds the read model -
- * `store.setState` today, a `postMessage` once the runtime is in a worker.
- */
 export function createBatchingDelivery(
   commit: (patch: Partial<EpicRuntimeProjection>) => void,
 ): EpicRuntimeDelivery {
@@ -108,23 +102,9 @@ export function deliverInto<TProjection extends Partial<EpicRuntimeProjection>>(
   const lastDelivered = new Map<string, unknown>();
 
   return (value: TProjection): void => {
-    // A sink flush delivers its WHOLE slice on any change, which was harmless
-    // in-process: the projector mints a new reference only for what actually
-    // changed, so unchanged keys arrived as the same objects and `setState`
-    // left every selector over them undisturbed.
-    //
-    // A structured clone does not preserve references. Post-relocation the
-    // whole slice is re-minted on every publish, so every selector over any
-    // key of that slice re-renders on every frame - a room-state frame
-    // re-rendering the artifact tree, the epic header and the chat list.
-    //
-    // So the diff moves HERE, to the last point that still holds the
-    // producer's references. Comparison is by reference and that is honest
-    // rather than cheap: it rests on the projector's own new-reference-iff-
-    // changed discipline - the same discipline the in-process behaviour rested
-    // on - and nothing downstream mutates a published slice value in place
-    // (swept: every mutating call in the runtime writes a local accumulator,
-    // and the one re-derivation of a published value spreads it).
+    // A flush delivers a whole slice. Diff immutable projector values here
+    // before structured cloning loses reference identity and triggers renders
+    // for unchanged keys.
     //
     // The NON-case, stated because it is the only way this goes wrong: a
     // producer that mutated a sub-object in place would keep its reference,

@@ -112,7 +112,6 @@ export interface BrowserViewPagePromptAnswer {
   readonly text: string;
 }
 
-/** One passkey a page can sign in with; either name may be missing. */
 export interface BrowserViewPasskeyAccount {
   readonly credentialId: string;
   readonly name: string | null;
@@ -420,10 +419,7 @@ export interface BrowserViewNativeTabStatusChange extends BrowserViewNativeTabCa
    * Whether a tile is showing this guest right now.
    *
    * Read by main, which reports it to the host as `electronTabState.viewed`.
-   * It used to be the renderer's answer, because the renderer held the surface
-   * lease AND the stream; with the stream in main (H10) the attachment is
-   * read where it actually lives - the manager's own entry - rather than
-   * inferred from a lease object on the far side of an IPC boundary.
+   * The manager’s attachment entry is authoritative.
    */
   readonly viewed: boolean;
   /**
@@ -792,8 +788,7 @@ export type {
 
 /**
  * How far along one main-owned `browser.sessions` stream is, as the renderer
- * renders it. Lives here rather than beside the renderer's reducer because
- * main is what computes it now and this is the IPC payload's own contract.
+ * renders it. Main computes the state for IPC.
  */
 export type BrowserSessionsLifecycle =
   | "connecting"
@@ -865,7 +860,6 @@ export function browserSessionsError(
   return null;
 }
 
-/** The slice of stream state a refusal is decided from. */
 export interface BrowserSessionsRefusalInput {
   readonly lifecycle: BrowserSessionsLifecycle;
   readonly errorMessage: string | null;
@@ -910,7 +904,6 @@ export function browserSessionsRefusal(
 export const BROWSER_SESSIONS_WINDOW_CAP_MESSAGE =
   "This window has too many browser sessions open.";
 
-/** Was this `failed` the per-window stream cap turning an open away? */
 export function isBrowserSessionsWindowCapRefusal(
   errorMessage: string | null,
 ): boolean {
@@ -980,11 +973,9 @@ export function browserSessionsScopeKeyParts(
 
 /**
  * The one map-key encoding for each of the two identities main and the renderer
- * both index by. Both sides used to spell them separately - `JSON.stringify` in
- * main, a joined string in the renderer - which is a silent-collision seam
- * around a value that decides which live socket or native guest a request
- * reaches. `JSON.stringify` over the fields in a fixed order is injective for
- * arbitrary strings, which a separator join is not.
+ * both index by. Fixed-order JSON keeps arbitrary strings distinct even
+ * when they contain separators, so requests reach the intended socket
+ * or native guest.
  */
 export function browserSessionsStreamKeyId(
   key: BrowserSessionsStreamKey,
@@ -1115,10 +1106,8 @@ export interface BrowserViewBridge {
    * frame on it is produced and consumed there, and this renderer sees only
    * the UX projection (browser-security-hardening H10, root cause C).
    *
-   * A host id and an epic, and nothing else. The signed-in user is main's own
-   * (it holds the desktop auth session), for the same reason the directory row
-   * is: anything the renderer states here is something a compromised renderer
-   * could state differently.
+   * The renderer supplies a {@link BrowserSessionsStreamKey}. Main must
+   * use its own auth session and directory row, never renderer claims.
    */
   openSessionsStream(key: BrowserSessionsStreamKey): Promise<void>;
   closeSessionsStream(key: BrowserSessionsStreamKey): Promise<void>;
@@ -1138,27 +1127,22 @@ export interface BrowserViewBridge {
    */
   clearSavedLoginSite(domain: string): Promise<boolean>;
   /**
-   * Import logins from another browser on this machine, in three calls that
-   * mirror the dialog's steps. `listLoginImportSources` discovers installed
-   * browsers and profiles; `pickLoginImportFile` opens the native file dialog
-   * from main so the renderer never names a path; `scanLoginImportSource`
-   * reads metadata only and never prompts; `importLogins` is the one call
-   * that opens the OS credential store, decrypts, and writes the durable
-   * `primary` jar with the cookie-delta observer muted. None of the four ever
-   * rejects: every failure is a result value, because a rejected invoke's
-   * message is logged and reported and a cookie must never travel that way.
+   * `listLoginImportSources` discovers browsers and profiles. Main opens the
+   * file picker so the renderer never supplies a path. `scanLoginImportSource`
+   * reads metadata without prompting. `importLogins` handles decryption and
+   * writes the durable `primary` jar with the cookie observer muted. Return
+   * import failures as values to keep cookie data out of logged IPC errors.
+   * IPC itself can reject.
    */
   listLoginImportSources(): Promise<readonly LoginImportSource[]>;
   /** Null when no file was picked: the user cancelled, or the dialog could not open. */
   pickLoginImportFile(): Promise<LoginImportSource | null>;
   scanLoginImportSource(sourceId: string): Promise<LoginImportScan>;
   /**
-   * Only domains the scan the request quotes (`scanId`) listed under `sites`
-   * are honoured (its `excluded` Google sites too, only with
-   * `includeDeviceBound`); anything else is dropped in main, and a token the
-   * desktop no longer holds, or one taken of another source, is refused as
-   * `unreadable`. The user chooses from what THIS window was shown, not from
-   * a later scan another window took of the same source.
+   * Main checks the requested domains against the quoted scan so a later scan
+   * cannot widen the selection. Excluded sites require `includeDeviceBound`.
+   * Once saving is enabled, a missing scan or source mismatch returns
+   * `unreadable`.
    *
    * The push to the hosts is main's, like every other jar action: the write
    * runs with the delta observer muted, so nothing would reach a host on its
@@ -1201,11 +1185,8 @@ export interface BrowserViewBridge {
     dispose: () => void;
   };
   /**
-   * Ticket 04 exit-edge handshake: fires once for a tile that WAS parked,
-   * when the un-parked native view's first composited frame lands - the
-   * renderer's cue to drop the stand-in it kept mounted since occlusion. A
-   * tile released without ever parking never reaches here; it restores
-   * through `restoredTiles` on the occlude/release return value instead.
+   * Listen for a tile restoration notification so the renderer can retire its
+   * stand-in. The bridge does not guarantee a frame or delivery count.
    */
   onOverlayTileRestored(handler: (tile: BrowserViewTileKey) => void): {
     dispose: () => void;

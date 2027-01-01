@@ -4,8 +4,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
-  configure,
-  getConfig,
   fireEvent,
   render,
   renderHook,
@@ -181,13 +179,7 @@ interface Deferred<T> {
 }
 
 function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
+  return Promise.withResolvers<T>();
 }
 
 interface ConsumedGate<T> extends Deferred<T> {
@@ -337,15 +329,10 @@ interface MutableAuthnState {
   rowsByKind: Readonly<Record<string, readonly AuthnItemRow[]>>;
   hostListed: boolean;
   failHosts: boolean;
-  failItems: boolean;
   readonly itemsStarted: Deferred<void>;
   itemsGate: Deferred<EnvironmentTransportAnswer> | null;
-  ownSettings: boolean;
-  failSave: boolean;
-  localHostId: string | null;
   readonly shellConfig: ConfigShellGetResponseV11;
   itemReadGates: ConsumedGate<EnvironmentTransportAnswer>[];
-  originSignInChecks: number;
   itemReadResponsesReturned: number;
   /** The service's answer to an item put or delete; null answers it saved. */
   itemWriteAnswer: EnvironmentTransportAnswer | null;
@@ -422,7 +409,6 @@ async function itemListAnswer(
   if (kind === "env_override") {
     state.itemsStarted.resolve(undefined);
     if (state.itemsGate !== null) return state.itemsGate.promise;
-    if (state.failItems) return { status: 503, text: "" };
   }
   if (kind === state.failItemKind) return { status: 503, text: "" };
   const readGate = state.itemReadGates.shift();
@@ -488,12 +474,8 @@ function makeSaveHarness(overrides: {
   readonly rows?: readonly AuthnItemRow[];
   readonly hostListed?: boolean;
   readonly failHosts?: boolean;
-  readonly failItems?: boolean;
   readonly itemsGate?: Deferred<EnvironmentTransportAnswer> | null;
-  readonly ownSettings?: boolean;
   readonly rowsByKind?: Readonly<Record<string, readonly AuthnItemRow[]>>;
-  readonly localHostId?: string | null;
-  readonly shellConfig?: ConfigShellGetResponseV11;
   /** Who owns the host's environment: the person (Personal) or a team. */
   readonly ownerKind?: "user" | "organization";
 }): SaveHarness {
@@ -503,20 +485,15 @@ function makeSaveHarness(overrides: {
     rowsByKind: overrides.rowsByKind ?? {},
     hostListed: overrides.hostListed ?? true,
     failHosts: overrides.failHosts ?? false,
-    failItems: overrides.failItems ?? false,
     itemsStarted: deferred<void>(),
     itemsGate: overrides.itemsGate ?? null,
-    ownSettings: overrides.ownSettings ?? false,
-    failSave: false,
-    localHostId: overrides.localHostId ?? null,
-    shellConfig: overrides.shellConfig ?? {
+    shellConfig: {
       path: "/bin/zsh",
       args: ["-l"],
       synthesised: false,
       entries: [{ path: "/bin/bash", args: ["-x"] }],
     },
     itemReadGates: [],
-    originSignInChecks: 0,
     itemReadResponsesReturned: 0,
     itemWriteAnswer: null,
     listedProviders: [providerMutationState(PROVIDER_ID)],
@@ -592,7 +569,6 @@ function makeSaveHarness(overrides: {
     return {
       ...cloud,
       onOriginSignIn: () => {
-        state.originSignInChecks += 1;
         return (
           cloudViewerId !== null &&
           useAuthStore.getState().contextMetadata?.userId === cloudViewerId &&
@@ -624,7 +600,7 @@ function makeSaveHarness(overrides: {
       "environment.status": () => {
         hostRequests.push("environment.status");
         return environmentStatusFixture({
-          principal: state.ownSettings ? null : { kind: "personal" },
+          principal: { kind: "personal" },
         });
       },
       "environment.host.read": () => {
@@ -670,7 +646,6 @@ function makeSaveHarness(overrides: {
       },
       "providers.setEnvOverride": (request) => {
         captureSave("providers.setEnvOverride", request);
-        if (state.failSave) throw new Error("Test host write failed");
         hostEvents.push("answer:providers.setEnvOverride");
         return { state: providerMutationState(request.providerId) };
       },
@@ -810,11 +785,11 @@ function makeSaveHarness(overrides: {
     auth: authService,
     runnerHost,
     remoteFetcher: null,
-    localHostIdSeeder: () => Promise.resolve(state.localHostId),
+    localHostIdSeeder: () => Promise.resolve(null),
     onRegistryPollTick: null,
   });
   const directory = Object.assign(directoryService, {
-    getLocalHostId: () => state.localHostId,
+    getLocalHostId: () => null,
   });
   let requestSequence = 0;
   const runtime = new HostRuntime<HostRpcRegistry>({
@@ -832,7 +807,7 @@ function makeSaveHarness(overrides: {
     schedulingPolicy: hostRpcSchedulingPolicy,
     authorityRegistry: null,
     requestCoordinator: null,
-    selectedHostId: () => state.localHostId,
+    selectedHostId: () => null,
     servingDecision: () => NO_SERVING_PEER_DECISION,
     connectionRegistry: null,
     onHostTokenRenewal: () => undefined,
@@ -1150,16 +1125,7 @@ function expectNothingSent(harness: SaveHarness): void {
 const ENV_FAILED_TOAST = "Couldn't save the variable.";
 const ENV_FAILED_LINE = "Couldn't save this variable.";
 
-// Testing Library's waits give up after one second unless told otherwise, so a
-// slow machine could fail an arrival the test would still have seen. Every
-// `findBy` and `waitFor` here waits this long instead: under the test's own
-// limit, so it still fails with its own error.
-const ELEMENT_WAIT_MS = 15_000;
-const elementWait = { priorMs: getConfig().asyncUtilTimeout };
-
 beforeEach(() => {
-  elementWait.priorMs = getConfig().asyncUtilTimeout;
-  configure({ asyncUtilTimeout: ELEMENT_WAIT_MS });
   authIdentityGeneration = 1;
   window.localStorage.clear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
@@ -1167,7 +1133,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  configure({ asyncUtilTimeout: elementWait.priorMs });
   cleanup();
   keptProviderSaves.store.setState([], true);
   keptVariableSaves.store.setState([], true);
@@ -2448,10 +2413,8 @@ describe("on a computer running Personal, a save it has not picked up yet", () =
 
   it("guard: lasts until the computer has it for a caller whose next step runs there", async () => {
     const harness = makeSaveHarness({ ownerKind: "user" });
-    let computerAnswers: () => void = () => undefined;
-    harness.state.readNowGate = new Promise<void>((resolve) => {
-      computerAnswers = resolve;
-    });
+    const { promise, resolve: computerAnswers } = Promise.withResolvers<void>();
+    harness.state.readNowGate = promise;
     const { result } = renderHook(
       () =>
         useProvidersSetEnvOverride(
@@ -2469,7 +2432,7 @@ describe("on a computer running Personal, a save it has not picked up yet", () =
       expect(harness.hostEvents).toContain("request:environment.readNow"),
     );
     expect(result.current.isPending).toBe(true);
-    act(computerAnswers);
+    act(() => computerAnswers(undefined));
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
   });
 

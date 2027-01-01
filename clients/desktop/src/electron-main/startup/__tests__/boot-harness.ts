@@ -156,6 +156,10 @@ vi.mock("electron", () => ({
     getAllWindows: () => shell.windows,
   },
   webContents: { fromId: () => undefined },
+  powerMonitor: {
+    getSystemIdleTime: () => 0,
+    getSystemIdleState: () => "active",
+  },
   shell: {
     openExternal: () => Promise.resolve(),
     openPath: () => Promise.resolve(""),
@@ -296,6 +300,9 @@ vi.mock("../../host/host-controller", async () => {
     },
   };
 });
+vi.mock("../../host/desktop-app-record", () => ({
+  recordInstalledDesktopApp: () => Promise.resolve(),
+}));
 vi.mock("../../host/host-lifecycle-policy", () => ({
   HostLifecyclePolicyStore: class {
     readPolicy(): Promise<{ mode: string; rev: number }> {
@@ -415,6 +422,11 @@ vi.mock("../../app/core-dump-guard", () => ({
 vi.mock("../../app/crash-dump-prune", () => ({
   pruneStaleCrashDumps: () => Promise.resolve(),
 }));
+// A signed-in boot reports desk presence: the real adapter runs, the request
+// does not leave the test.
+vi.mock("@traycer-clients/shared/host-client/desk-presence", () => ({
+  postDeskPresenceViaHttp: () => Promise.resolve("ok"),
+}));
 vi.mock("../../app/diagnostics", () => ({
   startRendererMemorySampler: () => undefined,
 }));
@@ -457,13 +469,7 @@ vi.mock("../../app/screen-monitor", () => ({
 vi.mock("../../app/security", () => ({
   hardenDefaultSession: () => undefined,
 }));
-vi.mock("../../app/shortcuts", () => ({
-  getRegisteredAccelerator: () => null,
-  initGlobalShortcutsRegistry: () => undefined,
-  onGlobalShortcutsChange: () => () => undefined,
-  reconcileGlobalShortcuts: () =>
-    Promise.resolve({ sequence: 0, statuses: {} }),
-}));
+vi.mock("../../app/shortcuts", () => import("./boot-shortcuts"));
 vi.mock("../../app/global-shortcuts-preferences", () => ({
   hydrateGlobalShortcutIntents: () => Promise.resolve({}),
 }));

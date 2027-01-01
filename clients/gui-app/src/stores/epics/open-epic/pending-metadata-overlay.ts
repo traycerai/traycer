@@ -1,22 +1,12 @@
 /**
  * Optimistic overlay for command metadata: rename, epic title, artifact
- * reparent/status, and subtree deletion. Phase 1.1 of the GUI store rework.
+ * reparent/status, and acknowledged subtree deletion. Mobile chat and
+ * artifact renames use the overlay too (`use-switcher-rename.ts`).
  *
  * ## What this replaces, and what it RESTORES
  *
- * The obvious reading is "a stand-in for the optimistic doc write that
- * `epic.subscribe@2` deletes". That is half of it, and the smaller half.
- *
- * `renameArtifactAction` resolves an id through the doc's `artifacts` and
- * `chats` maps and returns `false` when both miss - which is exactly what a
- * REGISTRY-BACKED row is. Post chats-off-YJS, that is most agent-family rows. So the desktop optimistic
- * path silently stopped working for the majority of rows it appears to cover,
- * and nothing reports it: the rename still lands, one round trip later, which
- * reads as ordinary latency. The narrow viewport (`use-switcher-rename.ts`)
- * never had a local update at all.
- *
- * This overlay covers both planes, so it is a regression fix on desktop and a
- * width-independence fix below 768px - not a mobile nicety.
+ * A local document write cannot rename a registry row absent from the
+ * document. The overlay shows the new name before the round trip completes.
  *
  * ## Shape: retained beside the slices, unioned at the projection seam
  *
@@ -33,21 +23,20 @@
  *
  * Applied BEFORE `projectTreeSlice`, so a reparent overlay restructures
  * `childrenByParent` / `rootIds` for free rather than needing the tree patched
- * a second time. Two spellings of the same move is the defect class this
- * branch has already paid for three times.
+ * a second time.
  *
  * ## Rollback is dropping the patch, not writing anything back
  *
  * Because the overlay is a display patch layered OVER the authoritative value,
  * reverting is simply forgetting it - the authoritative value is already
- * underneath. Do not add a write-back path; `tab-strip-item.tsx`'s hand-rolled
- * capture/restore pair is the pre-overlay model and is what this retires.
+ * underneath. Do not add a write-back path.
  *
  * The captured baseline is still load-bearing, for a different reason: it is
  * how "row wins" is detected. See {@link resolvePendingChain}.
  */
 import type {
   ArtifactsSlice,
+  ChatProjection,
   ChatsSlice,
   DeletedArtifactsSlice,
   EpicHeader,
@@ -225,9 +214,8 @@ export interface ResolvedPendingChain {
  * The overcorrection - "if the row's value equals one of our targets, that's
  * our write landing, keep applying the rest" - infers causality from VALUE
  * EQUALITY, and a peer independently writing the same value is
- * indistinguishable from our echo. This file first shipped that
- * inference and it let a stale local patch outrank an authoritative peer
- * write.
+ * indistinguishable from our echo, letting a stale local patch outrank an
+ * authoritative peer write.
  *
  * So the only equality this function trusts is with a LANDED target: our own
  * ack is the causal proof value equality cannot be. And even an ack only
@@ -409,10 +397,27 @@ function nodesWithMutations(
   return ids;
 }
 
-/** The row fields the overlay patches, shared by all three slices. */
 interface OverlayPatchableRow {
   readonly title: string;
   readonly parentId: string | null;
+  readonly chatKind?: ChatProjection["chatKind"];
+  readonly isTitleEditedByUser?: boolean;
+}
+
+/** The host can fill an empty bot title while its first rename is in flight.
+ * That title precedes the rename even if it arrives after the acknowledgement. */
+function titleBeforeRename(
+  chain: readonly PendingMetadataMutation[],
+  row: OverlayPatchableRow | undefined,
+): readonly string[] {
+  const first = chain.at(0);
+  return first?.kind === "rename" &&
+    first.baseline === "" &&
+    row?.chatKind === "bot" &&
+    row.title !== "" &&
+    row.isTitleEditedByUser === false
+    ? [row.title]
+    : [];
 }
 
 interface OverlayPatchableSlice<Row extends OverlayPatchableRow> {
@@ -447,10 +452,11 @@ function applyPendingOverlayToSlice<Row extends OverlayPatchableRow>(
     // `pending-chat-creations.ts`.
     if (!Object.hasOwn(slice.byId, id)) continue;
     const row = slice.byId[id];
+    const renames = chainFor(overlay, "rename", id);
     const title = resolvePendingChain(
       row.title,
-      chainFor(overlay, "rename", id),
-      [],
+      renames,
+      titleBeforeRename(renames, row),
     );
     const parent = resolvePendingChain(
       row.parentId,
@@ -591,9 +597,7 @@ export function applyPendingOverlayToEpicHeader(
 /**
  * How many mutations are genuinely in flight - stamped and not yet acked.
  * LANDED entries are excluded: the host has committed them, so nothing about
- * them is at risk on quit. The dirty/quit surface consumes this in Phase 4.4
- * (`collectUnsyncedRows` re-derived from pending overlay rows); it is here
- * rather than there so both read one definition.
+ * them is at risk on quit.
  */
 export function pendingMutationCount(overlay: PendingMetadataOverlay): number {
   let count = 0;
@@ -617,7 +621,11 @@ export function authoritativeValueFor(
   kind: PendingMetadataMutation["kind"],
   nodeId: string | null,
   population: "artifacts" | "union",
-): { readonly found: boolean; readonly value: PendingMetadataValue } {
+): {
+  readonly found: boolean;
+  readonly value: PendingMetadataValue;
+  readonly row?: OverlayPatchableRow;
+} {
   if (kind === "epic-title") return { found: true, value: state.epicTitle };
   if (nodeId === null) return { found: false, value: null };
   if (kind === "delete") {
@@ -642,6 +650,7 @@ export function authoritativeValueFor(
     return {
       found: true,
       value: kind === "reparent" ? row.parentId : row.title,
+      row,
     };
   }
   return { found: false, value: null };
@@ -707,7 +716,11 @@ export function collectDeadPendingMutationOutcomes(
       "union",
     );
     const resolved = authoritative.found
-      ? resolvePendingChain(authoritative.value, chain, [])
+      ? resolvePendingChain(
+          authoritative.value,
+          chain,
+          titleBeforeRename(chain, authoritative.row),
+        )
       : null;
     // A vanished node is dead the same way a caught-up one is: there is no
     // row left for the patch to apply to, and no RPC outcome still owed.

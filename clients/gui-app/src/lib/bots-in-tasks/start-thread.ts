@@ -51,7 +51,10 @@ import {
   taskChatTileRef,
 } from "./open-task-pane";
 import { firstHostForNewBot } from "./new-bot-host";
-import { olderComputerCreateRefusal } from "./older-computer";
+import {
+  olderComputerCreateRefusal,
+  olderComputerHidesTeamChat,
+} from "./older-computer";
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
@@ -591,7 +594,11 @@ export function sideConversationOf(
   return side.kind === "fork" &&
     (ownerUserId === null || ownerUserId.startsWith("env_")) &&
     !botIsListed(taskId, chatId)
-    ? { kind: "refused", message: BOT_NOT_LISTED_MESSAGE }
+    ? {
+        kind: "refused",
+        message:
+          olderComputerHidesTeamChat(taskId, chatId) ?? BOT_NOT_LISTED_MESSAGE,
+      }
     : side;
 }
 

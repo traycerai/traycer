@@ -26,13 +26,8 @@ function durableIdentity(args: {
  * The host a durable record is SCOPED to, or `null` for a kind whose content is
  * not the reading host's to begin with.
  *
- * Leaving the host out of `contentParts` is only half of host-neutral, and the
- * missing half was load-bearing: `recordMatches` (see `service.ts`) compares the
- * stored `identity.hostId` with the requested one, so a published copy that kept
- * the host it happened to be read through had its content-key record REJECTED -
- * and then removed - the first time the same transcript was reopened while a
- * different host was serving. The scroll position went missing for a chat that
- * had not moved, which is exactly what keying it by cloud identity was for.
+ * recordMatches checks the stored host too, so a published chat must omit
+ * the reading host from both its key and its stored identity.
  */
 function durableHostId(node: EpicCanvasTileRef): string | null {
   return node.type === "published-chat" ? null : node.hostId;
@@ -87,12 +82,8 @@ type NonDurableTileType =
  * Compile-time proof that {@link durableContentParts}' `default` branch really
  * does only catch non-durable kinds.
  *
- * The original single switch listed every member of `EpicCanvasTileRef`, so a
- * new tile kind broke the build until somebody decided how it was keyed.
- * Splitting the switch to satisfy the complexity ceiling would have traded that
- * away for a `default` that silently swallows the new kind as "not durable".
- * This keeps it: a new member widens the narrowed `node.type` reaching this
- * call, and it stops compiling. Costs nothing at runtime and adds no branch.
+ * A new tile kind widens node.type at this call and fails compilation
+ * until its durability is decided.
  *
  * Takes the discriminant rather than the node because the tile refs are not
  * one-object-per-kind - several kinds share a ref type - so narrowing the
@@ -111,9 +102,7 @@ function durableContentParts(
   node: EpicCanvasTileRef,
 ): readonly string[] | null {
   switch (node.type) {
-    // `node.type` rather than the "chat" literal the original spelled out:
-    // inside this branch they are the same string, and grouping the kinds that
-    // share a keying rule is what keeps this switch under the ceiling.
+    // Group kinds with the same key format to stay under the complexity limit.
     case "chat":
     case "spec":
     case "ticket":

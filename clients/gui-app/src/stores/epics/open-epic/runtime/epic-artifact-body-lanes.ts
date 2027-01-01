@@ -1,11 +1,8 @@
 /**
  * One `artifact.subscribe@1.0` adapter per body the UI is actually showing.
  *
- * The `@1` arm has no equivalent: there, bodies ride the single epic stream and
- * a room arrives whether or not anything is looking at it. The body lane is
- * per-DOC and per-EPOCH, so somebody has to decide which ones are open, keep
- * them matched to the epoch the records lane is serving, and close them when
- * the demand goes away. That is this module and nothing else.
+ * Unlike the shared epic stream at v1, each body lane serves one document
+ * under the status lane's authority epoch. Close it when demand ends.
  *
  * ## Demand, not tiles
  *
@@ -106,9 +103,9 @@ export interface EpicArtifactBodyLanes {
   /**
    * Record demand for one body and open it if it can be opened now.
    *
-   * Idempotent per artifact: repeated calls under the same epoch keep the one
-   * subscription. Safe to call before any epoch is known - the demand is held
-   * and {@link syncToAuthorityEpoch} opens it later.
+   * Each call adds demand and shares the current epoch's subscription. Before
+   * the first epoch, {@link syncToAuthorityEpoch} opens it once the epoch is
+   * known.
    */
   ensureAttached(artifactId: string): void;
   retry(artifactId: string, refusal: string | undefined): void;
@@ -509,9 +506,8 @@ export function createEpicArtifactBodyLanes(
         ) {
           return;
         }
-        // Learn the guid from the seed, before translating: the outbound path
-        // needs it to name the document it is writing to, and the snapshot is
-        // the only frame that carries it.
+        // Bind the seed's GUID before translation so writes target the
+        // document named by the authority.
         invalidateRecords(lane, event.kind);
         if (event.kind === "doc-snapshot") {
           bindBodySeed(

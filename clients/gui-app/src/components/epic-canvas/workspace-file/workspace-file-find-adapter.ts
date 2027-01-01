@@ -70,8 +70,7 @@ export function createWorkspaceFileFindAdapter(args: {
     query: "",
     matchCase: false,
     replaceText: "",
-    message:
-      unavailableMessageFor(environment) ?? "File content is unavailable.",
+    message: "File is still loading.",
   });
   let sourceMatches: readonly SourceMatch[] = [];
   let activeSourceIndex = 0;

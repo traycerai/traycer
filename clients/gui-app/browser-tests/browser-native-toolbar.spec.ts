@@ -278,7 +278,6 @@ test.describe("an address too narrow for the row", () => {
     ).toBe(true);
   }
 
-  /** Opens the folded address through More and returns its input. */
   async function openAddressFromMore(page: Page, tile: Locator) {
     await clickCentre(
       page,
@@ -373,7 +372,6 @@ test.describe("an address too narrow for the row", () => {
       await expectEditor(address);
       await expect(address).toHaveValue(typed);
       const form = tile.locator("form:popover-open");
-      // Verify the properties on the rendered form, including after a resize.
       const missing = await form.evaluate((el) => {
         const style = getComputedStyle(el);
         const tokens = ["top", "right", "bottom", "left"].map(

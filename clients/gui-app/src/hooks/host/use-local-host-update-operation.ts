@@ -50,11 +50,7 @@ export interface LocalHostUpdateOperation {
  */
 export const UNBOUND_LOCAL_UPDATE_OPERATION: LocalHostUpdateOperation = {
   hostId: null,
-  // The shared constant, not a hand-written copy of it. This literal used to be
-  // spelled out here, which meant a new field on `FleetUpdateView` broke this
-  // file for a reason that has nothing to do with unbound clients — and the
-  // obvious local fix (paste the field) would have left two definitions of
-  // "we know nothing" free to drift.
+  // Share the unknown view so unbound clients follow the fleet defaults.
   view: UNKNOWN_FLEET_UPDATE_VIEW,
 };
 
@@ -98,15 +94,9 @@ export function useLocalHostUpdateOperation(): LocalHostUpdateOperation {
   // landing banner, the selected Overview and the fleet's coalesced reads share
   // one staleness rule instead of three.
   //
-  // This used to pin `nowMs` to the observation whenever a fetch was in flight,
-  // to stop the banner blinking to `unknown` for the length of a round trip.
-  // That is the same class of defect the Overview shipped one file away: a
-  // reading held current by a condition that does not expire. `fetchStatus`
-  // stays `"fetching"` for as long as a request hangs, so an offline client
-  // with a stalled poll would have presented a `downloading` phase as live
-  // indefinitely. The round-trip flicker is real and is solved instead by
-  // treating an in-flight fetch as live INSIDE the health rule — bounded,
-  // because a fetch that gives up flips to `paused` or `error`.
+  // Fetching can outlast the stale window. Keep the reading live through
+  // a refetch only while the source is ready and the query has no error.
+  // A paused fetch also demotes the reading.
   const observation =
     statusQuery.data === undefined || hostId === null
       ? null

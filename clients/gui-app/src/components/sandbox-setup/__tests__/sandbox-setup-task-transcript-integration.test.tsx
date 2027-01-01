@@ -125,9 +125,7 @@ type FakeSessionContract = IStreamSession & {
   closed: boolean;
 };
 
-type FakeStreamClient = IHostStreamClient<HostStreamRpcRegistry> & {
-  readonly sessions: FakeSessionContract[];
-};
+type FakeStreamClient = IHostStreamClient<HostStreamRpcRegistry>;
 
 const state = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -157,7 +155,6 @@ const state = vi.hoisted(() => ({
     string,
     { readonly epic: { readonly light: { readonly title: string } } }
   >(),
-  recordMutations: [] as unknown[],
   viewerId: "viewer-creator",
   streamSupport: "supported" as StreamMethodSupport,
   chatTarget: { environmentId: "environment-1", os: "linux" as const } as {
@@ -243,7 +240,6 @@ class FakeSetupSession implements FakeSessionContract {
 
 class FakeSetupStreamClient implements FakeStreamClient {
   readonly instanceId = "setup-task-transcript-test";
-  readonly sessions: FakeSessionContract[] = [];
 
   subscribe<Method extends keyof HostStreamRpcRegistry & string>(
     method: Method,
@@ -253,7 +249,6 @@ class FakeSetupStreamClient implements FakeStreamClient {
       throw new Error(`unexpected stream method ${method}`);
     state.openRequests.push({ method, params });
     const session = new FakeSetupSession();
-    this.sessions.push(session);
     state.sessions.push(session);
     state.sessionWaiters.shift()?.(session);
     return session;
@@ -348,8 +343,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", () => ({
-  useChatSandboxState: () =>
-    state.sandboxState === "released" ? { kind: "released" } : { kind: "none" },
+  useChatSandboxState: () => ({ kind: state.sandboxState }),
 }));
 
 vi.mock(
@@ -467,7 +461,7 @@ vi.mock("@/lib/host/runtime", () => ({
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
   useHostMutation: () => ({
-    mutate: (variables: unknown) => state.recordMutations.push(variables),
+    mutate: () => undefined,
   }),
 }));
 
@@ -760,7 +754,6 @@ beforeEach(() => {
       epic: { light: { title: `Setup task ${index + 1}` } },
     });
   }
-  state.recordMutations.length = 0;
   state.listedSandboxes = null;
   state.visible = true;
   state.offerRenders = 0;
@@ -1411,12 +1404,8 @@ describe("sandbox setup task transcript projection", () => {
     );
     const sameViewerSession = await sameViewerSessionReady;
     act(() => sameViewerSession.emit(sandboxSetupTaskFrames.linkedOffer));
-    expect(
-      await screen.findByText("Setting up traycerai/traycer"),
-    ).toBeTruthy();
-    expect(
-      await screen.findByRole("button", { name: "Open task" }),
-    ).toBeTruthy();
+    await screen.findByText("Setting up traycerai/traycer");
+    await screen.findByRole("button", { name: "Open task" });
     sameViewerView.unmount();
 
     setViewer("viewer-second");
@@ -1429,12 +1418,8 @@ describe("sandbox setup task transcript projection", () => {
     const secondSession = await secondSessionReady;
     act(() => secondSession.emit(sandboxSetupTaskFrames.linkedOffer));
 
-    expect(
-      await screen.findByText("Setting up traycerai/traycer"),
-    ).toBeTruthy();
-    expect(
-      await screen.findByRole("button", { name: "Open task" }),
-    ).toBeTruthy();
+    await screen.findByText("Setting up traycerai/traycer");
+    await screen.findByRole("button", { name: "Open task" });
     expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
     expect(state.openRequests).toHaveLength(4);
     secondView.unmount();
@@ -1974,7 +1959,6 @@ describe("a saved setup's line in the chat", () => {
   ): void {
     const { versionId, repositories } = sandboxSetupProposalStamp;
     const read = outOfDateProposalRead();
-    if (!("content" in read.version)) throw new Error("Expected content");
     const { content } = read.version;
     state.versionRead = {
       ...read,
@@ -2710,7 +2694,6 @@ describe("a saved setup's line in the chat", () => {
         save(editor, [failed, { ...previous, imageReusable: reusable }]);
         state.running = running(inUse);
         const { version } = outOfDateProposalRead();
-        if (!("content" in version)) throw new Error("Expected content");
         state.versionReads.set(otherVersionId, {
           setup: { enabled: true, turnOnCount: 4 },
           version: {
@@ -3105,7 +3088,7 @@ async function refetchAndRender(
   });
 }
 
-function outOfDateProposalRead(): SandboxSetupProposalRead {
+function outOfDateProposalRead() {
   const repositories = sandboxSetupProposalStamp.repositories;
   return {
     setup: { enabled: true, turnOnCount: 4 },
@@ -3138,7 +3121,7 @@ function outOfDateProposalRead(): SandboxSetupProposalRead {
         },
       },
     },
-  };
+  } satisfies SandboxSetupProposalRead;
 }
 
 describe("proposals of one chat, one replacing another", () => {

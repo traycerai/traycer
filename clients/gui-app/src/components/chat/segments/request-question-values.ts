@@ -4,6 +4,7 @@ import type {
   ChatRequestInput,
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { drawnAnswerText } from "@/components/chat/segments/answer-mention-doc";
 import { outcomeLook } from "@/components/chat/segments/request-look";
 
 type RequestField = ChatRequestInput["fields"][number];
@@ -119,7 +120,7 @@ export function questionAnswerWords(
   const lines = settledAnswerLines(input, settlement);
   return (
     settlement.outcome === "answered"
-      ? lines.flatMap((line) => [line.asked, line.answer])
+      ? lines.flatMap((line) => [line.asked, drawnAnswerText(line.answer)])
       : [
           ...lines.map((line) => line.asked),
           outcomeLook(settlement.outcome).verdict,

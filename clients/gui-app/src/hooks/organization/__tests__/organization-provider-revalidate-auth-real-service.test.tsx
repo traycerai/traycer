@@ -3,7 +3,9 @@ import type { ReactElement } from "react";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
+  screen,
   type RenderResult,
   waitFor,
 } from "@testing-library/react";
@@ -18,6 +20,8 @@ import {
 } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { organizationSubscribeV11 } from "@traycer/protocol/host/organization/contracts";
 import {
   AuthService,
@@ -26,8 +30,15 @@ import {
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useCloseTilesOnTeamRemoval } from "@/hooks/teams/use-close-tiles-on-team-removal";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { CreditsSettingsPanel } from "@/components/settings/panels/credits-settings-panel";
+import { authQueryKeys } from "@/lib/query-keys";
+import {
+  creditsAuth,
+  makeCreditsQueryClient,
+} from "@/components/settings/panels/__tests__/credits-auth-fixture";
 
 /**
  * The organization provider's own call-triggering rules are covered against
@@ -92,6 +103,7 @@ function teamSubscription(userId: string, team: TeamFixture) {
 interface ProfileFixture {
   readonly userId: string;
   readonly teams: readonly TeamFixture[];
+  readonly personalCredits?: number;
 }
 
 function profileResponse(profile: ProfileFixture): Response {
@@ -126,6 +138,15 @@ function profileResponse(profile: ProfileFixture): Response {
         hasPaymentMethod: false,
         isInTrial: false,
         rechargeRateSeconds: 0,
+        ...(profile.personalCredits === undefined
+          ? {}
+          : {
+              bundleSummary: {
+                bundleTotal: profile.personalCredits,
+                bundleConsumed: 0,
+                bundleRemaining: profile.personalCredits,
+              },
+            }),
       },
       teamSubscriptions: profile.teams.map((team) =>
         teamSubscription(profile.userId, team),
@@ -268,7 +289,9 @@ const mocks = vi.hoisted(() => {
   };
   const toastInfo = vi.fn();
   const authService: { current: unknown } = { current: null };
-  const stream: { current: unknown } = { current: null };
+  const stream: { current: CapturedOrganizationStream | null } = {
+    current: null,
+  };
   return { identity, client, toastInfo, authService, stream };
 });
 
@@ -284,24 +307,35 @@ vi.mock("sonner", async (importOriginal) => ({
   },
 }));
 
-// No host of this team was ever registered, matching the staging repro the
-// design targets: the team has no hosts, so the toast hook's only source for
-// a display name is the slug.
+// With no registered team hosts, the toast must use the slug.
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHosts: () => ({ data: { hosts: [] } }),
 }));
 
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => mocks.client,
   useAuthService: () => mocks.authService.current,
+  useHostBinding: () => ({ auth: mocks.authService.current }),
+}));
+
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => () => Promise.resolve(),
+}));
+
+vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
+  useRefreshCreditsOnTraycerTurn: () => undefined,
+}));
+
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
+  useRunnerHostOrNull: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
 }));
 
 vi.mock("@/hooks/host/use-pool-tier", () => ({
   usePoolTierHostClient: <T,>(c: T): T => c,
   useRoutedStreamClient: (_method: string, peerHostId: string | null) => ({
-    client:
-      (mocks.stream.current as CapturedOrganizationStream | null)
-        ?.wsStreamClient ?? null,
+    client: mocks.stream.current?.wsStreamClient ?? null,
     peerHostId,
   }),
 }));
@@ -320,12 +354,9 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () =>
-    (mocks.stream.current as CapturedOrganizationStream | null) === null
+    mocks.stream.current === null
       ? null
-      : {
-          wsStreamClient: (mocks.stream.current as CapturedOrganizationStream)
-            .wsStreamClient,
-        },
+      : { wsStreamClient: mocks.stream.current.wsStreamClient },
 }));
 
 vi.mock("@/hooks/host/use-host-query", () => ({
@@ -469,6 +500,7 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
     mocks.stream.current = null;
     restoreFetch();
     useAuthStore.getState().setSignedOut();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   });
 
   it("a pushed account-wide frame's changed token drives a real revalidate, and the team-removal toast fires once the real read lands", async () => {
@@ -593,6 +625,170 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
     });
     await returnedPromise(spy, 0);
     await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledTimes(1));
+  });
+
+  it("a Credits return waits behind an external auth read and publishes its own fresh balance", async () => {
+    const queryClient = makeCreditsQueryClient();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    vi.spyOn(realAuthService, "listCreditOffers").mockResolvedValue({
+      kind: "ok",
+      offers: [],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CreditsSettingsPanel />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(queue).toHaveLength(1));
+    act(() => {
+      queue[0]?.resolve({
+        userId: "user-1",
+        teams: [TEAM_A],
+        personalCredits: 0,
+      });
+    });
+    expect(await screen.findByText("Personal · $0.00 left")).toBeTruthy();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    const externalRead = realAuthService.revalidateCurrentContext();
+    await waitFor(() => expect(queue).toHaveLength(2));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0));
+
+    act(() => {
+      queue[1]?.resolve({
+        userId: "user-1",
+        teams: [TEAM_A],
+        personalCredits: 0,
+      });
+    });
+    await externalRead;
+    await waitFor(() => expect(queue).toHaveLength(3));
+    act(() => {
+      queue[2]?.resolve({
+        userId: "user-1",
+        teams: [TEAM_A],
+        personalCredits: 40,
+      });
+    });
+
+    expect(await screen.findByText("Personal · $40.00 left")).toBeTruthy();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const sharedUser = queryClient.getQueryData<AuthenticatedUser>(
+      authQueryKeys.user(realAuthService),
+    );
+    expect(sharedUser?.userSubscription.bundleSummary?.bundleRemaining).toBe(
+      40,
+    );
+    expect(queue).toHaveLength(3);
+  });
+
+  it("a pushed membership removal invalidates a held team balance before it can return", async () => {
+    useAccountContextStore.setState({
+      accountContext: { type: "TEAM", teamId: TEAM_A.id },
+    });
+    vi.spyOn(realAuthService, "listCreditOffers").mockResolvedValue({
+      kind: "ok",
+      offers: [],
+    });
+    const heldAdminAnswer = Promise.withResolvers<{
+      status: number;
+      text: string;
+    }>();
+    let teamRead = 0;
+    const teamTransport = vi
+      .fn<EnvironmentCloud["transport"]>()
+      .mockImplementation(() => {
+        teamRead += 1;
+        if (teamRead === 1) {
+          return Promise.resolve({
+            status: 200,
+            text: JSON.stringify({
+              organization: { id: TEAM_A.id },
+              bundleSummary: { bundleRemaining: 18.25 },
+              isOrgAdmin: true,
+            }),
+          });
+        }
+        if (teamRead === 2) return heldAdminAnswer.promise;
+        return Promise.resolve({
+          status: 503,
+          text: "unexpected extra team read",
+        });
+      });
+    vi.spyOn(realAuthService, "environmentCloud").mockReturnValue({
+      ...creditsAuth.environmentCloud(),
+      transport: teamTransport,
+    });
+
+    const queryClient = makeCreditsQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <OrganizationProvider>
+          <CreditsSettingsPanel />
+          <CloseTilesProbe />
+        </OrganizationProvider>
+      </QueryClientProvider>,
+    );
+    pushAccountWideFrame(realStream, "token-1");
+    await waitFor(() => expect(queue).toHaveLength(1));
+    act(() => {
+      queue[0]?.resolve({
+        userId: "user-1",
+        teams: [TEAM_A],
+        personalCredits: 40,
+      });
+    });
+    expect(
+      await screen.findByText(`${TEAM_A.slug} · $18.25 left`),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add credits" })).toBeTruthy();
+    expect(teamTransport).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh credits" }));
+    await waitFor(() => expect(queue).toHaveLength(2));
+    act(() => {
+      queue[1]?.resolve({
+        userId: "user-1",
+        teams: [TEAM_A],
+        personalCredits: 40,
+      });
+    });
+    await waitFor(() => expect(teamTransport).toHaveBeenCalledTimes(2));
+
+    pushAccountWideFrame(realStream, "token-2");
+    await waitFor(() => expect(queue).toHaveLength(3));
+    act(() => {
+      queue[2]?.resolve({ userId: "user-1", teams: [], personalCredits: 40 });
+    });
+    await waitFor(() => expect(queue).toHaveLength(4));
+    act(() => {
+      queue[3]?.resolve({ userId: "user-1", teams: [], personalCredits: 40 });
+    });
+    expect(await screen.findByText("Personal · $40.00 left")).toBeTruthy();
+
+    act(() => {
+      heldAdminAnswer.resolve({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: TEAM_A.id },
+          bundleSummary: { bundleRemaining: 90 },
+          isOrgAdmin: true,
+        }),
+      });
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("Personal · $40.00 left")).toBeTruthy();
+    expect(screen.queryByText(`${TEAM_A.slug} · $90.00 left`)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "View team billing" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
+    expect(teamTransport).toHaveBeenCalledTimes(2);
   });
 
   it("never applies a trailing read for an account that signed out before that read could start", async () => {

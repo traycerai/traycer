@@ -176,11 +176,18 @@ function listed(
     }));
   return [
     ...repositories,
-    ...picked.filter(
-      (item) =>
-        item.installKey === installKey &&
-        !repositories.some((repository) => same(repository, item)),
-    ),
+    ...picked
+      .filter(
+        (item) =>
+          item.installKey === installKey &&
+          !repositories.some((repository) => same(repository, item)),
+      )
+      .map((item) =>
+        places.whole !== null &&
+        !places.whole.some(({ key }) => key === item.scopeKey)
+          ? { ...item, connected: false }
+          : item,
+      ),
   ];
 }
 

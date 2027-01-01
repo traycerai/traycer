@@ -17,17 +17,9 @@ const textFrameFields = {
  *
  * ## Why a host serves rows it does not own
  *
- * `GET /api/v3/hosts` is one endpoint that three parties read: the app, for
- * its host list; the host's origin-host-gone signal, for the verdict that
- * another machine is not coming back; and the host's agent-facing directory
- * reads. Each used to fetch it separately - the app once a minute per window,
- * the host twice over - so an account with two windows open and a routed
- * browser realm made four reads a minute of one Redis lease.
- *
- * The host is the natural single reader: it is one process per machine however
- * many windows the app has, it already holds a device-bound credential for the
- * endpoint, and it already needs the answer for itself. This stream is that
- * reader's output.
+ * The host shares its device-bound read of `GET /api/v3/hosts` across
+ * origin-host liveness checks, the agent directory and attached windows to
+ * avoid fetching the same lease per consumer.
  *
  * ## The rows are the cloud's own, not a projection
  *
@@ -75,7 +67,7 @@ const textFrameFields = {
  * ## Minors
  *
  * @1.0 is FROZEN on {@link hostListItemSchemaV10}, the row before sandbox
- * hosts. @1.1 carries the live {@link hostListItemSchema}, whose rows may hold
+ * hosts. @1.1 uses {@link hostListItemSchemaV11}, whose rows may hold
  * `sandboxState`, `sandboxFrozen`, `profile` and `owner`, and whose set may
  * include `kind: sandbox` rows. The serving host gates on the negotiated
  * minor: a 1.0 subscriber receives rows rebuilt without those fields and with
@@ -103,14 +95,9 @@ export const hostInventorySubscribeServerFrameSchemaV10 = lazySchema(() =>
       stale: z.boolean(),
     }),
     /**
-     * The heartbeat's answer, and NOT optional decoration: the transport's
-     * liveness check is a stream frame, not a socket ping. `WsStreamSession`
-     * writes a `ping` CLIENT frame every `pingIntervalMs` and advances
-     * `lastPongAt` only on this frame; `pongTimeoutMs` is the drop cutoff
-     * measured from that timestamp. A stream contract without this kind is a
-     * stream every subscriber tears down and re-dials at the cutoff, forever,
-     * while the host sits there healthy - which is why every stream contract
-     * in this registry carries it.
+     * While subscribed, the client sends a stream ping every
+     * `pingIntervalMs`. Reply with this frame to refresh `lastPongAt`.
+     * Otherwise `pongTimeoutMs` can drop a healthy connection.
      */
     z.object({
       kind: z.literal("pong"),

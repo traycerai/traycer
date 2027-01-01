@@ -1,12 +1,5 @@
-/**
- * Locks down the settings tab kind helpers around the host section.
- * The Settings sidebar's primary entry routes through these helpers, so
- * the host section needs to resolve consistently from path → section
- * id → route options. The legacy `/settings/service` path is preserved
- * as a section-level alias to the Host section so a remembered tab
- * path from before the rename still lands on the current native-
- * packaging surface (the route itself redirects).
- */
+// The Settings sidebar relies on consistent host path, section and route
+// options. Remembered /settings/service paths must still resolve to Host.
 import { describe, expect, it } from "vitest";
 import {
   settingsDefaultPath,
@@ -33,9 +26,6 @@ describe("settings tab kind - host section", () => {
   });
 
   it("settingsSectionFromPath maps /settings/permissions to the permissions section", () => {
-    // The hand-maintained `SETTINGS_PATHS` allowlist is what recognises a
-    // remembered settings path; a section missing from it silently stops
-    // being a settings route (`devices` was, for months).
     expect(settingsSectionFromPath("/settings/permissions")).toBe(
       "permissions",
     );
@@ -104,20 +94,10 @@ describe("settings tab kind - host section", () => {
   });
 });
 
-/**
- * RG6: `SETTINGS_PATHS` (`stores/tabs/settings-paths.ts`) is a single
- * hand-maintained allowlist, deliberately NOT derived from
- * `SETTINGS_SECTIONS` (see that module's own comment - sharing removes the
- * repeated-omission mechanism the comment records: `devices`, then
- * `app-notifications`/`link-phone`, each silently unrecognised as a settings
- * route until a later addition happened to sit next to the gap). This sweep
- * is what turns "silently dropped" into a red test: it derives its
- * EXPECTATION from `SETTINGS_SECTIONS`, but the production allowlist stays
- * hand-maintained. It exercises `store.ts`'s OWN consumer of that allowlist
- * (`migrateTabsPersistedState`'s route recognition); the sibling sweep in
- * `desktop-tabs-persistence.test.ts` exercises a DIFFERENT consumer
- * (`legacySystemTabs`) of the same shared set.
- */
+// Derive expectations from SETTINGS_SECTIONS so a missed entry in the
+// manual allowlist fails here instead of silently dropping a tab on restart.
+// This tests migration. desktop-tabs-persistence.test.ts separately checks
+// legacySystemTabs against the same allowlist.
 function persistedSettingsTab(sectionId: string): unknown {
   return {
     items: [],
@@ -138,12 +118,6 @@ describe("RG6: store.ts's migrateTabsPersistedState keeps every registered setti
       const migrated = migrateTabsPersistedState(
         persistedSettingsTab(sectionId),
       );
-      // Falsification: remove any one id from the shared `SETTINGS_PATHS` -
-      // exactly that section's case reddens here AND in the sibling sweep in
-      // `desktop-tabs-persistence.test.ts`, since both now read the same
-      // constant. Each sweep still pins its OWN consumer's wiring to that
-      // constant, which is why unifying the DATA didn't make either sweep
-      // redundant.
       expect(migrated.systemTabs.settings?.lastPath).toBe(
         `/settings/${sectionId}`,
       );
@@ -170,19 +144,8 @@ describe("RG6: store.ts's migrateTabsPersistedState keeps every registered setti
   });
 });
 
-/**
- * The gate `SETTINGS_PATHS` has never had. Three ids reached the section table
- * without reaching that set - `devices`, then `link-phone`, then
- * `app-notifications` - and each one was a settings tab that a restart quietly
- * dropped, because both validators answer `SETTINGS_PATHS.has(path)` and a
- * section missing from it is simply not a settings route.
- *
- * Containment, deliberately not equality: the set is a SUPERSET by
- * construction. It also accepts `service`, the retired id that belongs to no
- * section and that `settings.service.tsx` still redirects, and a persisted
- * path minted by an older build is exactly the input this guards. Asserting
- * equality would fail on that alias and teach the next person to delete it.
- */
+// Check containment. SETTINGS_PATHS also needs the retired service id
+// for saved paths that settings.service.tsx redirects.
 describe("settings tab kind - route allowlist parity", () => {
   it("accepts every section the settings table declares", () => {
     const missing = SETTINGS_SECTIONS.map((section) => section.id).filter(

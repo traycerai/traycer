@@ -27,13 +27,7 @@ export interface RoleDropdownProps {
   readonly onChange: (newRole: AssignableCollaboratorRole) => void;
   readonly disabled: boolean;
   readonly isPending: boolean;
-  /**
-   * The Button this control IS, chosen rather than painted. Both call sites
-   * used to pass a whole button treatment through `className` - a filled quiet
-   * pill in the collaborator row, a field-height outlined control in the invite
-   * form - which the restyle rule could not see until `className` moved to this
-   * component's parameter list.
-   */
+  /** Use Button variants and expose className to the restyle rule. */
   readonly variant?: ComponentProps<typeof Button>["variant"];
   readonly size?: ComponentProps<typeof Button>["size"];
   readonly className: string;

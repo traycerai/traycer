@@ -974,30 +974,14 @@ describe("agentStoppedFailureStatus byte-identity pins", () => {
     ).toBe("Long refactor • Connection to Codex failed");
   });
 
-  it("context_exhausted - provider-neutral even with a known provider", () => {
+  // CASES above pins the Codex context limit and both request_rejected
+  // bodies using the same entries as erroredChatEntry.
+  it("context_exhausted without provider attribution", () => {
     expect(
       formatHostNotificationPresentation(
         erroredChatEntry("context_exhausted", undefined),
       ).body,
     ).toBe("Long refactor • Context limit reached");
-    expect(
-      formatHostNotificationPresentation(
-        erroredChatEntry("context_exhausted", "codex"),
-      ).body,
-    ).toBe("Long refactor • Context limit reached");
-  });
-
-  it("request_rejected", () => {
-    expect(
-      formatHostNotificationPresentation(
-        erroredChatEntry("request_rejected", undefined),
-      ).body,
-    ).toBe("Long refactor • Provider rejected the request");
-    expect(
-      formatHostNotificationPresentation(
-        erroredChatEntry("request_rejected", "codex"),
-      ).body,
-    ).toBe("Long refactor • Codex rejected the request");
   });
 
   it("turn_start_timeout - no provider variant", () => {

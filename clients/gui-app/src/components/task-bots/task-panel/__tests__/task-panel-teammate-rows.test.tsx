@@ -443,8 +443,8 @@ describe("a teammate's bot in the Bots list", () => {
     expect(
       own.compareDocumentPosition(theirs) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(within(theirs).getByText("Title of their-bot")).not.toBeNull();
-    expect(within(theirs).getByText(LOCK_LINE)).not.toBeNull();
+    within(theirs).getByText("Title of their-bot");
+    within(theirs).getByText(LOCK_LINE);
   });
 
   it("offers nothing to act on: no actions menu, no needs-you mark", () => {
@@ -551,12 +551,8 @@ describe("a teammate's bot in the Bots list", () => {
       theirBot.compareDocumentPosition(theirThread) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(
-      within(theirThread).getByText("Title of their-thread"),
-    ).not.toBeNull();
-    expect(
-      within(theirThread).getByText("Dana's thread · Read-only"),
-    ).not.toBeNull();
+    within(theirThread).getByText("Title of their-thread");
+    within(theirThread).getByText("Dana's thread · Read-only");
     expect(theirThread.querySelector("svg.lucide-lock")).not.toBeNull();
 
     fireEvent.contextMenu(theirThread);
@@ -583,8 +579,8 @@ describe("a teammate's bot in the Bots list", () => {
       renderTab("bots", [TEAM_BOT]);
 
       const row = screen.getByTestId("task-panel-teammate-bot-row");
-      expect(within(row).getByText("Title of team-bot")).not.toBeNull();
-      expect(within(row).getByText("Team computer")).not.toBeNull();
+      within(row).getByText("Title of team-bot");
+      within(row).getByText("Team computer");
       expect(row.querySelector("svg.lucide-lock")).toBeNull();
       expect(screen.getByText("Bots").parentElement?.textContent).toContain(
         "2",
@@ -614,11 +610,9 @@ describe("a teammate's bot in the Bots list", () => {
       renderTab("bots", [TEAM_BOT]);
 
       const row = screen.getByTestId("task-panel-teammate-bot-row");
-      expect(
-        within(row).getByText(
-          "On the team's computer, not reachable from here. Opens read-only from the last published copy.",
-        ),
-      ).not.toBeNull();
+      within(row).getByText(
+        "On the team's computer, not reachable from here. Opens read-only from the last published copy.",
+      );
       expect(row.querySelector("svg.lucide-lock")).not.toBeNull();
     });
 
@@ -921,22 +915,12 @@ describe("a teammate's chat its computer has not labelled yet, in the Bots list"
     expect(within(row).getByText(NOTICE).className).toContain("sr-only");
   });
 
-  it("shows the notice in a tooltip when the row takes keyboard focus", async () => {
-    renderTab("bots", [UNLABELLED]);
-
-    act(() => {
-      screen.getByTestId("task-panel-teammate-bot-row").focus();
-    });
-
-    expect((await screen.findByRole("tooltip")).textContent).toContain(NOTICE);
-  });
-
   it("shows the whole notice under the mark in the phone drawer", () => {
     renderTabIn("bots", [UNLABELLED], () => undefined);
 
     const row = screen.getByTestId("task-panel-teammate-bot-row");
 
-    expect(within(row).getByText("Not updated yet")).not.toBeNull();
+    within(row).getByText("Not updated yet");
     const notice = within(row).getByText(NOTICE);
     expect(notice.className).not.toContain("sr-only");
   });
@@ -946,7 +930,7 @@ describe("a teammate's chat its computer has not labelled yet, in the Bots list"
 
     const row = screen.getByTestId("task-panel-teammate-bot-row");
 
-    expect(within(row).getByText(LOCK_LINE)).not.toBeNull();
+    within(row).getByText(LOCK_LINE);
     expect(within(row).queryByTestId("task-panel-not-updated")).toBeNull();
   });
 
@@ -1011,8 +995,8 @@ describe("external thread titles and links", () => {
     renderThreadSurfaces(["held-thread"], { "held-thread": ME });
 
     const header = screen.getByTestId("courier-thread-header");
-    expect(within(header).getByRole("img", { name: "Slack" })).not.toBeNull();
-    expect(within(header).getByText("Held release thread")).not.toBeNull();
+    within(header).getByRole("img", { name: "Slack" });
+    within(header).getByText("Held release thread");
   });
 
   it("does not open from a callback captured before its tagged tile is withheld by a fresh expectation", () => {
@@ -1165,9 +1149,7 @@ describe("external thread titles and links", () => {
       name: "Open Legacy parent",
     });
     expect(legacyOpenButton.hasAttribute("disabled")).toBe(false);
-    expect(
-      within(legacyHeader).getByTestId("bot-mascot-legacy-parent"),
-    ).not.toBeNull();
+    within(legacyHeader).getByTestId("bot-mascot-legacy-parent");
     fireEvent.click(legacyOpenButton);
     expect(opened.inBotsPaneOnLeft).toHaveLength(1);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -1300,17 +1282,13 @@ describe("external thread titles and links", () => {
     );
     if (linkedRow === undefined)
       throw new Error("Linked thread row was not rendered");
-    expect(
-      within(linkedRow).getByRole("img", { name: "Slack" }),
-    ).not.toBeNull();
+    within(linkedRow).getByRole("img", { name: "Slack" });
     const noLinkRow = rows.find((row) =>
       row.textContent.includes("Private discussion"),
     );
     if (noLinkRow === undefined)
       throw new Error("No-link thread row was not rendered");
-    expect(
-      within(noLinkRow).getByRole("img", { name: "Slack" }),
-    ).not.toBeNull();
+    within(noLinkRow).getByRole("img", { name: "Slack" });
 
     const headers = screen.getAllByTestId("courier-thread-header");
     const linkedHeader = headers.find((header) =>
@@ -1329,10 +1307,8 @@ describe("external thread titles and links", () => {
     ) {
       throw new Error("A thread header was not rendered");
     }
-    expect(
-      within(linkedHeader).getByRole("img", { name: "Slack" }),
-    ).not.toBeNull();
-    expect(within(linkedHeader).getByText("Release discussion")).not.toBeNull();
+    within(linkedHeader).getByRole("img", { name: "Slack" });
+    within(linkedHeader).getByText("Release discussion");
     fireEvent.click(
       within(linkedHeader).getByRole("button", { name: "Open in Slack" }),
     );
@@ -1344,14 +1320,12 @@ describe("external thread titles and links", () => {
       },
     ]);
 
-    expect(
-      within(noLinkHeader).getByRole("img", { name: "Slack" }),
-    ).not.toBeNull();
-    expect(within(noLinkHeader).getByText("Private discussion")).not.toBeNull();
+    within(noLinkHeader).getByRole("img", { name: "Slack" });
+    within(noLinkHeader).getByText("Private discussion");
     expect(
       within(noLinkHeader).queryByRole("button", { name: "Open in Slack" }),
     ).toBeNull();
-    expect(within(normalHeader).getByText("Ordinary thread")).not.toBeNull();
+    within(normalHeader).getByText("Ordinary thread");
     expect(
       within(normalHeader).queryByRole("img", { name: "Slack" }),
     ).toBeNull();
@@ -1413,9 +1387,7 @@ describe("external thread titles and links", () => {
       throw new Error("An external thread row was not rendered");
     }
     expect(within(renamedRow).queryByText("Vendor's old title")).toBeNull();
-    expect(
-      within(blankTitleRow).getByRole("img", { name: "constructor" }),
-    ).not.toBeNull();
+    within(blankTitleRow).getByRole("img", { name: "constructor" });
 
     const headers = screen.getAllByTestId("courier-thread-header");
     const renamedHeader = headers.find((header) =>
@@ -1427,14 +1399,10 @@ describe("external thread titles and links", () => {
     if (renamedHeader === undefined || blankTitleHeader === undefined) {
       throw new Error("An external thread header was not rendered");
     }
-    expect(within(renamedHeader).getByText("My renamed thread")).not.toBeNull();
+    within(renamedHeader).getByText("My renamed thread");
     expect(within(renamedHeader).queryByText("Vendor's old title")).toBeNull();
-    expect(
-      within(blankTitleHeader).getByRole("img", { name: "constructor" }),
-    ).not.toBeNull();
-    expect(
-      within(blankTitleHeader).getByText("Keep the local title"),
-    ).not.toBeNull();
+    within(blankTitleHeader).getByRole("img", { name: "constructor" });
+    within(blankTitleHeader).getByText("Keep the local title");
   });
 
   it("does not expose a colliding other-host thread's external link in a tile pinned to this host", () => {

@@ -235,12 +235,9 @@ export function visibleRailEntries(
 }
 
 /**
- * The providers the rail renders, in order. Disabled/unavailable providers that
- * are not recoverable from the picker stay hidden. Recoverable degraded
- * providers (signed out or missing an API key) stay visible IN PLACE - dimmed,
- * and showing the model-list CTA when selected. Shared by `ProviderRail` and
- * the picker's ⌘-digit shortcut so the digits line up with the badges on the
- * SAME ordered list.
+ * The rail and keyboard shortcuts must use the same order so digits match
+ * badges. Recoverable signed-out and missing-key rows stay in place, dimmed
+ * with a prompt on selection.
  *
  * A provider whose managed pack is still downloading also stays visible, and
  * that is load-bearing rather than cosmetic: on a first boot the host converges
@@ -261,26 +258,12 @@ export function visibleRailHarnesses(
   const visible = source.filter((harness) =>
     railHarnessVisible(harness, degradedHarnessIds, preparingByHarnessId),
   );
-  // Asks whether the pack state BLOCKS, not whether one exists. Bare map
-  // membership was coherent before the gate landed - a preparing tab was
-  // unselectable, so sorting it down was honest. Once a downloading pack
-  // stopped taking a runnable provider away, it made the rail reorder itself
-  // throughout convergence: every enabled provider sinks on a first boot and
-  // pops back up as its own install finishes, and `PickerLeaderBadge` reads
-  // the rail index, so the whole set of ⌘-digits reassigns once per completing
-  // pack. A user who learned that Codex is ⌘2 gets a different provider a
-  // minute later.
-  //
+  // Only blocking pack states move a provider down. Reordering runnable
+  // providers as downloads finish would reassign shortcut digits.
   // Same predicate the tab's own appearance and click handler ask
   // (`railEntryPackGated`), so position cannot disagree with selectability.
   //
-  // DEGRADED IS DELIBERATELY NOT A TERM HERE, for the same reason one layer
-  // up. A signed-out provider used to sink to the bottom of the rail, and the
-  // verdict that decides it arrives asynchronously - from a separately-timed
-  // `providers.list` query, or from an auth probe landing after first paint.
-  // So the row a user had just clicked would slide to the far end of the rail
-  // under them, ⌘-digits reassigning as it went. A row may CHANGE APPEARANCE
-  // when a late verdict lands; it may not change place.
+  // Late auth verdicts may dim a provider but must never move it.
   const deprioritized = (harness: HarnessOption): number => {
     const preparing = preparingByHarnessId.get(harness.id);
     return Number(
@@ -319,13 +302,8 @@ export function visibleRailHarnesses(
  * provider authenticates BY key, and the point of degrading it is to keep an
  * unavailable entry visible for its add-key CTA rather than hiding the row.
  *
- * SOURCE UPGRADED, PREDICATE UNCHANGED. The signed-out arm now also reads the
- * catalog row's own `authStatus` (`agent.gui.listHarnesses@7.1`), which is what
- * closes the model-picker bug: `degradedHarnessIds` comes from a separately
- * timed `providers.list` query, so a provider that signed out during that
- * query's staleness window rendered as a fully-lit, selectable tab the send
- * gate would then refuse. The row travels with the harness the rail is already
- * rendering, so it cannot lag it.
+ * The `authStatus` on `agent.gui.listHarnesses@7.1` can be fresher than
+ * the separate `providers.list` query behind `degradedHarnessIds`.
  *
  * The two sources are OR'd rather than the row REPLACING the set, and that is
  * load-bearing. `degradedHarnessIdsFromProviderStates` reads
@@ -392,12 +370,7 @@ function railHarnessVisible(
   degradedHarnessIds: ReadonlySet<GuiHarnessId>,
   preparingByHarnessId: ReadonlyMap<GuiHarnessId, ProviderPackPreparing>,
 ): boolean {
-  // Disabled is hidden, unconditionally, ahead of every other arm. The host
-  // already reports a disabled provider `available: false`, so the arms below
-  // would hide it anyway today - but each of them is a rule about a DIFFERENT
-  // question (is the binary there, is a probe running, is a pack downloading),
-  // and leaving "the user turned this off" to be an emergent consequence of
-  // three unrelated predicates is how it stopped holding last time.
+  // Disabled wins over availability, probes and pack state.
   if (!harness.enabled) return false;
   return (
     harness.available ||

@@ -328,12 +328,8 @@ function requestKeyFor(request: FileAssetRequest): string {
  * request (by design - neither is part of what decides whether a single
  * mount's own effect needs to re-run).
  *
- * The generation specifically closes a worktree-file gap:
- * it is only ever an effect DEPENDENCY (triggers a worktree-backed request's
- * own refetch on refocus), never part of the shared key before
- * this - so a second, still-focused pane's refocus-triggered "refresh" could
- * silently JOIN a first pane's older in-flight transfer instead of forcing a
- * fresh one, defeating the exact staleness signal it exists to send.
+ * Include the refocus generation so a worktree refresh cannot join another
+ * pane's older in-flight transfer for the same file.
  *
  * MUST be `nextFocusRefreshGeneration`'s module-global value, never a
  * per-hook local counter: two DIFFERENT hooks'
@@ -471,20 +467,8 @@ interface SharedAssetSubscription {
 const sharedAssetSubscriptions = new Map<string, SharedAssetSubscription>();
 
 /**
- * The NEXT value a refocus-triggered refresh will claim
- * - module-global, not per-hook. A per-hook local counter looked
- * sufficient (two panes mounting concurrently both start at 0 and still
- * coalesce) but is actually WRONG: two DIFFERENT hooks' local counters
- * traverse the identical value sequence independently, so pane A's first
- * refocus (0->1) and pane B's OWN first refocus, happening later while A's
- * refreshed stream is still in flight, both land on "1" - a coincidental
- * value collision, not a shared generation. B would then join A's
- * (possibly already-stale-again) stream instead of forcing its own fresh
- * one. A global counter makes every refresh event's generation UNIQUE
- * across every hook, everywhere, for the life of the module - so two
- * refresh events can never collide by value regardless of which hook or
- * when they fired. Starts at 1 so an unrefreshed mount's `0` baseline is
- * never claimable by an actual refresh.
+ * Worktree refreshes share this counter. Zero is the initial generation
+ * and stays the subscription key's generation for immutable requests.
  */
 let nextFocusRefreshGeneration = 1;
 
@@ -656,11 +640,8 @@ export function useHostFileAsset(args: {
   // this on the pane's blurred->focused transition, so a still-mounted tile
   // reopens the stream and picks up an externally edited file. An immutable
   // git-object request never bumps it - refetching would only re-confirm the
-  // same OID. Claims the NEXT MODULE-GLOBAL value,
-  // never a per-hook local increment - see
-  // `nextFocusRefreshGeneration`'s own comment for why a local counter is
-  // wrong here: two different hooks' independent refresh events must never
-  // land on the same generation by coincidence.
+  // same OID. Use a shared counter so independent refreshes from different
+  // hooks cannot accidentally share a subscription key.
   const wasFocusedRef = useRef(paneFocused);
   const [focusRefreshGeneration, setFocusRefreshGeneration] = useState(0);
   useEffect(() => {
@@ -835,21 +816,10 @@ export function useHostFileAsset(args: {
           retention,
         );
         releaseLease = lease.release;
-        // `usedForFetch` is fully decided the instant `acquire` returns -
-        // it only ever flips true from INSIDE `fetcher`, called (if at all)
-        // synchronously within `acquire`'s own call stack (image-blob-cache.ts:
-        // a cache hit or an already-in-flight entry never invokes it). A
-        // losing consumer's own share of the (possibly shared) subscription
-        // is therefore redundant right now, not only once the shared lease
-        // resolves - releasing it here instead of in the `.then()` below
-        // stops the host from reading/enqueuing the same bytes twice for
-        // the full duration of the owner's transfer, for the CONTENT-
-        // identity race this fix 5 catches (imageBlobCache's own post-
-        // header dedupe). The request-identity race (two concurrent first
-        // mounts of the identical request, never reaching this branch since
-        // neither is ever a "loser" pre-header) is caught earlier, by
-        // `acquireSharedAssetSubscription` itself never opening a second
-        // stream in the first place.
+        // If acquire needs a fetch it calls fetcher synchronously. On a
+        // cache hit or an existing transfer, release our share immediately.
+        // The last release closes the redundant stream while the owner loads.
+        // Identical requests already share a subscription before the header.
         if (!usedForFetch) sharedSubscription?.release();
 
         lease.promise.then(

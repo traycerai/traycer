@@ -70,7 +70,6 @@ export function personalBinding(hostId: string): EnvironmentHostBinding {
   };
 }
 
-/** A computer of the signed-in person, named `label`. */
 export function computer(hostId: string, label: string): HostDirectoryEntry {
   return {
     ...remoteEntry(hostId, null),

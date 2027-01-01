@@ -8,7 +8,6 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@pierre/diffs/edit";
-import { File } from "@pierre/diffs";
 import {
   isDiffEditActivationGesture,
   registerDiffEditor,
@@ -103,6 +102,87 @@ describe("click-to-edit adapter", () => {
     });
   });
 
+  it("maps the same X on different rows of a wrapped token to separate carets", () => {
+    const activate = vi.fn<Activate>(() =>
+      Promise.resolve({ kind: "activated" }),
+    );
+    const { result } = renderAdapter(activate, vi.fn());
+    const tokenElement = document.createElement("span");
+    tokenElement.textContent = "abcdef";
+    const rows = [new DOMRect(0, 0, 30, 10), new DOMRect(0, 10, 30, 10)];
+    vi.spyOn(tokenElement, "getClientRects").mockReturnValue(
+      Object.assign(rows, { item: (index: number) => rows[index] ?? null }),
+    );
+    const bounds = new DOMRect(0, 0, 30, 20);
+    vi.spyOn(tokenElement, "getBoundingClientRect").mockReturnValue(bounds);
+    const measure = vi
+      .spyOn(Range.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Range) {
+        if (this.endOffset - this.startOffset > 1) return bounds;
+        return new DOMRect(
+          (this.startOffset % 3) * 10,
+          this.startOffset < 3 ? 0 : 10,
+          10,
+          10,
+        );
+      });
+    const token = {
+      type: "token" as const,
+      lineNumber: 7,
+      lineCharStart: 4,
+      lineCharEnd: 10,
+      tokenText: tokenElement.textContent,
+      tokenElement,
+    };
+    try {
+      act(() => {
+        result.current.fileOptions.onTokenClick?.(
+          token,
+          new PointerEvent("click", { clientX: 10, clientY: 5 }),
+        );
+        result.current.diffOptions.onTokenClick?.(
+          { ...token, side: "additions" },
+          new PointerEvent("click", { clientX: 10, clientY: 15 }),
+        );
+      });
+      expect(
+        activate.mock.calls.map(([request]) => request.caret.character),
+      ).toEqual([5, 8]);
+    } finally {
+      measure.mockRestore();
+    }
+  });
+
+  it("skips token measurements for modified clicks in files and diffs", () => {
+    const activate = vi.fn<Activate>(() =>
+      Promise.resolve({ kind: "activated" }),
+    );
+    const { result } = renderAdapter(activate, vi.fn());
+    const tokenElement = document.createElement("span");
+    tokenElement.textContent = "abc";
+    const measure = vi.spyOn(tokenElement, "getClientRects");
+    const token = {
+      type: "token" as const,
+      lineNumber: 1,
+      lineCharStart: 0,
+      lineCharEnd: 3,
+      tokenText: tokenElement.textContent,
+      tokenElement,
+    };
+    act(() => {
+      result.current.fileOptions.onTokenClick?.(
+        token,
+        new PointerEvent("click", { metaKey: true }),
+      );
+      result.current.diffOptions.onTokenClick?.(
+        { ...token, side: "additions" },
+        new PointerEvent("click", { ctrlKey: true }),
+      );
+    });
+    expect(measure).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+  });
+
   it("keeps old-side, gutter, modified, and non-primary clicks read-only", () => {
     const activate = vi.fn<Activate>(() =>
       Promise.resolve({ kind: "activated" }),
@@ -171,7 +251,7 @@ describe("click-to-edit adapter", () => {
   });
 
   it("focuses the existing owner when a duplicate surface cannot take ownership", async () => {
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
     const unregister = registerDiffEditor("owner-surface", editor);
     const activate = vi.fn<Activate>(() =>
@@ -192,6 +272,52 @@ describe("click-to-edit adapter", () => {
     unregister();
   });
 
+  it("follows a uniquely moved diff line when the file changes before attach", async () => {
+    const { result } = renderHook(() =>
+      useDiffClickToEdit({
+        surfaceId: "shifted",
+        enabled: true,
+        active: true,
+        onActivate: () => Promise.resolve({ kind: "activated" }),
+        onActivationError: vi.fn(),
+        onChange: vi.fn(),
+        onBlur: vi.fn(),
+        onSaveShortcut: vi.fn(),
+      }),
+    );
+    const editor = new Editor("file-diff", {});
+    vi.spyOn(editor, "getText").mockReturnValue(
+      "inserted\r\nbefore\r\nclicked row\r\n",
+    );
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    const row = document.createElement("div");
+    row.dataset.line = "2";
+    const token = document.createElement("span");
+    token.textContent = "row";
+    row.append("clicked ", token);
+    act(() => {
+      result.current.diffOptions.onTokenClick?.(
+        {
+          type: "token",
+          side: "additions",
+          lineNumber: 2,
+          lineCharStart: 8,
+          lineCharEnd: 11,
+          tokenText: "row",
+          tokenElement: token,
+        },
+        new PointerEvent("click", { button: 0 }),
+      );
+      result.current.editorOptions.onAttach?.(editor);
+    });
+    await act(async () => Promise.resolve());
+    expect(focus).toHaveBeenCalledWith({
+      lineNumber: 3,
+      character: 8,
+      preventScroll: true,
+    });
+  });
+
   it("focuses the latest serial click without scrolling once attach completes", async () => {
     const activate = vi.fn<Activate>(() =>
       Promise.resolve({ kind: "activated" }),
@@ -208,14 +334,13 @@ describe("click-to-edit adapter", () => {
         onSaveShortcut: vi.fn(),
       }),
     );
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
-    const fileInstance = new File({}, undefined, true);
 
     act(() => {
       result.current.fileOptions.onLineClick?.(fileLine(3));
       result.current.fileOptions.onLineClick?.(fileLine(9));
-      result.current.editorOptions.onAttach?.(editor, fileInstance);
+      result.current.editorOptions.onAttach?.(editor);
     });
     await act(async () => Promise.resolve());
 
@@ -243,13 +368,12 @@ describe("click-to-edit adapter", () => {
         }),
       { initialProps: true },
     );
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
-    const fileInstance = new File({}, undefined, true);
 
     act(() => {
       result.current.fileOptions.onLineClick?.(fileLine(4));
-      result.current.editorOptions.onAttach?.(editor, fileInstance);
+      result.current.editorOptions.onAttach?.(editor);
       rerender(false);
     });
     await act(async () => Promise.resolve());
@@ -270,14 +394,11 @@ describe("click-to-edit adapter", () => {
         onSaveShortcut: vi.fn(),
       }),
     );
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
 
     act(() => {
-      result.current.editorOptions.onAttach?.(
-        editor,
-        new File({}, undefined, true),
-      );
+      result.current.editorOptions.onAttach?.(editor);
     });
     await act(async () => Promise.resolve());
 
@@ -331,6 +452,7 @@ describe("click-to-edit adapter", () => {
         lineCharEnd: 7,
         tokenElement: token,
         clientX: 100,
+        clientY: 0,
       }),
     ).toBe(7);
     expect(
@@ -501,12 +623,9 @@ describe("click-to-edit adapter", () => {
   });
 
   it("does not leave opportunistic preload rejections unhandled", () => {
-    // Regression: `preloadIfEnabled` (hover) and `onPointerDownCapture`
-    // (pointerdown) both fire-and-forget `preloadDiffEditProvider()`, which
-    // rethrows a failed dynamic import. Without a `.catch`, a failed
-    // opportunistic preload leaks an unhandled rejection - unlike the
-    // activation path, which awaits the same promise through `editorReady`
-    // and reports failures via `onActivationError`. Spying on `.catch` of
+    // Hover and pointerdown must catch preload failures. Activation awaits
+    // editorReady and reports failures via onActivationError while the
+    // request is current. Spying on .catch of
     // the returned promise proves a handler is actually attached, rather
     // than relying on the timing of process-level rejection tracking.
     const rejection = Promise.reject(new Error("preload chunk failed"));
@@ -591,10 +710,9 @@ describe("click-to-edit adapter", () => {
 
     expect(result.current.attached).toBe(false);
 
-    const editor = new Editor<undefined>({});
-    const fileInstance = new File({}, undefined, true);
+    const editor = new Editor("file", {});
     act(() => {
-      result.current.editorOptions.onAttach?.(editor, fileInstance);
+      result.current.editorOptions.onAttach?.(editor);
     });
     expect(result.current.attached).toBe(true);
 

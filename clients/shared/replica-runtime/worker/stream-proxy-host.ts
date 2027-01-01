@@ -67,25 +67,9 @@ export type StreamProxyPush = (
 
 export interface StreamProxyHost {
   /**
-   * Applies one worker->main stream event. Unknown ids are dropped.
-   *
-   * Takes the NARROWED family rather than the whole union, and answers
-   * nothing. Both halves are load-bearing and were both wrong before:
-   *
-   * The parameter is the type-level guarantee. With the full union this switch
-   * needed a `default` arm, which absorbed any future `stream/*` member
-   * silently - the opposite of the main->worker direction, where every kind is
-   * named and `assertNever` makes an unhandled one a COMPILE error. Now a new
-   * member fails here until it is handled, and "is this event mine" is
-   * answered by {@link isStreamProxyEvent} at the one place that peels.
-   *
-   * `void` because the old `boolean` was a lie by omission: it reported
-   * handled/dropped and its only caller discarded it, so a dropped event was
-   * indistinguishable from a delivered one anywhere it mattered - on the same
-   * boundary whose `onReject` is documented as required precisely because a
-   * silent drop reads as a quiet host. The remaining drops are the ones that
-   * are correct by construction (an id this host no longer holds, a frame
-   * after disposal), and a rejected FRAME still goes to `onReject`.
+   * Narrow with isStreamProxyEvent so the switch checks every stream kind.
+   * Ignore stale ids and events after disposal. Report malformed frames via
+   * onReject so callers can distinguish rejection from a quiet host.
    */
   handle(event: StreamProxyWorkerEvent): void;
   /** Closes every real session this host opened. Idempotent. */
@@ -94,13 +78,7 @@ export interface StreamProxyHost {
   openCount(): number;
 }
 
-/**
- * Narrows a wire method to the closed union WITHOUT asserting.
- *
- * `Object.hasOwn` against the record is the check; the record's type is a
- * mapped literal over the union, so a key it owns IS a member. This is why the proxy needs no
- * cast anywhere: everything downstream of this guard is typed.
- */
+/** The record's own keys are exactly the methods in the closed union. */
 function isCarriedMethod(method: string): method is EpicWorkerStreamMethod {
   return Object.hasOwn(EPIC_WORKER_STREAM_METHODS, method);
 }
@@ -413,10 +391,8 @@ export function createStreamProxyHost(
         reason.details.retryable !== true
       )
         mark?.failed();
-      // Version BEFORE status, so a worker reacting to `open` already reads the
-      // version negotiated for it. Achievable because the real session sets its
-      // version before transitioning and clears it on the first line of
-      // `resetForReconnect` - both checked at source.
+      // Push the version first so status handlers see the negotiated version
+      // on open and the reset value on reconnect.
       const handshakeSupport: Partial<Record<EpicWorkerStreamMethod, boolean>> =
         {};
       if (status === "open" && method === "epic.status.subscribe") {
@@ -472,7 +448,6 @@ export function createStreamProxyHost(
           status: "closed",
           retryCause: null,
           continuity: null,
-          // No session was opened, so nothing was sent.
           openRequestSent: false,
           reason: {
             kind: "fatalError",
@@ -660,13 +635,9 @@ export function createStreamProxyHost(
       heldParams.clear();
       openedGuards.clear();
       for (const [streamId, session] of open) {
-        // Tell the worker BEFORE closing, even though the common case is a
-        // worker about to be terminated. The uncommon case is the one that
-        // matters: `detachTransport()` ends the transport while the session
-        // KEEPS its replica - a retained-dirty buffer that must stop dialling a
-        // host this window has left. There the worker SURVIVES, and without
-        // this its streams would simply go quiet, which is indistinguishable
-        // from a slow host and runs none of the adapters' close handling.
+        // Notify the worker before closing. A dirty replica can survive
+        // detachTransport() and needs its close handlers to stop dialling
+        // the host this window left.
         push(
           {
             kind: "stream/status",
@@ -681,9 +652,7 @@ export function createStreamProxyHost(
           },
           NO_TRANSFER,
         );
-        // Every one, not just the ones the worker asked about. A worker that was
-        // terminated mid-life never sends its closes, and a real session left
-        // subscribed is a socket carrying frames nothing reads.
+        // Close every session. A terminated worker cannot unsubscribe.
         session.close();
       }
     },
@@ -691,15 +660,7 @@ export function createStreamProxyHost(
   };
 }
 
-/**
- * The unhandled-member throw behind the switch's `default`.
- *
- * Unreachable in production rather than merely unlikely: both ends of this
- * bridge ship in ONE module graph, so a peer cannot construct a `stream/*`
- * kind this build does not know. Its job is at compile time - the parameter
- * `never` is what turns an unhandled member into a type error - and the throw
- * exists only so the arm is not empty.
- */
+/** Both ends ship together. A new unhandled kind must fail at compile time. */
 function assertNever(value: never): never {
   throw new Error(`Unhandled stream proxy event ${JSON.stringify(value)}`);
 }

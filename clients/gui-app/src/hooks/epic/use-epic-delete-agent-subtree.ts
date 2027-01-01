@@ -42,7 +42,6 @@ interface SubtreeDeleteInput {
   readonly deletedIds: Set<string>;
 }
 
-/** What a subtree delete did. */
 export interface SubtreeDeleteResult {
   /** Every chat was deleted. */
   readonly complete: boolean;
@@ -165,7 +164,6 @@ export function useEpicDeleteAgentSubtree() {
           ),
       ).catch((error: unknown) => {
         rollback();
-        // The press's own failure, in the dialog's words for it.
         if (error instanceof SettingsSaveSignInEndedError)
           throw pressEndedError(
             write,

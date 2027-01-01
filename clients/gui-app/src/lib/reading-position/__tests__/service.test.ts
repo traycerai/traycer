@@ -574,16 +574,12 @@ describe("reading-position service", () => {
     expect(window.localStorage.length).toBe(1_150);
   });
 
-  // `currentAuthAccountId()` moved from `status === "signed-in"` to
-  // `admitsLocalPlane(status)`. Reading positions are a purely local,
+  // Reading positions are a purely local,
   // `window.localStorage` fact about this device's own rendering - no
   // account server is ever consulted - so `unverified` (a stored session
   // identity with no held `/api/v3/user` verdict) must bind to the same
-  // durable, account-prefixed storage a `signed-in` session gets. Before the
-  // fix every durable write for that cohort was refused by `saveSlot`'s
-  // `accountPrefix` guard (no account ever activated) and every read missed,
-  // so every epic reopened scrolled to the top for the whole `unverified`
-  // session. These tests drive `useAuthStore` directly and go through
+  // durable, account-prefixed storage a signed-in session gets.
+  // These tests drive useAuthStore directly and go through
   // `ensureCurrentAccount()` (via `saveReadingPosition`/`readReadingPosition`)
   // rather than calling `activateReadingPositionAccount` themselves, so the
   // admission predicate is actually exercised rather than bypassed.

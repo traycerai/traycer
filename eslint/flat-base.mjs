@@ -26,9 +26,8 @@ export const commonIgnores = [
 ];
 
 // The eslintrc setup did not report unused eslint-disable directives (the CLI
-// flag defaulted off); flat config defaults this to "warn" and `--fix` would
-// strip the directives. Keep it off so this upgrade does not change which files
-// pass/fail. Re-enabling it + removing dead directives is a good follow-up.
+// flag defaulted off). Keep reporting off because flat config warns by default
+// and `--fix` would strip the directives.
 export const linterOptionsConfig = {
   linterOptions: { reportUnusedDisableDirectives: "off" },
 };

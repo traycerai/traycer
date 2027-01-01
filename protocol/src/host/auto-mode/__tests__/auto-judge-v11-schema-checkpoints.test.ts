@@ -39,10 +39,6 @@ function schemaDigest(schema: z.ZodType, io: "input" | "output"): string {
     .digest("hex");
 }
 
-/**
- * Unwraps a `.nullable().optional()` field to its leaf instance: `ZodOptional`
- * over `ZodNullable`. `.unwrap()` peels optional, then nullable.
- */
 function unwrapNullableOptional<Leaf extends z.ZodType>(
   field: z.ZodOptional<z.ZodNullable<Leaf>>,
 ): Leaf {

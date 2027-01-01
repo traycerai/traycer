@@ -1,6 +1,5 @@
-// The configuration, MCP, policy and plans methods answered by authn directly,
-// in the shapes the host's forwarder answered. The history is
-// `configuration-hosts.ts`'s.
+// Adapt direct authn responses for configuration, MCP, policy and plans to the
+// client’s settings interfaces.
 import { z } from "zod";
 import {
   environmentA2aScreeningPolicySchema,
@@ -189,7 +188,6 @@ export interface ConfigurationItemPutRefusal {
   readonly refusedAt: "from" | "key" | null;
 }
 
-/** What a write's answer proves about its environment. */
 export interface ConfigurationItemWriteProof {
   /**
    * The revision this write, and nothing else, moved its environment to. Null
@@ -298,7 +296,6 @@ function refusalOf(
     : "key";
 }
 
-/** One row's put or delete. */
 export type ConfigurationItemWrite =
   | {
       readonly method: "PUT";
@@ -588,6 +585,7 @@ export type ConfigurationConnectorServer =
     updatedAt: number | undefined;
     authType: "NO_AUTH" | "PAT" | "OAUTH" | null;
     managedGithub?: AuthnMcpServer["managedGithub"];
+    omittedFromComputers?: true;
     oauthConnected: boolean;
     oauthPresent: boolean;
     ownCredential: boolean;
@@ -600,7 +598,7 @@ async function readMcpServers(
 ): Promise<AuthnMcpServer[]> {
   const answer = await readSettings(
     cloud,
-    `${environmentPath(environmentId)}/mcp-servers`,
+    `${environmentPath(environmentId)}/mcp-servers?include=delivery`,
     [GITHUB_CONNECT_CAPABILITY],
     null,
   );
@@ -634,6 +632,9 @@ export async function listConfigurationMcpServers(
         ...(server.managedGithub === undefined
           ? {}
           : { managedGithub: server.managedGithub }),
+        ...(server.omittedFromComputers && {
+          omittedFromComputers: true as const,
+        }),
         oauthPresent: server.credentials.oauth.present,
         oauthConnected: isMcpServerOAuthConnected(server),
         ownCredential: hasMcpServerOwnCredential(server),

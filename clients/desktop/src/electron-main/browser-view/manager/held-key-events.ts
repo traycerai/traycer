@@ -4,10 +4,8 @@ import type { Input } from "electron";
 const KEYPAD_LOCATION = 3;
 
 /**
- * A held key sent on as the events Chromium makes of the typed one, so it
- * does there what typing it does: a key-down Electron's `before-input-event`
- * sees, with the key code Blink's editing commands and the app's
- * accelerators read, then the character it types.
+ * Replay key-down before any character. Include available key codes so
+ * Electron, Blink editing commands and app accelerators can handle the key.
  */
 export function heldKeyEvents(input: Input): Record<string, unknown>[] {
   const modifiers =
@@ -50,10 +48,9 @@ export function heldKeyEvents(input: Input): Record<string, unknown>[] {
 }
 
 /**
- * The platform makes no character of the key: on macOS with Command, or
- * Control without Option; on Windows with Control or Alt alone, both being
- * AltGr; on Linux with Control or Alt. Blink would type some of these from
- * an injected character.
+ * Blink may type an injected character for a shortcut the platform leaves
+ * silent. On macOS suppress Command, and Control without Option. Windows
+ * Ctrl+Alt can type via AltGr, while Linux suppresses either modifier.
  */
 function typesNothing(input: Input): boolean {
   switch (process.platform) {
@@ -173,7 +170,6 @@ const MAC_KEY_BINDINGS = new Map<string, readonly string[]>([
   ["shift+meta+ArrowUp", ["moveToBeginningOfDocumentAndModifySelection"]],
 ]);
 
-/** What a key types: Enter's carriage return, or a printable key's value. */
 function keyText(key: string): string | null {
   if (key === "Enter") return "\r";
   return Array.from(key).length === 1 ? key : null;
@@ -254,7 +250,6 @@ const LOCATED_KEY_CODES = new Map<string, number>([
   ["IntlYen", 0xdc],
 ]);
 
-/** The platform's own code for the physical key, as Chromium numbers it; null for none. */
 function nativeKeyCode(code: string): number | null {
   const codes = NATIVE_KEY_CODES.get(code);
   if (codes === undefined) return null;

@@ -144,7 +144,7 @@ function TimelineWithMinimap({
           rows={rows}
           listStartRef={listStartRef}
           transcriptWindow={transcriptWindow}
-          senderFirst={false}
+          teammateChat={false}
           listRef={listRef}
           atEndRef={atEndRef}
           topOffsetAdjustmentRef={topOffsetAdjustmentRef}

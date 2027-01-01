@@ -25,10 +25,8 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useProvidersSetEnabled } from "@/hooks/providers/use-providers-set-enabled-mutation";
 
 /**
- * The provider's enable/disable control: one switch, and the label that names
- * its state. Enablement is a choice, so it is a switch and stays where it is
- * put: a derived "Auto" state let a provider switch itself off when a
- * background probe answered, moving the row a person had just clicked.
+ * Keep enablement explicit so a background probe cannot flip the switch
+ * and move the row a person just clicked.
  */
 export function ProviderEnabledAction(props: {
   readonly state: ProviderCliState;
@@ -145,7 +143,7 @@ export function ComputerProviderSection({
             key={`subagents:${state.providerId}`}
             state={state}
           />
-          {/* Keyed by provider for the same reason. */}
+          {/* Memory also holds a pending choice specific to this provider. */}
           <ProviderNativeMemoryGroup
             key={`memory:${state.providerId}`}
             state={state}

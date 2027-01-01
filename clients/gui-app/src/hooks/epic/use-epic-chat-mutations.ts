@@ -419,10 +419,8 @@ export function useEpicCreateChatForHost(): UseMutationResult<
  * tab-scoped wrapper over this; row child-create passes the row's host
  * client.
  *
- * There is deliberately no client-less `useEpicCreateChat()` wrapper any
- * more: the app-wide one that existed had zero callers, and a create is
- * PLACEMENT - it must be sent on the client the placement resolved, never
- * on a host read separately from the chip.
+ * Send through the client resolved by placement. Reading the host again
+ * could disagree with the chip.
  *
  * RESOLVES `CreateChatResponseV17`, whose `refusal` key `@1.0`/`@1.1` do not
  * have at all - so a refused create's body is `{ chatId, refusal }` and its
@@ -621,14 +619,8 @@ function useCreateChatForClient<TVariables>(
         const { request: params, expectedOwnerUserId } =
           dispatchInput(variables);
         if (ownerAway(expectedOwnerUserId)) return;
-        // A REFUSAL ARRIVES HERE, not in `onError`, and it has to be read
-        // BEFORE anything treats this body as a created chat. `@1.2` gave
-        // `epic.createChat` a `refusal` key it has never had, and the released
-        // lines have none at all - so a refused create's body is
-        // `{ chatId, refusal }`, whose `chatId` names a chat the host did not
-        // make. Retaining it would put a stand-in row in the registry that no
-        // projection can ever confirm, and the invalidations below would ask
-        // the host to re-list a chat that does not exist.
+        // Refusals resolve here. Check before retaining a row or refetching
+        // records because the refused chat ID will never be projected.
         //
         // Nothing else in this arm runs either: no seed-hold timer (no create
         // to cover), no binding invalidation (no binding), no record refetch.
@@ -764,21 +756,12 @@ function refuseStaleIssue(
  * creating host is not the one this window's record stream is keyed to. See
  * `stores/epics/open-epic/pending-chat-creations.ts`.
  *
- * Wired into the shared create hooks rather than into each caller for three
- * reasons. It cannot be forgotten - a surface added later inherits it by using
- * the hook, which is how the sibling surfaces came to share one silent
- * `CHAT_PROJECTION_WAIT_MS` wait in the first place. It reads the REQUEST, so
- * the retained row can never disagree with what was actually sent (the host it
- * was dialled at, the parent, the title). And it is mutation-level rather than
- * a per-`mutate` callback, which TanStack drops when the calling component
- * unmounts - and every one of these surfaces closes itself the moment it
- * submits.
+ * Share the callback across callers of this create hook so the row's host,
+ * parent and title come from the request. TanStack drops per-call callbacks if
+ * the submitting component unmounts before the reply.
  *
- * The OWNER, by contrast, is captured at mutate time and handed in - see
- * {@link CreateChatMutationContext.ownerUserId}. Only the row's TIMING belongs
- * on success; the identity it is filed under belongs to the request, and reading
- * it back here would attribute the chat to whoever happens to be signed in when
- * the answer lands.
+ * Capture {@link CreateChatMutationContext.ownerUserId} at mutate time.
+ * Reading it on success could attribute the chat to a different user.
  *
  * On SUCCESS, deliberately, not at mutate time: until the host answers, the
  * chat exists nowhere, and a row for it would advance the initial-chat

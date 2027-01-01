@@ -144,9 +144,7 @@ export function chatWholeSetSliceBytes(slices: ChatWholeSetSlices): number {
  *
  * Every transcript publish re-settles the session's charge, and most publishes
  * move none of these slices - a skeleton chunk, an index echo, a range answer.
- * Re-serializing every slice each time was a `JSON.stringify` of the whole managed
- * command list (hundreds of entries on a long chat) per publish, producing a
- * throwaway string only to measure it.
+ * Cache by identity to avoid serializing the entire command list each time.
  *
  * Exact, not approximate, because the chat store never mutates a slice in
  * place: a change to any of them is a new array or object in a new state, so

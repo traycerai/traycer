@@ -15,10 +15,8 @@ import {
 } from "@/stores/voice/voice-session-store";
 
 /**
- * The line about how the last call went, with Dismiss. What the person can do
- * about it sits beside the words. Drawn in the message box the call was placed
- * from, where a call that ended while the app was in the background says so on
- * return.
+ * Show the outcome in the originating composer, including on return from
+ * the background.
  */
 export function VoiceOutcomeLine(): ReactNode {
   const line = useVoiceSessionStore(callOutcomeLine);
@@ -54,7 +52,6 @@ export function VoiceOutcomeLine(): ReactNode {
   );
 }
 
-/** The billing page of the account the app has selected. */
 function GetCreditsButton(): ReactNode {
   const billingUrl = usePlatformBillingUrl();
   const openLink = useOpenLink();

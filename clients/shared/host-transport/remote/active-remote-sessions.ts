@@ -26,29 +26,19 @@ import {
 import type { IRemoteSession } from "./remote-session";
 import { createInertStreamSession } from "../ws-stream-client";
 
-/**
+/*
  * Get-or-create cache for the client's persistent remote (E2E) session,
- * keyed by the session's full identity (Architecture §4, fix #4 / S1 -
- * replaces the prior passive live-session-evidence registry). Independently-
- * constructed consumers for the same identity - the RPC messenger, the
- * durable stream client(s), the app-wide client - share exactly ONE
- * `RemoteSession`: one Noise handshake, one attach-grant mint, one relay
- * socket, one re-auth loop per identity, instead of one per consumer.
+ * keyed by full session identity. The RPC messenger, durable streams and
+ * app-wide client share one RemoteSession per identity, so they need only
+ * one Noise handshake, attach grant, relay socket and re-auth loop.
  *
  * Ref-counted with a keep-warm linger: `acquireRemoteSession` increments the
  * key's live-consumer count and hands back a per-consumer `IRemoteSession`
  * view; calling that view's `close()` releases this consumer's reference
  * rather than tearing down the shared connection directly. When the count
- * reaches zero an ordinary session lingers, still
- * connected, for `REMOTE_SESSION_LINGER_MS`, and a re-acquire inside that
- * window adopts the warm session and cancels the teardown (the S1 ticket
- * deferred this; the immediate-teardown behavior made every consumer
- * rebuild - a panel open, the messenger's single binding slot flipping to a
- * local host and back - pay a fresh mint + dial + handshake, and could tear
- * a dial down mid-establishment). Only when the window expires with the
- * count still zero is the session closed for real and the entry dropped; a
- * later acquire then constructs a FRESH session via the caller's factory -
- * nothing keeps a torn-down session reachable.
+ * reaches zero, an eligible session lingers for REMOTE_SESSION_LINGER_MS.
+ * Reacquiring it cancels teardown and can save a mint and handshake or
+ * let a pending dial finish. After expiry a new acquire starts fresh.
  */
 
 /**
@@ -258,15 +248,8 @@ interface CacheEntry {
 /**
  * PUSH REPLACES POLL (redesign P4.1 / connection-registry §6).
  *
- * `hasReadyRemoteSession` used to be read by two 1s `setInterval`s - one
- * per-host, one fleet-shaped - because this cache is a plain map with no
- * change events, so a React consumer had no way to learn that a session had
- * become ready except by asking again. Two app-wide timers, running for the
- * life of the window, to observe a value that changes a handful of times a
- * session.
- *
- * The cache now says so instead. Every transition that can change any host's
- * answer notifies: a session reaching a ready boundary (which
+ * Notify on transitions that can change a host's readiness so consumers
+ * need no polling timers. These include reaching a ready boundary (which
  * `subscribeAvailabilityRecovered` reports for the clean FIRST open too, not
  * only for recoveries - see `maybeReachReadyBoundary`), a session closing,
  * an entry being superseded or retired, and the keep-warm linger expiring.
@@ -460,8 +443,6 @@ export function acquireRemoteSession<
     entry !== undefined &&
     (entry.superseded || entry.session.isClosed() || wrongSuite)
   ) {
-    // Two states a NEW acquirer must never adopt:
-    //
     // Closed: a terminally-closed session (a session-level fatal closes it in
     // place, underneath every consumer - or while lingering with none) can
     // never carry traffic again (`start()` no-ops once closed).
@@ -561,19 +542,9 @@ export function acquireRemoteSession<
       notifyReadinessChanged();
     });
     const offClosed = session.onClosed(notifyReadinessChanged);
-    // The DOWN edge, and the reason this trio is not a pair. Both wirings
-    // above point UP - a session becoming ready, and a session dying - so a
-    // relay `host_detached` or a drop into `reconnecting` flipped
-    // `isReady()` false with nobody told, and every subscriber held its
-    // previous `true` for the whole outage. If the reconnect then succeeded
-    // they never observed the loss at all.
-    //
-    // The general form, because the diff that caused it showed no deletion:
-    // this wiring REPLACED two 1-second polls (see the note above), and a
-    // poll has no direction - it answered "did this stop being ready" by
-    // asking again. A poll-to-event migration has to enumerate transitions in
-    // BOTH directions, and nothing in the diff will tell you which one was
-    // dropped.
+    // Detach or a drop into reconnecting can lose readiness without ending
+    // the session.
+    // Listeners need this edge even if the session later recovers.
     const offReadinessLost = session.subscribeReadinessLost(
       notifyReadinessChanged,
     );
@@ -601,17 +572,8 @@ export function acquireRemoteSession<
   entry.refCount += 1;
   const releaseDemand = entry.dialDemand.retain(policy.dialDemand);
   if (entry.refCount === 1) {
-    // BORROWABILITY changed (0 -> 1 consumers, and any linger just cancelled):
-    // this entry has just gained a live non-poller owner, which is the whole
-    // admission test for {@link tryAcquireReadyRemoteSession}. The pre-existing
-    // wirings all report readiness of the SESSION; this one reports a change in
-    // who holds it, which `hasReadyRemoteSession` does not care about and the
-    // borrowable predicate does.
-    //
-    // Adding a notify is safe by construction: delivery is coalesced onto a
-    // microtask and every subscriber compares a derived stamp with `Object.is`,
-    // so a wake that moves no host's answer re-renders nothing (the same
-    // property the push-replaces-poll note above relies on).
+    // The first non-poller owner can make a session borrowable without
+    // changing its readiness.
     notifyReadinessChanged();
   }
   if (fresh) {
@@ -669,23 +631,10 @@ export function acquireRemoteSession<
       // A background permit belongs to the live feed. Lingering after its
       // last release would let the reconnect loop dial without that permit.
       //
-      // Superseded: marked while this consumer still held it - the host
-      // re-keyed or moved underneath a live reference, so
-      // `closeSupersededIdentities` could not take it then and nothing sweeps
-      // again now. Close it HERE, at the only other moment it is free.
-      // Lingering would buy nothing that keep-warm exists for - a re-acquire
-      // of this key refuses to adopt a superseded entry and builds a fresh
-      // one - and would cost the two things that motivated closing superseded
-      // identities in the first place: an authenticated relay socket held
-      // open for the rest of the window, and a ready session answering
-      // `hasReadyRemoteSession` for a host whose CURRENT identity may still
-      // be dialing or already failing.
-      //
-      // Closed: the session went terminally dead (a session-level fatal)
-      // while held. Arming a linger on the corpse would keep a dead entry
-      // occupying the key for the window for no possible adopter - the next
-      // acquire evicts closed entries anyway, so drop it now. (`close()` on
-      // an already-closed session is an idempotent no-op.)
+      // Last release may be the only chance to close a held superseded
+      // session. Do not retain its authenticated socket or let the old
+      // identity stand in for current liveness. Neither superseded nor
+      // terminally closed entries can be adopted during linger.
       closeAfterLastReader(key, entry);
       return;
     }
@@ -1285,8 +1234,7 @@ export function wakeHeldRemoteSessions(
  * A closed or superseded entry is skipped, and so is a replay-unsafe one, for
  * the reason {@link wakeHeldRemoteSessions} gives. A lingering entry that no
  * consumer holds right now is included: the read the Retry starts acquires it
- * next. Local hosts are reached by their own transport and have no entry here,
- * so this never touches one.
+ * next. Explicitly skip local hosts, which use their own transport.
  */
 export function redialRemoteSessionsFor(hostId: string, reason: string): void {
   for (const entry of entriesByKey.values()) {
@@ -1303,27 +1251,6 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
   }
 }
 
-/**
- * True if the cached session for `hostId` (any signed-in user) is currently
- * ready. A lingering keep-warm session (refCount 0, window not yet expired)
- * counts: it is a live, attached connection, so it is honest evidence.
- *
- * NOT a readiness read for a surface that speaks for ONE session: this matches
- * on `hostId` across every entry, so a ready one-shot or a lingering keep-warm
- * session answers for a durable session that is down. Ask the client itself
- * (`IHostStreamClient.isReady`) when the question is about a particular
- * session.
- *
- * A SUPERSEDED entry never counts, whoever still holds it. Free ones are gone
- * from the map already (see {@link closeSupersededIdentities}); a held one is
- * still here but is pinned to a public key or relay URL the host has moved off,
- * or to a signed-out auth context, so reporting the host Online off it would be
- * attributing liveness to a connection the host's CURRENT identity does not
- * have - exactly the thing that renders a still-dialing (or already failing)
- * host as Online and passes its scope gate. Ignoring it costs only a brief
- * false negative while the current identity finishes dialing, which is the safe
- * direction.
- */
 /** Pool sessions participate in presence, but open with the sign-in bearer alone. */
 export function liveRemoteSessionHostIds(
   userId: string,
@@ -1396,6 +1323,13 @@ export function waitingRemoteSessionHostIds(
   return hosts;
 }
 
+/**
+ * A ready remote session for any user or policy counts, including a
+ * one-shot or lingering session. Exclude superseded and local entries.
+ * Sessions using session-grant-or-sign-in must match the admitted suite.
+ * Pool sessions bypass that check.
+ * Ask IHostStreamClient.isReady about a particular session.
+ */
 export function hasReadyRemoteSession(hostId: string): boolean {
   for (const entry of entriesByKey.values()) {
     if (entry.identity.hostId === hostId && isReadyRemoteEntry(entry)) {
@@ -1576,47 +1510,17 @@ export function tryAcquireReadyRemoteSession<
           new Error("borrowed remote session was already released"),
         );
       }
-      // SUPERSESSION IS RE-READ ON EVERY SEND, not sampled when the borrow was
-      // taken. `findBorrowableEntry` bars a marked entry from being borrowed,
-      // but an entry can be marked AFTER a borrow is outstanding, and this
-      // closure had no other way to notice.
-      //
-      // Usually that resolves itself: `closeSupersededIdentities` closes the
-      // entries that are free at that moment, and a closed session fails the
-      // request — the designed outcome for a status read. The gap is the entry
-      // that is NOT free, because a real consumer still holds it. That one is
-      // marked and deliberately left open, carrying the verdict forward until
-      // its consumer releases. Its `refCount` guard belongs to that consumer;
-      // the borrower had none, so it kept polling over a session whose identity
-      // was retired — which, when the supersession came from a retired
-      // credential lease or a signed-out user, means requests under a retired
-      // credential for as long as the real consumer holds on.
-      //
-      // Refusing is the safe answer rather than a degradation: this handle's
-      // one caller is a status poll, and a status read that cannot complete
-      // renders `unknown` — never failure, and never a stale value presented as
-      // live. That is the same contract the doc comment above already relies on
-      // for a borrowed entry that dies underneath its borrower.
+      // Check every send. A borrower can outlive supersession while an owner
+      // holds the retired socket open. Reject the read so the poll cannot
+      // record a stale response as a fresh observation.
       if (entry.superseded) {
         return Promise.reject(
           new Error("borrowed remote session identity was superseded"),
         );
       }
-      // The check above is a SNAPSHOT, and on its own it only narrows the
-      // window rather than closing it. Sign-out, an auth-epoch change, or a
-      // host-key/relay rotation can supersede this entry while the unary is
-      // already in flight; the pre-send check has passed by then, so the
-      // retired session's response comes back and
-      // `readUpdateStatusOverBorrowedSession` timestamps it as a fresh current
-      // observation — the stale-value-presented-as-live outcome the pre-send
-      // arm exists to prevent, arriving through the one path it cannot see.
-      //
-      // Recheck the CAPTURED entry on resolution, never a key relookup, for the
-      // same reason `release` captures it: a successor may already occupy the
-      // key, and this response's identity is the one it was sent under.
-      // Refusing matches the pre-send arm exactly — the caller is a status
-      // poll, so a refused read renders `unknown`, never failure and never a
-      // retired value shown as live.
+      // Sign-out or rotation can supersede the identity in flight. Recheck
+      // the captured entry on resolution because a successor may already
+      // occupy its key. Never timestamp a retired response as current.
       return session
         .sendUnary(
           method,

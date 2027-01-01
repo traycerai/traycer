@@ -60,6 +60,7 @@ import {
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import { createFixtureMessengerFactory } from "./chat-tree-fixture-session";
 import { createPageQueryClient } from "./page-query-client";
+import { PhoneNavigationDrawer } from "./phone-navigation-drawer";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "../../../../mobile/src/web/index.native.css";
@@ -533,6 +534,7 @@ export function PhoneArtifactTileFixture(): ReactNode {
                       </div>
                     </SnapshotLoadingProvider>
                   </TabHostProvider>
+                  <PhoneNavigationDrawer />
                 </div>
               </CanvasArtifactFixtureProvider>
             </EpicViewTabContext>

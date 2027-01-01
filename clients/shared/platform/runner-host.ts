@@ -1,3 +1,4 @@
+import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
@@ -58,7 +59,10 @@ import type {
   RespondLinkLoginFetchResult,
 } from "../auth/link-login";
 import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
-import type { HostListFetchResult } from "../host-client/remote-fetcher";
+import type {
+  DirectoryRead,
+  HostListFetchResult,
+} from "../host-client/remote-fetcher";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/host-notifications";
 import type { LiveHostAvailability } from "../host-client/host-directory";
@@ -141,10 +145,6 @@ export interface IRendererCrashTelemetryHost {
   persist(input: RendererCrashTelemetryInput): Promise<void>;
 }
 
-/**
- * What a shell can say about the wake it is reporting through
- * `IRunnerHost.onSystemResumed`.
- */
 export type SystemResumeEvent = {
   /**
    * How long the runtime was demonstrably suspended before this resume, in
@@ -168,7 +168,6 @@ export type SystemResumeEvent = {
   readonly screenLocked: boolean;
 };
 
-/** What a device dictation session tells its caller. */
 export interface DeviceDictationCallbacks {
   /** The recognizer accepts audio from now on. */
   readonly onReady: () => void;
@@ -294,11 +293,8 @@ export type VisibleScreen =
  *   event emitters never fire or whose picker returns an empty selection.
  *   Callers never branch on `null`.
  * - `onLocalHostChange(handler)` is the only way to observe the bundled
- *   local host. The handler is invoked synchronously on subscribe with
- *   the current snapshot (or `null` when no host is running), and again
- *   on every subsequent transition. There is no separate `getLocalHost()`.
- * - `workspaceFolders` lets `gui-app` ask the shell for native folder-picker
- *   UX. Shells without native folder access return an empty selection.
+ *   local host snapshot. Subscribe for an immediate synchronous snapshot or
+ *   null, then changes. There is no separate `getLocalHost()`.
  *
  * The concrete `IRunnerHost` is constructed by each shell at bootstrap and
  * passed explicitly into `<TraycerApp />`. Shared code does not resolve or
@@ -349,7 +345,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * Browser-safe WebSocket attach endpoint for the Remote Host Support relay
-   * (Architecture §3/§4b, S2/T14), e.g. `wss://relay.traycer.ai/attach`.
+   * e.g. `wss://relay.traycer.ai/attach`.
    * Shell-owned, read-only, parity with `authnBaseUrl`. Populated onto a
    * connectable `RemoteHostDirectoryEntry.websocketUrl` so the existing
    * `kind === "remote"` transport branch (`createRemoteHostTransport`) can
@@ -368,38 +364,37 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * Validates a Traycer bearer token and returns the full AuthnV3 identity
-   * shape required to mint a client `RequestContext`. ACCESS-ONLY (tech plan
-   * §3): a single identity lookup with NO refresh-on-401 fallback, so it
-   * can never spend a refresh token - a stale token comes back `rejected` and
-   * the caller routes the spend through the locked `tokenStore.rotate`. Desktop
-   * shells perform this in Electron main so renderer CSP/CORS cannot turn a
+   * shape required to mint a client `RequestContext`. Transient failures
+   * can trigger retries, but a 401 never triggers a refresh here. The caller
+   * routes any refresh through the locked `tokenStore.rotate` operation.
+   * Desktop validates in Electron main so renderer CSP/CORS cannot turn a
    * valid OAuth callback into a false invalid-token result.
+   *
+   * Aborting `signal` stops the retries of an unreachable server.
    */
   validateAuthTokenIdentity(
     token: string,
+    signal: AbortSignal | null,
   ): Promise<AuthIdentityValidationResult>;
 
   /**
    * Fetches the signed-in user's host registry + live status from authn-v3's
-   * `GET /api/v3/hosts` with the user bearer (Remote Host Support §7). Desktop
-   * shells run this in Electron main so renderer-origin CORS does not block the
-   * request — authn-v3's CORS allow-list is the web dashboard origin, not the
-   * app renderer — exactly as the token-validation calls above do. Browser/dev
-   * shells may call the shared `fetchRegisteredHostsViaHttp` helper directly.
-   * Never throws: transport failures collapse into the discriminated result.
+   * `GET /api/v3/hosts` with the user bearer. Desktop runs this in Electron
+   * main to avoid renderer CORS restrictions. The shared
+   * `fetchRegisteredHostsViaHttp` helper reports HTTP transport failures in
+   * its result. Desktop IPC can still reject.
    */
   listRegisteredHosts(
     bearerToken: string,
-    read: ListRead | void,
+    read: DirectoryRead | void,
   ): Promise<HostListFetchResult>;
   /** Desktop verifies against its own session and confirms in a native prompt. */
   verifyHostKey?(hostId: string, code: string): Promise<boolean>;
 
   /**
-   * Fetches the signed-in user's account sessions from authn-v3. Desktop shells
-   * run this in Electron main for the same renderer-origin CORS reason as token
-   * validation. Transport failures collapse into the result rather than
-   * throwing; a cancellation via `signal` is the one case that may reject.
+   * Fetch the user's sessions in Electron main on desktop to avoid CORS.
+   * HTTP transport failures become results. Cancellation via signal and
+   * desktop IPC failures can reject the read.
    *
    * `signal` is the reading TanStack query's cancellation. It matters beyond
    * saving a request: the caller's repair path spends a single-use refresh
@@ -537,13 +532,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * Applies a version-policy write for one host with the user bearer
-   * (Remote Host Support §13, T16): `PATCH /api/v3/hosts/:hostId` — "Update
+   * via `PATCH /api/v3/hosts/:hostId` — "Update
    * now" (`desiredVersion`), the auto-update toggle (`updatePolicy`), or the
    * drain-gate force ("Apply now — ends N sessions", `force: true`). Desktop
-   * shells run this in Electron main for the same CORS reason as
-   * `listRegisteredHosts`; browser/dev shells may call the shared
-   * `updateHostVersionPolicyViaHttp` helper directly. Never throws: transport
-   * failures collapse into the discriminated result.
+   * uses Electron main to avoid CORS. Browser/dev shells may call
+   * `updateHostVersionPolicyViaHttp` directly. The helper reports transport
+   * failures in its result. Desktop IPC can still reject.
    */
   updateHostVersionPolicy(
     bearerToken: string,
@@ -572,10 +566,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * "Remove from account" — `POST /api/v3/hosts/:hostId/deregister` with the
-   * user bearer. Desktop shells run this in Electron main for the same CORS
-   * reason as `listRegisteredHosts` / `updateHostVersionPolicy`; browser/dev
-   * shells may call the shared `deregisterHostViaHttp` helper directly. Never
-   * throws: transport failures collapse into the discriminated result.
+   * user bearer. Desktop uses Electron main to avoid CORS. Browser/dev shells
+   * may call `deregisterHostViaHttp` directly. The helper reports transport
+   * failures in its result. Desktop IPC can still reject.
    *
    * This is a REGISTRY-only write, like the version policy above and unlike
    * anything on `IHostManagement`: it needs no route to the machine and nothing
@@ -692,9 +685,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * Tells the shell whether this window holds a live voice session. A
    * desktop window whose voice is live is hidden rather than destroyed when
    * the person closes it (the microphone and the session live in its
-   * renderer; Tanveer, 2026-10-29: window close keeps the session, lock,
-   * sleep and quit end it). Shells with one window and no close (mobile,
-   * web) take no action.
+   * renderer). Lock, sleep and quit end the desktop session. Mobile uses this
+   * signal to watch for audio interruptions.
    */
   setVoiceSessionLive(live: boolean): Promise<void>;
   /**
@@ -891,9 +883,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * `/device/token` poll loop run in Electron main so they are CORS-safe (the
    * authn endpoints don't allow the renderer origin) and survive renderer
    * window close / sleep - the renderer only observes the terminal outcome.
-   * Shells with no device-flow
-   * backend (mobile, web, in-browser dev) install a no-op whose `start()`
-   * resolves `null`. Always present; callers never branch on `null`.
+   * `deviceFlow` is always present. A failed authorization can make `start()`
+   * resolve to null.
    */
   readonly deviceFlow: IDeviceFlowHost;
 
@@ -916,11 +907,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly zoom: IZoomHost | null;
 
   /**
-   * Typed token-storage capability shared across shells. Always present -
-   * same convention as `tray` and `notifications`. Callers never branch on
-   * `null`. Desktop backs this with the OS keychain via the Electron
-   * preload bridge; mobile backs it with the native secure store; in-memory
-   * implementations (dev runner, tests) keep a single round-trippable entry.
+   * Desktop accesses the credentials file via the Electron preload bridge.
+   * Mobile uses the native secure store. In-memory implementations (dev
+   * runner, tests) keep a single round-trippable entry.
    */
   readonly tokenStore: ITokenStore;
 
@@ -1118,10 +1107,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    *   2. Editing bootstrap config (shell path/args + env overrides) the
    *      host's launchd wrapper consumes on next start.
    *
-   * Present on shells where the CLI ships (desktop) and `null` everywhere
-   * else (mobile, web, in-browser dev). Each call corresponds to a single
-   * `traycer` subcommand invocation; failures bubble as rejected promises
-   * with the CLI's stderr in the message.
+   * Available on desktop with `hasLocalHost`. Except for native operations
+   * such as `shellProbe`, calls invoke a single `traycer` subcommand.
+   * CLI failures reject. Known config errors may surface as display
+   * messages instead of raw stderr.
    */
   readonly traycerCli: ITraycerCli | null;
 
@@ -1134,18 +1123,15 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly migration: IMigrationHost | null;
 
   /**
-   * Host-management surface for the local Traycer host. Backed by NDJSON
-   * subcommand invocations against the `traycer` CLI subprocess on desktop;
-   * `null` on shells that don't ship the CLI (mobile, web). Settings → Host
-   * and the Doctor failure card consume this surface; long-running operations
-   * (install / update / register-service) call `onProgress` for every NDJSON
-   * `progress` event while the terminal `result.data` resolves the promise.
+   * Settings and Doctor use this on desktop with `hasLocalHost`. Read
+   * `getHostControllerStatus` for initial progress, then follow the status
+   * updates from `hostControllerStatus`.
    */
   readonly hostManagement: IHostManagement | null;
 
   /**
-   * The window's client of the per-app selection authority (host-lifecycle
-   * redesign, D16). Every shell has one - the desktop preload binds it over
+   * The window's client of the per-app selection authority. Every shell has
+   * one - the desktop preload binds it over
    * IPC to the engine in main, and a shell with no main process mounts the
    * same engine in-window behind the in-process adapter - so this is
    * non-nullable by design: "which host is effective" must have exactly one
@@ -1160,7 +1146,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * Tells the selection authority that registered-host MEMBERSHIP changed, so
-   * it re-reads the registry (P1.2 cold review F6).
+   * it re-reads the registry.
    *
    * The authority refreshes its fleet on startup, identity change and local
    * host change. It needs this signal to observe registrations and removals
@@ -1199,7 +1185,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * Subscribes to the shell's own registry reads, when the shell OWNS the
-   * registry cadence (redesign P4.1/F22, connection registry §1b/§6).
+   * registry cadence.
    *
    * `null` means "this shell does not poll for you" and is the honest answer
    * for the browser/dev topology, which has no main process to own a cadence -
@@ -1224,8 +1210,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * Tray-side host command channel forwarded from the shell tray to the
-   * renderer. Present on shells that surface a native tray (desktop) and
-   * `null` everywhere else. The renderer keeps a subscription mounted so
+   * renderer. Available on desktop with `hasLocalHost`.
+   * The renderer keeps a subscription mounted so
    * `openSettingsHost` / `restartHost` / `openLogs` / `installUpdate`
    * tray clicks route through the same host-management surface as Settings.
    */
@@ -1378,7 +1364,6 @@ export interface HostLifecycleView {
   readonly pending: HostLifecyclePending;
 }
 
-/** The stop a `→ none` transition runs, as the user confirmed it. */
 export type HostLifecycleStopChoice = "if-idle" | "force";
 
 export interface HostLifecycleSetRequest {
@@ -1551,9 +1536,6 @@ export interface IHostLifecycleHost {
   readonly quit: IHostQuitDecisionHost | null;
 }
 
-/**
- * The OS back request, where one exists. See `IRunnerHost.systemBack`.
- */
 export interface ISystemBackHost {
   /** Fires once per OS back request; carries nothing. */
   onBack(handler: () => void): Disposable;
@@ -1561,9 +1543,6 @@ export interface ISystemBackHost {
   minimize(): Promise<void>;
 }
 
-/**
- * The status-bar tap, where the OS has one. See `IRunnerHost.statusBarTap`.
- */
 export interface IStatusBarTapHost {
   /**
    * Fires once per tap on the status bar, with how far across the page it was
@@ -1598,7 +1577,7 @@ export type AppIconBadgeCountSource = "bell" | "attention";
  * The shell's app icon badge. The GUI computes the number from `countSource`
  * and hands it over on every change, `0` when there is nothing to show and at
  * sign-out; how a number is drawn (a cap such as "99+", an overlay, a dot) is
- * the shell's. Only reachable where `IRunnerHost.appIconBadge` is non-null.
+ * the shell's.
  */
 export interface IAppIconBadgeHost {
   readonly countSource: AppIconBadgeCountSource;
@@ -1630,8 +1609,7 @@ export type PushSeverity = HostNotificationSeverity;
 
 /**
  * Read/repair surface for this app's OS permission and push registration,
- * backing Settings → Alerts, plus which severities this app is pushed
- * for. Only reachable where `IRunnerHost.pushPermission` is non-null.
+ * backing Settings → Alerts, plus the severities pushed to this app.
  */
 export interface IPushPermissionHost {
   /** Local OS read; never prompts. */
@@ -1707,10 +1685,8 @@ export interface RegisteredHostsChange {
   readonly response: HostListResponse;
 }
 
-/** Outcome of `IRunnerHost.requestMicrophoneAccess()`. */
 export type MicrophoneAccessStatus = "granted" | "denied";
 
-/** Why `IRunnerHost.onSystemSuspended` fired. */
 export type SystemSuspendCause = "locked" | "background" | "interrupted";
 
 export interface IFileDropHost {
@@ -1733,7 +1709,6 @@ export interface IFileDropHost {
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
 }
 
-/** The bytes and their identity, as handed to `IFileSaveHost.saveFile`. */
 export interface FileSaveRequest {
   readonly name: string;
   readonly type: string;
@@ -1760,15 +1735,8 @@ export interface SavedFileLocation {
 }
 
 /**
- * The shell's native "put these bytes somewhere the user keeps files"
- * capability, or `null` on `IRunnerHost.fileSave` where the shell has none and
- * the caller must fall back to the web save APIs (a plain browser tab, tests).
- *
- * The two shells that have one reach it very differently - Electron opens a
- * native save dialog and learns a path, a phone writes a temporary file and
- * offers it to the OS share sheet - so this contract states only what both can
- * honour: the bytes go out, the user may dismiss the surface, and a path comes
- * back only when the mechanism produced one.
+ * Electron opens a save dialog. A phone offers a temporary file to the OS
+ * share sheet. See {@link SavedFileLocation} for path availability.
  */
 export interface IFileSaveHost {
   /** `null` when the user dismissed the dialog or sheet without saving. */
@@ -1785,12 +1753,8 @@ export interface IFileSaveHost {
    * "download". Resolves with where the file landed, or rejects; there is no
    * dismissal to report, because nothing was offered to dismiss.
    *
-   * `null` on every shell whose {@link saveFile} ALREADY commits the file
-   * itself - a desktop save dialog names the file it writes, so a second
-   * direct route would be the same act under a second name. Non-null exactly
-   * where `saveFile` hands the bytes to an OS chooser and another app decides
-   * where they land, which is what makes "share" and "download" two different
-   * things worth offering separately there.
+   * Direct download needs a native write route distinct from `saveFile`.
+   * Use {@link saveRoute} to label `saveFile`, even without `downloadFile`.
    */
   readonly downloadFile:
     | ((request: FileSaveRequest) => Promise<SavedFileLocation>)
@@ -1821,10 +1785,7 @@ export interface IFileSaveHost {
     | null;
 }
 
-/**
- * Native app display-zoom capability. Desktop exposes this through Electron
- * IPC; unsupported shells set `IRunnerHost.zoom` to `null`.
- */
+/** Desktop exposes display zoom through Electron IPC. */
 export interface IZoomHost {
   readonly ladder: readonly number[];
   get(): Promise<number>;
@@ -2114,7 +2075,6 @@ export interface ILinkLoginDeepLinkSource {
   ): Disposable;
 }
 
-/** The environment an opened address of Webhook names, or null. */
 export interface OpenedWebhookLink {
   readonly environmentId: string | null;
 }
@@ -2182,10 +2142,8 @@ export type DeviceFlowResult =
  * `/device/authorize` response (already resolved by the time the session
  * exists). `onResult` fires exactly once with the terminal `DeviceFlowResult`;
  * implementations replay a result that settled before the subscription so a
- * fast poll can't be missed. `pollNow()` nudges the shell-side loop to poll
- * `/device/token` immediately rather than waiting out the current interval -
- * the GUI calls it on the browser-return signal so approval is picked up at
- * once. `cancel()` stops the shell-side poll loop and frees its resources - the
+ * fast poll can’t be missed. The GUI calls `pollNow()` on browser return to
+ * pick up approval. `cancel()` stops the loop and frees resources. The
  * GUI calls it when the attempt is superseded (retry), on sign-out, and on
  * dispose; it must never invoke `onResult` synchronously, so a caller can safely
  * cancel from inside a teardown path without re-entering its own finalizer.
@@ -2281,12 +2239,9 @@ export type AuthTokenRefreshResult =
  * Opaque string slots. `get` returns EXACTLY the string `set` was handed, or
  * `null` only when nothing is stored - a value must never read as absent.
  *
- * Worth stating because the one production implementation broke it silently:
- * the desktop adapter's encrypt-storage back-end JSON-parses on read by
- * default, so a value that happened to be valid JSON came back as an object
- * and was reported as `null`. JWTs are not valid JSON, so the token slots
- * masked it. An implementation that transforms values, or that cannot
- * distinguish "unreadable" from "unset", does not satisfy this interface.
+ * Disable encrypt-storage's default JSON parsing so JSON stays a string.
+ * Keep unreadable values distinct from unset slots. The desktop adapter
+ * falls short here by returning null on read errors or empty strings.
  */
 export interface ISecureStorage {
   get(key: string): Promise<string | null>;
@@ -2295,10 +2250,8 @@ export interface ISecureStorage {
 }
 
 /**
- * The auth credential persisted per shell: the JWS bearer (`token`) plus the
- * separately-delivered `refreshToken`. Post raw-JWS cutover these are two
- * distinct strings (no AES "combined token"); both must be stored so refresh
- * (`POST /api/v3/auth/refresh`, which requires `refreshToken` in the body) works.
+ * Store both the JWS bearer (`token`) and `refreshToken`. The
+ * `POST /api/v3/auth/refresh` body requires `refreshToken`.
  */
 export interface StoredAuthTokens {
   readonly token: string;
@@ -2315,9 +2268,8 @@ export type StoredCredentialsIdentity = StoredCredentials["user"];
 
 /**
  * Typed outcomes of the locked `rotate` op, mirrored from the credentials
- * mutation store (tech plan §2). `rotate` never returns `tombstoned` (that is a
- * guarded-first-write outcome), but the union is kept whole so callers switch
- * exhaustively:
+ * mutation store. A sign-out tombstone can block rotation even when the file
+ * exists. Handle `tombstoned` alongside these outcomes:
  *   - `applied`         → the newly-committed rotated pair (adopt it);
  *   - `superseded`      → a sibling already rotated; `pair` is the file's pair to adopt;
  *   - `deleted`         → the file was signed out mid-rotate (sign-out wins);
@@ -2388,9 +2340,9 @@ export interface TokenStoreChange {
 }
 
 /**
- * Terminal outcome of the one-time legacy→file credentials migration (tech plan
- * §6). The renderer hands the decrypted legacy localStorage pair to the main
- * store, which reconciles it against the shared file:
+ * Terminal outcome of legacy credential migration. On desktop the renderer
+ * hands the decrypted localStorage pair to main, which reconciles it against
+ * the shared file:
  *   - `committed`              → the legacy refresh was spent under the lock and
  *                                its rotated pair now lives in the file;
  *   - `fallback-file-validated`→ the legacy refresh was dead but the file's own
@@ -2428,9 +2380,7 @@ export type CredentialsMigrationOutcome =
   | "commit-failed";
 
 /**
- * Whether a completed migration should wipe the legacy localStorage token slots
- * (tech plan §6). Wiped once the legacy pair is consolidated into the file or
- * proven unusable; KEPT only while a retry could still land it — `retryable`
+ * Wipe the legacy slots for every outcome except `retryable`
  * (nothing was spent; re-migrate next launch) and `commit-failed` (spent and
  * held in the store overlay; the legacy pair stays as the crash-recovery
  * fallback until the background continuation commits).
@@ -2465,11 +2415,10 @@ export type AccountCredentialDeletion =
   | { readonly kind: "absent" };
 
 /**
- * Typed credential store owned by the shell, backed by the single machine-local
- * `~/.traycer/cli/<env>/credentials` file (tech plan §3). It carries the FULL
- * identity now (the host reads `user.id` from the same file to pin its owner
- * gate), and every token *spend* happens inside the file lock via `rotate` — the
- * renderer never refreshes a token itself.
+ * Typed credential store owned by the shell. Desktop shares
+ * `~/.traycer/cli/<env>/credentials` with the host, which uses `user.id` for
+ * its owner check. Desktop delegates rotation to the locked store in main. The
+ * renderer does not refresh credentials itself.
  *
  *   - `get()`      — current credentials (with the process-local commit-failed
  *                    overlay), or `null` when signed out. Rejects when the store
@@ -2528,10 +2477,10 @@ export interface ITokenStore {
   subscribe(listener: (change: TokenStoreChange) => void): Disposable;
   /**
    * One-time migration of the legacy per-window localStorage token pair onto the
-   * shared file (tech plan §6). The renderer reads + decrypts the legacy slots
-   * and hands the pair here; main single-flights the reconcile across windows and
-   * never deletes the file. The caller wipes the legacy slots per
-   * `shouldWipeLegacyCredentials(outcome)`, then runs its normal file rehydrate.
+   * shared file on desktop. The renderer decrypts the slots and hands the pair
+   * to main. Main shares one reconciliation across windows and preserves the
+   * file. The caller wipes the slots per
+   * `shouldWipeLegacyCredentials(outcome)` before rehydrating.
    */
   migrateLegacyCredentials(
     legacy: StoredAuthTokens,
@@ -2644,10 +2593,6 @@ export interface ITrayState {
   readonly showsEpics: boolean;
   setEpics(epics: readonly TrayEpic[]): Promise<void>;
   setIndicator(state: TrayIndicatorState): Promise<void>;
-  /**
-   * Subscribes to tray epic-click events. Shells without a tray install
-   * a no-op implementation whose handler never fires.
-   */
   onEpicSelected(handler: (epicId: string) => void): Disposable;
 }
 
@@ -2686,10 +2631,6 @@ export interface LocalHostUnresponsiveOffer {
   readonly offerId: number;
 }
 
-/**
- * A local host whose process is alive but whose endpoint has gone unanswered
- * past the shell's busy window. See `IRunnerHost.onLocalHostUnresponsive`.
- */
 export interface LocalHostUnresponsive {
   readonly pid: number;
   /**
@@ -2706,9 +2647,9 @@ export interface LocalHostUnresponsive {
  * Metadata the desktop runner publishes once the bundled host is running.
  *
  * `websocketUrl` is the browser-consumable localhost URL that binds to
- * `127.0.0.1` only. After the T4 WS-only cutover the host no longer
- * exposes an HTTP endpoint - `WsRpcClient` dials `websocketUrl` directly
- * for every request.
+ * `127.0.0.1` only. `WsRpcClient` can reuse a negotiated persistent session
+ * while the host instance remains current. Legacy hosts use a socket per
+ * call. The separate HTTP activity check does not carry these RPCs.
  */
 export interface LocalHostSnapshot {
   readonly hostId: string;
@@ -2723,12 +2664,9 @@ export interface LocalHostSnapshot {
    * probe in time.
    *
    * A snapshot means the host EXISTS; there is deliberately no third value for
-   * "gone", because absence is carried by the snapshot being `null`. Before
-   * this field that null was the shell's only vocabulary, so a live host that
-   * lost one loopback probe was indistinguishable from a machine with no host
-   * at all - and the renderer duly locked every chat on it read-only
-   * (2026-08-11). Consumers that ask "can I dial it" must accept both values;
-   * only the badge should narrow to `available`.
+   * "gone", because absence is carried by the snapshot being `null`. Both
+   * values allow dialing. Wait for `available` before treating the host as
+   * responsive, for example when clearing a start failure.
    */
   readonly availability: LiveHostAvailability;
 }
@@ -2737,10 +2675,8 @@ export interface LocalHostSnapshot {
  * Host-management types crossing the shell↔renderer boundary.
  *
  * Mirrors the NDJSON `result.data` payloads emitted by the `traycer host …`
- * subcommands. Renderer-facing copy of `clients/desktop/src/
- * ipc-contracts/host-management-types.ts` so `gui-app` can import the
- * shapes from the platform contract instead of reaching across into the
- * desktop workspace.
+ * subcommands. Desktop IPC re-exports these shared types so `gui-app` need
+ * not import from the desktop workspace.
  */
 export interface HostInstallSourceTag {
   readonly kind: "registry" | "local-file";
@@ -2791,6 +2727,7 @@ export interface HostEnsureResult {
 // reinstall.
 export interface HostRemovalState {
   readonly removedByUser: boolean;
+  readonly removalIncomplete?: true;
 }
 
 /**
@@ -2805,15 +2742,24 @@ export interface HostMutationDeclined {
   readonly message: string;
 }
 
-// Result of the in-app "Remove Traycer" action: `removed`, or `declined` with
-// nothing removed and the removed-by-user mark left as it was.
+/** Read-only local evidence. The actual removal checks again under the service lock. */
+export type TraycerRemovalCheck =
+  | { readonly kind: "unknown" | "older" | "stopped" | "relaunching" }
+  | { readonly kind: "recovery"; readonly message: string }
+  | {
+      readonly kind: "running";
+      readonly hostId: string;
+      readonly sessions: HostStatusSessions;
+      readonly shells: number;
+      readonly busy: boolean;
+    };
+
+// A declined removal leaves the previous startup choice alone.
 export type TraycerUninstallResult = TraycerRemoved | HostMutationDeclined;
 
-// A completed "Remove Traycer". The desktop stops + removes the host service,
-// the host install, and (on macOS) the SMAppService login item, while
-// preserving all `~/.traycer` user data.
+// Once teardown starts, an incomplete outcome offers a checked retry.
 export interface TraycerRemoved {
-  readonly kind: "removed";
+  readonly kind: "removed" | "incomplete";
   readonly removedHost: boolean;
   /**
    * The deregistration was PERFORMED and nothing contradicted it - NOT that
@@ -2920,9 +2866,8 @@ export interface HostRegistryUpdateState {
 }
 
 /**
- * Renderer-facing mirror of `HostController`'s canonical two-lane status
- * (Host Update Layer Redesign Tech Plan, "Desktop main: HostController" >
- * "Canonical status"). Source of truth is
+ * Renderer-facing mirror of `HostController`'s canonical two-lane status.
+ * Source of truth is
  * `clients/desktop/src/electron-main/host/host-controller-types.ts`; this is
  * the renderer-safe copy, following the same duplication pattern as every
  * other host-management type in this file (mirrors the NDJSON/controller
@@ -3020,18 +2965,10 @@ export type HostActivationDeferTarget =
  *
  * ## Why FACTS and not a projected view (Ticket 07 §5.2.7 / T6 Q1(b))
  *
- * The gap this closes is the host-DOWN window: with no host to answer
- * `host.status`, the renderer had no observation at all, so an attempt sitting
- * on disk rendered as a blank "state unknown" and the user could not tell
- * "an update is mid-flight and the host is unreachable" from "nothing is
- * happening".
- *
- * Desktop main can read that record without a host. What it must NOT do is
- * decide what it MEANS: the qualified-stale vocabulary (`kind` / `qualified` /
- * `lastKnownKind`) lives with the renderer's projector, and a second copy of it
- * here would be the duplicated-policy class this epic has paid for repeatedly.
- * So this carries the record's facts and nothing else; the renderer feeds them
- * through the SAME projector it already uses for live reads.
+ * Desktop main can read the durable record even when the host is down and
+ * `host.status` cannot answer. Keep qualification (`kind` / `qualified` /
+ * `lastKnownKind`) in the renderer so live and on-disk facts go through
+ * the same projector without duplicating policy.
  *
  * `updatedAt` is presentation only. Attempt ordering is
  * `attemptId + generation + sequence` — never a timestamp, so two clocks can
@@ -3044,25 +2981,20 @@ export interface LocalAttemptFacts {
   readonly activationInstallGeneration?: string;
   readonly targetVersion: string;
   readonly phase: HostUpdateAttemptPhase;
-  // `HostUpdateAttemptContinuation` already includes `null`.
   readonly continuation: HostUpdateAttemptContinuation;
   readonly updatedAt: string;
   /**
    * The record's terminal cause - the executor's own `error` field, `null` on
    * every record that is not `failed`.
    *
-   * Carried because the host-down window is exactly when it is needed: a
-   * post-swap failure (`service-start-failed`, a verify timeout) leaves the
-   * host DOWN, so no `host.status` RPC can ever report the reason, and the
-   * durable record is the only place it exists. Projecting the phase without
-   * it gave the banner and the Overview "Last seen: Update failed" with no
-   * cause precisely when nothing else could say one (Codex, traycerai/traycer#1773
-   * round 8). The renderer shows `error.message` beside the retained phase.
+   * The retained record lets the renderer explain a failure even when the host
+   * is down and cannot answer `host.status`. The failure text can depend on
+   * the error code as well as the message.
    */
   readonly error: HostUpdateAttemptError;
   /**
    * What Desktop's own PROBE established about the record's holder, flat
-   * beside the record's facts (D13).
+   * beside the record’s facts.
    *
    * This is the one thing a record read cannot derive from the record: a file
    * on disk saying `restarting` proves an executor once wrote that, never that
@@ -3093,10 +3025,8 @@ export interface HostControllerStatus {
    * The durable attempt on THIS machine, or `null` when there is none or the
    * record could not be read.
    *
-   * `null` is deliberately not "no attempt": an unreadable record is also
-   * `null`, and the renderer must treat absence as "we cannot say" rather than
-   * as "nothing is running". Fabricating idleness from a failed read is how a
-   * mid-flight update becomes invisible.
+   * Treat `null` as unknown. Inferring idleness from a failed read can hide
+   * an update in progress.
    */
   readonly localAttempt: LocalAttemptFacts | null;
   readonly download: DownloadLaneStatus | null;
@@ -3155,7 +3085,6 @@ export interface OlderHostActivity {
   readonly pendingCreates: number;
 }
 
-/** See `HostControllerStatus.olderHostUpdate`. */
 export type OlderHostUpdateState =
   /** The host has work in progress. `message` is the refusal, for the prompt to end it. */
   | {
@@ -3175,7 +3104,6 @@ export type OlderHostUpdateState =
       readonly errorCode: string | null;
     };
 
-/** See `HostControllerStatus.updateDeferral`. */
 export interface HostUpdateDeferral {
   /** Copy for the window; it names no account. */
   readonly message: string;
@@ -3186,7 +3114,6 @@ export interface HostUpdateDeferral {
   readonly code: string;
 }
 
-/** See `HostControllerStatus.lastEnsureFailure`. */
 export interface HostEnsureFailure {
   /** The CLI's message, for the window; main logs the code, never this. */
   readonly message: string;
@@ -3273,9 +3200,7 @@ export interface StartStoppedHostInput {
 // Traycer process holds the management lock - and the condition clears on
 // its own or on a later retry. Surfaces render `declined` as plain
 // information; only a rejected promise means something actually broke and
-// deserves an error affordance (field RCA 2026-07-28: a busy denial inside
-// the SMAppService-register fallback surfaced as a reportable error toast,
-// inviting issue reports for a self-recovering condition).
+// deserves an error affordance.
 export type HostRestartRequestResult =
   | { readonly kind: "restarted" }
   | { readonly kind: "declined"; readonly message: string };
@@ -3518,14 +3443,8 @@ export type DoctorRepairDispatch =
   | { readonly kind: "host-changed"; readonly message: string }
   | { readonly kind: "dispatched"; readonly outcome: MutationOutcome<null> };
 
-/**
- * Renderer-facing host management surface. Each method either resolves
- * with the CLI's final NDJSON `result.data` payload (query commands), or -
- * for long-running operations - accepts an `onProgress` callback that fires
- * for every NDJSON `progress` event the CLI emits along the way.
- */
 export interface IHostManagement {
-  // Two-lane canonical status (Host Update Layer Redesign Tech Plan). Read
+  // Two-lane canonical status. Read
   // once on mount to prime the shared query cache; live updates arrive via
   // the desktop-only `hostControllerStatus` push bridge (see
   // `HostControllerStatusListener`) - the mutation lane pushes on every
@@ -3579,11 +3498,11 @@ export interface IHostManagement {
   readonly uninstallHost: (input: {
     readonly all: boolean;
   }) => Promise<HostUninstallResult>;
-  // In-app "Remove Traycer" (Settings → General → Danger Zone). Marks the
-  // device as removed-by-user (suppressing auto-reinstall), tears down the
-  // host service + install + macOS login item, and preserves all user data.
-  // `declined` - over a host a person started in a terminal, for one - means
-  // none of that happened.
+  readonly checkTraycerRemoval?: () => Promise<TraycerRemovalCheck>;
+  // "Remove Traycer" in Settings → General → Danger Zone marks the host
+  // removed to suppress reinstall, then requests removal of its service,
+  // install and macOS login item while preserving user data. The mark can
+  // persist after partial teardown if automatic startup was disabled.
   readonly uninstallTraycer: () => Promise<TraycerUninstallResult>;
   // Reads the persisted removal sentinel so the renderer can short-circuit to
   // the removed surface before attempting any provisioning.
@@ -3591,9 +3510,7 @@ export interface IHostManagement {
   // Clears the removal sentinel so a subsequent `ensureHost` reinstalls the
   // host (the Reinstall escape hatch on the removed surface).
   readonly clearRemoval: () => Promise<void>;
-  // Explicit "restart the host now" (Settings / tray). Same contract as
-  // `IRunnerHost.requestHostRespawn`: resolves `declined` when the host
-  // was deliberately not restarted; rejects only on genuine failures.
+  // Restart from Settings or the tray. Same contract as `requestHostRespawn`.
   readonly restartHost: () => Promise<HostRestartRequestResult>;
   /**
    * This machine's host log.
@@ -3638,7 +3555,7 @@ export interface IHostManagement {
   // `getHostControllerStatus`: this hits the network and reports
   // probe-specific reachability/error state; it does not gate any
   // surface's visibility (that's `HostControllerStatus.updateReady` /
-  // `.activation` now - "quiet until ready", Tech Plan D5).
+  // `.activation` - "quiet until ready").
   readonly registryCheck: (input: {
     readonly force: boolean;
   }) => Promise<HostRegistryUpdateState>;
@@ -3714,7 +3631,7 @@ export interface IHostManagement {
   ) => Promise<HostRestartRequestResult>;
   readonly openHostLoginItems?: () => Promise<void>;
   /**
-   * The down-host recovery console's four lifecycle repairs, identity-fenced
+   * The down-host recovery console's lifecycle repairs, identity-fenced
    * and QUEUEING. See {@link QueuedDoctorRepair} for why those two properties
    * belong together rather than being traded off.
    */
@@ -3723,16 +3640,13 @@ export interface IHostManagement {
     readonly expectedHostId: string;
   }) => Promise<QueuedDoctorRepairResult>;
   /**
-   * The WATCHED Doctor sheet's two lifecycle repairs, refused when the
-   * exclusive lane is occupied or this machine's host is no longer the
-   * expected one.
-   *
-   * `convergeReady` converges to LATEST and `registerService` adds a service
-   * cycle; both QUEUE behind a running intent rather than being refused, so a
-   * repair clicked during a pinned install would otherwise land after it and
-   * override the version the person actually chose. That sheet's start/restart
-   * take `restartHostIfIdle` above, not this method; the down-host console
-   * keeps the queueing path for all four via `runDoctorRepairQueued`.
+   * The watched Doctor sheet refuses lifecycle repairs when the exclusive lane
+   * is occupied or the host identity changes. Queuing a restart, service
+   * registration or version change behind a pinned install could disrupt it or
+   * override the chosen version. converge-ready keeps a viable installation.
+   * converge-latest requests the pinned minimum. The sheet's start and restart
+   * use `restartHostIfIdle`. The down-host console keeps the queueing path via
+   * `runDoctorRepairQueued`.
    */
   readonly runDoctorRepairIfIdle: (input: {
     readonly repair: DoctorRepairIntent;

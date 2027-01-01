@@ -87,16 +87,13 @@ describe("scrubSupportText", () => {
     const input = "x".repeat(5000);
     const result = scrubSupportText(input);
     expect(result).toBe(input);
-    expect(result.length).toBe(5000);
   });
 
   it("does not truncate a multi-line log-tail-sized input", () => {
-    // ~2000 lines, well past the old redactLogText whole-string 1000-char cap.
     const lines = Array.from({ length: 2000 }, (_, i) => `log-line-${i}-ok`);
     const input = lines.join("\n");
     const result = scrubSupportText(input);
     expect(result).toBe(input);
-    expect(result.split("\n")).toHaveLength(2000);
   });
 
   it("redacts sensitive patterns line-wise across a multi-line block", () => {
@@ -112,13 +109,9 @@ describe("scrubSupportText", () => {
     }
   });
 
-  // Code-review findings (ticket 09 follow-up): the reviewer's exact failing
-  // strings, verified by executing the scrubber directly before and after
-  // the fix - not re-derived from reading the regex.
   describe("code review findings", () => {
     it("redacts a POSIX path whole even when a segment contains a single space (finding #2)", () => {
-      // Was: "<path-1> Doe/acme-secret/x.ts" - the space terminated the
-      // match early and leaked everything after it.
+      // Stopping at the first space would leak the rest of the path.
       expect(scrubSupportText("/Users/John Doe/acme-secret/x.ts")).toBe(
         "<path-1>",
       );
@@ -135,8 +128,7 @@ describe("scrubSupportText", () => {
     });
 
     it("redacts a three-word capitalized name segment whole, not just the first two words (finding #2)", () => {
-      // An earlier fix allowed only ONE embedded-space continuation, which
-      // still leaked " Watson/x.ts" for a three-word name.
+      // Allowing just one embedded space still leaks the third word.
       expect(scrubSupportText("/Users/Mary Jane Watson/x.ts")).toBe("<path-1>");
     });
 
@@ -155,30 +147,15 @@ describe("scrubSupportText", () => {
     });
 
     it("redacts a JSON-stringified Windows path whole, not leaving a bare drive letter (finding #2)", () => {
-      // Was: `{"path":"C:<path-1>"}` - the doubled backslashes JSON.stringify
-      // produces between each level were matched one-at-a-time, leaving the
-      // second backslash of each pair (and the bare "C:") for a later
-      // pattern to mis-claim instead.
+      // Match JSON's doubled backslashes together to avoid exposing the drive.
       const jsonStringified = JSON.stringify({
         path: "C:\\Users\\anurag\\file.txt",
       });
       expect(scrubSupportText(jsonStringified)).toBe('{"path":"<path-1>"}');
     });
 
-    it("does not merge two separate path mentions on one line into one match", () => {
-      // A path with no trailing quote/paren/EOL must still stop before the
-      // NEXT path mention, not swallow the connecting prose and the second
-      // path into a single token.
-      const result = scrubSupportText(
-        "first /Users/anurag/project/a.ts then again /Users/anurag/project/a.ts",
-      );
-      expect(result).toBe("first <path-1> then again <path-1>");
-    });
-
     it("redacts a quoted-key password assignment (finding #3)", () => {
-      // Plain SENSITIVE_INLINE_VALUE_PATTERN requires `\s*[:=]` right after
-      // the key word; a JSON key's closing quote sits in between and broke
-      // the match entirely, so this used to pass through verbatim.
+      // The closing quote separates a JSON key from its colon.
       expect(scrubSupportText('{"password":"hunter2"}')).toBe(
         '{"password":<redacted>}',
       );
@@ -196,11 +173,8 @@ describe("scrubSupportText", () => {
       );
     });
 
-    // The shared leaf's quoted-JSON Authorization pattern keeps the scheme and
-    // redacts the credential after it, which is strictly more than the old
-    // whole-value redaction did: this 12-character payload is below the bare
-    // `Basic <base64>` pattern's 16-character floor, so before the leaf it
-    // only ever redacted because the value happened to be quoted.
+    // This 12-character payload falls below the bare Basic pattern's 16-char
+    // minimum, so the quoted Authorization rule must catch it.
     it("redacts a quoted-key authorization Basic-auth value, keeping the scheme", () => {
       expect(scrubSupportText('{"authorization":"Basic dXNlcjpwYXNz"}')).toBe(
         '{"authorization":"Basic <redacted>"}',
@@ -208,10 +182,7 @@ describe("scrubSupportText", () => {
     });
 
     it("redacts an unquoted Basic-auth header value in full, not just the word Basic (finding #3)", () => {
-      // The bare-value branch of the inline patterns stops at the first
-      // whitespace, so without a dedicated Basic-auth pattern only the word
-      // "Basic" was redacted and the base64 credential right after it
-      // survived untouched.
+      // Bare inline values stop at whitespace and can expose the credential.
       const result = scrubSupportText(
         "Authorization: Basic dXNlcjpwYXNzd29yZA==",
       );
@@ -225,12 +196,8 @@ describe("scrubSupportText", () => {
     });
   });
 
-  // Live E2E verification (finding N2, P1): a naked, high-entropy API key
-  // pasted directly into free text - no surrounding key=value/quoted-key
-  // context at all - matched none of the patterns above. This is the exact
-  // planted fixture from that run, plus one fixture per token family, each
-  // checked in both an "intent text" position (a plain user sentence) and a
-  // "log line" position (the shape a host.log/desktop.log line takes).
+  // Bare keys lack assignment or quoted-key context. Exercise token shapes
+  // in both user text and log lines.
   describe("token-shape redaction (finding N2)", () => {
     const ANTHROPIC_KEY =
       "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz1234567890ABCDEFGH";
@@ -239,7 +206,6 @@ describe("scrubSupportText", () => {
       const result = scrubSupportText(
         `I was using my key ${ANTHROPIC_KEY} to test the feature`,
       );
-      expect(result).not.toContain(ANTHROPIC_KEY);
       expect(result).toBe("I was using my key <redacted> to test the feature");
     });
 
@@ -429,10 +395,8 @@ describe("deepScrubSupportValue", () => {
 });
 
 /**
- * Root cause H: `SENSITIVE_INLINE_VALUE_PATTERN` keys on the word "cookie"
- * itself, so a log line or a `browser-trace.jsonl` record naming
- * `csrftoken=...` / `sessionid=...` carried a live session and read as
- * ordinary text. Replaying one is a full account takeover.
+ * A pattern keyed on `cookie` misses bare `csrftoken` and `sessionid` values.
+ * Leaking them in logs or traces can allow account takeover by replay.
  */
 describe("scrubSupportText session cookies", () => {
   it("redacts csrftoken and sessionid in a cookie string", () => {

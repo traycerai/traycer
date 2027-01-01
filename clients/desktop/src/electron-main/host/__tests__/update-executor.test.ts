@@ -2,11 +2,8 @@ import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// The cohort ships static shadow (`update-executor-cohort.ts`), so the
-// executor is unreachable in production. Forced past that gate here with
-// the same `vi.importActual` + `mockImplementation` pattern the CLI's own
-// executor suite uses (`traycer-cli/src/host/__tests__/update-executor-cohort.test.ts`
-// and `update-executor.test.ts:31-38`) - never a shipped bypass.
+// The shipped shadow cohort blocks new attempts. Mock eligibility here
+// to exercise admission without a production bypass.
 const cohortMock = vi.hoisted(() => ({ decide: vi.fn() }));
 vi.mock("../update-executor-cohort", async () => {
   const actual = await vi.importActual<
@@ -280,21 +277,8 @@ describe("runDesktopActivationSegment - cohort gate", () => {
     );
   }
 
-  // RETARGETED by Ticket 07 Finding 2, and the retarget is the point rather
-  // than a repair - read this before assuming the old assertion was simply
-  // re-baselined.
-  //
-  // This test used to seed a PARKED attempt and assert `cohort-disabled`,
-  // under the claim "the executor is unreachable under the shipped verdict".
-  // That claim is deliberately no longer true for a parked attempt: a parked
-  // `activate` record IS an adopted continuation, and the ruled kill-switch
-  // semantics are "stops admitting NEW attempts; never abandons an ADOPTED
-  // one". Leaving the old fixture would have pinned the stranding as correct.
-  //
-  // So the assertion is preserved exactly, and the FIXTURE moves to the case
-  // where the original claim still holds: nothing adopted on disk. The pair
-  // below pins both halves of that sentence, and each half is what makes the
-  // other non-vacuous.
+  // The kill switch must reject fresh attempts but let adopted activations
+  // resume. A parked activation on disk already counts as adopted.
   it("rejects with cohort-disabled under the shipped cohort when NOTHING is adopted", async () => {
     await useShippedCohort();
 

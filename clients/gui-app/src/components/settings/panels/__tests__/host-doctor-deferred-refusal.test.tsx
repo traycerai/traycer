@@ -1,11 +1,4 @@
-// A Doctor refusal that resolves `deferred` is a declined
-// notice, exactly like `lane-busy` / `host-changed` — not a "Fix failed"
-// error. Route 1 is the WATCHED RPC Doctor sheet's if-idle dispatch
-// (`useLocalDoctorFixMutation`, `host-settings-panel.tsx`), which today
-// throws on ANY non-"ok" outcome, including `deferred`. Route 2 is the
-// bridge Doctor card's QUEUED dispatch, where main already resolves every
-// queued `deferred` as `{kind: "declined", message}` — so route 2's rows are
-// confirmation, not new red.
+// A deferred repair produces a declined notice.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
@@ -112,12 +105,9 @@ const OVERVIEW_METHODS = [
   "diagnostics.logs.tail",
 ] as const;
 
-// Exact wording reused by the Install-fix and Free-port-fix declined-notice tests below.
 const NONE_QUIESCE_MESSAGE =
   "This app no longer starts a local host. Restart Traycer to apply the host lifecycle setting.";
 
-// The confirmed not-service-run text — named so it can be swapped in
-// one place if that wording changes again.
 const FOREGROUND_NOT_SERVICE_RUN_MESSAGE =
   "A host you started in a terminal is running, and Traycer leaves it alone. Stop it there to continue.";
 
@@ -399,8 +389,6 @@ describe("the deferred-refusal route 1 — the watched RPC Doctor sheet's if-idl
 
 // ---------------------------------------------------------------------------
 // Route 2 — the bridge Doctor card's queued dispatch (`HostDoctorCard`).
-// Main already resolves a queued `deferred` as `{kind: "declined", message}`,
-// so these confirm the existing shape rather than pinning new red.
 // ---------------------------------------------------------------------------
 
 interface BridgeManagementOverrides {
@@ -599,16 +587,8 @@ describe("the deferred-refusal route 2 — the bridge Doctor card's queued dispa
     ).toBe(false);
   });
 
-  // Only the lock half is exercised through the real panel. The paused
-  // toast's OWN branch in `handleFix` (host-doctor-card.tsx:216-227) is
-  // behind a native HTML `disabled` on the same button once
-  // `recurrenceLocked` is true (`host-doctor-issue-card.tsx:69-73`,
-  // `disabled:pointer-events-none` in `button.tsx`), and `fireEvent.click` on
-  // a genuinely disabled control never reaches its `onClick` — confirmed
-  // against a bare disabled `<button>` in this harness before writing this
-  // test. A fourth real click therefore cannot reach that branch without
-  // hand-mocking the recurrence state around the lock, so this pins the lock
-  // alone; the branch and the disabled button both predate this suite.
+  // Native disabled blocks a fourth click from reaching handleFix,
+  // so this tests the lock alone. The paused toast is unreachable here.
   it("CONTROL: three rejections do lock the card", async () => {
     const runDoctorRepairQueued = vi.fn(() =>
       Promise.reject(new Error("boom")),

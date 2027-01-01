@@ -169,9 +169,7 @@ const mocks = vi.hoisted(() => {
         readonly reason: string;
       }) => void
     >,
-    // The connection registry's per-host row signal. The panel used to be told
-    // "this host's transport moved" by the active slot's `host-updated` event;
-    // P4.2 deleted the slot, and the registry reports the same move per host.
+    // The connection registry's per-host row signal.
     rowChangedListeners: [] as Array<{
       readonly hostId: string;
       readonly listener: () => void;
@@ -724,10 +722,8 @@ async function drainDeferredListFetches(
 /**
  * Picks Terminal in the placeholder's chooser.
  *
- * An empty panel opens onto the chooser instead of spawning, so a case that
- * used to reach a terminal (or its directory picker) straight off the opening
- * gesture now says "terminal" first. `revealAndCreateTerminal` runs from the
- * click exactly as it did from the auto-spawn, picker round trip included.
+ * Opening an empty panel shows the chooser. Picking Terminal starts
+ * creation, including any directory picker round trip.
  */
 async function pickTerminalFromChooser(): Promise<void> {
   const terminalCard = await screen.findByTestId(
@@ -1684,8 +1680,6 @@ describe("<LandingTerminalPanel />", () => {
       landingTerminalTabs(useLandingPanelStore.getState().tabs)[0]?.name,
     ).toBe("project · New Terminal");
 
-    // The empty-strip double-click now opens the chooser rather than
-    // spawning directly; picking Terminal fills it in place.
     fireEvent.doubleClick(screen.getByTestId("landing-terminal-tab-strip"));
     expect(screen.getByTestId("landing-new-tab-chooser")).toBeTruthy();
     fireEvent.click(screen.getByTestId("landing-new-tab-card-terminal"));
@@ -1726,7 +1720,6 @@ describe("<LandingTerminalPanel />", () => {
       window.HTMLElement.prototype,
       "scrollIntoView",
     );
-    // The "+" opens the chooser now; picking Terminal fills it in place.
     fireEvent.click(screen.getByTestId("landing-terminal-new-tab"));
     fireEvent.click(screen.getByTestId("landing-new-tab-card-terminal"));
 
@@ -3229,9 +3222,7 @@ describe("<LandingTerminalPanel />", () => {
     await waitFor(() => {
       expect(testLayout().panelOpen).toBe(true);
     });
-    // Redden: if the target host were not mounted while collapsed, its
-    // sessions state would still be `null` here and the open would never
-    // reach the device's `openTab`.
+    // Without a collapsed mount, null sessions would block openTab.
     await waitFor(() => {
       expect(openTab).toHaveBeenCalledWith(null, "about:blank");
     });
@@ -3292,8 +3283,6 @@ describe("<LandingTerminalPanel />", () => {
     await waitFor(() => {
       expect(useLandingPanelStore.getState().tabs).toHaveLength(2);
     });
-    // Redden: with the answer owning whatever row it found, the chooser would
-    // be gone and the selection would have moved to the arriving tab.
     expect(useLandingPanelStore.getState().placeholder?.instanceId).toBe(
       "placeholder-late",
     );
@@ -3337,9 +3326,7 @@ describe("<LandingTerminalPanel />", () => {
 
     const terminals = landingTerminalTabs(useLandingPanelStore.getState().tabs);
     expect(terminals).toHaveLength(1);
-    // Redden: with only the generation carried, the settlement names no row,
-    // the terminal lands behind the chooser, and the keyboard is handed to a
-    // tab the reader cannot see while the chooser keeps the selection.
+    // Losing the claimed row would hand the keyboard to a hidden terminal.
     expect(useLandingPanelStore.getState().placeholder).toBeNull();
     expect(useLandingPanelStore.getState().activeInstanceId).toBe(
       terminals[0]?.instanceId,
@@ -3388,8 +3375,6 @@ describe("<LandingTerminalPanel />", () => {
       }
     });
 
-    // Redden: the empty-tabs guard consumes the deferred record and returns,
-    // so this is `[]` and the panel is still sitting on its chooser.
     const terminals = landingTerminalTabs(useLandingPanelStore.getState().tabs);
     expect(terminals).toHaveLength(1);
     expect(useLandingPanelStore.getState().activeInstanceId).toBe(
@@ -3420,7 +3405,6 @@ describe("<LandingTerminalPanel />", () => {
     useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     render(panelUi());
 
-    // Redden: without the bound, all six tab hosts would be mounted.
     await waitFor(() => {
       expect(mocks.browserStreamHostIds).toHaveLength(
         LANDING_BROWSER_WATCHED_HOST_CAP,
@@ -3465,9 +3449,8 @@ describe("<LandingTerminalPanel />", () => {
     await waitFor(() => {
       expect(mocks.browserStreamHostIds).toContain("host-c");
     });
-    // Redden: without eviction the set would grow to five instead of holding
-    // at the cap, and the previously-idle `host-b` (recency's tiebreak loser
-    // against untouched `host-c`) would survive alongside it.
+    // Selecting host-c displaces host-b, the last host in strip order
+    // among the previously watched, unpinned hosts with no activation.
     expect(mocks.browserStreamHostIds).toHaveLength(
       LANDING_BROWSER_WATCHED_HOST_CAP,
     );
@@ -3505,8 +3488,7 @@ describe("<LandingTerminalPanel />", () => {
     await waitFor(() => {
       expect(mocks.browserStreamHostIds).not.toContain("host-c");
     });
-    // Redden: without the unwatched branch this row would read `sessions` as
-    // absent and render `status unavailable` instead.
+    // Unwatched hosts must not be reported as unavailable.
     expect(
       screen.getByTestId("landing-terminal-unwatched-browser-c"),
     ).toBeTruthy();
@@ -3533,8 +3515,6 @@ describe("<LandingTerminalPanel />", () => {
     useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     render(panelUi());
 
-    // Redden: counting by tab rather than by host would either exceed two
-    // streams or under/over-count relative to the eight rows in the strip.
     await waitFor(() => {
       expect([...mocks.browserStreamHostIds].sort()).toEqual([
         "host-a",
@@ -3569,8 +3549,6 @@ describe("<LandingTerminalPanel />", () => {
     await waitFor(() => {
       expect(mocks.browserStreamHostIds).not.toContain("host-c");
     });
-    // Redden: a tile that always reports itself watched (or whose `watched`
-    // prop was never threaded through) would read "true" here too.
     expect(
       screen
         .getByTestId("landing-browser-tile-browser-c")
@@ -4301,10 +4279,8 @@ describe("<LandingTerminalPanel />", () => {
     expect(outOfRange?.run()).toBe(false);
   });
 
-  // The strip renders `landingStripRows`, which splices the placeholder in at
-  // its own index; the chords used to index `state.tabs`. Two projections are
-  // two orders the moment the placeholder is not last - and it need not be,
-  // since a reconciliation adoption appends past it.
+  // Reconciliation can append past a placeholder, so chords must follow
+  // the rendered strip order, including the placeholder.
   function seedStripFixture(
     count: number,
     placeholderIndex: number | null,
@@ -4353,8 +4329,7 @@ describe("<LandingTerminalPanel />", () => {
     expect(useLandingPanelStore.getState().activeInstanceId).toBe("tab-2");
 
     // From the placeholder itself: forward is the first real tab AFTER it,
-    // backward the one before. Before this, `findIndex` returned -1 and
-    // `Math.max(index, 0)` turned it into 0, so next skipped tab-1 entirely.
+    // backward the one before.
     act(() => {
       useLandingPanelStore.getState().activateTab("placeholder-1");
     });
@@ -4400,8 +4375,6 @@ describe("<LandingTerminalPanel />", () => {
     render(panelUi());
     const router = fakeKeybindingRouter();
 
-    // `state.tabs.length < 2` made this a no-op, so with the chooser open
-    // beside a single terminal the chord could not reach that terminal at all.
     act(() => {
       dispatchAction("tab.next", router);
     });
@@ -4519,8 +4492,7 @@ describe("<LandingTerminalPanel />", () => {
     useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     render(panelUi());
 
-    // The empty state is displaced by the chooser; the "+" is never disabled
-    // now, and the old-host guidance lives on the chooser's Terminal card.
+    // Old-host guidance belongs on the chooser's Terminal card.
     expect(screen.queryByTestId("landing-terminal-host-update")).toBeNull();
     const plus = await screen.findByTestId("landing-terminal-new-tab");
     expect(plus.getAttribute("aria-disabled")).toBeNull();
@@ -4672,12 +4644,6 @@ describe("<LandingTerminalPanel />", () => {
     });
   });
 
-  // The three tests below pin one class: `activeInstanceId` is no longer
-  // always a terminal. A terminal focus request is fulfilled by a REGISTERED
-  // terminal endpoint and otherwise PARKS, so aiming one at a browser row or
-  // the chooser leaves an intent nothing can ever claim - it outlives the row
-  // and swallows the next terminal's focus. Each asserts on the parked intent,
-  // because the harm is the request existing, not a call that never happened.
   // `availability` is the TERMINAL TARGET host's, and the panel's rows name
   // several devices. Replacing the whole body with its status line therefore
   // takes a working page off screen and puts a sentence about an unrelated
@@ -4739,17 +4705,6 @@ describe("<LandingTerminalPanel />", () => {
     ).toBeTruthy();
   });
 
-  /**
-   * The same class as the three above, one level UP. `availability` also gates
-   * whether the panel MOUNTS, and an `unsupported` / `no-active-host` verdict
-   * about the terminal target unmounted every row - including a browser row on
-   * a device that verdict says nothing about. Fixing it only inside the body
-   * left the harm reachable through the branch above it.
-   *
-   * Asserted on the tile's PROPS, as the visibility work established: a native
-   * `WebContentsView` is painted over the window, so its presence and its
-   * on-screen state are the props the panel decides, not DOM the test can see.
-   */
   it.each(["unknown", "unsupported", "no-active-host"] as const)(
     "shows the Automations pane while the composer host is %s",
     async (availability) => {
@@ -4797,6 +4752,14 @@ describe("<LandingTerminalPanel />", () => {
     },
   );
 
+  /**
+   * The mount gate must also preserve rows on other devices when the
+   * terminal target is unsupported or absent.
+   *
+   * Assert on the tile props because a native
+   * `WebContentsView` is painted over the window, so its presence and its
+   * on-screen state are the props the panel decides, not DOM the test can see.
+   */
   it("keeps a live device's browser row when the target host is unsupported", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
@@ -4998,13 +4961,12 @@ describe("<LandingTerminalPanel />", () => {
     });
   });
 
-  // Reveal is not create. `⇧⌘J` still asks for a terminal in as many words;
-  // this chord asks for the panel, and a strip holding only browser tabs has
-  // nothing to reuse - which used to mean "spawn one".
+  // Unlike ⇧⌘J, this chord asks only to reveal the panel.
   it("reveals a browser-only panel without spawning a terminal", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
     mocks.primaryWorkspacePath = "/workspace/project";
+    mocks.workspacePaths = ["/workspace/project", "/workspace/other"];
     mocks.probeData = emptyList("/Users/dev");
     mocks.freshProbeData = mocks.probeData;
     mocks.browserSessionsByHost = {
@@ -5042,8 +5004,14 @@ describe("<LandingTerminalPanel />", () => {
     expect(
       screen.getByTestId("landing-browser-tile-browser-instance"),
     ).toBeTruthy();
+    expect(
+      screen.queryByTestId("landing-terminal-directory-picker"),
+    ).toBeNull();
   });
 
+  // Only a registered terminal endpoint can claim a terminal focus request.
+  // Check for parked intent on browser and chooser rows because it can
+  // outlive the row and swallow focus from the next terminal.
   it("does not park a terminal focus request when a browser tab is activated", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
@@ -6659,8 +6627,6 @@ describe("<LandingTerminalPanel />", () => {
     });
     await createInOther();
 
-    // "+" opens the chooser now (the panel is already open); picking
-    // Terminal raises the same picker.
     fireEvent.click(screen.getByTestId("landing-terminal-new-tab"));
     fireEvent.click(screen.getByTestId("landing-new-tab-card-terminal"));
     await createInOther();
@@ -6707,8 +6673,7 @@ describe("<LandingTerminalPanel />", () => {
       ),
     );
 
-    // app.terminal.toggle on an empty panel only opens the chooser now (no
-    // directory request). ⇧⌘J is what still creates directly on a collapsed
+    // Toggle shows the chooser on empty. ⇧⌘J creates on a collapsed
     // panel and raises the picker immediately - with `closePanelOnCancel`
     // true, since the gesture is the one that opened the panel.
     act(() => {
@@ -6941,7 +6906,6 @@ describe("<LandingTerminalPanel />", () => {
     useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     const view = render(panelUi());
 
-    // No auto-spawn: seed the one terminal through the chooser instead.
     await pickTerminalFromChooser();
     await waitFor(() => {
       expect(
@@ -7028,8 +6992,7 @@ describe("<LandingTerminalPanel />", () => {
     render(panelUi());
     const router = fakeKeybindingRouter();
 
-    // No auto-spawn: the empty panel opens onto the chooser; pick Terminal
-    // once the host's home resolves.
+    // Pick Terminal once the host's home resolves.
     const terminalCard = await screen.findByTestId(
       "landing-new-tab-card-terminal",
     );
@@ -7278,8 +7241,7 @@ describe("<LandingTerminalPanel />", () => {
     )[0];
     expect(hostATab.hostId).toBe("host-a");
     expect(hostATab.cwd).toBe("/Users/host-a");
-    // Subscribed BY HOST since P4.2: the panel is told "host-a's row moved",
-    // not "the bound host changed". Asserted rather than assumed, because a
+    // Assert the subscription for host-a because a
     // registry arm that never subscribed would make the drive below a no-op
     // and this whole case would pass without ever starting a generation.
     const hostARowListeners = mocks.rowChangedListeners.filter(
@@ -7346,8 +7308,7 @@ describe("<LandingTerminalPanel />", () => {
     ).toBe(false);
     expect(screen.queryByTestId("landing-terminal-select-folder")).toBeNull();
 
-    // Advance React host + probe to B and let B settle. Existing Host-A tabs
-    // stay (old-host degradation); auto-spawn only runs when the panel is empty.
+    // Existing Host-A tabs stay when B settles (old-host degradation).
     mocks.activeHostId = "host-b";
     mocks.clientActiveHostId = "host-b";
     mocks.probeData = emptyList("/Users/host-b");

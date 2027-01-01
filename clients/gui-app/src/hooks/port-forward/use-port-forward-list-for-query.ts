@@ -18,8 +18,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
  * forward stops, binds or is cut - so a list read once goes stale the moment
  * an agent or another machine acts. Settings ▸ Overview ▸ Ports puts a count
  * of these rows on its tab, and a count has to stay current to be worth
- * showing; 15 seconds while the page is open was the user's call when the
- * work was broken down. Rows carry live counters, so a caller that shows no
+ * showing. Rows carry live counters, so a caller that shows no
  * count passes `false` rather than paying for a cadence nobody is watching.
  *
  * It also refetches when the window regains focus, on the tab's Refresh, and

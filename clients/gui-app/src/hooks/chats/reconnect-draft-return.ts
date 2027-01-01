@@ -358,39 +358,37 @@ export function editReconnectDraft(
       reason: null,
     };
     let committed = false;
-    return (
-      session
-        .getState()
-        .recoverUnsentMessage(row.messageId, {
-          kind: "edit",
-          waiting: { message, current: stillWaiting },
-          prepareRestore: () =>
-            !stillWaiting()
-              ? null
-              : async (claim, current) => {
-                  await restoreBrowserComposerDraft(
-                    address,
-                    (content) =>
-                      waitingContent([send.input.restore], content, null),
-                    claim,
-                    {
-                      current: () => stillWaiting() && current(),
-                      unsent: message,
-                      onCommitted: () => {
-                        committed = true;
-                      },
+    return session
+      .getState()
+      .recoverUnsentMessage(row.messageId, {
+        kind: "edit",
+        waiting: { message, current: stillWaiting },
+        prepareRestore: () =>
+          !stillWaiting()
+            ? null
+            : async (claim, current) => {
+                await restoreBrowserComposerDraft(
+                  address,
+                  (content) =>
+                    waitingContent([send.input.restore], content, null),
+                  claim,
+                  {
+                    current: () => stillWaiting() && current(),
+                    unsent: message,
+                    onCommitted: () => {
+                      committed = true;
                     },
-                  );
-                  return committed;
-                },
-        })
-        // A receipt survives a lost publication or a failed row deletion.
-        // A provisional marker alone cannot release the next waiting send.
-        .then(
-          () => committed,
-          () => committed,
-        )
-    );
+                  },
+                );
+                return committed;
+              },
+      })
+      // A receipt survives a lost publication or a failed row deletion.
+      // A provisional marker alone cannot release the next waiting send.
+      .then(
+        () => committed,
+        () => committed,
+      );
   }
   return restoreWaiting({
     source: "edit",

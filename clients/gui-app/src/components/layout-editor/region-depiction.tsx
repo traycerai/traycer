@@ -316,11 +316,8 @@ const READING_STYLE_CARD_PROFILES = 2;
  *
  * The real `ChatLowerDock` is one bordered surface tucked under the composer
  * with its panels stacked inside it and a hairline between them - never a
- * bordered card per row. Both pictures of the dock wrapped their rows in a
- * frame of their own and then drew each row through `depictRegion`, which
- * frames it again, so every row came out inside two joined frames and the
- * "separate cards" treatment L-97 dropped was back in the two surfaces whose
- * whole claim is that they are a real picture of the app.
+ * bordered card per row. Use depictDockRow inside that single frame to
+ * avoid adding a second border through depictRegion.
  *
  * It is here rather than in either picture because the frame belongs to this
  * layer: `depictRegion` is deliberately the only way a region is drawn, so a
@@ -341,9 +338,7 @@ export function depictDockRows(
             // The same hairline `ChatLowerDock` gives a panel it draws below
             // another one (`separated`), which is what tells two rows apart
             // inside one frame now that the gap between two cards is gone.
-            //
-            // `undefined` and not `cn(null)`, which is the empty string: the
-            // first row was shipping a bare `class=""`.
+            // Use undefined because cn(null) would emit an empty class.
             className={index === 0 ? undefined : "border-t border-border/50"}
           >
             {depictDockRow(regionId, values[regionId], arrangement)}
@@ -849,12 +844,8 @@ function depictChangedFiles(values: SizedValues): ReactNode {
       />
     );
   }
-  // The real row, not a look-alike of it. This drew `FileChangeHeader` - a
-  // TRANSCRIPT segment header, "Edit - path" - which is the same miss L-98
-  // names in the sample dock: the changed-files row is the "N files changed"
-  // panel, with its count, its `+/-` and its header actions. The panel reads
-  // nothing of its own; it is handed the same `SAMPLE_RESTORE` the sample
-  // workspace's dock is fed, so the canvas and the picture cannot disagree.
+  // The changed-files panel shares SAMPLE_RESTORE with the sample dock
+  // so both show the same count, diff and actions.
   //
   // The opener is what the header's "Review all" is gated on, and it is the
   // sample scene's shape: a handler that goes nowhere, so the picture is

@@ -57,20 +57,14 @@ const FILLER_WINDOW_DAYS = 30;
  * epic/chat's own fact span") - a chat's cost line is "how much has this
  * chat cost", not a rolling window, so there is no window picker here.
  *
- * Same fixed-frame system as `EpicUsageDialog` (decision 5a: same width,
- * shorter height - the turn drilldown table is the one consumer that
- * benefits from the width). No footer: the chat scope has no Settings
- * destination.
+ * Keep EpicUsageDialog's width for the turn drilldown table. Chat scope
+ * has no Settings destination, so it needs no footer.
  */
 export function ChatUsageDialog(): ReactNode {
   const target = useChatUsageDialogStore((s) => s.target);
   const close = useChatUsageDialogStore((s) => s.close);
   const client = useHostClientForHostId(target?.hostId ?? null);
-  // A stable, harmless placeholder request while `target` is null - never
-  // actually sent, since `enabled` (below) is `false` in that state; this
-  // just keeps `useUsageSummaryForClient` fed a real request object
-  // unconditionally, matching every other call site's "real args, gate
-  // through `enabled`" shape rather than nulling an argument.
+  // A null target disables the query while the hook keeps a valid request.
   const request = useMemo(
     () =>
       buildUsageSummaryRequest({

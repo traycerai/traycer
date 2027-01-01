@@ -13,7 +13,6 @@ import {
 const SIGN_IN = "https://platform.example.dev/sign-in";
 const ORIGIN = "https://platform.example.dev";
 
-// The routes the dashboard serves for a team, by exact value.
 describe("the dashboard's team routes", () => {
   it("opens the team's usage under its environment", () => {
     expect(sandboxTeamUsageUrl(SIGN_IN, "acme")).toBe(

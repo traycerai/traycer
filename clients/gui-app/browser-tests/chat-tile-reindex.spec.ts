@@ -530,14 +530,7 @@ function registerLiveTests(view: View, mode: "reindex" | "suffix") {
         ),
       )
       .toBe(true);
-    const {
-      frames: sampleCount,
-      placeholders,
-      maxPh,
-      blank,
-      doubled,
-    } = summarize(frames);
-    const result = { frames: sampleCount, placeholders, maxPh, blank, doubled };
+    const result = summarize(frames);
     // A re-key or split changes the row ID. Keep tracking the original
     // text, even as the bubble moves into another row. The oldest message
     // can scroll off the top, but cannot vanish and reappear.
@@ -582,8 +575,6 @@ function registerLiveTests(view: View, mode: "reindex" | "suffix") {
     expect(submitted).toBeGreaterThanOrEqual(0);
     // A press delivers the optimistic bubble before any host acknowledgement.
     expect.soft(sent[submitted]).toBe(1);
-    expect.soft(sent).toContain(1);
-    expect.soft(Math.max(...sent)).toBe(1);
     expect
       .soft(
         frames

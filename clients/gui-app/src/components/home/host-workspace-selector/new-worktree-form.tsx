@@ -459,9 +459,8 @@ const SourceBranchList = memo(function SourceBranchList(props: {
   const activeIndex = sourceActiveIndex(filtered, activeId);
   const activeRow = activeIndex === -1 ? undefined : filtered[activeIndex];
   // Filtered identity/order only — never fold selection into a Virtuoso key.
-  // Selection used to remount the scroller (focus → body → spurious flush);
-  // filter keystrokes used to rebuild it every character. Let Virtuoso diff
-  // `data` and scroll the active option into view imperatively.
+  // Remounting loses focus and can trigger a spurious flush. Let Virtuoso diff
+  // the data and scroll to the active option imperatively.
   const filteredOrderKey = useMemo(
     () => filtered.map((row) => row.id).join("\u0000"),
     [filtered],
@@ -902,8 +901,6 @@ function buildSourceRows(
   }));
 }
 
-/** The carry row badges its uncommitted count; remote refs badge "remote"; every
- * other source has no badge. */
 function sourceRowBadges(
   option: UnifiedPickerSourceOption,
   workingTreeUncommitted: number,

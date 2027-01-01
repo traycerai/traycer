@@ -33,20 +33,8 @@ import type { ResolvedUpdateFileInfo } from "electron-updater/out/types";
  * Re-check these anchors when bumping the pin (`/update-dependencies`).
  */
 
-/**
- * The package that DECLARES the pin, which is not necessarily the directory the
- * vendored source is installed under.
- *
- * Bun hoists `electron-updater` to the repository root whenever nothing forces
- * a nested copy, so {@link findUpdaterInstallRoot} below can legitimately land
- * on the workspace root - whose `package.json` does not mention
- * `electron-updater` at all. Reading the pin from there asserted against the
- * wrong manifest and would fail (or throw on a missing `dependencies`) for a
- * reason having nothing to do with the contract under test.
- *
- * Identified by NAME rather than by path depth, so it is correct from any
- * working directory the suite might be invoked in.
- */
+// Bun can hoist electron-updater to the repo root. Find the desktop package
+// by name from either working directory because it declares the pin.
 const DESKTOP_PACKAGE_NAME = "@traycer-clients/desktop";
 
 function findDesktopPackageJson(): string {
@@ -202,19 +190,12 @@ describe("electron-updater 6.8.12 vendored contracts", () => {
   });
 
   it("DownloadedUpdateHelper empties pending/ when the cached sha512 does not match", async () => {
-    // EXECUTED. This is what dissolves the "a staged artifact could be reused
-    // by a later download" half of the old blanket channel-change refusal: an
-    // RC candidate never matches a stable artifact's hash, and the helper
-    // cleans up on its own. `discardStagedUpdate` relies on it rather than
-    // deleting `pending/` itself, which would race an in-flight write.
+    // `discardStagedUpdate` relies on the helper to clear mismatched files.
+    // Deleting `pending/` directly could race an in-flight write.
     const cacheDir = mkdtempSync(join(tmpdir(), "traycer-updater-cache-"));
     const helper = new DownloadedUpdateHelper(cacheDir);
-    // ELEMENT ACCESS, deliberately: `getValidCachedUpdateFile` is declared
-    // private, and TypeScript permits reaching a private member this way
-    // without the `as any` this repo bans. That it is private is itself part of
-    // what this test records - the cleanup the staged-update policy leans on is
-    // not public API, so it has to be pinned by test rather than trusted, and
-    // `discardStagedUpdate` deliberately never calls it.
+    // Bracket access tests private cleanup without `as any`.
+    // `discardStagedUpdate` relies on it without calling it directly.
     const probe = helper["getValidCachedUpdateFile"].bind(helper);
     const pending = helper.cacheDirForPendingUpdate;
     mkdirSync(pending, { recursive: true });
@@ -283,9 +264,7 @@ describe("electron-updater 6.8.12 vendored contracts", () => {
   // is `files[0]`. This is the whole of the Linux defect: `_DebUpdater` asked
   // for a `.deb`, got the AppImage that happens to be first in
   // `latest-linux.yml`, and ran `dpkg -i` on it.
-  //
-  // EXECUTED against the real `findFile`, not text-matched, and asserted in
-  // both directions so the fix is pinned alongside the bug.
+  // Exercise the real `findFile` with both opaque IDs and filenames.
   describe("findFile resolves the installer by pathname extension", () => {
     // The exact arguments `_DebUpdater.doDownloadUpdate` passes.
     function pickDeb(

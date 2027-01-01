@@ -14,20 +14,11 @@ import {
   type Point,
 } from "./support/fixtures.ts";
 
-// A file dragged anywhere over a chat pane (transcript and composer) is taken
-// by that chat's composer, and the composer's drop overlay covers the pane.
-// jsdom cannot show that the browser really hit-tests the pane, supplies the
-// outside `dragover` that ends a drag over a hidden pane, or re-exposes it, so
-// these drive TRUSTED drag events through the DevTools protocol
-// (`Input.dispatchDragEvent`): Chrome picks each event's target by the
-// coordinates, as for a file dragged in from the desktop. What that does not
-// prove: the operating system's own drag session (the drag image, the cursor)
-// and a file manager's real payload; the transfer here is one image file path.
-//
-// The fixture (`src/__tests__/browser/chat-pane-file-drop.tsx`) lays out the
-// tile's pane element and drop scope around the real transcript surface and
-// the real `ChatComposer`, with a stand-in neighbour that has a drop handler
-// of its own.
+// Chrome hit-tests trusted Input.dispatchDragEvent coordinates over the
+// transcript, composer and neighbour. jsdom cannot verify browser targeting
+// when a pane hides, the drag moves outside and the pane returns. A single
+// image path tests browser delivery only. OS drag visuals and file manager
+// payloads are outside this fixture.
 
 test.use({ viewport: { width: 900, height: 700 }, colorScheme: "light" });
 
@@ -56,7 +47,6 @@ async function sendDrag(
   });
 }
 
-/** The first dragenter and dragover of a file drag at `point`. */
 async function dragInto(drag: FileDrag, point: Point): Promise<void> {
   await sendDrag(drag, "dragEnter", point);
   await sendDrag(drag, "dragOver", point);
@@ -138,11 +128,8 @@ test("a file dragged over the transcript shows the drop overlay across the whole
   expect(overlayBox.width).toBeCloseTo(paneBox.width, 0);
   expect(overlayBox.height).toBeCloseTo(paneBox.height, 0);
 
-  // The overlay takes no pointer, so it is made hit-testable for the check:
-  // the topmost element at a point then follows paint order. Over the
-  // transcript, the composer's editor and the lower layer's own box, the
-  // topmost element must be the overlay (or inside it), or the overlay is
-  // painted under that surface.
+  // Enable hit testing on the pointer-transparent overlay so the topmost
+  // hit reveals paint order across the transcript, editor and lower layer.
   const paintedAbove = await page.evaluate(() => {
     const overlayElement = document.querySelector<HTMLElement>(
       "[data-chat-pane] > .border-dashed",
@@ -197,7 +184,7 @@ test("a file dropped on the transcript becomes an attachment in that chat's comp
 
   await expect(
     page.locator(
-      "[data-chat-pane] [data-composer-attachment-strip] [data-composer-image-strip-badge]",
+      "[data-chat-pane] [data-composer-attachment-strip] [data-attachment-image-badge]",
     ),
   ).toHaveCount(1);
   await expect(overlayOf(page)).toHaveCount(0);
@@ -273,7 +260,5 @@ test("a neighbouring pane keeps its own drop and the chat composer receives noth
   await expect(neighbour).toHaveAttribute("data-drops", "1");
   await nextFrames(page, 3);
   await expect(overlayOf(page)).toHaveCount(0);
-  await expect(page.locator("[data-composer-image-strip-badge]")).toHaveCount(
-    0,
-  );
+  await expect(page.locator("[data-attachment-image-badge]")).toHaveCount(0);
 });

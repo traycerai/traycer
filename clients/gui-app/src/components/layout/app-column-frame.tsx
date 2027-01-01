@@ -78,12 +78,8 @@ export function AppColumnFrame(props: AppColumnFrameProps): ReactNode {
               `overflow-clip`, NOT `overflow-hidden`: a hidden-overflow box is
               still a scroll container, so a `focus()` without `preventScroll`
               or a `scrollIntoView` on any descendant can scroll it
-              programmatically - and nothing ever scrolls it back. Seen live
-              when the window moved onto an external display: the transient
-              relayout left this viewport scrolled by one toolbar row, so the
-              epic status row and sidebar rail sat under the app header until
-              a tab switch remounted the surface. A clipped box has no scroll
-              offset to drift. */}
+              programmatically - and nothing ever scrolls it back. A clipped
+              box has no scroll offset to drift. */}
             <div
               data-tab-edge={edge ?? "top"}
               className="relative flex min-h-0 flex-1 overflow-clip md:task-surface-frame"

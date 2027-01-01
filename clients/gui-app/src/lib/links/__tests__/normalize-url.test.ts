@@ -8,13 +8,11 @@ import {
 describe("samePageKey", () => {
   it.each([
     ["https://example.test/docs", "example.test/docs"],
-    // A trailing slash and a fragment are not part of the page's identity.
     ["https://example.test/docs/", "example.test/docs"],
     ["https://example.test/docs#anchor", "example.test/docs"],
     ["https://example.test/", "example.test"],
     // The query IS: two searches are two pages.
     ["https://example.test/docs?q=1", "example.test/docs?q=1"],
-    // The port is part of the host; the scheme is not.
     ["http://example.test:8080/a", "example.test:8080/a"],
     ["https://EXAMPLE.test/Docs", "example.test/Docs"],
   ])("keys %s", (url, key) => {
@@ -66,7 +64,6 @@ describe("isSecurityUpgrade", () => {
     expect(isSecurityUpgrade("http://ex.test/a", "https://ex.test/a")).toBe(
       true,
     );
-    // Ignores the fragment and a trailing slash, like samePageKey.
     expect(isSecurityUpgrade("http://ex.test/a/", "https://ex.test/a#x")).toBe(
       true,
     );

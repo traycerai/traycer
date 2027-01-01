@@ -22,8 +22,7 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
  * the transcript dividers. The first two describe a chat that is working - one
  * offers a return, the other counts down a wait - the failed-turn card's job
  * is the next action on the turn, not the policy behind it, and a divider
- * records something that already happened (clutter cuts, 2026-09-27, removed
- * the "Model routing" button from its details).
+ * records something that already happened.
  *
  * `hostId` is the TAB's host (`useTabHostId()`), never the app-wide effective
  * host: a chat tab is bound to its host for life, and the policy the card

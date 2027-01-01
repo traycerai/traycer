@@ -68,19 +68,10 @@ afterEach(cleanupBoundDispatchFixture);
 /**
  * The bound control behind the page's OWN gates.
  *
- * `main` gave the card's three legacy controls a live status read plus the
- * two page-wide gates the header's Restart and the region's Update now take
- * (`restartDegrade` / `updates.degrade`, `anyPending`); the reconciliation
- * puts the bound control behind the same two, because a control whose confirm
- * the render-time rules would close in the same commit is not a control.
- *
- * A live STATUS read is deliberately not pinned here as a fourth case: the
- * projector already demotes a stale wire observation to `unknown`, so
- * `deriveAttemptControl` finds no `waiting-to-activate` kind to key on and
- * the control is gone before `statusLive` is consulted. Passing `statusLive`
- * rather than `usable` is the uniform statement of a rule the view enforces,
- * not an independently falsifiable guard, and a pin claiming otherwise would
- * be green under its own ablation.
+ * Apply the page gates so a confirmation cannot open and immediately
+ * close in one render. Here a stale wire observation already projects
+ * as `unknown`, so the missing activation control cannot independently
+ * prove that `deriveAttemptControl` checks `statusLive`.
  */
 describe("HostOverviewPanel — the bound control takes the page's gates (ticket 08)", () => {
   /** The parked `waiting-to-activate` frame used by these gate and copy pins. */
@@ -125,11 +116,8 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
   }
 
   it("(n1) the page-wide gate WITHDRAWS the bound Restart while it is armed, and the control returns when it clears", async () => {
-    // `anyPending`, reached through the accepted latch — the same gate that
-    // freezes Check now, Update now and the header's Restart. Falsification:
-    // drop `|| anyPending` from `openBoundOffer` in `host-overview-panel.tsx`
-    // and the second assertion below stays green with a button on screen
-    // whose confirm the stale-open rule closes in the commit it opens.
+    // The accepted latch arms anyPending, also freezing the header Restart
+    // and the check and update controls.
     const fixture = parkedActivationFixture({}, 2);
     record("host-a", METHODS_WITH_BOUND);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -166,14 +154,6 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
   });
 
   it("(n2) a RETIRED updates region withdraws the bound Restart, and closes an offer that is already open", async () => {
-    // The region gate `main` put on the card's Force update…, applied to the
-    // bound control and to the offer it opens. Two halves, two
-    // falsifications: drop `updates.degrade !== null` from `openBoundOffer`
-    // and the button survives the withdrawal of `host.update.install`; drop
-    // the `boundOffer !== null && updates.degrade !== null` close rule and
-    // the dialog stays answerable over a region that renders a notice in
-    // place of the card's controls.
-    //
     // `host.update.install` is deliberately the method withdrawn rather than
     // `host.update.activate`: withdrawing the bound method itself would take
     // the control away through `deriveAttemptControl`'s own `canActivate`
@@ -255,18 +235,12 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
 /**
  * WHAT DEFER PROMISES, by park.
  *
- * The staged-wait force's Defer was rewritten because a stage on disk has
- * nobody scheduled to install it. The rule it established is about EVIDENCE,
- * not phrasing, so the three dialogs land differently and nothing pinned that:
- * the `waiting-for-work` park is resumed by the reconciler and keeps the
- * promise; the `waiting-to-activate` park is resumed by nobody and must not.
+ * Promise automatic continuation only for a claimed busy park that the
+ * reconciler resumes. A stage on disk alone has no scheduled installer,
+ * and activation copy only offers a later restart.
  */
 describe("HostOverviewPanel — the Defer promise follows the continuation (ticket 08)", () => {
   it("(n4) the ACTIVATION dialog promises no continuation; the BUSY-PARK dialog does", async () => {
-    // Falsification, both halves at once: give `boundDispatchMessage`'s
-    // `activate` arm the continue arm's Defer sentence (or hoist one sentence
-    // for both intents) and the first `not.toContain` reddens; take the
-    // promise off the `continue` arm and the second assertion reddens.
     const PROMISE = "continue on its own once the host is idle";
 
     const activateFixture = buildOverviewHostFixture({
@@ -376,30 +350,17 @@ describe("HostOverviewPanel — the Defer promise follows the continuation (tick
 });
 
 /**
- * H1: the region-retire close must not SPEND the
- * one-shot auto-open.
- *
- * The close rule and the auto-open resolve the same question forty lines
- * apart, and `updates.degrade` is recoverable — `check.sticky` is derived from
- * the latest answer, `installDiscovered` is cleared by refutation, and
- * `UPDATE_CHECK_CLI_RECOVERY_POLL_LANE` re-asks at 5 s so a reinstalled CLI
- * revives the region unprompted. So a retirement that lasts a few seconds was
- * consuming a one-shot that exists for the life of the park.
+ * CLI recovery polling starts after 5 s and can revive a retired region.
+ * Opening and closing in one render would spend the park's single offer
+ * before the user could see it.
  */
 describe("HostOverviewPanel — a RECOVERABLE region retirement does not spend the one-shot (H1)", () => {
   it("an owned park that arrives while the region is retired auto-opens when the region recovers, and exactly once", async () => {
-    // Falsification: restore `gateArmed: anyPending` at
-    // `host-overview-panel.tsx`'s `deriveActivationAutoOpen` call and the
-    // first `findByTestId` below times out — the dialog was armed and closed
-    // in the same render pass while `cli-unavailable` held, `autoOpenedFor`
-    // was recorded, and the recovery finds the shot already spent.
     const FIXED_INCARNATION = "fixed-incarnation-h1";
     vi.spyOn(latchStoreModule, "newOverviewIncarnation").mockReturnValue(
       FIXED_INCARNATION,
     );
-    // The slot's own half of "otherwise qualifying", set up directly against
-    // the store as pin (g) does: this page dispatched a1, and the host has
-    // published it at least once (`seen`).
+    // Seed the latch as if this page dispatched a1 and saw it published.
     useHostServiceWriteLatchStore.getState().armUpdateDispatch("host-a", {
       attemptId: "a1",
       incarnation: FIXED_INCARNATION,
@@ -467,7 +428,6 @@ describe("HostOverviewPanel — a RECOVERABLE region retirement does not spend t
     scopeOverrides.current = scopeFrom("host-a", fixture);
     const panel = renderPanel();
 
-    // The park is on screen and the region is retired, so nothing has opened.
     await screen.findByTestId("host-overview-operation-card");
     await waitFor(() => expect(checkCalls).toBeGreaterThan(0));
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
@@ -508,9 +468,7 @@ describe("HostOverviewPanel — a RECOVERABLE region retirement does not spend t
  */
 describe("HostOverviewPanel — a manual activate open during the held gate spends the one-shot", () => {
   it("Restart from the card while the check is in flight, then Defer: the answer landing does not reopen the dialog", async () => {
-    // Falsification: drop the `setAutoOpenedFor` write from `openBoundOffer`
-    // and the final assertion fails — the check answering releases the gate,
-    // `autoOpenedFor` still differs from `a1`, and the auto-open fires.
+    // A manual open consumes the offer before the held check can release it.
     const FIXED_INCARNATION = "fixed-incarnation-held-gate";
     vi.spyOn(latchStoreModule, "newOverviewIncarnation").mockReturnValue(
       FIXED_INCARNATION,
@@ -1068,7 +1026,6 @@ describe("update dispatch onError — mayHaveReachedHost decides the latch and t
   async function expectUnknownDispatch(call: UpdateCall, thrown: HostRpcError) {
     const result = await dispatchAndSettle(call, thrown);
     expectDeliveredClass(result.settledError, thrown);
-    // The settled error, after the mock's restamp, still reads as reached.
     expect(mayHaveReachedHost(result.settledError)).toBe(true);
     expect(latch()).not.toBeNull();
     expect(toast.info).toHaveBeenCalledWith(WATCHING_TOAST);
@@ -1180,34 +1137,21 @@ describe("update dispatch onError — mayHaveReachedHost decides the latch and t
 });
 
 /**
- * Pin (4): the reason vocabularies are PARTITIONED, one partition per wire field.
- *
- * The protocol owns two tuples because the two fields are different layers, and
- * a single list over both would have demanded copy in this arm for reasons that
- * arrive on the other one. Each partition below is over ITS OWN field's tuple.
+ * Check each wire field against its own protocol tuple. A shared list
+ * would require copy for reasons that arrive on another field.
  *
  * ## Two buckets, exhaustive, and why there is no third
  *
- * Every member is either RENDERED (its own sentence) or DIAGNOSTIC-ONLY (the
- * generic sentence, naming the raw reason). A member in neither is a failure:
- * that is the whole point — a reason added upstream reddens here and forces a
- * DECISION, rather than silently reaching a user as a raw string.
- *
- * An arm per reason was considered and would be a regression. For several of
- * these the raw string IS the content — `record-fail-closed` is minted when the
- * attempt record cannot be decoded at all, so copy written over it would
- * replace the one fact a support thread needs with a paraphrase carrying less
- * information (ea8ce20c's argument, and the reason the escape hatch is a
- * requirement rather than a concession). So the diagnostic bucket carries a
- * per-entry justification and the pin checks placement, not coverage.
+ * Assign every known reason either its own sentence or the generic
+ * diagnostic with its raw token. Justify each diagnostic individually.
+ * For example, support needs `record-fail-closed` when the record cannot
+ * be decoded and a paraphrase could lose the distinction.
  *
  * ## The fallback is mandatory, not incidental
  *
- * `dispatch-indeterminate.reason` is an OPEN field: `refusedAckReason` mints
- * `refused-<any CLI error code>` and the host echoes it verbatim, so the tuple
- * enumerates only the reasons minted BY NAME. A `default`-less switch over it
- * would certify a falsehood. The generated-refusal row below is the pin on
- * that, and deleting the generic arm reddens it.
+ * `dispatch-indeterminate.reason` also accepts `refused-<CLI error code>`.
+ * The tuple lists only named reasons, so preserve generated tokens in
+ * the generic arm.
  */
 describe("HostOverviewPanel — reason vocabularies are partitioned per wire field (pin 4)", () => {
   const genericIndeterminate = (reason: string): string =>
@@ -1222,11 +1166,7 @@ describe("HostOverviewPanel — reason vocabularies are partitioned per wire fie
     "recovered-failed",
   ]);
 
-  /**
-   * Members deliberately left to the diagnostic sentence, each with the reason
-   * that decision is right for THAT member. Cite the producer, so the next
-   * reader can check the justification against the code that mints it.
-   */
+  /** Cite the producer for each decision to keep the raw token. */
   const DIAGNOSTIC_ONLY_INDETERMINATE: ReadonlyMap<string, string> = new Map([
     [
       "externally-managed",
@@ -1277,9 +1217,6 @@ describe("HostOverviewPanel — reason vocabularies are partitioned per wire fie
       "Names the same condition the page already reports through the sticky `cli-unavailable` degrade. The generic sentence — the CLI could not complete the request, plus the token — is the right level for a toast sitting beside a persistent banner that says more.",
     ],
     [
-      // Stated as asked rather than defaulted: this is the one member the
-      // brief left to me. Copy would replace a distinguishing token with a
-      // paraphrase of the sentence already printed above it.
       "spawn-failed",
       "The helper process did not start. The user's remedy is identical to any other CLI failure, so a bespoke sentence would differ from the generic one only in wording — while the raw token is exactly what tells a support thread this was a spawn rather than a run failure.",
     ],
@@ -1359,9 +1296,6 @@ describe("HostOverviewPanel — reason vocabularies are partitioned per wire fie
         reason,
         generic: true,
       })),
-      // The OPEN half of the field. `refused-e-*` is generated from a CLI error
-      // code and can never be enumerated, so it MUST reach the generic arm
-      // carrying its raw string. Deleting that arm reddens this row.
       { reason: "refused-e-something-new", generic: true },
     ];
 

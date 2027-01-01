@@ -305,8 +305,7 @@ export {
 
 // ─── Budgets ────────────────────────────────────────────────────────────────
 //
-// Provisional numbers. The host ticket measures a 24,000-row level and sets
-// them; the names and the refusal are the contract.
+// Limits are provisional. Budget names and refusal behavior are stable.
 
 /** Ids one connection may pin at once. */
 export const EPIC_INDEX_MAX_PINS = EPIC_INDEX_MAX_IDS;
@@ -525,7 +524,6 @@ export const epicIndexRefusalTargetSchema = lazySchema(() =>
 export const epicIndexRefusalReasonSchema = lazySchema(() =>
   z.discriminatedUnion("reason", [
     z.object({ reason: z.literal("budget"), budget: epicIndexBudgetSchema }),
-    // A coverage frame whose generation did not rise.
     z.object({ reason: z.literal("generationNotIncreasing") }),
   ]),
 );
@@ -602,7 +600,6 @@ export type EpicIndexLocatedAnswer = z.infer<
   typeof epicIndexLocatedAnswerSchema
 >;
 
-/** A level's folder rows are some of its rows. */
 function refineFoldersWithinTotal(
   level: { readonly total: number; readonly folders: number },
   ctx: z.RefinementCtx,

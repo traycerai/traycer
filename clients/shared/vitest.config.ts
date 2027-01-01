@@ -4,6 +4,7 @@ import path from "path";
 import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   resolve: {
     alias: [

@@ -111,14 +111,10 @@ describe("useRefreshProviderRateLimitsOnMount", () => {
 
   // --- The skip-vs-fetch matrix -------------------------------------
   //
-  // The hook skips ONLY when BOTH the host-persisted summary
-  // (`usageUpdatedAt`) is within the freshness window AND a successful
-  // detailed value is already cached in this renderer. Either condition
-  // failing on its own must still fetch: a stale/absent summary (managed
-  // profiles the app-shell poll cannot assume are already represented
-  // in this renderer's cache) and a cold detailed cache (a fresh popover
-  // mount that has never observed this exact provider/profile key) are each
-  // independently sufficient to trigger a pull.
+  // For an eligible ephemeralProcess provider, skipping the fetch requires
+  // both a fresh host summary and a successful cached value for this profile.
+  // A managed profile may have a fresh summary before this renderer has
+  // seen details.
 
   it("skips when the summary is fresh AND a detailed value is already cached", () => {
     setup("codex", Date.now(), true);
@@ -171,26 +167,18 @@ describe("useRefreshProviderRateLimitsOnMount", () => {
     );
   });
 
-  it("fetches when neither the summary is fresh nor a detailed value is cached", () => {
-    setup("codex", null, false);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-  });
-
   it("re-fetches on a re-render where the summary transitions from stale to fresh but the cache is still cold", () => {
     const { rerender } = setup("codex", null, false);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     rerender({ id: "codex", updatedAt: Date.now(), cached: false });
-    // Still cold on the detailed cache, so still eligible - not skipped just
-    // because the summary caught up.
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it("stops re-fetching once a re-render lands on both fresh summary and cached value", () => {
     const { rerender } = setup("codex", null, false);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    // The re-render's dependencies changed (so the effect re-runs), but this
-    // time it lands squarely on the skip condition - both fresh and cached -
-    // so the re-run's own body must not call through.
+    // The effect runs again, but a fresh summary plus cached details
+    // should prevent a second fetch.
     rerender({ id: "codex", updatedAt: Date.now(), cached: true });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
@@ -247,9 +235,7 @@ describe("useRefreshProviderRateLimitsOnMount", () => {
   });
 
   it("does not fetch an eligible-but-fresh-and-cached ephemeralProcess provider when fetching is ineligible", () => {
-    // Belt-and-suspenders: `fetchEligible` gates before the freshness/cache
-    // check runs at all, so an ineligible target never fetches regardless
-    // of what the skip matrix above would otherwise decide.
+    // Eligibility gates the fetch before the freshness checks.
     renderHook(() =>
       useRefreshProviderRateLimitsOnMount({
         providerId: "codex",

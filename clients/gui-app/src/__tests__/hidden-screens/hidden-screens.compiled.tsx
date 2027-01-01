@@ -630,7 +630,6 @@ function hiddenScreens(): Map<string, Element> {
   return screens;
 }
 
-/** The first match inside `root`. None fails the test. */
 function find(root: ParentNode | undefined, selector: string): HTMLElement {
   const element = root?.querySelector<HTMLElement>(selector);
   if (!element) throw new Error(`expected ${selector}`);
@@ -664,10 +663,14 @@ async function idleWork(name: string, step: () => unknown): Promise<string[]> {
   return [...before].flatMap(([testId, screen]) => {
     const current = after.get(testId);
     if (current === undefined) return [];
+    // A hidden landing toolbar must stay idle even when it only follows
+    // its parent. Changing only the Send handler still costs a render.
+    const hiddenDraft = testId.startsWith("top-level-surface-draft-");
     const labels = (work.get(testId) ?? [])
       .filter(
         (render) =>
-          hasItsOwnReason(render) &&
+          (hasItsOwnReason(render) ||
+            (hiddenDraft && render.component === "ComposerToolbarView")) &&
           !accepted.some((entry) => isAccepted(render, entry)),
       )
       .map((render) => render.label);

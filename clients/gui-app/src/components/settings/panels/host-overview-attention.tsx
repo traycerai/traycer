@@ -17,10 +17,6 @@ import {
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 
-/**
- * Overview ▸ Needs attention: what is wrong with this host, with the one thing
- * that fixes it. Absent while nothing is.
- */
 export function HostOverviewAttention(props: {
   readonly hostId: string;
   readonly hostName: string;

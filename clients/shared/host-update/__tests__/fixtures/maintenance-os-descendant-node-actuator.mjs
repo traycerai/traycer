@@ -135,10 +135,7 @@ async function supervisor() {
   wrapper.stdout.setEncoding("utf8");
   let buffer = "";
   let descendantPid;
-  let shuttingDown = false;
   const reapGroup = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
     try {
       process.kill(-wrapper.pid, "SIGTERM");
     } catch {
@@ -172,10 +169,8 @@ async function supervisor() {
         }
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      // Boolean liveness probe rather than throw-inside-try with a
-      // self-filtering catch (which matched its OWN thrown error back out by
-      // message string - fragile, and easy to accidentally swallow a
-      // genuinely different failure that happens to share wording).
+      // Confirm the whole group is gone before publishing the exit barriers.
+      // Throw outside the catch so it cannot swallow a failed check.
       let groupStillLive = false;
       try {
         process.kill(-wrapper.pid, 0);
@@ -202,7 +197,6 @@ async function supervisor() {
         String(process.pid),
       );
       process.exit(0);
-      return;
     }
     // If D died before C received SIGTERM, its group leader no longer exists
     // for a reliable negative-PID signal on every POSIX runtime. The release

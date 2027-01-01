@@ -300,6 +300,8 @@ describe("buildWorktreeListCommand", () => {
 
     const result = await buildWorktreeListCommand(defaultOpts)(ctx);
 
+    // A stale schema can strip `gitUnreadable` and `presence` from the row
+    // that `--json` callers consume.
     expect(result.data).toEqual({
       worktrees: [
         {
@@ -309,14 +311,6 @@ describe("buildWorktreeListCommand", () => {
       ],
       nextCursor: null,
     });
-    const listedWorktrees = (result.data as { worktrees: WorktreeListRow[] })
-      .worktrees;
-    expect(listedWorktrees[0]?.tier).toBe("review");
-    expect(listedWorktrees[0]?.tier).not.toBe("orphaned");
-    // `--json` callers read these two fields straight off the row; a stale
-    // schema silently drops both.
-    expect(listedWorktrees[0]?.gitUnreadable).toBe(true);
-    expect(listedWorktrees[0]?.presence).toBe("present");
   });
 
   it("round-trips gitUnreadable and presence through the canonical v1.6 response parse", () => {

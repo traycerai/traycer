@@ -6,8 +6,7 @@ import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 
 /**
  * Per-host Project-scope workspace selection for provider MCP settings.
- * Avoids the B6 `folders[0]`-from-global-history misrouting: selection is
- * explicit and host-scoped.
+ * Picking from global history could target the wrong host.
  */
 interface ProvidersWorkspaceSelectionStore {
   /** hostId → selected workspace root path */

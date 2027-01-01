@@ -37,10 +37,21 @@ import {
   useListeningAgentsStore,
   useListensIn,
 } from "@/stores/task-bots/listening-agents-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import {
+  listChatRecords,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
 
 /** The routes `BotPlaces` reads: the task's services, and a service's places. */
 class PlacesServer implements BotConnectorSettingsClient {
+  archived = false;
   unread = false;
   placeReads = 0;
   serviceReads = 0;
@@ -77,14 +88,16 @@ class PlacesServer implements BotConnectorSettingsClient {
       kind: "ok",
       answer: {
         op: request.op,
-        bots: [
-          {
-            botOwnerKey: BOT.botOwnerKey,
-            botChatId: BOT.botChatId,
-            services: this.unread ? [] : [this.service],
-            failed: this.unread ? ["slack"] : undefined,
-          },
-        ],
+        bots: this.archived
+          ? []
+          : [
+              {
+                botOwnerKey: BOT.botOwnerKey,
+                botChatId: BOT.botChatId,
+                services: this.unread ? [] : [this.service],
+                failed: this.unread ? ["slack"] : undefined,
+              },
+            ],
       },
     });
   }
@@ -120,13 +133,15 @@ afterEach(() => {
 });
 
 /** The open task, and the mark the row of `chatId` wears. */
-function openTask(chatId: string) {
+function openTask(chatId: string, handle: OpenEpicStoreHandle | null) {
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext.Provider value={runnerHost}>
         <BotConnectorSettingsClientContext value={server}>
-          <BotPlaces epicId={BOT.taskId} />
-          {props.children}
+          <EpicSessionContext value={handle}>
+            <BotPlaces epicId={BOT.taskId} />
+            {props.children}
+          </EpicSessionContext>
         </BotConnectorSettingsClientContext>
       </RunnerHostContext.Provider>
     </QueryClientProvider>
@@ -184,15 +199,54 @@ const GIVEN = placesPage({
 });
 
 function givenBefore(): void {
-  setGivenPlaces(BOT.botChatId, "slack", [
+  setGivenPlaces(BOT.taskId, BOT.botChatId, "slack", [
     givenPlace("triage", { name: "#eng", level: "mentions", posts: null }),
   ]);
 }
 
 describe("BotPlaces", () => {
+  it("reads a locally listed bot's first service when its turn ended during the initial read", async () => {
+    const { handle } = newEmptyEpicSessionForUser(
+      BOT.taskId,
+      "host-1",
+      "user-1",
+    );
+    listChatRecords(handle, [
+      {
+        ...listedChatRecord({
+          chatId: BOT.botChatId,
+          title: "Monitor",
+          parentChatId: null,
+          ownerUserId: BOT.botOwnerKey,
+          originHostId: "host-1",
+          docResident: true,
+        }),
+        chatKind: "bot",
+      },
+    ]);
+    const initial = Promise.withResolvers<BotConnectorSettingsResult>();
+    vi.spyOn(server, "send").mockReturnValueOnce(initial.promise);
+    server.places = GIVEN;
+    try {
+      const { result } = openTask("triage", handle);
+      await answered();
+      await turnOf(BOT.botChatId, true);
+      await turnOf(BOT.botChatId, false);
+      initial.resolve({
+        kind: "ok",
+        answer: { op: "chat-services.task", bots: [] },
+      });
+      await answered();
+      expect(result.current).toBe("slack");
+      expect(server.serviceReads).toBe(1);
+    } finally {
+      getOpenEpicRegistry().releaseMounted(BOT.taskId);
+    }
+  });
+
   it("keeps the places and threads given to a worker or a thread, not the bot's own", async () => {
     server.places = GIVEN;
-    const { result } = openTask("checkout");
+    const { result } = openTask("checkout", null);
     await answered();
 
     expect(receivers()).toEqual(["triage", "checkout"]);
@@ -203,7 +257,7 @@ describe("BotPlaces", () => {
     givenBefore();
     server.service = { ...SLACK_SERVICE, channels: 0, threads: 0 };
     server.places = GIVEN;
-    openTask("triage");
+    openTask("triage", null);
     await answered();
 
     expect(server.placeReads).toBe(0);
@@ -212,16 +266,36 @@ describe("BotPlaces", () => {
 
   it("gives nothing where the server has no list", async () => {
     givenBefore();
-    openTask("triage");
+    openTask("triage", null);
     await answered();
 
     expect(server.placeReads).toBe(1);
     expect(receivers()).toEqual([]);
   });
 
+  it("drops a worker's mark when the task no longer lists its bot", async () => {
+    server.places = GIVEN;
+    const { result } = openTask("triage", null);
+    await answered();
+    expect(result.current).toBe("slack");
+
+    setGivenPlaces("background", BOT.botChatId, "slack", [
+      givenPlace("other-worker", {
+        name: "#general",
+        level: "mentions",
+        posts: null,
+      }),
+    ]);
+    server.archived = true;
+    await act(() => queryClient.invalidateQueries());
+    await answered();
+    expect(result.current).toBeNull();
+    expect(receivers()).toEqual(["other-worker"]);
+  });
+
   it("reads the places again when the bot's turn ends, not when it begins", async () => {
     server.places = placesPage({});
-    const { result } = openTask("triage");
+    const { result } = openTask("triage", null);
     await answered();
 
     server.places = GIVEN;
@@ -236,7 +310,7 @@ describe("BotPlaces", () => {
   it("reads the services again after a bot's turn, and the places of its first one", async () => {
     server.service = { ...SLACK_SERVICE, channels: 0, threads: 0 };
     server.places = GIVEN;
-    const { result } = openTask("triage");
+    const { result } = openTask("triage", null);
     await answered();
     await turnOf(BOT.botChatId, true);
     expect([server.serviceReads, server.placeReads]).toEqual([1, 0]);
@@ -250,7 +324,7 @@ describe("BotPlaces", () => {
 
   it("still follows changes to given places while Slack status is unread", async () => {
     server.places = GIVEN;
-    openTask("triage");
+    openTask("triage", null);
     await answered();
     server.unread = true;
     await act(() => queryClient.invalidateQueries());
@@ -270,7 +344,7 @@ describe("BotPlaces", () => {
 
   it("reads nothing when a worker's turn ends", async () => {
     server.places = GIVEN;
-    openTask("triage");
+    openTask("triage", null);
     await answered();
 
     await turnOf("triage", true);

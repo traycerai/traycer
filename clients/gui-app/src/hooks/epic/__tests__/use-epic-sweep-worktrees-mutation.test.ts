@@ -39,9 +39,6 @@ describe("sweepWorktreeSummary", () => {
     });
   });
 
-  // The reason the host gave is the whole point of the detail line: before
-  // this, the stream delivered it and the sweep toast dropped it on the floor,
-  // leaving `host.log` as the only place it existed.
   it("carries the host's reason for a single failure", () => {
     const summary = sweepWorktreeSummary({
       removed: [],

@@ -34,6 +34,7 @@ import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
+import { removalRecordsClear } from "../../host/windows-restart-incumbent";
 import { createCliLogger } from "../../logger";
 import {
   CLI_ERROR_CODES,
@@ -92,9 +93,11 @@ import {
 } from "./desktop-agent-shutdown";
 import {
   classifyLaunchctlPrintResult,
+  launchdJobRemovalState,
   deriveWedgeVerdict,
   type ProbeCommandResult,
   isSmAppServiceLaunchAgentPath,
+  parseLaunchctlDisabledServices,
   parseLaunchctlPrintFields,
   SMAPPSERVICE_PATH_UNKNOWN,
   SERVICE_MANAGEMENT_JOB_TYPE,
@@ -135,10 +138,8 @@ import {
   LAUNCHD_THROTTLE_INTERVAL_SECONDS,
 } from "../spawn-edge-bounds";
 
-// macOS service controller - CLI-owned launchctl. There is intentionally
-// no `SMAppService` path here (Decision 1 of the Tech Plan); the
-// CLI is the only owner of the host's lifecycle, and Desktop drives
-// it via subprocess calls. The plist invokes the per-user CLI binary
+// The CLI manages its own launchctl registration. Desktop can invoke
+// it by subprocess. The plist invokes the per-user CLI binary
 // with `host start` (the slot is baked into the CLI build via
 // `config.environment`, so no flag is passed), never the host binary
 // directly. NOTE: a launchctl agent pointing at a bare CLI binary/wrapper
@@ -147,9 +148,7 @@ import {
 // `SMAppService` registration of the in-bundle plist (see
 // `electron-main/app/host-login-item.ts`), which shipped builds use.
 
-// Pluggable runner so tests can stub launchctl behaviour without
-// spawning a real subprocess. Production callers leave it `undefined`
-// and we fall back to the real `runCommand`.
+// Tests inject a launchctl runner. `null` selects `runCommand`.
 export type ProcessRunner = (
   command: string,
   args: readonly string[],
@@ -762,6 +761,7 @@ type TakeoverLabelProbe =
       // liveness check after the bootout has nothing to key on, and it fails
       // closed on the wait's timeout instead.
       readonly running: boolean;
+      readonly removalState: "idle" | "scheduled" | "unknown";
       // The kernel's creation stamp for `pid` at probe time (null without a
       // pid, or when it could not be read). Read synchronously (`ps`, 3 s
       // cap) at most once per loaded label per takeover. After a bootout it tells a
@@ -802,6 +802,7 @@ async function probeLabelForTakeover(
     kind: "loaded",
     ownership,
     pid: livePid,
+    removalState: launchdJobRemovalState(probe.fields, probe.raw, target),
     running:
       livePid !== null ||
       (jobState.kind === "observed" &&
@@ -828,7 +829,7 @@ async function printLaunchdTarget(
       exitCode: value.exitCode,
       stdout: value.stdout,
       stderr: value.stderr,
-      timedOut: false,
+      timedOut: value.timedOut === true,
       spawnFailed: false,
       signal: null,
     };
@@ -886,21 +887,7 @@ async function disabledServices(
       tolerateNonZeroExit: true,
     });
     if (result.exitCode !== 0) return null;
-    const body = /^disabled services\s*=\s*\{([\s\S]*)\}$/u.exec(
-      result.stdout.trim(),
-    )?.[1];
-    if (body === undefined) return null;
-    const entries = new Map<string, boolean>();
-    for (const line of body.split("\n")) {
-      if (!line.trim()) continue;
-      const entry = /^"([^"]+)"\s*=>\s*(disabled|enabled|true|false)$/u.exec(
-        line.trim(),
-      );
-      const key = entry?.[1];
-      if (entry === null || key === undefined || entries.has(key)) return null;
-      entries.set(key, entry[2] === "disabled" || entry[2] === "true");
-    }
-    return entries;
+    return parseLaunchctlDisabledServices(result.stdout);
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
     return null;
@@ -1506,14 +1493,7 @@ async function installService(
   //      state) are surfaced as `SERVICE_INSTALL_FAILED` instead of
   //      being silently swallowed and rediscovered as a downstream
   //      bootstrap symptom.
-  //   2. On a fresh machine where no service is loaded, we skip
-  //      bootout entirely - bootstrap can't be left in a state worse
-  //      than "registered" by a failed bootout because we never call
-  //      bootout. On an existing registration where bootstrap then
-  //      fails, the user keeps their old registration intact (the
-  //      previous reload pattern would unconditionally bootout and
-  //      then fail bootstrap, leaving the user completely
-  //      unregistered).
+  //   2. Skip bootout on a fresh machine with no loaded service.
   //
   // `jobHoldingRefusedBootstrap` below stays as defence-in-depth for the
   // race where another process re-bootstraps between our probe and our
@@ -1995,6 +1975,66 @@ async function launchdJobMayRespawn(
   return !lastExitWasClean(fields);
 }
 
+/** The job's process, `null` for none, `unknown` when launchctl gave no answer. */
+async function readLaunchdJobPid(
+  serviceTarget: string,
+  run: ProcessRunner,
+): Promise<number | null | "unknown"> {
+  const result = await printLaunchdTarget(serviceTarget, run);
+  const probe = classifyLaunchctlPrintResult(result, null, null);
+  if (probe.kind === "indeterminate") return "unknown";
+  if (probe.kind === "absent") return null;
+  const { pid, jobState } = probe.runState;
+  if (pid.kind === "observed" && pid.value > 0) return pid.value;
+  if (
+    jobState.kind !== "observed" ||
+    jobState.value.toLowerCase() === "running"
+  )
+    return "unknown";
+  return null;
+}
+
+/**
+ * The host process launchd's supervisor started from `installDir`, whether or
+ * not it has published `pid.json`. Orphans and the host's own children run
+ * from the same folder, so only a direct child of the supervisor counts.
+ * `unknown` when launchctl or ps gave no answer.
+ */
+export async function findLaunchdHostProcess(
+  label: ServiceLabel,
+  installDir: string,
+): Promise<number | null | "unknown"> {
+  const run = runCommand;
+  const supervisors = await Promise.all(
+    [smAppServiceAgentLabelId(label), label.id].map((id) =>
+      readLaunchdJobPid(`${guiDomain()}/${id}`, run),
+    ),
+  );
+  if (supervisors.includes("unknown")) return "unknown";
+  if (supervisors.every((pid) => pid === null)) return null;
+  const listed = await run("ps", ["-axww", "-o", "pid=,ppid=,command="], {
+    env: undefined,
+    cwd: undefined,
+    timeoutMs: LAUNCHCTL_CALL_TIMEOUT_MS,
+    tolerateNonZeroExit: true,
+  }).catch((cause: unknown) => {
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    return null;
+  });
+  if (listed === null || listed.exitCode !== 0) return "unknown";
+  for (const line of listed.stdout.split("\n")) {
+    const row = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
+    if (
+      row !== null &&
+      supervisors.includes(Number(row[2])) &&
+      row[3].includes(`${installDir}/`)
+    ) {
+      return Number(row[1]);
+    }
+  }
+  return null;
+}
+
 /** Only explicit absence or a settled clean exit establishes a parked stop. */
 export async function macosServiceTeardownSettled(
   label: ServiceLabel,
@@ -2117,6 +2157,96 @@ async function bootoutAndWait(
   return notDrained("the job was still loaded when the wait ran out");
 }
 
+async function macJobsForRemoval(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<
+  | {
+      agent: LaunchdOwnership;
+      service: LaunchdOwnership;
+    }
+  | "scheduled"
+  | null
+> {
+  const [agent, service] = await Promise.all([
+    probeLabelForTakeover(
+      `${guiDomain()}/${smAppServiceAgentLabelId(label)}`,
+      run,
+    ),
+    probeLabelForTakeover(`${guiDomain()}/${label.id}`, run),
+  ]);
+  if (
+    agent.kind === "indeterminate" ||
+    service.kind === "indeterminate" ||
+    (agent.kind === "loaded" && agent.removalState === "unknown") ||
+    (service.kind === "loaded" && service.removalState === "unknown") ||
+    !removalRecordsClear(label.environment)
+  )
+    return null;
+  if (
+    (agent.kind === "loaded" && agent.removalState === "scheduled") ||
+    (service.kind === "loaded" && service.removalState === "scheduled")
+  )
+    return "scheduled";
+  return {
+    agent: agent.kind === "absent" ? { kind: "not-loaded" } : agent.ownership,
+    service:
+      service.kind === "absent" ? { kind: "not-loaded" } : service.ownership,
+  };
+}
+
+// afterPack copies Resources/cli/darwin-<arch>/traycer into the helper
+// inside the same signed app. An independently installed CLI says nothing
+// about that helper, nor does the mere presence of a second, idle job.
+export async function macLoginItemRunsBundledCli(
+  label: ServiceLabel,
+  supervisor: { readonly pid: number; readonly startIdentity: string },
+): Promise<boolean> {
+  const bundle = process.execPath.match(
+    /^(.*\.app\/Contents)\/Resources\/cli\/darwin-(?:arm64|x64)\/traycer$/,
+  )?.[1];
+  if (!bundle) return false;
+  const agent = smAppServiceAgentLabelId(label);
+  const jobs = await Promise.all(
+    [agent, label.id].map(async (id) => ({
+      id,
+      job: await probeLabelForTakeover(guiDomain() + "/" + id, runCommand),
+    })),
+  );
+  let matched = false;
+  for (const { id, job } of jobs) {
+    if (job.kind === "absent") continue;
+    if (
+      job.kind !== "loaded" ||
+      matched ||
+      job.pid !== supervisor.pid ||
+      job.ownership.kind !== "smappservice" ||
+      job.ownership.path !== bundle + "/Library/LaunchAgents/" + id + ".plist"
+    )
+      return false;
+    matched = true;
+  }
+  return (
+    matched &&
+    (await getPublishedProcessIdentityVerdict(
+      supervisor.pid,
+      supervisor.startIdentity,
+    )) === "current"
+  );
+}
+
+export async function macRemovalSlotEmpty(
+  label: ServiceLabel,
+  onScheduled: () => void,
+): Promise<boolean> {
+  const jobs = await macJobsForRemoval(label, runCommand);
+  if (jobs === "scheduled") {
+    onScheduled();
+    return false;
+  }
+  return jobs !== null;
+}
+
 async function uninstallService(
   options: UninstallServiceOptions,
   run: ProcessRunner,
@@ -2133,11 +2263,30 @@ async function uninstallService(
   // SMAppService *record* on macOS <= 25 - warn so the leftover login item
   // (which can respawn the host at next login) is not a silent surprise.
   //
-  // The probe is advisory only: a launchctl that hangs or cannot spawn must
-  // never block a removal, so probe failures read as "not loaded".
-  const ownership = await inspectLaunchdOwnership(serviceTarget, run).catch(
-    (): LaunchdOwnership => ({ kind: "not-loaded" }),
-  );
+  // A service-only disable uses ownership for the warning. Host removal
+  // must also prove both jobs idle before every destructive step.
+  const confirmIdle = async () => {
+    if (!options.removalStopped && !options.force) return null;
+    const jobs = await macJobsForRemoval(options.label, run);
+    if (jobs === null || jobs === "scheduled") {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        message: "Could not confirm that both host jobs stopped. Try again.",
+        details: null,
+        exitCode: 1,
+      });
+    }
+    return jobs;
+  };
+  const jobs = await confirmIdle();
+  const ownership =
+    jobs?.service ??
+    (await inspectLaunchdOwnership(serviceTarget, run).catch(
+      (cause: unknown): LaunchdOwnership => {
+        if (isServiceMutationAuthorityError(cause)) throw cause;
+        return { kind: "not-loaded" };
+      },
+    ));
   if (ownership.kind === "smappservice") {
     createCliLogger(options.label.environment).warn(
       "Service uninstall: label is registered by Traycer Desktop's login item (SMAppService); booting it out now, but macOS may keep the login-item record. If the host reappears at next login, remove Traycer in the Desktop app or System Settings -> Login Items.",
@@ -2153,7 +2302,8 @@ async function uninstallService(
   const agentTarget = `${guiDomain()}/${agentLabelId}`;
   let agentOwnership: LaunchdOwnership;
   try {
-    agentOwnership = await inspectLaunchdOwnership(agentTarget, run);
+    agentOwnership =
+      jobs?.agent ?? (await inspectLaunchdOwnership(agentTarget, run));
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
     agentOwnership = { kind: "not-loaded" };
@@ -2177,6 +2327,8 @@ async function uninstallService(
     [agentLabelId, agentTarget],
     [options.label.id, serviceTarget],
   ] as const) {
+    await confirmIdle();
+    options.onRemovalStarted?.();
     try {
       // The wait returns once the job has exited, at worst after its whole
       // `ExitTimeOut`: a host that takes its full forced shutdown watchdog is
@@ -2189,6 +2341,7 @@ async function uninstallService(
       }
     }
   }
+  await confirmIdle();
   if (bootoutFailures.length > 0) {
     const [{ labelId, cause }] = bootoutFailures;
     throw cliError({
@@ -2202,6 +2355,7 @@ async function uninstallService(
   await rm(serviceManifestPath(options.label), { force: true });
   // The launcher directory is per-label and exists solely for the plist
   // that was just removed.
+  await confirmIdle();
   await verifyServiceMutationAuthority();
   await rm(dirname(serviceLauncherScriptPath(options.label)), {
     recursive: true,
@@ -2326,12 +2480,10 @@ async function probeDesktopAgentOwnership(
   return { agentLabelId, loadedPath: agentOwnership.path };
 }
 
-// `host stop` on a Desktop-managed machine: cooperative or not at all. A
-// plain SIGTERM is not available (launchd would respawn under Desktop's
-// KeepAlive policy and the CLI label's job does not exist), and a bootout
-// would mutate the registration Desktop owns - so the only *stop* the CLI
-// can honestly offer is asking the host to stand down, and naming the
-// takeover escape hatch when the host cannot be asked.
+// Ordinary stops ask the host to stand down. Desktop's KeepAlive would
+// respawn it after SIGTERM, and bootout would change Desktop's registration.
+// Missing or unreachable endpoints warrant takeover guidance. Busy or
+// hung hosts get a force option. `--force` uses a separate path.
 async function stopDesktopManagedHost(
   label: ServiceLabel,
   agent: DesktopAgentOwnership,
@@ -3463,6 +3615,13 @@ async function stopServiceForRestart(
   }
   const { force } = options;
   if (!force && options.shutdownMode === "require-cooperative") {
+    const supervisor = options.restartForUpdate
+      ? await readLaunchdJobPid(
+          `${guiDomain()}/${desktopAgent?.agentLabelId ?? label.id}`,
+          run,
+        )
+      : null;
+    if (supervisor === "unknown") throw updateShutdownDeferred();
     const stopped = await requireCooperativeShutdown(
       label.environment,
       "restart",
@@ -3473,6 +3632,14 @@ async function stopServiceForRestart(
       shutdownMode: options.shutdownMode,
       ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
       ...(desktopAgent === null ? { macosRawCooperativeStop: true } : {}),
+      ...(stopped === "stopped" && typeof supervisor === "number"
+        ? {
+            macosSupervisor: {
+              pid: supervisor,
+              labelId: desktopAgent?.agentLabelId ?? label.id,
+            },
+          }
+        : {}),
     };
   }
   if (desktopAgent !== null) {
@@ -3550,29 +3717,56 @@ async function waitForLaunchAgentToExit(
   }
 }
 
+/**
+ * launchd ignores a plain kickstart while the old supervisor still finishes,
+ * and one from before 1.3.0 exits 0 and owes no start. So wait until launchd
+ * shows no process for the job, or the next one. At the limit the kickstart
+ * goes ahead: it is harmless, and the caller checks that a host comes up.
+ */
+async function waitForSupervisorToLeave(
+  serviceTarget: string,
+  supervisorPid: number,
+  run: ProcessRunner,
+): Promise<void> {
+  const deadline = performance.now() + LAUNCHCTL_RECYCLE_TIMEOUT_MS;
+  while (performance.now() < deadline) {
+    const current = await readLaunchdJobPid(serviceTarget, run);
+    if (current !== "unknown" && current !== supervisorPid) return;
+    await sleep(BOOTOUT_JOB_POLL_MS);
+  }
+}
+
 async function relaunchServiceAfterRestart(
   label: ServiceLabel,
   stop: RestartStop,
   run: ProcessRunner,
 ): Promise<void> {
-  // ONE ownership probe. This used to go on through `restartService` /
-  // `startService`, each of which probed again with nothing in between that
-  // could change the answer - a second `launchctl print` on every `host
-  // restart`. While the grant was published before the controller call, that
-  // probe also ran on the grant's clock: 10 + 10 + 40s, the whole old 60s
-  // window.
+  const supervisor = stop.macosSupervisor;
+  if (supervisor !== undefined) {
+    if (
+      stop.macosRawCooperativeStop &&
+      (await probeDesktopAgentOwnership(label, run)) !== null
+    )
+      throw updateShutdownDeferred();
+    // A failed print cannot transfer a stopped login item to the CLI job.
+    // Plain kickstart neither loads a removed job nor replaces a successor.
+    await waitForSupervisorToLeave(
+      `${guiDomain()}/${supervisor.labelId}`,
+      supervisor.pid,
+      run,
+    );
+    await kickstartJob(supervisor.labelId, run);
+    return;
+  }
   const desktopAgent = await probeDesktopAgentOwnership(label, run);
   if (stop.shutdownMode === "require-cooperative") {
     if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
       throw updateShutdownDeferred();
     }
-    const startLabelId = desktopAgent?.agentLabelId ?? label.id;
     if (desktopAgent === null) {
       await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
     }
-    // A loaded job may already be the successor. Plain kickstart can start
-    // an exited job but cannot recycle one that launchd already launched.
-    await kickstartJob(startLabelId, run);
+    await kickstartJob(desktopAgent?.agentLabelId ?? label.id, run);
     return;
   }
   if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
@@ -3649,12 +3843,8 @@ const HOST_SOFT_FILE_DESCRIPTOR_LIMIT = 8_192;
 // `AssociatedBundleIdentifiers` groups this raw LaunchAgent under the
 // Traycer app in System Settings → Login Items (macOS 13+; older releases
 // ignore the key). Without it, background-task management names the item
-// after `ProgramArguments[0]` - literally "sh" from an "Unknown
-// Developer", which reads as malware (field observation 2026-07-28:
-// `sfltool dumpbtm` showed `Name: sh, Parent Identifier: Unknown
-// Developer` for this agent, on every CLI-registered install - dev
-// machines have no in-bundle SMAppService plist, so they ALWAYS take this
-// path, as does the desktop's takeover fallback). The id is the desktop
+// after `ProgramArguments[0]`. The inline shell form can appear as “sh”
+// from an unknown developer. The id is the desktop
 // app's `appId` for every deploy target; when the app is not installed
 // the key is inert.
 const DESKTOP_APP_BUNDLE_ID = "ai.traycer.desktop";

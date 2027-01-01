@@ -1,3 +1,4 @@
+import type { SubscribeWriteObserver } from "./stream-codec";
 import { HOST_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
 import type { StreamWebSocketLike } from "../stream-websocket";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -87,6 +88,7 @@ export interface LogicalStreamInit {
    * the local one, never passes `null`.
    */
   readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  readonly onSubscribeWritten?: SubscribeWriteObserver | undefined;
   readonly claimDeclaration?: (() => boolean) | undefined;
   readonly declarationStillAuthorized?: (() => boolean) | undefined;
   /** On-wire negotiated subscribe version (recomputed at open against the host). */
@@ -108,6 +110,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   readonly method: string;
   readonly qos: QosClassValue;
   private readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  readonly onSubscribeWritten: SubscribeWriteObserver | undefined;
   private readonly claimDeclaration: (() => boolean) | undefined;
   readonly declarationStillAuthorized: (() => boolean) | undefined;
   private schemaVersion: SchemaVersion;
@@ -150,6 +153,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     this.currentStreamId = init.streamId;
     this.method = init.method;
     this.paramsProvider = init.paramsProvider;
+    this.onSubscribeWritten = init.onSubscribeWritten;
     this.claimDeclaration = init.claimDeclaration;
     this.declarationStillAuthorized = init.declarationStillAuthorized;
     this.schemaVersion = init.schemaVersion;

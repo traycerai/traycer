@@ -1,3 +1,4 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import {
   useCallback,
@@ -11,7 +12,7 @@ import {
 } from "react";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type { FileContents, FileDiffContentsLoader } from "@pierre/diffs";
-import type { EditorOptions } from "@pierre/diffs/edit";
+
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   HostRpcError,
@@ -46,14 +47,15 @@ import {
   type FileEditRuntime,
   type FileEditRuntimeState,
 } from "@/lib/workspace/file-edit-runtime";
+import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { fileDiffLoadFullIdentity } from "./git-diff-tile-shared";
 
 interface GitDiffHydration {
+  readonly ignoreWhitespace: boolean;
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
-  readonly worktreeContent: string;
   readonly comparisonIdentity: string;
   readonly pinnedDiff: GitGetFileDiffResponse;
 }
@@ -120,7 +122,8 @@ export interface EditableDiffFiles {
 
 /** The `editSession` prop shape `DiffContentPrimitive`/`FileDiffContent` expect. */
 export interface GitDiffEditSession {
-  readonly editorOptions: EditorOptions<undefined>;
+  readonly ignoreWhitespace: boolean;
+  readonly editorOptions: DiffEditorOptions;
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
 }
@@ -140,10 +143,8 @@ export interface GitDiffEditingModel {
   /**
    * Ready-to-pass `editSession` for `FileDiffContent`/`DiffContentPrimitive`:
    * `undefined` whenever editing isn't active/hydrated yet, otherwise the
-   * same `editorOptions`/`oldFile`/`newFile` every surface used to construct
-   * itself from `active`/`hydrated`/`editableFiles`. Centralized here so the
-   * gating rule for "is this diff actually editable right now" lives in one
-   * place instead of being duplicated at each rendering surface.
+   * shared `editorOptions`/`oldFile`/`newFile` if editable files are ready.
+   * Keep this gate consistent for both components.
    */
   readonly editSession: GitDiffEditSession | undefined;
   readonly retry: () => void;
@@ -152,6 +153,7 @@ export interface GitDiffEditingModel {
 }
 
 interface UseGitDiffEditingArgs {
+  readonly ignoreWhitespace?: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string;
   readonly runningDir: string;
@@ -191,18 +193,6 @@ export function useGitDiffEditing(
     stage: args.file.stage,
     deleted: args.file.status === "deleted",
   });
-  const contentsQuery = useGitGetFileContentsQuery({
-    client: args.client,
-    hostId: args.hostId,
-    runningDir: args.runningDir,
-    filePath: args.file.path,
-    previousPath: args.file.previousPath,
-    stage: args.file.stage,
-    enabled: false,
-  });
-  const [hydration, setHydration] = useState<GitDiffHydration | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [staleIdentity, setStaleIdentity] = useState<string | null>(null);
   const identity = useMemo(
     () => ({
       userId,
@@ -212,11 +202,21 @@ export function useGitDiffEditing(
     }),
     [args.file.path, args.hostId, args.runningDir, userId],
   );
+  const contentsQuery = useGitGetFileContentsQuery({
+    client: args.client,
+    identity,
+    previousPath: args.file.previousPath,
+    stage: args.file.stage,
+    enabled: false,
+  });
+  const [hydration, setHydration] = useState<GitDiffHydration | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [staleIdentity, setStaleIdentity] = useState<string | null>(null);
   const identityKey = useMemo(() => fileEditIdentityKey(identity), [identity]);
   const refetchContents = contentsQuery.refetch;
   const loadDiffFiles = useCallback<FileDiffContentsLoader>(
     async (fileDiff) => {
-      const result = await refetchContents();
+      const result = await refetchCurrentGitContents(refetchContents);
       if (result.error !== null) throw result.error;
       const contents = result.data;
       if (contents === undefined) {
@@ -239,7 +239,7 @@ export function useGitDiffEditing(
   const fileSession = useFileEditSession({
     client: args.client,
     identity,
-    diskContent: hydration?.worktreeContent ?? null,
+    diskContent: null,
     surfaceId: args.surfaceId,
     autoAttach: false,
   });
@@ -257,6 +257,12 @@ export function useGitDiffEditing(
     fileSession.runtime?.releaseOwnership(args.surfaceId);
   }, [active, args.isActive, args.surfaceId, fileSession.runtime]);
 
+  const beginRef = useRef<{
+    readonly identityKey: string;
+    readonly begin: (
+      request: DiffEditActivationRequest,
+    ) => Promise<DiffEditActivationResult>;
+  } | null>(null);
   const begin = useCallback(
     async (
       request: DiffEditActivationRequest,
@@ -276,35 +282,55 @@ export function useGitDiffEditing(
         return { kind: "rejected" };
       }
       const contents = validated.contents;
-      const cacheKey = fileEditIdentityKey(identity);
+      const content = contents.worktreeFile.contents;
+      const revision = await fileContentRevision(content);
+      if (!request.isCurrent()) return { kind: "rejected" };
+      // A detached save can finish during the read, editor preload or hash.
+      // Restart with the latest diff only when this read predates that save.
+      if (result.data?.isCurrentRead?.() === false) {
+        if (beginRef.current?.identityKey !== identityKey)
+          return { kind: "rejected" };
+        return beginRef.current.begin(request);
+      }
+      // Use disk keeps the attachment. Another tile may close during the
+      // read, so let refreshCleanDisk check live ownership before hydration.
+      const { runtime, state } = fileSession;
+      if (
+        runtime &&
+        state &&
+        runtime.store.getState().contentRevision === state.contentRevision
+      ) {
+        runtime.refreshCleanDisk({ content, revision }, null);
+      }
+      const cacheKey = identityKey;
       setHydration({
+        ignoreWhitespace: args.ignoreWhitespace === true,
         oldFile:
           contents.oldFile === null
             ? null
             : { ...contents.oldFile, cacheKey: `${cacheKey}:old` },
         newFile: { ...contents.newFile, cacheKey },
-        worktreeContent: contents.worktreeFile.contents,
         comparisonIdentity: args.currentComparisonIdentity,
         pinnedDiff: args.currentDiff,
       });
       setStaleIdentity(null);
-      return fileSession.activate(request, contents.worktreeFile.contents);
+      return fileSession.activate(request, { content, revision });
     },
     [
       args.currentComparisonIdentity,
       args.currentDiff,
+      args.ignoreWhitespace,
       args.file.stage,
       canOfferEdit,
       contentsQuery,
       fileSession,
-      identity,
+      identityKey,
     ],
   );
 
-  const beginRef = useRef(begin);
   useLayoutEffect(() => {
-    beginRef.current = begin;
-  }, [begin]);
+    beginRef.current = { begin, identityKey };
+  }, [begin, identityKey]);
   const resumeAttemptRef = useRef<string | null>(null);
   const hasCurrentDiff = args.currentDiff !== null;
   useEffect(() => {
@@ -341,7 +367,7 @@ export function useGitDiffEditing(
     // chunk load failure) would otherwise surface as an unhandled promise
     // rejection, and `resumeAttemptRef` would stay pinned to this content
     // revision forever, permanently skipping the automatic resume for it.
-    void beginRef.current(request).catch((error: unknown) => {
+    void beginRef.current?.begin(request).catch((error: unknown) => {
       if (resumeAttemptRef.current === attemptKey) {
         resumeAttemptRef.current = null;
       }
@@ -432,8 +458,6 @@ export function useGitDiffEditing(
     onSaveShortcut: fileSession.flush,
   });
 
-  const hydratedOldFile = hydration?.oldFile;
-  const hydratedNewFile = hydration?.newFile;
   const editRuntime = fileSession.runtime;
   // Captures the seed `newFile.contents` exactly once per `hydration` object
   // identity, as a render-phase state adjustment (React's documented
@@ -460,25 +484,25 @@ export function useGitDiffEditing(
     editSeed,
   );
   if (capturedEditSeed !== null) setEditSeed(capturedEditSeed);
+  // A write conflict recaptures the seed. Replacing identical files would
+  // reattach the editor and steal focus from the conflict menu in another tile.
+  const seedContent =
+    editSeed?.hydration === hydration ? editSeed.content : undefined;
   const editableFiles = useMemo<EditableDiffFiles | null>(() => {
-    if (hydration === null || hydratedNewFile === undefined) return null;
-    // Activation hasn't attached a runtime yet (the capture above hasn't run
-    // for this cycle) - use the disk baseline for now; the re-render once it
-    // attaches picks up the captured seed instead.
-    const seedContent =
-      editSeed !== null && editSeed.hydration === hydration
-        ? editSeed.content
-        : hydratedNewFile.contents;
+    if (hydration === null) return null;
+    const { oldFile, newFile } = hydration;
     return {
-      oldFile: hydratedOldFile ?? null,
-      newFile: { ...hydratedNewFile, contents: seedContent },
+      oldFile,
+      newFile: { ...newFile, contents: seedContent ?? newFile.contents },
     };
-  }, [editSeed, hydration, hydratedNewFile, hydratedOldFile]);
+  }, [hydration, seedContent]);
 
   const conflictDiskContent = fileSession.state?.conflict?.diskContent ?? null;
   const readLatestDisk = useCallback(async (): Promise<string> => {
     if (conflictDiskContent !== null) return conflictDiskContent;
-    const result = await contentsQuery.refetch();
+    const result = await refetchCurrentGitContents(() =>
+      contentsQuery.refetch(),
+    );
     if (result.error !== null)
       throw new Error(gitEditErrorMessage(result.error));
     const contents = result.data;
@@ -520,7 +544,7 @@ export function useGitDiffEditing(
 
   const gitDiffEditSession = computeGitDiffEditSession(
     active,
-    hydration !== null,
+    hydration,
     editableFiles,
     editAdapter.editorOptions,
   );
@@ -564,7 +588,9 @@ function useGitDiffDriftRetry(args: {
   readonly hydration: GitDiffHydration | null;
   readonly currentComparisonIdentity: string;
   readonly contentsQuery: UseQueryResult<
-    ResponseOfMethod<HostRpcRegistry, "git.getFileContents">,
+    ResponseOfMethod<HostRpcRegistry, "git.getFileContents"> & {
+      readonly isCurrentRead?: () => boolean;
+    },
     HostRpcError
   >;
   readonly editRuntime: FileEditRuntime | null;
@@ -670,8 +696,7 @@ function useGitDiffDriftRetry(args: {
         }
       }, delayMs);
     };
-    void contentsQuery
-      .refetch()
+    void refetchCurrentGitContents(() => contentsQuery.refetch())
       .then((result) => {
         // `driftAttemptRef` only moves when a genuinely different comparison
         // identity supersedes this one, so this correctly ignores a result
@@ -690,7 +715,11 @@ function useGitDiffDriftRetry(args: {
         // as genuine worktree drift - retry on a backoff timer instead so a
         // persistently failing check eventually still detects real drift,
         // without spinning.
-        if (result.error !== null || (result.data?.error ?? null) !== null) {
+        if (
+          result.error !== null ||
+          (result.data?.error ?? null) !== null ||
+          result.data?.isCurrentRead?.() === false
+        ) {
           scheduleRetry();
           return;
         }
@@ -790,6 +819,7 @@ export function useEditableGitDiffSurface(args: {
     enabled: args.queryEnabled,
   });
   const editing = useGitDiffEditing({
+    ignoreWhitespace: args.ignoreWhitespace,
     client: args.client,
     hostId: args.hostId,
     runningDir: args.runningDir,
@@ -855,12 +885,13 @@ export function isGitDiffInteractionEnabled(args: {
 
 function computeGitDiffEditSession(
   active: boolean,
-  hydrated: boolean,
+  hydration: GitDiffHydration | null,
   editableFiles: EditableDiffFiles | null,
-  editorOptions: EditorOptions<undefined>,
+  editorOptions: DiffEditorOptions,
 ): GitDiffEditSession | undefined {
-  if (!active || !hydrated || editableFiles === null) return undefined;
+  if (!active || hydration === null || editableFiles === null) return undefined;
   return {
+    ignoreWhitespace: hydration.ignoreWhitespace,
     editorOptions,
     oldFile: editableFiles.oldFile,
     newFile: editableFiles.newFile,
@@ -881,6 +912,19 @@ function canOfferGitDiffEdit(args: {
     (args.stage === "unstaged" || args.stage === "untracked") &&
     !args.deleted
   );
+}
+
+async function refetchCurrentGitContents<
+  TResult extends {
+    readonly data: { readonly isCurrentRead?: () => boolean } | undefined;
+    readonly error: unknown;
+  },
+>(refetch: () => Promise<TResult>): Promise<TResult> {
+  const result = await refetch();
+  if (result.error === null && result.data?.isCurrentRead?.() === false) {
+    return refetch();
+  }
+  return result;
 }
 
 function gitEditErrorMessage(error: unknown): string {

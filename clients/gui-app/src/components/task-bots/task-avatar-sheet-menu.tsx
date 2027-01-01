@@ -100,7 +100,6 @@ export function TaskAvatarSheetMenu(props: {
   );
 }
 
-/** The entry around its choices: a submenu, or a labelled section on mobile. */
 function AvatarSheetEntry(props: {
   readonly taskId: string;
   readonly dropdown: boolean;
@@ -148,7 +147,6 @@ function AvatarSheetEntry(props: {
   );
 }
 
-/** "Same as other tasks" and each sheet by its title, the task's own one chosen. */
 function AvatarSheetChoices(props: {
   readonly sheets: readonly EnvironmentSpriteSheet[];
   readonly chosen: string;

@@ -62,7 +62,7 @@ export function WorktreeChangedStreamMount(): ReactNode {
     // The host's freshness sweep pushes one event per re-derived row; the
     // scheduler collapses each wave into a single invalidation flush so the
     // base-list/workspace-paths refetch pair runs once per burst, not once
-    // per row (providers-list storm RCA, live CDP audit).
+    // per row.
     const scheduler = createWorktreeChangedInvalidationScheduler({
       onFlush: (scopes) =>
         invalidateWorktreeChangedCaches(queryClient, hostId, scopes),
@@ -71,9 +71,8 @@ export function WorktreeChangedStreamMount(): ReactNode {
     });
     // A terminal close disposes the transport session, and a disposed session
     // ignores `requestReconnect` / wake-time `forceReconnect` - this mount
-    // used to swallow connection status, so one terminal close (e.g. the
-    // bounded UNAUTHORIZED give-up) left worktree push-invalidation dead
-    // until reload. The reopen lane rebuilds the client on the host's shared
+    // therefore needs a new client even after a terminal UNAUTHORIZED close.
+    // The reopen lane rebuilds it on the host's shared
     // backoff instead.
     // Narrowed capture: the guard above does not narrow `wsStreamClient`
     // inside the nested `openClient` function declaration.

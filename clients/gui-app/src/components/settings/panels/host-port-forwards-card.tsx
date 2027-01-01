@@ -144,10 +144,8 @@ export function HostPortForwardsCard(props: {
   );
 }
 
-/** One of the rows above, drawn by the card with its mutations in hand. */
 type RenderRow<T> = (row: T) => ReactNode;
 
-/** The states table: one sentence, or the two groups and Refresh. */
 function HostPortForwardsBody(props: {
   readonly ports: HostPortForwards;
   readonly hostName: string;
@@ -207,7 +205,6 @@ function HostPortForwardsBody(props: {
   );
 }
 
-/** Every row of the states table that has no list to draw. */
 function PortsWithoutList(props: {
   readonly kind: Exclude<HostPortForwardsView["kind"], "listed">;
   readonly hostName: string;
@@ -290,7 +287,6 @@ function PortsLoading(props: { readonly hostName: string }): ReactNode {
   );
 }
 
-/** Below the lists, as today: re-reads them at once. */
 function RefreshRow(props: {
   readonly fetching: boolean;
   readonly onRefresh: () => void;

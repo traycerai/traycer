@@ -121,7 +121,6 @@ interface Disposable {
   dispose: () => void;
 }
 
-/** Only the two subscriptions, of everything the desktop platform bridge has. */
 interface HostTrustBridge {
   readonly hostKeyPin: {
     onMismatch(handler: (entry: HostKeyPinMismatchAlert) => void): Disposable;

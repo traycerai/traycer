@@ -64,7 +64,6 @@ type RulesSectionKey = AutoPolicySectionKey | "notes";
 
 interface RulesSectionCopy {
   readonly label: string;
-  /** The one-line promise beside the label, or `null` for none. */
   readonly tagline: string | null;
   readonly description: string;
   readonly placeholder: string;
@@ -136,15 +135,9 @@ const PREDATES_AUTO_MODE =
   "This host predates Auto mode. Update it to choose a judge and write a policy.";
 
 /**
- * Settings ▸ Permissions ▸ Rules: the account's Auto mode policy, edited in
- * place as four sections (plus Notes when the stored document has any), each
- * beside the built-in rules it extends.
- *
- * Save is explicit, and the record is ACCOUNT-wide and last-write-wins, so the
- * stale-write protection the old editor dialog carried is kept whole: an
- * opening read each time the tab is shown, a compare of the record's
- * `updatedAt` against the one the edit started from, and Save held off while
- * the record is unreadable, stale, unwritable or unchecked.
+ * The account-wide policy is last-write-wins. Compare updatedAt on each
+ * opening read to warn about changes elsewhere. Disable Save without a
+ * fresh, checked record and write support.
  */
 export function RulesTab(props: {
   /** Whether the tab is the one on screen; each showing re-reads the record. */
@@ -153,13 +146,10 @@ export function RulesTab(props: {
   /** Called once the editor has taken every draft up to `throughId`. */
   readonly onDraftsConsumed: (throughId: number) => void;
   /**
-   * The edit as the page last saw it, or `null` before there is one. A
-   * remounted editor - a switch of machine re-keys everything under
-   * `HostScopeGate` - starts from it, so the edit follows the account, not the
-   * machine that happened to be showing it.
+   * HostScopeGate remounts on a machine switch. Resume the account's edit
+   * from the page snapshot, or start with null before the first edit.
    */
   readonly snapshot: RulesEditorState | null;
-  /** Hands every committed editor state up to the page. */
   readonly onSnapshot: (editor: RulesEditorState) => void;
 }): ReactNode {
   return (
@@ -184,10 +174,7 @@ export function RulesTab(props: {
 }
 
 /**
- * What the editor holds between renders. `baseline` is the record the edit
- * started from and `sections` the edit itself; everything else is bookkeeping
- * for the gates and the drafts. The page keeps a copy (see `RulesTab`'s
- * `snapshot`), so it is exported.
+ * The page keeps a snapshot with the original baseline and edited sections.
  */
 export interface RulesEditorState {
   /** Which record `baseline` came from; a newer one re-seeds a clean editor. */
@@ -199,7 +186,6 @@ export interface RulesEditorState {
   readonly loadedUpdatedAt: string | null;
   /** The stored text is not in canonical form, so a save will reorder it. */
   readonly reorders: boolean;
-  /** Sections a draft landed in during this edit. */
   readonly drafted: ReadonlyArray<AutoPolicySectionKey>;
   readonly appliedDraftId: number;
   readonly scrollRequest: {
@@ -250,12 +236,9 @@ function editorIsDirty(editor: RulesEditorState): boolean {
 }
 
 /**
- * Whether a newer record already says exactly what the edit says, so there is
- * nothing left to save. The save's own answer re-seeds a mounted editor; this
- * is the same re-seed for an editor that did not see that answer - one resumed
- * on another machine while its save was in flight, whose opening read there
- * returns the saved record. A dirty edit is otherwise never re-seeded, and the
- * user's own save would read as a change made elsewhere.
+ * A machine switch during Save can hide the response from the new editor.
+ * Let a matching fresh read mark the edit clean so the user's own save
+ * doesn't look like a change made elsewhere.
  */
 function editorHoldsRecord(
   editor: RulesEditorState,
@@ -305,10 +288,7 @@ function editorWithDrafts(
 }
 
 /**
- * The editor state for this render: the record seeds it the first time and
- * re-seeds it whenever a newer record arrives while the edit is clean - or
- * already says exactly what that record says - and pending drafts are
- * appended once the record is known.
+ * Reseed a dirty editor only when a fresh record matches the edit.
  *
  * Drafts wait while a save is in flight, so the save's own re-seed cannot
  * swallow one, and while the record is unreadable, where there is no text to
@@ -388,10 +368,8 @@ function RulesEditor(props: {
     () => parseShippedAutoPolicy(data?.shippedDefaults ?? ""),
     [data?.shippedDefaults],
   );
-  // Local and authoritative while mounted; seeded from the page's copy, so a
-  // remount (another machine, the same account) resumes the same edit. The
-  // opening read below is this mount's own, so it is re-taken on the machine
-  // now showing, and the banner governs Save exactly as for a fresh edit.
+  // Resume the account's edit locally. Check Save against this mount's
+  // opening read, which can go to the pool.
   const [editorState, setEditorState] = useState<RulesEditorState | null>(
     props.snapshot,
   );
@@ -402,7 +380,10 @@ function RulesEditor(props: {
     saving: setPolicy.isPending,
   });
   if (editor !== editorState) setEditorState(editor);
-  const openingRead = useOpeningRead(props.active, query.refetch);
+  const openingRead = useOpeningRead(
+    props.active && query.isEnabled,
+    query.refetch,
+  );
   const [resetConfirm, setResetConfirm] = useState(false);
 
   const appliedDraftId = editor?.appliedDraftId ?? 0;
@@ -608,15 +589,9 @@ function RulesEditor(props: {
 }
 
 /**
- * The read that answers "has anyone else saved since?" for this showing of the
- * tab.
- *
- * Each time the tab comes on screen the record is re-read, and Save waits for
- * that answer: a save committed before it lands compares `updatedAt` against
- * the cached value the edit was seeded from, finds them equal, and silently
- * replaces a newer policy from another device. A FAILED read keeps Save off
- * too, with its own sentence - allowing the save because it could not be
- * checked is exactly the blind overwrite this exists to stop.
+ * Save waits for each opening read and stays off if it fails. Comparing
+ * updatedAt against the cached seed alone can silently overwrite a newer
+ * policy from another device.
  *
  * `cancelRefetch: false` joins the read the query's own mount refetch already
  * started rather than cancelling and repeating it. The generation stops an
@@ -646,7 +621,7 @@ function useOpeningRead(
   }
   const generation = round.generation;
   useEffect(() => {
-    if (generation === 0) return;
+    if (!active || generation === 0) return;
     let cancelled = false;
     const settle = (state: AutoPolicyOpeningRead): void => {
       if (cancelled) return;
@@ -664,19 +639,16 @@ function useOpeningRead(
     return () => {
       cancelled = true;
     };
-  }, [generation, refetch]);
-  return round.state;
+  }, [active, generation, refetch]);
+  return active ? round.state : "pending";
 }
 
 const BANNER_CLASSNAME =
   "flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-sm text-warning-foreground";
 
 /**
- * Everything the tab has to say about the RECORD: one banner, one sentence per
- * cause, and the causes are not exclusive - a read can be unreadable AND the
- * host unable to save, and a user owed both reasons gets both. Four of them
- * turn Save off; the last only warns, because saving over another device's
- * newer version is a choice the user can make once told.
+ * Show every applicable cause. A change on another device only warns
+ * because the user can choose to overwrite it. The other causes block Save.
  */
 function RulesBanner(props: {
   readonly readState: AutoPolicyReadState;
@@ -834,10 +806,8 @@ function RulesSection({
 }
 
 /**
- * The shipped rules a section extends, as chips from the shipped document's
- * bold rule names; a chip expands to that rule's text. Never allow's list is
- * open by default and says it is always on, because those rules apply whatever
- * the user writes.
+ * Expand Never allow by default. Those built-in rules apply regardless
+ * of what the user writes.
  */
 function BuiltInRules(props: {
   readonly body: string;
@@ -898,11 +868,8 @@ function hasCustomRules(
 }
 
 /**
- * The sticky footer: what is stored (or, when the draft is over the server's
- * cap, by how much), and its actions: Reset to default, Discard and Save.
- * Save's pending affordance serves
- * both waits - the write and the opening read - because both say the same
- * thing to the user: Save is busy, not broken.
+ * Show Save as busy during both the opening read and the write so users
+ * know why they cannot save yet.
  */
 function RulesFooter(props: {
   readonly editor: RulesEditorState;
@@ -911,7 +878,6 @@ function RulesFooter(props: {
   readonly canWrite: boolean;
   readonly openingRead: AutoPolicyOpeningRead;
   readonly saving: boolean;
-  /** Some section holds a line a save would move; its own line says which. */
   readonly unrepresentable: boolean;
   readonly onDiscard: () => void;
   readonly onSave: () => void;
@@ -1013,7 +979,6 @@ function AutoPolicySummary(props: {
       <span className={quiet}>Not set</span>
     );
   }
-  // Parsed here, so the component below only ever mounts with a real instant.
   const savedAt =
     record.updatedAt === null ? Number.NaN : Date.parse(record.updatedAt);
   if (Number.isNaN(savedAt)) return <span className={quiet}>Set</span>;

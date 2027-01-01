@@ -11,8 +11,7 @@ import {
 
 /**
  * The Host picker's footer link: the Sandboxes page of the configuration the
- * picked host runs (seam 2). Every sandbox the picker does not list lives
- * there.
+ * picked host runs. For a team, wait for its environment ID.
  */
 export function HostPickerSandboxesLink(props: {
   readonly scope: HostScope;

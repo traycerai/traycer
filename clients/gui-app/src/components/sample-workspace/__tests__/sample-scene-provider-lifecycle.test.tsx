@@ -7,13 +7,8 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
 
-/**
- * The sample tab follows the EDITOR's width threshold, not the phone
- * breakpoint (L-64): the sample workspace exists only to be the editor's
- * canvas, so it closes at exactly the width the door refuses to open at.
- * This suite drives the real owner rather than mocking a viewport hook the
- * provider no longer reads.
- */
+// The sample tab is the editor canvas, so even a background tab closes
+// below the editor minimum width, independently of the phone breakpoint.
 function setViewportWidth(width: number): void {
   Object.defineProperty(window, "innerWidth", {
     configurable: true,
@@ -96,11 +91,9 @@ describe("SampleSceneProvider global close guard", () => {
     const view = render(<SampleSceneProvider>{null}</SampleSceneProvider>);
 
     setViewportWidth(LAYOUT_EDITOR_MIN_WIDTH - 1);
-    expect(() =>
-      act(() => {
-        view.rerender(<SampleSceneProvider>{null}</SampleSceneProvider>);
-      }),
-    ).not.toThrow();
+    act(() => {
+      view.rerender(<SampleSceneProvider>{null}</SampleSceneProvider>);
+    });
     expect(useTabsStore.getState().items).toEqual([]);
   });
 });

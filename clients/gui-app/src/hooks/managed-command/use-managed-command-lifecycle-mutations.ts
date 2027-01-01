@@ -68,9 +68,8 @@ type LifecycleMethod = "managedCommand.start" | "managedCommand.delete";
 
 /**
  * Resolve the per-command host client from an already-looked-up directory
- * entry. Both "no such host in the directory" and "that host is not reachable"
- * collapse to `null` here, because every caller answers them the same way: the
- * `hostClientUnavailableError` rejection, named for its own method.
+ * entry. Missing or undialable entries yield `null`. A stop that cannot
+ * reach the shell may still go through its chat on a different host.
  *
  * Takes the ENTRY rather than the directory so this stays a plain function.
  * `useHostClientFor` is the render-time equivalent and is a hook, so it cannot
@@ -399,8 +398,8 @@ export function managedCommandConfigureScopeId(
  * rendered in the list row and the output window header at once: with only
  * the pressing surface disabled, the other still shows the OLD streamed value
  * and a press there computes the same inverse again - two identical writes,
- * not the on-then-off the person meant. Every surface reads this and stays
- * disabled until the first write has answered and the stream has caught up.
+ * not the on-then-off the person meant. Pending ends when the mutation
+ * settles, independently of the stream.
  */
 export function useManagedCommandConfigureIsPending(
   target: ManagedCommandConfigureTarget,
@@ -617,11 +616,7 @@ function reportUnattributedDeliverFailure(
 }
 
 /**
- * The per-command split. `unresolved.length` is a true shell count, so it is
- * safe to render as one - but only within a group that shares a remedy. The
- * mixed case used to count the permanent failures into "N shells are still
- * held. Try again in a moment.", which told a person to retry the very shells
- * where retrying can never work; it reports the split instead.
+ * Each unresolved entry represents one shell. Count separately by remedy.
  */
 function reportUnresolvedDeliverHolds(
   failures: readonly ManagedCommandHeldReleaseFailure[],

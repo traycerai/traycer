@@ -11,7 +11,10 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
+import type {
+  ChatLink,
+  TaskLink,
+} from "@traycer-clients/shared/platform/chat-link";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { GetChatTitleResponse } from "@traycer/protocol/host/epic/cloud-chat";
@@ -75,7 +78,10 @@ const REFUSED: GetChatTitleResponse = { chat: null };
 type TitleAnswer = GetChatTitleResponse | Promise<GetChatTitleResponse>;
 
 const askTitle = vi.fn<(chatId: string) => TitleAnswer>();
+const askTaskHosts = vi.fn<(taskId: string) => { readonly hosts: [] }>();
 let messenger: MockHostMessenger<HostRpcRegistry>;
+
+const TASK_LINK: TaskLink = { kind: "taskLink", epicId: EPIC_ID };
 
 function chatLink(chatId: string): ChatLink {
   return {
@@ -160,6 +166,8 @@ describe("opening the chat of a link", () => {
     seams.navigate.mockReset();
     askTitle.mockReset();
     askTitle.mockReturnValue(FOUND);
+    askTaskHosts.mockReset();
+    askTaskHosts.mockReturnValue({ hosts: [] });
     const queryClient = new QueryClient();
     let requestSeq = 0;
     messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -167,6 +175,7 @@ describe("opening the chat of a link", () => {
       requestId: () => `chat-link-${++requestSeq}`,
       handlers: {
         "epic.getChatTitle": (params) => askTitle(params.chatId),
+        "epic.listTaskHosts": (params) => askTaskHosts(params.taskId),
       },
     });
     const client = new HostClient<HostRpcRegistry>({
@@ -215,6 +224,57 @@ describe("opening the chat of a link", () => {
       expect(requests()).toEqual(read.map(titleRequest));
     },
   );
+
+  it("freshly checks and opens a task link", async () => {
+    press(TASK_LINK);
+    await elapse(0);
+    press(TASK_LINK);
+    await elapse(0);
+
+    expect(askTaskHosts.mock.calls).toEqual([[EPIC_ID], [EPIC_ID]]);
+    expect(opened()).toEqual([
+      `${EPIC_ID} on undefined`,
+      `${EPIC_ID} on undefined`,
+    ]);
+  });
+
+  it("keeps ordinary task routing when the access check cannot connect", async () => {
+    askTaskHosts.mockImplementation(() => {
+      throw new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "Unavailable",
+        requestId: "task-link",
+        method: "epic.listTaskHosts",
+        fatalDetails: null,
+      });
+    });
+
+    press(TASK_LINK);
+    await elapse(0);
+
+    expect(opened()).toEqual([`${EPIC_ID} on undefined`]);
+  });
+
+  it("shows the invitation refusal only for a bare FORBIDDEN answer", async () => {
+    const told = vi.spyOn(toast, "info");
+    askTaskHosts.mockImplementation(() => {
+      throw new HostRpcError({
+        code: "FORBIDDEN",
+        message: "Forbidden",
+        requestId: "task-link",
+        method: "epic.listTaskHosts",
+        fatalDetails: null,
+      });
+    });
+
+    press(TASK_LINK);
+    await elapse(0);
+
+    expect(told.mock.calls.map(([message]) => message)).toEqual([
+      "This task isn’t available",
+    ]);
+    expect(opened()).toEqual([]);
+  });
 
   it.each([
     ["the bot", [BOT_CHAT_ID]],
@@ -288,6 +348,25 @@ describe("opening the chat of a link", () => {
     expect(opened()).toEqual([OPENED_CHAT]);
   });
 
+  it("holds a task link until the first-run tour is finished", async () => {
+    act(() => {
+      useOnboardingStore.setState({ completedAt: null });
+    });
+
+    press(TASK_LINK);
+    await elapse(WAIT_MS * 2);
+    expect(askTaskHosts).not.toHaveBeenCalled();
+    expect(opened()).toEqual([]);
+
+    act(() => {
+      useOnboardingStore.getState().complete();
+    });
+    await elapse(0);
+
+    expect(askTaskHosts.mock.calls).toEqual([[EPIC_ID]]);
+    expect(opened()).toEqual([`${EPIC_ID} on undefined`]);
+  });
+
   it("opens the chat once the cloud has said nothing for five seconds", async () => {
     askTitle.mockReturnValue(new Promise(() => undefined));
 
@@ -322,6 +401,7 @@ describe("opening the chat of a link", () => {
       chatLink(OTHER_CHAT_ID),
       `${EPIC_ID} on ${OTHER_CHAT_ID}`,
     ],
+    ["a task link", TASK_LINK, `${EPIC_ID} on undefined`],
     [
       "a notification",
       { kind: "chat", epicId: "epic-other", chatId: "chat-other" },

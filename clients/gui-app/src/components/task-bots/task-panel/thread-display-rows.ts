@@ -60,12 +60,17 @@ function flatThreadRows<T>(
  * newest start anywhere in their branch, then by id; each thread's own threads
  * follow it directly. Every thread is returned once. With no origin among
  * `threads`, that is their own order ({@link flatThreadRows}).
+ *
+ * `inOrder`, when given, has the last word on each run of siblings, at every
+ * depth: it is handed them in the order above and returns them in the order
+ * to draw. `null` draws the order above.
  */
 export function threadDisplayRows<T extends ThreadTreeNode>(
   threads: ReadonlyArray<T>,
+  inOrder: ((siblings: ReadonlyArray<T>) => ReadonlyArray<T>) | null,
 ): ReadonlyArray<ThreadDisplayRow<T>> {
   if (threads.every(({ chat }) => (chat.originThreadId ?? null) === null)) {
-    return flatThreadRows(threads);
+    return flatThreadRows(inOrder === null ? threads : inOrder(threads));
   }
   const parent = threadDisplayParents(threads);
   const children = new Map<number, number[]>();
@@ -89,10 +94,12 @@ export function threadDisplayRows<T extends ThreadTreeNode>(
     id: threads[index].chat.id,
     createdAt: newest[index],
   });
-  for (const list of children.values()) {
+  for (const [of, list] of children) {
     list.sort((left, right) =>
       compareNewestStarted(branchKey(left), branchKey(right)),
     );
+    if (inOrder !== null)
+      children.set(of, indexesInOrder(list, threads, inOrder));
   }
   const rows: ThreadDisplayRow<T>[] = [];
   const stack: StackEntry[] = [];
@@ -112,6 +119,25 @@ export function threadDisplayRows<T extends ThreadTreeNode>(
     );
   }
   return rows;
+}
+
+/** `siblings`, indexes into `threads`, in the order `inOrder` puts them. */
+function indexesInOrder<T>(
+  siblings: ReadonlyArray<number>,
+  threads: ReadonlyArray<T>,
+  inOrder: (siblings: ReadonlyArray<T>) => ReadonlyArray<T>,
+): number[] {
+  // One object listed twice keeps both of its places.
+  const places = new Map<T, number[]>();
+  for (const index of siblings) {
+    const same = places.get(threads[index]);
+    if (same === undefined) places.set(threads[index], [index]);
+    else same.push(index);
+  }
+  return inOrder(siblings.map((index) => threads[index])).flatMap((thread) => {
+    const index = places.get(thread)?.shift();
+    return index === undefined ? [] : [index];
+  });
 }
 
 /**

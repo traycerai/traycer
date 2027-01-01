@@ -11,15 +11,9 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicTerminalRef } from "@/stores/epics/canvas/types";
 
-// `terminal-tile.tsx` drives automatic recovery off a handle that can no
-// longer address its PTY: `if (status === "lost" || status === "reaped")
-// onSessionLost()`. Both statuses now follow the SAME bounded-recovery
-// overlay path (`resolveTerminalOverlayState` - see its own test file) - a
-// mounted "reaped" handle is no longer a definitive dead end that renders a
-// standalone "sessionLost" Close affordance, so this file no longer pins
-// that (formerly this file's whole purpose, hence the rename from
-// `terminal-tile-session-lost-overlay-close`). It now only pins the
-// recovery-callback contract shared with `tui-agent-tile-dead-ended-recovery`.
+// Both lost and reaped handles can no longer reach their PTY and must
+// trigger bounded recovery via onSessionLost. Overlay rendering is
+// covered by the resolveTerminalOverlayState tests.
 
 const testState = vi.hoisted(() => ({
   canMutate: true,
@@ -40,8 +34,6 @@ const testState = vi.hoisted(() => ({
   }>,
 }));
 
-// A handle whose lifecycle status starts healthy and is flipped in-test, to
-// pin the `onSessionLost` recovery effect's status contract.
 const recoveryHandle = {
   scope: { kind: "epic" as const, epicId: "epic-1" },
   sessionId: "terminal-1",
@@ -352,8 +344,8 @@ describe("<TerminalTile /> automatic recovery on a dead-ended handle", () => {
 
   // A reopened terminal in a pane that cannot measure itself falls back to the
   // kept-alive engine's grid after the measure wait. The engine's grid moves
-  // while the tile waits (the host echoes a new effective size); a stale memo
-  // of the first peek subscribed the session at the old grid.
+  // while the tile waits (the host echoes a new effective size), so read
+  // it at timeout.
   it("subscribes at the kept-alive engine's grid as it is when the measure wait ends", () => {
     const fixture = openHostTerminalFixture();
     const term = acquireMountedXtermEngine({

@@ -9,6 +9,7 @@ vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => mocks.openLink,
 }));
 
+const onOpenChange = vi.fn();
 function renderDialog(args: {
   readonly initial: CustomProviderValues | null;
   readonly takenIds: readonly string[];
@@ -20,7 +21,7 @@ function renderDialog(args: {
   return render(
     <ProviderCustomModelProviderDialog
       open
-      onOpenChange={() => {}}
+      onOpenChange={onOpenChange}
       providerLabel="OpenCode"
       takenIds={args.takenIds}
       disabledIds={args.disabledIds}
@@ -78,6 +79,32 @@ afterEach(() => {
 });
 
 describe("custom model provider dialog", () => {
+  it("asks before discarding typed text and closes normally after a revert", async () => {
+    renderDialog({
+      initial: null,
+      takenIds: [],
+      disabledIds: [],
+      onSubmit: vi.fn(),
+      submitError: null,
+    });
+    onOpenChange.mockClear();
+    const input = screen.getByLabelText("API key");
+    const close = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.change(input, { target: { value: "changed" } });
+    close();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    const question = await screen.findByTestId("confirm-destructive-dialog");
+    expect(question.textContent).not.toContain("changed");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(input).toHaveProperty("value", "changed");
+    fireEvent.change(input, { target: { value: "" } });
+    close();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   it("shows upstream's fields, in upstream's words", () => {
     renderDialog({
       initial: null,
@@ -365,10 +392,15 @@ describe("custom model provider dialog", () => {
       onSubmit: vi.fn(),
       submitError: null,
     });
+    onOpenChange.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add header" }));
     expect(screen.queryByRole("button", { name: "Remove model 1" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Remove header 1" }),
     ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
   it("keeps the trash on a row added during this session", () => {

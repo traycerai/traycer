@@ -1,15 +1,13 @@
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { useEpicStore } from "@/hooks/use-epic-store";
 
-/** A word on the migration lesson that can show, open or hold something. */
 export type CountedMigrationLesson = Exclude<
   EpicMigrationLesson,
   { readonly state: "hidden" }
 >;
 
 /**
- * What the last word of the surrounding task's host counts as, `null` for none.
- * A hidden one counts as none. Every surface reads the word through here.
+ * Surrounding task's host migration lesson, or `null` when absent or `hidden`.
  */
 export function useCountedMigrationLesson(): CountedMigrationLesson | null {
   return useEpicStore(({ lesson }) =>

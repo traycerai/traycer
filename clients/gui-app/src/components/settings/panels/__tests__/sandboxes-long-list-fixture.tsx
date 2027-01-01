@@ -332,7 +332,6 @@ export function longListWorld(count: number, pods: number): World {
       response: { sandboxes: structuredClone(state.rows) },
     }),
   );
-  // The team's pods, in slots 1..pods; every read answers new objects.
   binding.auth.getSandboxAutomation.mockImplementation(() =>
     Promise.resolve({
       kind: "ok",

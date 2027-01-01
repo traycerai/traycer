@@ -94,7 +94,6 @@ describe("attachEpicSessionWriteThroughs epic.listPinned title sync", () => {
     });
 
     try {
-      // 1. Live session receives generated title -> patches cached epic.listPinned.
       handle.store.setState((state) => ({
         epic: { ...state.epic, title: "Generated Title" },
       }));
@@ -107,7 +106,6 @@ describe("attachEpicSessionWriteThroughs epic.listPinned title sync", () => {
           ?.tasks[0]?.epic?.light?.title,
       ).toBe("Untitled");
 
-      // 2. Late epic.listPinned result arrives with stale title -> write-through re-applies.
       queryClient.setQueryData<ListPinnedTasksResponse>(pinnedKey, {
         version: "4",
         tasks: [pinnedTask(epicId, "Pre-generation Title", userId)],

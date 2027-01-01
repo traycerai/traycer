@@ -299,9 +299,7 @@ describe("what a press on a row of History opens", () => {
     await closeDialog(user, update);
 
     await user.click(partsOf(row("Sources"))[1]);
-    expect(
-      await screen.findByRole("tab", { name: "Sources", selected: true }),
-    ).toBeTruthy();
+    await screen.findByRole("tab", { name: "Sources", selected: true });
   });
 
   it("lists the skills of a press on several by name, each opening its own change below it, and says what became of each where it differs", async () => {
@@ -540,9 +538,7 @@ describe("a team's skill taken from everyone's Personal, seen by a member there"
     async ({ happened }) => {
       const dialog = await openInPersonal(happened, "after", NOT_HERE);
 
-      expect(
-        await within(dialog).findByText("the steps as they were"),
-      ).toBeTruthy();
+      await within(dialog).findByText("the steps as they were");
       expect(within(dialog).getByText(/everyone's Personal/)).toBeTruthy();
       expect(within(dialog).queryByTestId("diff-patch")).toBeNull();
       expect(
@@ -568,9 +564,7 @@ describe("a team's skill taken from everyone's Personal, seen by a member there"
     async ({ happened, after }) => {
       const dialog = await openInPersonal(happened, "after", after);
 
-      expect(
-        await within(dialog).findByRole("button", { name: "Retry" }),
-      ).toBeTruthy();
+      await within(dialog).findByRole("button", { name: "Retry" });
       expect(within(dialog).queryByText("the steps as they were")).toBeNull();
     },
   );
@@ -592,9 +586,7 @@ describe("a team's skill taken from everyone's Personal, seen by a member there"
       kind: "no_response",
     });
 
-    expect(
-      await within(dialog).findByRole("button", { name: "Retry" }),
-    ).toBeTruthy();
+    await within(dialog).findByRole("button", { name: "Retry" });
     expect(screen.queryByTestId("diff-patch")).toBeNull();
   });
 });

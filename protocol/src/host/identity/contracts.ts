@@ -9,11 +9,9 @@ import {
 /**
  * Reads the connected host's own display name. The host is the master copy: the
  * registry's `displayName` only follows it when the host republishes the name
- * on its periodic credential refresh (the host-leg re-auth cadence, ~10-15 min;
- * the 20s presence beat that used to carry a rename is deleted). The cloud row
- * can therefore lag a rename made on the box by minutes - orders of magnitude
- * longer than the old beat - so a reachable host answers this rather than the
- * client reading the possibly-stale cloud state.
+ * on credential refresh. A local rename requests an immediate refresh
+ * in addition to the roughly ten-minute cycle. Ask a reachable host
+ * directly because the registry can lag until publication succeeds.
  */
 export const hostIdentityGetV10 = defineRpcContract({
   method: "host.identity.get",

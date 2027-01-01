@@ -355,8 +355,7 @@ function fireFullClick(
  * activate a control that was inert when the gesture started - so when the
  * lock was present at start we clear the spy afterward to report the
  * browser-faithful activation count. Under `modal={false}` there is no lock
- * at start, the spy keeps its call, and the bleed-through assertion fails
- * (discrimination - verified locally against a temporary modal={false} patch).
+ * at start, the spy keeps its call, and the bleed-through assertion fails.
  */
 function fireBleedCheckedOutsideClick(
   underlying: HTMLElement,

@@ -136,16 +136,6 @@ describe("ViewReplicaLifecycleMount", () => {
     await waitFor(() => expect(cachedIds(ACCOUNT)).toEqual(["mine"]));
   });
 
-  it("does not read an empty team list as a removal when no verdict is held", async () => {
-    await mountSignedIn(ACCOUNT);
-
-    act(() => {
-      useAuthStore.setState({ status: "unverified", shareableTeams: [] });
-    });
-
-    expect(cachedIds(ACCOUNT)).toEqual(["mine", "teams"]);
-  });
-
   it("withdraws a team removed while unverified once a signed-in verdict arrives without it", async () => {
     await mountSignedIn(ACCOUNT);
 

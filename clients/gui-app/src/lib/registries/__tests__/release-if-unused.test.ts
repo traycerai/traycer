@@ -15,10 +15,6 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
  * ask whether another still holds the epic - otherwise it takes the live
  * session out from under a tab that was never closed.
  *
- * The ownership-denial path did not ask. Its own comment says a denial is about
- * a tab id and that "two windows CAN hold the same epic live at once with
- * different tab ids", and the next line released by epic.
- *
  * ⚠ WHY THIS ASKS THE TAB STORE AND NOT `mountedRefs`. The registry keeps a
  * real mount refcount, which looks like the obvious authority and is the wrong
  * one HERE: the denied tab's own provider is still mounted when it runs, so its
@@ -38,14 +34,7 @@ function mountSession(epicId: string): void {
   );
 }
 
-/**
- * Opens a real tab for `epicId` through the store's own API.
- *
- * Not a hand-rolled `tabsById` literal: `EpicViewTab` carries fields this test
- * does not care about, and a partial literal type-checks nowhere while RUNNING
- * fine - vitest transpiles without checking, so the first version of this file
- * was 3/3 green against a shape `tsc` rejected.
- */
+// Use the store API so the fixture satisfies the full EpicViewTab type.
 function openTabFor(epicId: string): void {
   useEpicCanvasStore.getState().resolveTargetTabForEpic(epicId, "Test epic");
 }

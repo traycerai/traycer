@@ -39,6 +39,7 @@
 		A6D39A6C1000000100000001 /* PushBindingStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */; };
 		A6D39A6C1000000100000010 /* ArtifactSchemeHandlerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D39A6C100000010000000F /* ArtifactSchemeHandlerTests.swift */; };
 		AB54F1AB1000000100000010 /* SecureStorageUpgradeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB54F1AB100000010000000F /* SecureStorageUpgradeTests.swift */; };
+		AB54F1AB1000000100000011 /* HostPageViewNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB54F1AB1000000100000012 /* HostPageViewNavigationTests.swift */; };
 		A6D39A6C1000000100000003 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6D39A6C1000000100000004 /* XCTest.framework */; };
 /* End PBXBuildFile section */
 
@@ -77,6 +78,7 @@
 		A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushBindingStoreTests.swift; sourceTree = "<group>"; };
 		A6D39A6C100000010000000F /* ArtifactSchemeHandlerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactSchemeHandlerTests.swift; sourceTree = "<group>"; };
 		AB54F1AB100000010000000F /* SecureStorageUpgradeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureStorageUpgradeTests.swift; sourceTree = "<group>"; };
+		AB54F1AB1000000100000012 /* HostPageViewNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostPageViewNavigationTests.swift; sourceTree = "<group>"; };
 		A6D39A6C1000000100000005 /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A6D39A6C1000000100000004 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = Developer/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
@@ -126,6 +128,7 @@
 				A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */,
 				A6D39A6C100000010000000F /* ArtifactSchemeHandlerTests.swift */,
 				AB54F1AB100000010000000F /* SecureStorageUpgradeTests.swift */,
+				AB54F1AB1000000100000012 /* HostPageViewNavigationTests.swift */,
 			);
 			path = AppTests;
 			sourceTree = "<group>";
@@ -322,6 +325,7 @@
 				A6D39A6C1000000100000001 /* PushBindingStoreTests.swift in Sources */,
 				A6D39A6C1000000100000010 /* ArtifactSchemeHandlerTests.swift in Sources */,
 				AB54F1AB1000000100000010 /* SecureStorageUpgradeTests.swift in Sources */,
+				AB54F1AB1000000100000011 /* HostPageViewNavigationTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

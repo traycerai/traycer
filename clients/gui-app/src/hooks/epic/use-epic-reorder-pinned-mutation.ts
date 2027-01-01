@@ -60,15 +60,9 @@ interface RefreshedVersionRecord {
 }
 
 /**
- * Saves a reordered list of cloud pinned tasks (`epic.reorderPinned@1.0`).
- *
- * Optimistically updates the captured `epic.listPinned` cache entry on drop.
- * On `{ saved: true }`, adopts the response's `version`, persists the saved
- * copy for cold starts, marks History's replica confirmed, and invalidates
- * History pages so they pick up the new order. On `{ saved: false }`, restores
- * the prior order at once and refetches quietly; a subsequent refusal sent
- * from that refreshed list's `version` surfaces "Couldn't save the order."
- * On transport/host error, restores the prior order and toasts the error.
+ * Reorder optimistically. Persist the saved version and reconcile History.
+ * On conflict restore and refetch quietly. Show an error for a conflict on
+ * that refreshed version. On request failure restore the order and toast.
  */
 export function useEpicReorderPinned() {
   const client = usePoolTierHostClient(useHostClient());

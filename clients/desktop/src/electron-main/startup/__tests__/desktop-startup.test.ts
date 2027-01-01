@@ -46,14 +46,8 @@ import {
   type RegistryManagedWindow,
 } from "../../windows/window-registry";
 
-// `createMruWindowProxy` is the real, exported production proxy that backs
-// both the tray ("Open Traycer") and the global summon shortcut (decision 10
-// in the tech plan: the summon action resolves via `focusMru()`, not the
-// registry's first-inserted record). Prior review coverage rebuilt an
-// identical-looking copy of this proxy rather than importing it, so breaking
-// the real wiring or the real proxy wouldn't have failed that test. This
-// suite imports the genuine `desktop-startup.ts` module and drives the real
-// proxy against a real `WindowRegistry`.
+// Exercise the real `createMruWindowProxy` so the tray and summon shortcut
+// both focus the most recently used window regardless of insertion order.
 //
 // Startup tests stub Electron and the platform services. The host-token cases
 // run the real startup wiring and stores against temporary files, stopping
@@ -312,6 +306,18 @@ vi.mock("../../app/core-dump-guard", () => ({
 vi.mock("../../app/crash-dump-prune", () => ({
   pruneStaleCrashDumps: () => Promise.resolve(),
 }));
+// These windows have no contents to watch. The boot harness runs the real one.
+vi.mock("../../app/desktop-desk-presence", () => ({
+  installDesktopDeskPresence: () => ({
+    reporter: {
+      setLocked: () => undefined,
+      setSuspended: () => undefined,
+      setQuitting: () => undefined,
+    },
+    syncAuth: () => undefined,
+    dispose: () => undefined,
+  }),
+}));
 vi.mock("../../app/diagnostics", () => ({
   startRendererMemorySampler: () => undefined,
 }));
@@ -353,13 +359,7 @@ vi.mock("../../app/screen-monitor", () => ({
 vi.mock("../../app/security", () => ({
   hardenDefaultSession: () => undefined,
 }));
-vi.mock("../../app/shortcuts", () => ({
-  getRegisteredAccelerator: () => null,
-  initGlobalShortcutsRegistry: () => undefined,
-  onGlobalShortcutsChange: () => () => undefined,
-  reconcileGlobalShortcuts: () =>
-    Promise.resolve({ sequence: 0, statuses: {} }),
-}));
+vi.mock("../../app/shortcuts", () => import("./boot-shortcuts"));
 vi.mock("../../app/global-shortcuts-preferences", () => ({
   hydrateGlobalShortcutIntents: () => Promise.resolve({}),
 }));
@@ -467,6 +467,9 @@ vi.mock("../../host/host-lifecycle-transitions", async (importOriginal) => ({
 vi.mock("../../ipc/connector-attempt-ipc", () => ({
   registerConnectorAttemptIpc: () => undefined,
 }));
+vi.mock("../../host/desktop-app-record", () => ({
+  recordInstalledDesktopApp: () => Promise.resolve(),
+}));
 vi.mock("../../host/host-lifecycle-policy", () => ({
   HostLifecyclePolicyStore: class {
     constructor() {
@@ -563,8 +566,6 @@ class FakeRegistryWindow implements RegistryManagedWindow {
   private visible = false;
   private minimized = false;
   focusCalls = 0;
-  showCalls = 0;
-  restoreCalls = 0;
 
   constructor(webContentsId: number) {
     this.webContents = { id: webContentsId };
@@ -606,12 +607,10 @@ class FakeRegistryWindow implements RegistryManagedWindow {
     return this.minimized;
   }
   show(): void {
-    this.showCalls += 1;
     this.visible = true;
     this.emit("show");
   }
   restore(): void {
-    this.restoreCalls += 1;
     this.minimized = false;
   }
   on(event: string, listener: () => void): void {

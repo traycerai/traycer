@@ -5,16 +5,9 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 /**
  * The tint Settings' Icon colors gives a node kind's static glyph: the
  * per-type colour under `byType`, the muted class under `none`.
- *
- * The colour travels as a custom property rather than as `color`, the same way
- * every other site that resolves this setting does (`useNodeIconDisplay`, the
- * add-node dropdown, the artifact child index, the view menu, the colour
- * picker, the file icons). Two idioms for one concept is how a setting ends up
- * half-applied, and a literal in `--swatch` still fails `no-inline-styles`
- * where a literal in `color` would not.
- *
- * `null` is a node with no kind established, and it is muted in every mode: a
- * placeholder glyph has no type to take a colour from.
+ * Use the same dynamic `--swatch` as other icon surfaces to keep the setting
+ * consistent. Where `no-inline-styles` checks inline custom properties, it
+ * rejects hardcoded colours. `null` (unknown kind) is muted in all modes.
  */
 export function useEpicNodeIconTone(type: EpicNodeKind | null): {
   readonly className: string;

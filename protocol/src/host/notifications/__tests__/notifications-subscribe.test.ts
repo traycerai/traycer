@@ -18,15 +18,6 @@ import {
   readHostRuntimeStatusAwareness,
 } from "@traycer/protocol/host/notifications/subscribe";
 
-/**
- * `notifications.subscribe@1.0` / `@1.1` frame fixtures.
- *
- * Covers every frame kind the contract declares, including the binary-bearing
- * frames (`hasBinaryPayload: true`) that ride a paired binary payload and the
- * pure-text frames (`pong`, `ping`) whose `hasBinaryPayload` is pinned to the
- * `false` literal.
- */
-
 describe("notifications.subscribe@1.0 server frames", () => {
   it("parses a binary-bearing snapshot frame with a semver schemaVersion", () => {
     const parsed = notificationsSubscribeServerFrameSchemaV10.parse({
@@ -191,7 +182,7 @@ describe("agent-activity awareness fields", () => {
 });
 
 describe("readHostRuntimeStatusAwareness", () => {
-  it("returns the parsed value for a well-formed entry", () => {
+  it("parses a well-formed entry without the optional busyBreakdown", () => {
     const entry = {
       [HOST_RUNTIME_STATUS_AWARENESS_FIELD]: {
         busy: true,
@@ -285,21 +276,6 @@ describe("readHostRuntimeStatusAwareness", () => {
     expect(readHostRuntimeStatusAwareness(entry)).toEqual({
       busy: false,
       busySessionCount: 0,
-      updateProgress: null,
-    });
-  });
-
-  it("still parses an entry that omits busyBreakdown — the key is additive", () => {
-    const entry = {
-      [HOST_RUNTIME_STATUS_AWARENESS_FIELD]: {
-        busy: true,
-        busySessionCount: 2,
-        updateProgress: null,
-      },
-    };
-    expect(readHostRuntimeStatusAwareness(entry)).toEqual({
-      busy: true,
-      busySessionCount: 2,
       updateProgress: null,
     });
   });

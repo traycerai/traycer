@@ -41,8 +41,8 @@ describe("update preferences", () => {
     expect(reloaded.prereleaseUpdatesEnabled()).toBe(true);
   });
 
-  // Cold-review finding 5: durable preference generation is the epoch Host
-  // admission binds to. It must advance only on actual channel transitions.
+  // Host admission uses this process-local generation, which must advance
+  // only on actual channel changes.
   it("increments the process-local generation on every actual channel change", async () => {
     const preferences = await import("../update-preferences");
     await preferences.hydrateUpdatePreferences();

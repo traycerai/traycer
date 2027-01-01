@@ -5,7 +5,6 @@ import {
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 
-/** Said where something waits for the answer. */
 export const CHECKING_ACCESS_COPY = "Checking access…";
 
 /** A chat that is on screen while its host asks whether it may be opened. */

@@ -466,26 +466,6 @@ export function seedSideStripPairStatuses(): void {
   });
 }
 
-/** The second pair's outcomes: Release checklist done, Host watcher fix failed, both unread. */
-export function seedSideStripPairOutcomes(): void {
-  useCloudNotificationsStore.getState().applySnapshot({
-    rows: [
-      feedRow({
-        epicId: "fixture-release",
-        minutesAgo: 4,
-        kind: { stopped: "done" },
-      }),
-      feedRow({
-        epicId: "fixture-host",
-        minutesAgo: 8,
-        kind: { stopped: "failed" },
-      }),
-    ],
-    summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
-    version: 4,
-  });
-}
-
 /** A session for `epicId` holding `chats` (id, title), so the strip names its agents. */
 function warmEpic(
   epicId: string,

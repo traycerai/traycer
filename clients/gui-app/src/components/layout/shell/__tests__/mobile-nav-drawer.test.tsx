@@ -1412,12 +1412,8 @@ describe("MobileNavDrawer", () => {
       });
     }
 
-    // The hamburger is the only way in. A rightward drag from the screen's
-    // leading edge belongs to whatever surface is underneath it - a chat
-    // timeline, the canvas, a terminal - and the drawer must take no part of
-    // it: the panel stays parked, the store stays shut, and a focused field
-    // keeps its caret rather than being blurred by a gesture that opened
-    // nothing.
+    // The drawer alone must leave an edge drag to the underlying surface
+    // and preserve focus when nothing opens.
     it("leaves the drawer shut on a rightward drag from the screen edge", async () => {
       useMobileNavStore.setState({ open: false });
       renderDrawer();
@@ -2974,7 +2970,10 @@ describe("MobileNavDrawer", () => {
     it("offers Sweep only when the row owns worktrees here or lists a chat elsewhere", async () => {
       prepareTaskMenuFixture(
         [
-          ownedTask("localWorktree", "Local worktree", false),
+          {
+            ...ownedTask("localWorktree", "Local worktree", false),
+            isLocalHome: true,
+          },
           {
             ...ownedTask("remoteChats", "Remote chats", false),
             chatHostIds: ["host-elsewhere"],

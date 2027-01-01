@@ -1,18 +1,8 @@
-/**
- * `speech.dictate@1.0` - on-device dictation.
- *
- * The renderer opens one subscription per dictation session, streams PCM16
- * mono audio as `audio` client frames (raw bytes ride the paired binary WS
- * frame), and on `flush` receives a final `transcript` frame followed by
- * `flushed`. The host buffers the whole utterance and decodes it with an
- * offline transducer (Sherpa ONNX, in a worker thread); nothing leaves the
- * device. Utterances are segmented client-side (mic start/stop), so there is no
- * server-side VAD.
- *
- * Mirrors `terminal.subscribe`'s frame conventions: every text frame declares
- * `hasBinaryPayload: false`; the single binary-carrying client frame (`audio`)
- * declares `hasBinaryPayload: true`.
- */
+// Open one subscription per dictation session. The client segments utterances
+// by mic start and stop, with no server-side voice activity detection. Only
+// audio frames carry paired binary PCM16 mono bytes. A host worker decodes
+// the utterance offline. Audio stays on the device. On flush, any final
+// transcript precedes `flushed`, which can arrive even without text.
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -25,10 +15,8 @@ export const speechDictateOpenRequestSchema = lazySchema(() =>
   z.object({
     // BCP-47-ish language hint or "auto". Single-language models may ignore it.
     language: z.string(),
-    // Sample rate (Hz) of the PCM the client streams - the renderer's actual
-    // AudioContext rate, which the browser may pin to the hardware rate (e.g.
-    // 48000) regardless of the requested 16000. The host resamples to the
-    // model's rate, so the client must report the true capture rate here.
+    // Report the actual AudioContext rate in Hz for host resampling. Browsers
+    // may use the hardware rate even when the client requests 16 kHz.
     sampleRate: z.number().int().positive(),
   }),
 );

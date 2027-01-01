@@ -554,7 +554,6 @@ describe("useEpicSetPinned", () => {
       undefined,
     );
 
-    // Nothing was patched, so nothing is un-patched.
     expect(pinnedById(queryClient.getQueryData(scopedQueryKey))).toEqual({
       "epic-1": false,
     });
@@ -904,11 +903,7 @@ describe("useEpicSetPinned", () => {
     // `useHostMutation`, so there is no real query observer to refetch - what is
     // being pinned is that the reading key is MATCHED by the success sweep.
     const originalInvalidate = queryClient.invalidateQueries.bind(queryClient);
-    // `filters: X | undefined`, NOT `filters?: X` - the repo's no-optional-
-    // parameter rule binds in tests too, and a stub standing in for a real
-    // signature is exactly where that slips in unnoticed. The nested `predicate`
-    // PROPERTY stays optional, which the rule permits: it is a property of an
-    // object type, not a parameter.
+    // The no-optional-parameter rule also applies to this stub.
     queryClient.invalidateQueries = (
       filters:
         | {

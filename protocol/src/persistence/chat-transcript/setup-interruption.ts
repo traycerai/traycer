@@ -22,9 +22,8 @@ import type { OpenChatEvent } from "@traycer/protocol/persistence/epic/open-harn
  * The event it comes from OCCUPIES NO ORDINAL. `partitionSetupCardWindows`
  * skips a path-less `setup.failed` deliberately - it can neither name a
  * workspace nor drive a retry, so it forms no card - and the host and the
- * renderer agree about that by sharing the same partition. What neither
- * noticed is that this selection reads the SAME event straight off the full
- * array, for a purpose that has nothing to do with rows.
+ * renderer share that partition. Draft restoration still needs the
+ * path-less event even though it has no row.
  *
  * A row-less event is in no row's record set, so `sliceTranscriptTail` never
  * includes it and `loadRange` - addressed by ordinal - can never ask for it. On
@@ -38,11 +37,7 @@ import type { OpenChatEvent } from "@traycer/protocol/persistence/epic/open-harn
  *
  * ## Why the SELECTION is here rather than restated per consumer
  *
- * It was restated per consumer for exactly one round, and that is the pattern
- * this directory exists to stop: `eventMaterializesTranscriptRow` shipped with
- * a copy of its condition in the renderer that disagreed on the empty string.
- * A rule two parties can disagree about does not get two implementations, even
- * when both are small and both are correct today.
+ * Host and renderer share the selection so their eligibility rules agree.
  */
 
 export const restorableSetupInterruptionSchema = lazySchema(() =>

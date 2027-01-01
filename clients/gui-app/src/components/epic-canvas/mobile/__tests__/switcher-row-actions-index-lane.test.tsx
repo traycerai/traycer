@@ -1,9 +1,8 @@
 /**
- * A switcher artifact row's menu and Delete dialog over a task read through
- * the index lane: the row is pinned only while its menu is open, the export
- * entries wait for the pin and the serving computer's summary, and the Delete
- * dialog counts from the summary and sends nothing. Without a session the row
- * keeps counting from its own tree.
+ * With an index session, the menu pins its row while open. Single Markdown
+ * export can use the drawn row while nested export waits for the serving
+ * computer's summary. Delete can proceed while that summary is pending.
+ * Without an index session the menu uses the row's own tree.
  */
 import {
   act,

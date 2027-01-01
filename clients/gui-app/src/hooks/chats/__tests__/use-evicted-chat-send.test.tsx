@@ -261,7 +261,6 @@ function park(
   });
 }
 
-/** Parks `inputs`, then lets the host's one request land. */
 async function parkAndHydrate(
   send: SendRender,
   ...inputs: readonly ChatComposerSubmitInput[]

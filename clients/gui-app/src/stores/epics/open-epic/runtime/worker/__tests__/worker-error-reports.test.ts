@@ -289,8 +289,7 @@ describe("worker error reports with webWorkerIntegration", () => {
     const { page, worker } = openPorts();
     const received = rejectionsDelivered(page, 1);
     enrollWorkerForErrorReports(pageChannel(page, []));
-    // The page stops the rejection message, so a listener added after
-    // enrolment never sees it. The delivery promise was registered first.
+    // Register delivery first because the page stops rejection propagation.
     // Holding the queued task is what shows the gap: the message has been
     // handled, and nothing is captured until that task runs.
     const queued: Array<() => void> = [];

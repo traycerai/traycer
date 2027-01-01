@@ -1,9 +1,6 @@
-// A snapshot diff tile of a chat whose computer is unreachable: the snapshot
-// blobs live only on that computer, so the REAL tile sends no snapshot read and
-// names it. Reachability is the computer's own (its host directory entry), never
-// which peer serves the chat: the cloud also serves a chat its reachable
-// computer evicted, and a computer still being checked or started is not yet
-// known to be out of reach. In all of those the reads go to the tab's host.
+// Snapshot blobs live on the computer. Cloud service, checking or startup
+// alone cannot establish that it is unreachable. Consult its directory entry.
+// Read from the tab's host unless the computer is known to be unreachable.
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
@@ -211,9 +208,7 @@ describe("<SnapshotDiffTileBody /> in a chat whose computer is unreachable", () 
 
     renderTile(node, COMPUTER.unreachable, HOST_ID);
 
-    expect(
-      screen.getByTestId(`snapshot-diff-on-computer-${node.id}`),
-    ).toBeTruthy();
+    screen.getByTestId(`snapshot-diff-on-computer-${node.id}`);
     expect(enabledValues(state.cumulativeReads)).toEqual([false]);
     expect(enabledValues(state.segmentReads)).toEqual([false]);
   });

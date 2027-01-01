@@ -35,9 +35,6 @@ type CatalogSetContext = {
  * revalidated afterwards, not awaited: the answer already is the state, and
  * the pick it settles should not wait on a read.
  *
- * The write carries a dispatch-time floor of `config.catalog.set@1.1` (see
- * below), so it is refused rather than downgraded on a 1.0 connection.
- *
  * `hostId` is captured in `onMutate`, so an answer is filed against the host
  * that was asked even if the surface's host moves mid-flight.
  */

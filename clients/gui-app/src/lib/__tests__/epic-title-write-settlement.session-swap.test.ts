@@ -1,8 +1,4 @@
-/**
- * A task-title rename still waiting for its answer when its session goes away.
- * The registry, the session's write queue and the settlement are real; only the
- * two toast surfaces are spies.
- */
+// Only the toasts are spies. Session teardown must settle the pending rename.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleEpicTitleWrite } from "@/lib/epic-title-write-settlement";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -27,14 +23,10 @@ vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: renameFailure,
 }));
 
-/** The notice for a write whose answer never came back. */
 const NO_REPLY_NOTICE =
   "No reply came back, so this may or may not have gone through.";
 
-/**
- * A mounted session with a title rename queued and never answered, as when
- * the computer cannot be reached, and the settlement waiting on it.
- */
+/** Mount a session and leave its queued rename waiting for an answer. */
 async function renameWithoutAnswer() {
   const { handle } = registerEditableEpicSession({
     epicId: EPIC_ID,
@@ -60,7 +52,6 @@ async function renameWithoutAnswer() {
   });
   return {
     handle,
-    /** Settles once the session has ended the rename's wait. */
     waitEnded: async () => {
       await expect(
         handle.store.getState().waitForWriteCommand(commandId),

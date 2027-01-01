@@ -152,10 +152,7 @@ function useResumeSuspendedMoveFromSettings(): void {
   ]);
 }
 
-/**
- * The task move's dialogs, mounted once app-wide, opened through
- * `useTaskMoveDialogStore`.
- */
+/** Mount once for the whole app. */
 export function TaskMoveDialogHost(): ReactNode {
   const target = useTaskMoveDialogStore((state) => state.target);
   const close = useTaskMoveDialogStore((state) => state.closeOverview);
@@ -452,10 +449,9 @@ function useMoveChoicesDraft(draftKey: string): {
 }
 
 /**
- * Drives the single-screen pre-move review and breadcrumb `Integrations & secrets`
- * sub-view. Persists choices in `useTaskMoveDialogStore` across refreshes and
- * surgical Slack Connectors link-outs, and captures the safe dependency snapshot
- * into `useTaskMoveSetupStore` when starting the move.
+ * Keep move choices across preview refreshes and trips to Connectors.
+ * Save the setup snapshot before sending the start request when the
+ * viewer and target are known.
  */
 function TaskMoveOverviewDialog(props: {
   readonly target: TaskMoveDialogTarget;

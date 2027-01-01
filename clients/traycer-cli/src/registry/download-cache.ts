@@ -24,15 +24,8 @@ import {
   type ProcessIdentityVerdict,
 } from "../store/process-identity";
 
-// Cross-invocation staging for registry archive downloads (traycer#585,
-// #586, #588).
-//
-// The archive used to land in a fresh `mkdtemp` dir per CLI process, so a
-// re-spawned CLI could never see the previous invocation's partial file:
-// every retry restarted from byte zero, and a 700MB host archive over a
-// link that resets every few MB could never finish. Here the path is
-// DERIVED from the version + sha256 instead, so the next process finds the
-// partial and `downloadToFile` resumes it with a Range request.
+// Key the shared path by version, SHA-256 prefix and archive basename so a new
+// CLI process can resume the partial with a Range request.
 //
 // A predictable path means two CLI processes could otherwise append to the
 // same file concurrently (`host download` runs its transfer phase outside
@@ -70,22 +63,15 @@ const MAX_SLOT_SEGMENT_LENGTH = 96;
 // appends to its archive continuously and cannot go quiet for longer than
 // `DOWNLOAD_WATCHDOG_MS` plus a capped backoff without aborting the
 // attempt, and the verify/extract phase that follows still finishes well
-// inside this window. A flat 24h marker-age ceiling was safe but far too
-// blunt - on a host where the liveness probe itself is unavailable (a
-// locked-down Windows with no usable `tasklist`, which is the reporter's
-// platform) EVERY verdict is indeterminate, so the first abandoned marker
-// pinned the shared slot for a day and silently turned cross-process
-// resume back off: exactly the pre-fix behaviour, with a 700MB partial
-// stranded next to it.
+// inside this window. If Windows blocks tasklist, an age limit alone
+// could strand an abandoned partial even after writes have stopped.
 const UNIDENTIFIED_OWNER_IDLE_TAKEOVER_MS = 15 * 60 * 1000;
 
 export interface DownloadSlot {
   // Where the archive should be streamed. Stable across CLI invocations
   // when `resumable` is true.
   readonly archivePath: string;
-  // False when another live process already owns the shared slot and this
-  // caller got a private per-invocation path instead. Callers do not need
-  // to branch on it - it exists for logging and tests.
+  // False for a private per-invocation path when the shared slot is unavailable.
   readonly resumable: boolean;
 }
 
@@ -97,7 +83,7 @@ export interface AcquireDownloadSlotOptions {
 }
 
 // Claims the shared slot for `version`+`sha256`, falling back to a private
-// temp path when a live process already holds it. Also sweeps entries no
+// temp path when the shared claim is unavailable. Also sweeps entries no
 // live process owns, so a superseded partial cannot pin hundreds of MB.
 export async function acquireDownloadSlot(
   opts: AcquireDownloadSlotOptions,
@@ -112,12 +98,9 @@ export async function acquireDownloadSlot(
     (await claimEntry(archivePath, verdicts)) !== "denied"
       ? { archivePath, resumable: true }
       : await createPrivateSlot(cacheDir, opts, logger);
-  // The shared slot for THIS version is spared even when this caller fell
-  // back to a private path - falling back is precisely what proves another
-  // process is working on it. Without that, the loser of a race would sweep
-  // the entry the winner is mid-takeover of: claim it in the window between
-  // the winner's unlink and its own marker write, delete the partial, and
-  // leave both processes on private paths with the resumable bytes gone.
+  // Spare the shared slot even if Windows denied access or another caller
+  // won the claim. A sweep between that caller removing a stale marker and
+  // writing its own could otherwise delete the partial it wants to resume.
   await sweepDownloadCache(
     opts.environment,
     new Set([
@@ -241,7 +224,7 @@ async function createPrivateSlot(
     await rm(ownerPathFor(privateDir), { force: true }).catch(() => undefined);
     throw err;
   }
-  logger.warn("Registry download slot is owned by another live process", {
+  logger.warn("Shared download slot unavailable, downloading from scratch", {
     environment: opts.environment,
     version: opts.version,
   });
@@ -347,19 +330,34 @@ async function claimEntry(
   verdicts: IdentityVerdictCache,
 ): Promise<ClaimOutcome> {
   const ownerPath = ownerPathFor(claimedPath);
-  if (await createOwnerMarker(ownerPath)) return "created";
+  // A Windows access denial tells us nothing about ownership. Leave the
+  // marker and partial alone, including when claiming for the sweep.
+  const tryCreateMarker = () =>
+    createOwnerMarker(ownerPath).catch((error: unknown) => {
+      const code = errnoCodeOf(error);
+      if (
+        process.platform === "win32" &&
+        (code === "EPERM" || code === "EACCES")
+      ) {
+        return null;
+      }
+      throw error;
+    });
+  const created = await tryCreateMarker();
+  if (created === null) return "denied";
+  if (created) return "created";
   // The exact bytes every decision below is made on.
   const decisionRaw = await readMarkerRaw(ownerPath);
   // Gone between the failed create and this read - it was released, or
   // another contender broke it. Either way the path may be free now.
   if (decisionRaw === null) {
-    return (await createOwnerMarker(ownerPath)) ? "created" : "denied";
+    return (await tryCreateMarker()) ? "created" : "denied";
   }
   if (!(await markerIsStale(decisionRaw, ownerPath, verdicts))) return "denied";
   if (!(await breakStaleMarker(ownerPath, decisionRaw, verdicts))) {
     return "denied";
   }
-  return (await createOwnerMarker(ownerPath)) ? "took-over" : "denied";
+  return (await tryCreateMarker()) ? "took-over" : "denied";
 }
 
 // Serializes the removal of a marker proved stale, then re-verifies the
@@ -492,12 +490,8 @@ async function createExclusive(
   }
 }
 
-// One `acquireDownloadSlot` call judges the slot it wants plus every entry
-// in the sweep, and each judgement can shell out to `ps`/`tasklist` with a
-// 3s timeout and retries - synchronously, on the event loop, before the
-// download is allowed to start. Entries abandoned by the same process share
-// a token, so memoizing per token collapses that to one probe per distinct
-// owner.
+// Cache each owner token's identity verdict across the slot claim and sweep to
+// avoid repeating potentially slow checks.
 type IdentityVerdictCache = Map<string, ProcessIdentityVerdict>;
 
 async function identityVerdictFor(

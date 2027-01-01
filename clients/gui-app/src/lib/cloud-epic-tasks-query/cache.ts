@@ -34,6 +34,7 @@ import {
   invalidateCloudEpicTasksPagesForDeletedEpics,
   markCloudEpicTasksNextDispatchKeepsPages,
   markCloudEpicTasksNextDispatchResetsPages,
+  patchCloudEpicTasksPages,
   readCloudEpicTasksFirstPageKeepingPages,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
@@ -50,6 +51,7 @@ import {
   useTaskLossRegister,
 } from "@/stores/epics/task-loss-register-store";
 import {
+  isDeletedEpicTask,
   removeDeletedEpicsFromCloudTasksResponse,
   setEpicLocalHomeInCloudTasksResponse,
   setEpicPinnedInCloudTasksResponse,
@@ -118,6 +120,24 @@ export function removeDeletedEpicsFromCloudTaskCaches(
     );
     if (next === response) continue;
     queryClient.setQueryData<ListTasksResponse>(queryKey, next);
+  }
+  if (scope.hostId === null) {
+    const predicate = (query: Query) =>
+      epicListPinnedQueryKeyMatchesScope(query.queryKey, scope);
+    void queryClient.cancelQueries({ predicate }, { revert: false });
+    patchMatchingQueries(
+      queryClient,
+      predicate,
+      (response: ListPinnedTasksResponse) => {
+        const tasks = response.tasks.filter(
+          (task) => !isDeletedEpicTask(task, deletedEpicIds),
+        );
+        return tasks.length === response.tasks.length
+          ? response
+          : { ...response, tasks };
+      },
+    );
+    void queryClient.invalidateQueries({ predicate });
   }
   // Title lookups name the same tasks: the tombstone outlives every cached
   // answer, so neither one read before the delete nor one still in flight
@@ -396,6 +416,9 @@ export function updateEpicTitleInCloudTaskCaches(
     if (next === response) continue;
     queryClient.setQueryData<ListTasksResponse>(queryKey, next);
   }
+  patchCloudEpicTasksPages(scope.hostId, scope.userId, (page) =>
+    updateEpicTitleInTasksList(page, epicId, normalizedTitle),
+  );
   // `epic.listPinned` is account-wide and `staleTime: Infinity`: a rename sent
   // to the task's session host can update a task listed on the pool or another
   // serving computer, so patch every serving tier's entry for this viewer.
@@ -1142,9 +1165,8 @@ export function setEpicPinnedInCloudTaskCaches(
     queryClient,
     // The pin READING cache is enrolled here, which covers the optimistic patch
     // and its rollback in one place - `onError` inverts the bit through this
-    // same function. Without it a local-homed row's rendered pin came from a
-    // cache no write ever touched: the glyph kept the pre-click state after a
-    // SUCCESSFUL write, and `staleTime: Infinity` meant nothing refetched it.
+    // same function. With `staleTime: Infinity`, a missed write can leave the
+    // rendered pin stale.
     (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
       epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),

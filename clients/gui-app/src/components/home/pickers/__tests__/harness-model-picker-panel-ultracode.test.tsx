@@ -15,13 +15,6 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import type { ProviderPackPreparing } from "@/components/providers/provider-pack-readiness";
 import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-catalog";
 
-/**
- * The picker's Ultracode row through the real panel body: the row appears
- * whenever the panel is given its config, and nowhere else. It sits in the
- * model-list column after the list and before the effort footer, and its
- * switch reports the new request.
- */
-
 vi.mock(
   "@traycer-clients/shared/host-client/host-connection-registry",
   async (importOriginal) => ({

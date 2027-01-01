@@ -23,23 +23,9 @@ export const INDEPENDENT_BROWSER_SCOPE: HostResourceScope = {
   kind: "independent",
 };
 
-/**
- * The device's independent browser inventory, reconciled into the panel's
- * `(device, browser)` slice.
- *
- * It mirrors the RULES of the terminal reconciler - adopt what the host has and
- * the store does not, drop what the host no longer has unless it is tombstoned,
- * refresh derived titles but never a manual one - and deliberately not its
- * MACHINERY. The terminal side runs an abortable zero-stale `terminal.list`
- * fetch with a latch and two wake sources because its authority is a request.
- * This one's authority is a push stream the coordinator already holds, so the
- * whole pass is a projection of `sessions.items` and re-runs when that changes.
- *
- * `inventoryReady` is the gate and it is not optional: the coordinator reports
- * an empty `items` while a stream is still connecting, which is indistinguishable
- * from "this device has no browser tabs" - and acting on it would drop every
- * browser tab in the panel on every reconnect.
- */
+// The coordinator already streams browser inventory for this device.
+// Wait for inventoryReady or a reconnect's empty list could drop this
+// host's browser tabs. Honor pending kills and preserve manual titles.
 export function useLandingBrowserReconciliation(args: {
   readonly hostId: string;
   readonly sessions: BrowserSessionsState;

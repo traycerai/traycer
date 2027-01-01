@@ -52,8 +52,6 @@ function pictogram(label: string): HTMLElement {
   return screen.getByRole("radio", { name: label });
 }
 
-/** The bar's own DOM marker: `role="toolbar"` is gone, so
- * presence/absence is asserted on this attribute instead. */
 function placementBar(): HTMLElement | null {
   return document.querySelector("[data-layout-placement-bar]");
 }
@@ -68,9 +66,7 @@ function wait(ms: number): Promise<void> {
  * item while `RadioGroupItemTrigger`'s own document-level listener still
  * thinks the arrow key is down (`isArrowKeyPressedRef`). `userEvent.keyboard`
  * fires its keydown/keyup back to back with no real gap between them, which
- * beats that `setTimeout` and leaves the move unselected - reported to the
- * assigning agent. A held `keydown` with a real (non-fake-timer) wait before
- * `keyup` reproduces what a real key-hold does.
+ * beats the timer. Wait in real time before keyup so selection can finish.
  */
 async function pressAndHoldArrowKey(
   target: HTMLElement,
@@ -217,8 +213,6 @@ describe("<SurfacePlacementBar />", () => {
     },
   );
 
-  // The pictogram row is a real Radix radio group now, not a
-  // set of separate Tab stops with no arrow behavior.
   describe("keyboard navigation on the pictogram row", () => {
     it("is one Tab stop: entering the group focuses the checked pictogram, and the others are not tabbable", () => {
       beginSession();
@@ -280,10 +274,8 @@ describe("<SurfacePlacementBar />", () => {
     });
   });
 
-  // The bar used to unmount for the commit where the strip's old
-  // node has unregistered and the new one has not registered yet, dropping a
-  // keyboard user's focus. It is now held mounted across that gap
-  // (`PlacementBarBody` is keyed by `surface`, not by `node`).
+  // Keep PlacementBarBody mounted while the selected surface has no node
+  // so the keyboard user keeps focus through the swap.
   it("stays mounted, keeping focus, while its surface node is briefly unregistered", () => {
     beginSession();
     const node = selectSurfaceWithNode("topBar");

@@ -237,8 +237,7 @@ function buildClientWithRemovedProfiles(
         ...(harnesses === null
           ? {}
           : {
-              // A fresh array: the response type is mutable, the fixture is
-              // readonly, and vitest would never have said so.
+              // Copy the readonly fixture for the mutable response.
               // An empty fixture is a catalog with a Claude row that runs every
               // mode; a catalog without the harness is spelled by listing a
               // different one.

@@ -156,10 +156,6 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
     const nextLiveWindowIds = new Set(
       bridge.windowRegistry.records().map((record) => record.windowId),
     );
-    // Only a deliberate mid-session close (other windows still open, not
-    // quitting) prunes the durable per-window restore snapshot. A close that is
-    // really a quit/leave gesture must preserve it - see
-    // `shouldPreserveClosedWindowSnapshot`.
     const preserveClosedSnapshots = shouldPreserveClosedWindowSnapshot({
       quitting: bridge.quitState.isQuitting(),
       remainingWindowCount: nextLiveWindowIds.size,

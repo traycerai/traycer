@@ -35,7 +35,6 @@ function pretendRemoteHost(): void {
   streamMock.version = null;
 }
 
-/** Opens a real global entry for `hostId` and publishes `verdict` through it. */
 function openGlobalStream(
   hostId: string,
   verdict: "supported" | "unsupported",

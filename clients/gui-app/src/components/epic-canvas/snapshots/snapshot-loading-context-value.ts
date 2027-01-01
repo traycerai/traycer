@@ -5,6 +5,9 @@ import { showsTask } from "@/stores/epics/open-epic/task-reload";
 
 export interface SnapshotLoadingContextValue {
   readonly snapshotLoaded: boolean;
+  readonly refused?: boolean;
+  readonly keepShown?: boolean;
+  readonly canvasOwnsFailure?: boolean;
   readonly snapshotFetchError: SnapshotFetchError | null;
 }
 
@@ -26,6 +29,6 @@ export function useSnapshotLoading(): SnapshotLoadingContextValue {
  * or it was shown before and is loading again.
  */
 export function useSnapshotShown(): boolean {
-  const { snapshotLoaded } = useSnapshotLoading();
-  return useMaybeEpicStore(showsTask, snapshotLoaded);
+  const { snapshotLoaded, keepShown } = useSnapshotLoading();
+  return useMaybeEpicStore(showsTask, snapshotLoaded) || keepShown === true;
 }

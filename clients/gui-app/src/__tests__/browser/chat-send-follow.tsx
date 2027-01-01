@@ -105,6 +105,7 @@ import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
@@ -123,9 +124,7 @@ import { NO_FILES } from "@/lib/composer/message-files";
  * `ChatLowerDock`. Nothing here decides where a prompt goes or how a working
  * row looks; the fixture only plays the host and reads.
  *
- * `window.__followDriver` is the driver. `host.*` are the frames the host sends;
- * `send` is the person pressing Enter. `browser-tests/chat-send-owns-turn.spec.ts`
- * drives it and measures the DOM.
+ * `window.__followDriver.host` supplies host frames.
  */
 
 const EPIC_ID = "epic-follow";
@@ -619,18 +618,24 @@ function promptBounds(node: HTMLElement): {
   top: number | null;
   bottom: number | null;
 } {
-  const nodeRect = node.getBoundingClientRect();
-  let top: number | null = null;
-  let bottom: number | null = null;
-  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-    const content = text.textContent ?? "";
-    const rect = text.parentElement?.getBoundingClientRect();
-    if (rect === undefined) continue;
-    if (content.includes("PROBE-PROMPT")) top = rect.top - nodeRect.top;
-    if (content.includes("PROBE-END")) bottom = rect.bottom - nodeRect.top;
+  const origin = node.getBoundingClientRect().top;
+  for (const message of node.querySelectorAll("[data-user-message-display]")) {
+    const text = message.textContent;
+    if (!text.includes("PROBE-PROMPT")) continue;
+    // A long prompt folds. Its last paragraph still has a layout box
+    // beyond the clip. Measure the bubble, Show more and the floating
+    // corner actions, which can reach below the bubble itself.
+    const box = message.getBoundingClientRect();
+    let bottom = box.bottom;
+    for (const button of message.querySelectorAll("button")) {
+      bottom = Math.max(bottom, button.getBoundingClientRect().bottom);
+    }
+    return {
+      top: box.top - origin,
+      bottom: text.includes("PROBE-END") ? bottom - origin : null,
+    };
   }
-  return { top, bottom };
+  return { top: null, bottom: null };
 }
 
 function readGeometry(
@@ -1297,6 +1302,9 @@ const EPIC_SESSION = openStoreForTest({
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
+// The composer reads the bot's Focused view from these, not from the skin the
+// transcript is drawn under, and steers a send into a running turn by it.
+if (COURIER && BOT_NAME !== null) setCourierDetailedView(CHAT_ID, false);
 if (BOT_NAME !== null) {
   EPIC_SESSION.store.setState({
     chats: {
@@ -1433,6 +1441,7 @@ export function Fixture(): ReactElement {
             <ChatSessionMessagesSurface
               oldHistory={null}
               teamChat={false}
+              teammateChat={false}
               workerSkillChanges={NO_WORKER_SKILL_CHANGES}
               snapshotLoaded={state.snapshotLoaded}
               layoutHandleRef={null}
@@ -1581,7 +1590,7 @@ export function Fixture(): ReactElement {
                         onSettingsChange={null}
                         activeTurnStatus={composerStatus}
                         steerCapable={false}
-                        steerProtocolSupported={false}
+                        steerProtocolSupported
                         autoPermissionModeProtocolSupported={null}
                         ultracodeProtocolSupported={false}
                         supplyFiles={() => null}

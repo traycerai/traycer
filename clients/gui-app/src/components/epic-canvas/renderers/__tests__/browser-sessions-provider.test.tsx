@@ -944,13 +944,8 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
   });
 
   it("mounts its own provider for an independent scope on the canvas host", async () => {
-    // The short-circuit exists so a boundary for the canvas host does not
-    // re-wrap the stream the canvas already provides. That stream is
-    // EPIC-scoped, so matching the host alone is not enough to reuse it: an
-    // independent-scope caller falling through would silently read the epic's
-    // inventory instead of the device's. Inert today - every call site passes
-    // epic scope - which is exactly why it needs a test rather than a reader
-    // noticing later.
+    // Matching the host alone would give an independent caller the epic's
+    // inventory instead of the device's.
     render(
       <BrowserSessionsHostBoundary
         hostId="host-test"

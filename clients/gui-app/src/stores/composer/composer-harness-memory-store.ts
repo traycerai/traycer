@@ -249,8 +249,6 @@ export const useComposerHarnessMemoryStore =
             harnessId,
           );
           if (hostModel !== undefined) {
-            // Reuse the model-pick resolver for the exact same (harness,
-            // model) record lookup - `{ null, null }` when absent.
             return {
               modelSlug: hostModel,
               ...state.resolveModelSelection(hostId, harnessId, hostModel),

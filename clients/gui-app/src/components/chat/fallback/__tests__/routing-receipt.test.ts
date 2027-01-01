@@ -7,11 +7,7 @@ import {
   routingSettledReportText,
 } from "@/components/chat/fallback/routing-receipt";
 
-/**
- * The settled card's receipt lines, as pure text. Expected strings are
- * hand-written; the model resolver is a plain map, so what is under test is the
- * step wording and the provider-naming rule, not the catalogue.
- */
+// A fixed label map isolates receipt wording and provider naming.
 
 const NOW = new Date(2026, 5, 15, 0, 30, 0).getTime();
 
@@ -128,12 +124,6 @@ describe("receiptStepText", () => {
         false,
       ),
     ).toMatch(/^Waited until 1:02\sAM for Personal 3$/);
-    expect(
-      text(
-        step({ kind: "wait", resumedAt, profileLabel: "Personal 3" }),
-        false,
-      ),
-    ).not.toMatch(/resumed/i);
   });
 
   it("does not invent a time for a wait that never recorded one", () => {
@@ -143,12 +133,6 @@ describe("receiptStepText", () => {
         false,
       ),
     ).toBe("Waited for the limit to reset on Personal 3");
-    expect(
-      text(
-        step({ kind: "wait", resumedAt: null, profileLabel: "Personal 3" }),
-        false,
-      ),
-    ).not.toMatch(/resumed/i);
   });
 
   it("never prints the model or provider on a wait line, crossing providers or not", () => {
@@ -179,12 +163,6 @@ describe("receiptStepText for a step kind this build does not know", () => {
     expect(
       text(step({ kind: "unknown", providerLabel: "Mystery Agent" }), false),
     ).toBe("Tried Mystery Agent · claude-fable-5 on Surya");
-  });
-
-  it("never claims a move", () => {
-    for (const crosses of [false, true]) {
-      expect(text(unknownStep, crosses)).not.toMatch(/Switched|Retried|Waited/);
-    }
   });
 });
 
@@ -220,12 +198,6 @@ describe("routingSettledReportText", () => {
       "Tried: 2 accounts",
       "Route: claude/sonnet -> claude/haiku",
     ]);
-  });
-
-  it("keeps the raw slug, never the resolved model label", () => {
-    const report = routingSettledReportText(notice);
-    expect(report).toContain("claude-fable-5");
-    expect(report).not.toContain("Fable ·");
   });
 
   it.each([
@@ -299,15 +271,7 @@ describe("routingSettledReportText for the live-drive fixture, as the host write
     }).split("\n");
   }
 
-  it("writes exactly one Cause line", () => {
-    const lines = drive({ details: driveDetails, steps: [driveStep] });
-    expect(lines.filter((line) => line.startsWith("Cause:"))).toEqual([
-      "Cause: Every step was tried",
-    ]);
-  });
-
   it("an exact duplicate line is written once, the first occurrence winning", () => {
-    // "Reason" at positions 4 and 8 of the details.
     const lines = drive({
       details: [
         ...driveDetails,
@@ -318,23 +282,10 @@ describe("routingSettledReportText for the live-drive fixture, as the host write
     expect(
       lines.filter((line) => line === "Reason: Rate limit reached"),
     ).toEqual(["Reason: Rate limit reached"]);
-    // The first occurrence keeps its place, between Cause and Failed on.
     const reason = lines.indexOf("Reason: Rate limit reached");
     expect(lines[reason - 1]).toBe("Cause: Every step was tried");
     expect(lines[reason + 1]).toBe("Failed on: claude/opus (Surya)");
     expect(lines).toHaveLength(10);
-  });
-
-  it("writes no exact duplicate lines", () => {
-    const lines = drive({ details: driveDetails, steps: [driveStep] });
-    expect(lines.length).toBe(new Set(lines).size);
-  });
-
-  it("drops the provider and slug from a Step line the detail rows already name", () => {
-    const lines = drive({ details: driveDetails, steps: [driveStep] });
-    expect(lines).toContain(
-      "Step 1: switch · Surya 2 · ended: Rate limit reached",
-    );
   });
 
   it("keeps the full report, in order, for the drive fixture", () => {

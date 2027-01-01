@@ -116,17 +116,6 @@ describe("shouldPreserveClosedWindowSnapshot", () => {
   });
 });
 
-/**
- * `openDraftInNewWindow` (`RunnerHostInvoke.windowsRequestOpenDraftInNewWindow`)
- * coverage. Harness style copied verbatim from `runner-ipc.test.ts`'s Epic
- * open-in-new-window suite (`FakeWindowRegistry`, `buildWindow`, `sender`,
- * `FakeHost`/`FakeHostController` doubles, the `electron` module mock) - that
- * is the established pattern for driving `RunnerIpcBridge.install()` handlers
- * without a real Electron runtime, and the draft move is structurally the
- * same handler shape (source snapshot read, `windowRegistry.create` with a
- * `beforeLoad` seed, source patch, rollback-on-throw).
- */
-
 type InvokeHandler = (
   event: unknown,
   ...args: unknown[]
@@ -346,10 +335,7 @@ function buildWindow(): CapturingWindow {
   };
 }
 
-/** Mirrors `runner-ipc.test.ts`'s `FakeWindowRegistry`, including the
- * `createFailure` knob the destination-throw test needs: `create()` always
- * runs `beforeLoad` (matching the real registry seeding the destination
- * BEFORE the window finishes loading) and only rejects afterward. */
+/** Seed the destination via beforeLoad before simulating load failure. */
 class FakeWindowRegistry implements IpcWindowRegistry {
   private readonly recordsByWindowId = new Map<string, IpcWindowRecord>();
   private readonly windowIdByWebContentsId = new Map<number, string>();
@@ -362,9 +348,7 @@ class FakeWindowRegistry implements IpcWindowRegistry {
   createFailure: Error | null = null;
   quitting = false;
   /**
-   * Runs inside `create`, after `beforeLoad` - the stand-in for whatever the
-   * SOURCE window does while the destination is still loading, which the real
-   * `create` awaits.
+   * Simulate source changes after beforeLoad while create is still pending.
    */
   duringCreate: (() => void) | null = null;
   duringForceClose: (() => void) | null = null;
@@ -2650,16 +2634,11 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     ).toEqual(expect.any(String));
     expect(registry.mostRecentlyFocusedId()).toBe("created-1");
 
-    // Source: the moved draft is pruned and the active pointer (which named
-    // it) is nulled; the other draft is untouched.
     expect(perWindowState.get("window-a")).toMatchObject({
       landingDrafts: [draftB],
       activeLandingDraftId: null,
     });
 
-    // Destination: seeded exactly per the epic-move sibling shape, minus
-    // ownership - epicTabs/canvasByTabId/activeTabId are the empty defaults,
-    // and the moved draft is the sole landing draft, active.
     expect(perWindowState.get("created-1")).toMatchObject({
       revision: 1,
       epicTabs: [],
@@ -5220,7 +5199,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     ).resolves.toEqual({ result: "not-found", windowId: "" });
 
     expect(registry.createCount).toBe(0);
-    // Source is untouched - a refused move never mutates anything.
     expect(perWindowState.get("window-a")).toMatchObject({
       landingDrafts: [{ id: "draft-a" }],
       activeLandingDraftId: "draft-a",

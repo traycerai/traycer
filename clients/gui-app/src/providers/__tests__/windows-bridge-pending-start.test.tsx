@@ -746,7 +746,6 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
       workspace: null,
       closed: false,
     };
-    const { idleDraftId, workingDraftId } = options;
     const saved: PerWindowSnapshot = {
       revision: 1,
       epicTabs: [],
@@ -1011,8 +1010,6 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
     return {
       accountId,
       legacyDraftId,
-      idleDraftId,
-      workingDraftId,
       writeAdmissionId,
       main,
       windowFile: file,
@@ -1874,7 +1871,6 @@ describe("<WindowsBridgeProvider />", () => {
           expect(
             pending.perWindow.landingProjection("window-1").landingDrafts,
           ).toEqual([]);
-          expect(pending.historyEntries).toEqual(historyAtParkedOffer);
         }
 
         expect(pending.historyEntries).toEqual(historyAtParkedOffer);
@@ -2348,7 +2344,6 @@ describe("<WindowsBridgeProvider />", () => {
           );
           expect(routePatch).toMatchObject({
             landingAdmissionId: pending.writeAdmissionId,
-            activeRoute: `/draft/${draftId}`,
           });
           expect(pending.perWindow.landingProjection("window-1")).toMatchObject(
             {

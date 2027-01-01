@@ -8,6 +8,7 @@ import {
   SURFACE_GROUPS,
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
+import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import type { LayoutFacts } from "@/components/layout-editor/regions/row-availability";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import type { HighlightRange } from "@/lib/git/path-highlight";
@@ -68,6 +69,7 @@ export function layoutFindResults(
   query: string,
   snapshot: LayoutSnapshot,
   facts: LayoutFacts,
+  shell: SettingsAvailabilityContext | undefined,
 ): ReadonlyArray<LayoutFindResult> {
   if (query.trim().length === 0) return [];
   const values = effectiveLayoutValues(snapshot.basePreset, snapshot.overrides);
@@ -104,6 +106,7 @@ export function layoutFindResults(
       (definition) => definition.kind === "row" && definition.group === area.id,
     );
     for (const row of rows) {
+      if (shell !== undefined && !row.availableWhen(shell)) continue;
       const keyword = firstMatch(row.keywords, query);
       add(rowRank(wordStartMatch(row.label, query) !== null, keyword), {
         key: row.key,
@@ -152,7 +155,6 @@ export function layoutFindResults(
     .map((entry) => entry.result);
 }
 
-/** A row: its label first, then a keyword. */
 function rowRank(
   labelHit: boolean,
   keyword: LayoutFindDetail | null,
@@ -161,7 +163,6 @@ function rowRank(
   return keyword === null ? null : 3;
 }
 
-/** A region: its name, then an option, its state word, then a keyword. */
 function regionRank(
   nameHit: boolean,
   option: LayoutFindDetail | null,
@@ -175,7 +176,6 @@ function regionRank(
   return null;
 }
 
-/** What a region's result shows under its name: the text its rank matched. */
 function regionDetail(
   rank: number | null,
   option: LayoutFindDetail | null,

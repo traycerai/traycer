@@ -11,15 +11,11 @@ interface BlobState {
   readonly mediaType: string;
 }
 
-const blobState = vi.hoisted(() => ({
+const blobState = vi.hoisted<{ value: BlobState }>(() => ({
   value: {
     status: "loading",
     src: null,
     mediaType: "image/png",
-  } as {
-    status: "loading" | "ready" | "unavailable";
-    src: string | null;
-    mediaType: string;
   },
 }));
 

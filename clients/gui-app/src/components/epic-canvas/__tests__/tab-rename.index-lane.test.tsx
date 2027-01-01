@@ -114,7 +114,7 @@ vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
     },
   }),
 }));
-// A host with no plain terminal verbs, whose rename the mock below records.
+// In legacy mode the mutation mock above records the rename.
 vi.mock(
   "@/components/epic-canvas/canvas/use-terminal-tab-control",
   async (importOriginal) => ({

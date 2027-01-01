@@ -583,30 +583,16 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
   });
 
   it("a second reinstall attempt keeps the button mounted while it is in flight", async () => {
-    // `removalRepairable` used to read `removed || reinstall.isError` alone.
-    // The FIRST attempt never exposes the missing `isPending` term: `removed`
-    // stays true until the removal-state refetch lands, so the button
-    // survives on that alone regardless of `isError`. It takes a SECOND click
-    // to expose the hole - by then the refetch has landed (`removed: false`),
-    // and starting a new attempt resets `reinstall.isError` back to false the
-    // instant it goes pending. With `isPending` missing from the disjunction,
-    // every term is false and the whole cluster - the Button, its testid, its
-    // own inline spinner - unmounts for the length of the retry. The fix
-    // (`host-overview-panel.tsx`'s `removalRepairable`) adds
-    // `reinstall.isPending` back into the disjunction; without it, the
-    // `getByRole` lookup below the second click finds no button at all.
+    // The refetch clears the sentinel before this retry. Going pending
+    // clears isError, so isPending must keep the button mounted.
     const getRemovalState =
       vi.fn<() => Promise<{ readonly removedByUser: boolean }>>();
     getRemovalState.mockResolvedValueOnce({ removedByUser: true });
     getRemovalState.mockResolvedValue({ removedByUser: false });
     const clearRemoval = vi.fn((): Promise<void> => Promise.resolve());
 
-    // The SECOND convergeReady call is parked on this gate so the test can
-    // assert the retry is provably still in flight before letting it finish -
-    // the same manually-released-promise idiom
-    // `host-overview-mutations.test.tsx` uses for its arm-time-capture suite.
-    // The first call resolves immediately to a failure, exactly like the
-    // sibling test above.
+    // Fail immediately once, then hold the second convergence so the
+    // assertion observes a retry still in flight.
     let releaseSecondConverge: (() => void) | null = null;
     const secondConvergeGate = new Promise<void>((resolve) => {
       releaseSecondConverge = resolve;
@@ -670,10 +656,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     await waitFor(() => {
       expect(convergeReady).toHaveBeenCalledTimes(2);
     });
-    // The retry is provably still in flight - parked on the gate above, not
-    // merely fast enough to have already finished - and the button must
-    // still be in the DOM, disabled by `busy` (which includes
-    // `reinstall.isPending`).
+    // Pending also sets busy, disabling the mounted button.
     await waitFor(() => {
       const stillMounted = screen.getByRole<HTMLButtonElement>("button", {
         name: "Reinstall Traycer",

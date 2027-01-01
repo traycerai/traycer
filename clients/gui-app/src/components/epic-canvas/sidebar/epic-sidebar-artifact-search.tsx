@@ -6,12 +6,8 @@
  * trades the header row for the input rather than stacking a second row under
  * it. Typing into the focused tree enters the mode too; Escape leaves it.
  *
- * The affordance is gated on the Epic having ANY artifacts, and on nothing
- * else. It was once gated on holding at least ten, which hid it from most
- * Epics and read as a removed feature; whether nine artifacts are worth
- * filtering is the user's call, not this module's. Zero is not a judgement
- * call - there is nothing to match - so search is withheld only there. See
- * `useArtifactSearchAvailable`.
+ * See `useArtifactSearchAvailable`. Search requires an editable role
+ * and at least one artifact.
  *
  * While the mode is on, the input's DOM is portaled into the header's slot but
  * the component tree is unchanged - so the host query, same-scope retention,
@@ -318,13 +314,9 @@ function searchCanShowHits(search: ArtifactSearchResults): boolean {
 export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   const { epicId, tabId, searchQuery, debouncedQuery } = props;
   const showInput = props.searchOpen !== false;
-  // BOTH from the Epic session, and that is the point - these two were read
-  // from two different sources (the ambient client, and the app-wide
-  // addressable id beside it) and then used together: the id keys the scope
-  // signature AND binds every opened hit's tile for life. So during a re-point
-  // - when the sidebar stays interactive while only the canvas goes inert -
-  // this searched one machine and opened the results as tiles bound to
-  // another. One source makes them incapable of disagreeing.
+  // Use the session host for both search and tile binding. During a
+  // host switch the sidebar stays interactive and could otherwise open
+  // a hit on a different machine.
   const activeHostId = useEpicSessionHostId();
   const inputRef = useRef<HTMLInputElement>(null);
   const headerSlot = usePanelHeaderSearchSlot(tabId, ARTIFACTS_PANEL_ID);

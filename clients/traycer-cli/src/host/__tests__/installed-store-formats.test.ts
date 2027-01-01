@@ -106,7 +106,6 @@ describe("readInstalledFloorOperands", () => {
     ).resolves.toEqual({ version: null, storeFormats: null, provenance: null });
 
     const warnCall = logger.calls.find((call) => call.level === "warn");
-    expect(warnCall).toBeDefined();
     expect(warnCall?.message).toContain("could not read the install record");
   });
 
@@ -181,13 +180,8 @@ describe("readInstalledFloorOperands", () => {
   });
 
   it("still returns the version, with storeFormats: null and a warn, when the record's executablePath is missing", async () => {
-    // The regression this pins: `dirname(record.executablePath)` throws a
-    // TypeError for an `undefined` path - not something `HostInstallRecord`'s
-    // type allows, but exactly what a truncated or hand-edited install.json
-    // looks like on disk. An unguarded throw here used to escape
-    // `readInstalledFloorOperands` entirely and take down `host ensure`, a
-    // command whose whole job is converging a broken machine back to a
-    // working host.
+    // A truncated or edited install.json can omit the required path.
+    // dirname(undefined) would throw and prevent host ensure from repairing it.
     const malformedRecord = sampleRecord({ version: "1.7.2" });
     const { executablePath: _drop, ...withoutExecutablePath } = malformedRecord;
     mocks.readHostInstallRecordMock.mockResolvedValue(
@@ -200,7 +194,6 @@ describe("readInstalledFloorOperands", () => {
     ).resolves.toMatchObject({ version: "1.7.2", storeFormats: null });
 
     const warnCall = logger.calls.find((call) => call.level === "warn");
-    expect(warnCall).toBeDefined();
     expect(warnCall?.message).toContain(
       "could not read the installed tree's declaration",
     );

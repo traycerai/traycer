@@ -166,30 +166,7 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
   });
 
   it("the head minor names the canonical response; every line below it is frozen", () => {
-    // This assertion has now flipped six times, and the flips ARE the
-    // judgement the freeze rule exists to force. While an unreleased v8.0 sat
-    // above v7.0, v7.0 was pinned; collapsing that major made v7.0 the head and
-    // it tracked live again; opening a v7.1 for the auth-aware enablement
-    // fields pinned v7.0 to the REAL freeze
-    // (`providersListResponseSchemaV70`); removing those two fields removed
-    // that minor with them - they were its entire delta - so v7.0 was once
-    // again the only frozen line under a real v8.0; and now `cli-v1.3.0` /
-    // `host-v1.3.0` shipped that v8.0 from a branch cut before Antigravity
-    // landed on `main`, so v8.0 is frozen too (at
-    // `providersListResponseSchemaV80`) and v9.0 is the new head.
-    //
-    // The v7.0 PIN survived all five flips, which is the point: what freezes a
-    // line is another line opening above it, not which one. v9.0 is above both
-    // 7.0 and 8.0 now, and neither may drift back onto live just because the
-    // line immediately above it went away or was itself frozen in turn.
-    //
-    // The FIFTH flip opened `9.1` to publish the per-provider `autoJudge`, so
-    // 9.0 is frozen too and the head is no longer minor 0. That is why the head
-    // is now read through `latestMinor` instead of a hard-coded `versions[0]`:
-    // the assertion is about the HEAD naming live, and spelling the head as a
-    // literal made this test fail on a bookkeeping detail every single time the
-    // thing it actually guards behaved correctly.
-    //
+    // Use latestMinor so a new minor moves the check to the new head.
     // "A line that has STOPPED being the head still points at live" is the
     // defect being guarded, so both halves are asserted: the head names live,
     // and every line below it does not.
@@ -289,35 +266,11 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     expect(providerIdSchemaV70.options).toContain("huggingface");
   });
 
-  // The LIVE side had no guard. `EXPECTED_PROVIDER_ID_V70_OPTIONS` pins the
-  // frozen enum, so a stray id joining THAT is caught - but a 20th id joining
-  // the live enum failed nothing, and the v7-era reparse simply drops the row,
-  // so a provider disappears from anything reading through this shape with no
-  // signal anywhere.
-  //
-  // Dropping may well be the right answer for a provider a v7.0 client cannot
-  // represent. The point is that it must be a DECISION. Adding a harness now
-  // fails here until someone states, in this file, which side the new id
-  // belongs on.
+  // Classify every live provider ID so additions outside the v7.0 enum
+  // cannot silently disappear on downgrade.
   it("every live provider id is either in the v7.0 set or a stated post-v7.0 id", () => {
-    // THE STATED DECISION, which is what this test is for. `reasonix` is the
-    // first id added since the v1.2.0 tags shipped `providers.list@7.0`, and it
-    // belongs on the LIVE side only: a major-7 caller cannot represent it, so
-    // `providersListDowngradeV8ToV7` filters its row out and that caller simply
-    // does not see the provider. Dropping is the right answer here - the
-    // alternative, letting the id ride a released line, is the omp/huggingface
-    // incident - but it has to be a decision recorded here, not a diff nobody
-    // read.
-    //
-    // `antigravity` is the second such id and takes the same side for the same
-    // reason: v7.0 is still released, so nothing about a later addition makes
-    // it representable there.
-    //
     // Add the next id to this list at the same time you add it to
     // `providerIdSchema`, and only after deciding it cannot ride major 7.
-    //
-    // `commandcode` is the third, and the first after the 1.5.0 cut: it opened
-    // `providers.list` 10.0 over a frozen 9.2.
     const POST_V70_PROVIDER_IDS = [
       "reasonix",
       "antigravity",
@@ -332,13 +285,8 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
   });
 });
 
-// The version-manager fields ride the LIVE schema, which `providers.list@7.0`
-// now binds directly - the release collapsed the unreleased v8.0 that used to
-// carry them into v7.0. `providerCliStateSchemaV70Preimage` survives as the
-// PRE-IMAGE that the v6 -> v7 bridge and the compat suites parse through, not
-// as the v7.0 wire. These tests keep that contrast real: the same payload is
-// accepted by the live schema and loses the fields only when decoded through
-// the pre-image.
+// The v7 preimage lacks version-manager fields. It is separate from
+// both the released 7.0 schema and the live schema.
 describe("the v7.0 pin does not track the live shape forward", () => {
   it("drops the live provider-row fields (packId, managedVersions, nextRunBinary)", () => {
     const liveShapedRow = {
@@ -787,13 +735,8 @@ describe("providerManagedInstallStateSchemaV70Preimage pins the v7.0 arm and rea
 // set rather than contrasting it against a live schema that currently
 // accepts more.
 //
-// The real fifth field has since landed - `remoteSafe`, the marker that says a
-// headless login needs no loopback callback on the host - and the two-directional
-// contrast this comment was waiting for lives in
-// `provider-login-remote-safe-marker.test.ts`, which asserts both that the live
-// capability keeps it and that this frozen copy strips it. `biometric` stays
-// here on its own merit: it pins the KEY SET against any unknown key, which no
-// test written around one real field can do.
+// provider-login-remote-safe-marker.test.ts checks remoteSafe specifically.
+// Use biometric here to guard against arbitrary unknown keys.
 describe("providerLoginCapabilitySchemaV70 pins its four-key capability set", () => {
   it("strips an unmodeled capability key on parse instead of carrying it through", () => {
     const parsed = providerLoginCapabilitySchemaV70.parse({
@@ -815,17 +758,8 @@ describe("providerLoginCapabilitySchemaV70 pins its four-key capability set", ()
 // rejects the row, the caller filters it out, and the provider does not lose a
 // field - it DISAPPEARS for that client.
 //
-// That prediction has now come true twice. The (since removed) auth-aware
-// `enablementMode` / `enablementSource` pair was the first. `autoJudge` was the
-// second: it landed with the `auto` permission mode, was never added to the
-// destructure, and is `.optional()` - so the key is only on a row once a user
-// actually picks a judge, and a default install never reproduces it.
-//
-// Both times the guard was a fixture hand-written for one named field, which is
-// precisely why the second walked past: a per-field fixture only tests the field
-// its author had in mind. This derives the obligation from the two SCHEMAS'
-// key sets, so the NEXT field is caught by construction rather than by whoever
-// next reads the comment.
+// A fixture can omit autoJudge even though the host emits its default.
+// Derive the difference from both schemas to catch optional fields too.
 // WHY THIS DERIVES when the key-set pins at the top of this file are
 // emphatically hand-written: they are pinning a FROZEN shape, where deriving
 // from the live schema would track the very drift they exist to detect. This

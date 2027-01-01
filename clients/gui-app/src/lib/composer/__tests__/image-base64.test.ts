@@ -66,8 +66,7 @@ describe("bytesToBase64Async", () => {
   it("matches the sync helper for a 100 KiB pseudo-random buffer", async () => {
     const size = 100 * 1024;
     const bytes = new Uint8Array(size);
-    // A simple deterministic LCG rather than `crypto.getRandomValues` - fast,
-    // reproducible, and exercises every byte value across the buffer.
+    // Use a fixed seed for reproducibility.
     let seed = 0x2545f491;
     for (let index = 0; index < size; index += 1) {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;

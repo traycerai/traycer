@@ -77,7 +77,6 @@ describe("ROUTES_THE_POOL_NEVER_SERVES", () => {
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].find(([, methodRoute]) => methodRoute === route)?.[0];
       if (method === undefined) throw new Error(`no method routes ${route}`);
-      // A selected host of each kind: none, a computer, and the pool itself.
       for (const selectedHost of [null, personalRemoteEntry, poolEntry]) {
         const decision = decideHostRpcDispatch(
           method,
@@ -338,7 +337,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes the five pool-only streams, the environment graph's pages, the team guide, a computer's drafts and cloud drafts' files to the pool", () => {
+  it("routes the five pool-only streams, the environment graph's pages, the team guide, a computer's drafts, cloud drafts' files and artifact titles to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -362,6 +361,7 @@ describe("host RPC routing table", () => {
       "environment.configuration.guide.reset",
       "environment.configuration.guide.set",
       "environment.plainTerminals.subscribe",
+      "epic.getArtifactTitles",
     ]);
     expect(
       [
@@ -994,7 +994,6 @@ describe("decideHostRpcDispatch", () => {
     "host.work.items.read",
   ] as const;
 
-  /** `method` asked of `target` while the pool serves the app and has it. */
   function askWhilePoolServes(
     method: (typeof DASHBOARD_METHODS)[number],
     target: HostDirectoryEntry | null,

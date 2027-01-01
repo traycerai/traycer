@@ -139,7 +139,7 @@ const KNOWN_STRING = { status: "known", value: "epic-1" };
 const STALE_STRING = { status: "stale", value: "tab-1" };
 const UNAVAILABLE = { status: "unavailable" };
 
-// Field-for-field match with ticket 05's `SupportContextSnapshot`
+// Mirror the renderer's `SupportContextSnapshot` keys
 // (clients/gui-app/src/lib/support-context-registry.ts).
 const VALID_REGISTRY = {
   routeTemplate: KNOWN_STRING,
@@ -300,12 +300,10 @@ function submitWithEnvironment(environment: object) {
   });
 }
 
-/** Submits `section` as a `known` environment field. */
 function submitWithSection(section: object) {
   return submitWithEnvironment({ status: "known", value: section });
 }
 
-/** The full section with `patch` laid over it, for one bad field at a time. */
 function sectionWith(patch: object): object {
   return { ...FULL_ENVIRONMENT_SECTION, ...patch };
 }
@@ -1355,8 +1353,6 @@ describe("parseSupportSubmitReportRequest", () => {
     });
 
     it("rejects a non-string fileName or mimeType", () => {
-      // Build malformed payloads without type assertions: the parser takes
-      // `unknown`, so a Record with the wrong runtime types is enough.
       const badFileName: Record<string, unknown> = {
         fileName: 42,
         mimeType: "image/png",
@@ -1454,7 +1450,6 @@ describe("parseSupportSubmitReportRequest", () => {
     });
 
     it("rejects magic bytes that do not match the declared media type", () => {
-      // PNG magic declared as JPEG
       expect(() =>
         parseSupportSubmitReportRequest({
           ...VALID_FORM,

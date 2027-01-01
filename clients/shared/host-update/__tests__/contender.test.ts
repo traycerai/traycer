@@ -757,13 +757,8 @@ describe("withUpdateContender - canonical first-run boundary", () => {
 
   it("preserves the callback for a retained terminal record without selecting a schema-v2 executor", async () => {
     const hostHomeDir = await freshHome();
-    // `completedAt` must be INSIDE `TERMINAL_ATTEMPT_RETENTION_MS` for this
-    // record to be "retained" at all, which is what the test name claims. It
-    // was previously a fixed `2026-01-01`, i.e. months past a seven-day
-    // retention - harmless only for as long as `pruneTerminalAttemptRecord` had
-    // no production caller. Now that attempt-store open prunes, an expired
-    // fixture would be legitimately deleted and the survival assertion below
-    // would be asserting that retention does NOT work.
+    // Keep completedAt within TERMINAL_ATTEMPT_RETENTION_MS because
+    // opening the attempt store prunes expired records.
     const terminal = record({
       phase: "complete",
       execution: "terminal",
@@ -783,15 +778,8 @@ describe("withUpdateContender - canonical first-run boundary", () => {
   });
 
   describe("terminal-attempt retention is enforced at attempt-store open", () => {
-    // Codex round 3, P2. `pruneTerminalAttemptRecord` had no production caller,
-    // so `TERMINAL_ATTEMPT_RETENTION_MS` was dead policy: a terminal attempt
-    // that no newer attempt replaced survived forever and `host.status` kept
-    // projecting it, so the Overview could show an old failure indefinitely.
-    //
-    // Wired at lock acquisition because that is the ONLY place it can go: prune
-    // is handle-bound, and a handle exists here and on no read path - the very
-    // surface that exposes the stale record is structurally unable to expire
-    // it.
+    // Prune expired records at lock acquisition because status reads
+    // lack the lock handle required by `pruneTerminalAttemptRecord`.
     const EXPIRED_MS = TERMINAL_ATTEMPT_RETENTION_MS + 60_000;
 
     it("removes a terminal record older than the retention window", async () => {
@@ -1362,8 +1350,7 @@ describe("withSupervisorRelaunchContender - the parked-record admission exemptio
     // restarting` is a legal edge, and `preparing` covers pre-placement
     // states. `continuationPhaseOrderRejected` is what carries it for a
     // `resume-apply` record, and this is the pin the admission actually
-    // depends on. (Cold review B found the citation naming the wrong
-    // function.)
+    // depends on.
     //
     // The `null`-continuation case falls through to `false` here and is NOT
     // guarded by this package at all - what forbids it is that all three
@@ -1773,11 +1760,8 @@ describe("withSupervisorRelaunchContender - the parked-record admission exemptio
         ["runtime-repair-maintenance", "refuse"],
         ["service-maintenance", "refuse"],
         ["desktop-activation-maintenance", "refuse"],
-        // `uninstall-maintenance` and `desktop-install-maintenance` are
-        // absent on purpose: they admit every unheld nonterminal record,
-        // parks included, and have their own describe below.
-        // `recovery-maintenance` is absent for the same reason (`allow` by
-        // base disposition).
+        // Host uninstall, desktop install and recovery admit unheld parks.
+        // Desktop login-item uninstall refuses them in its own test.
         ["legacy-update-shadow", "yield"],
       ] as const) {
         let callbackCalls = 0;
@@ -2168,7 +2152,7 @@ describe("withUpdateContender - fail closed record reads", () => {
     ],
   ] as const)(
     "refuses a %s record without invoking the callback",
-    async (_label, bytes) => {
+    async (expectedKind, bytes) => {
       const hostHomeDir = await freshHome();
       await writeRecord(hostHomeDir, bytes);
       let callbackCalls = 0;
@@ -2183,9 +2167,7 @@ describe("withUpdateContender - fail closed record reads", () => {
 
       expect(outcome.kind).toBe("record-fail-closed");
       if (outcome.kind !== "record-fail-closed") return;
-      expect(outcome.record.kind).toBe(
-        _label === "unsupported-version" ? "unsupported-version" : "corrupt",
-      );
+      expect(outcome.record.kind).toBe(expectedKind);
       expect(callbackCalls).toBe(0);
     },
   );
@@ -2546,12 +2528,8 @@ describe("withUpdateExecutorCompletionSegment / ExecutorCompletionSession.comple
     return current;
   }
 
-  // This local shape mirrors the exported, publicly-constructible
-  // `ExecutorCompletionObservation` - the argument to
-  // `completeUpdateExecutorCompletionSession()`. It is declared locally
-  // rather than imported only so the malformed-owner cast below has a named
-  // target type in this file; the type itself is not what production keeps
-  // private (that is the completion scope/session, not the evidence shape).
+  // Give the malformed-owner cast a local name for the private
+  // ExecutorCompletionObservation shape.
   interface CompletionEvidenceInput {
     readonly expected: {
       readonly attemptId: string;

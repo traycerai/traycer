@@ -5,30 +5,12 @@
  *
  * ## Why this suite exists
  *
- * `resetAllPlanes` (`runtime/epic-replica-runtime.ts`), reached whenever the
- * state lane delivers a snapshot with `basis: "authorityEpochChanged"` (or
- * the status lane observes the same epoch move), used to call
- * `control.beginFreshCycle()`. That method resets `hostTransportStatus` /
- * `recordsTransportStatus` back to `"connecting"` WITHOUT closing either
- * socket - but an authority-side replacement does not close the sockets at
- * all, it replaces the replica underneath them. A `StreamSession` that is
- * already `open` never re-reports `open`, so both legs sat on `"connecting"`
- * for the rest of the session and `deriveEpicSyncPillState` derived
- * `"reconnecting"` over a link that was never actually down - the staging
- * "Still reconnecting…" pill (2026-09-04).
- *
- * The fix: `resetAllPlanes` now calls `control.beginAuthorityReplacementCycle()`
- * instead, which resets the per-cycle proofs (snapshot freshness, cloud-sync
- * freshness, migration, fetch error) but leaves both transport legs, the
- * aggregate, `hasConnectedOnce` and `cloudSyncStatus` exactly as the sessions
- * last reported them. `requestFreshSnapshot()` - the CLIENT-driven redial -
- * still uses `beginFreshCycle()`, because it closes and reopens the lane
- * transports itself, so resetting to `"connecting"` there is honest: the
- * legs really do go away and have to report `"open"` again.
- *
- * This suite pins both halves: the authority-replacement path that must keep
- * the legs, and the client-redial path that must still reset them, so a
- * future edit cannot "simplify" one into the other.
+ * Open sessions never repeat their open event. An in-band authority change
+ * must preserve both legs, aggregate status, hasConnectedOnce and cloud
+ * status or the pill can stay stuck reconnecting.
+ * beginAuthorityReplacementCycle clears freshness and migration state but
+ * keeps INCOMPATIBLE errors. requestFreshSnapshot uses beginFreshCycle
+ * because it closes and reopens both sockets.
  */
 import { describe, expect, it } from "vitest";
 import type { OpenedStoreForTest } from "../test-support/open-store-for-test";
@@ -107,13 +89,8 @@ describe("an authority-epoch replacement over open lanes keeps both transport le
     expect(pillStateOf(opened)).toBe("synced");
     const bindingVersionBefore = opened.bindingVersion;
 
-    // The replacement itself: NO transport event accompanies it - the
-    // sockets stay exactly as they are, and only the two lanes' next
-    // snapshots carry the new epoch. Status first, as the real host sends
-    // it: `foldAuthorityEpoch` on the status snapshot is what actually fires
-    // the replacement (`epic-status-lane-adapter.ts`), and the state
-    // snapshot's own replacement request coalesces into the same one because
-    // both name the same transition token.
+    // Status arrives first and triggers replacement without a socket event.
+    // State reports the same transition token, so both requests coalesce.
     rig.deliverStatusSnapshot("authority-epoch-2", EDITOR_OF_LIVE_TASK);
     rig.deliverStateSnapshot("authority-epoch-2", "authorityEpochChanged", 1);
     await settle(rig.handle);
@@ -123,20 +100,11 @@ describe("an authority-epoch replacement over open lanes keeps both transport le
     // above being silently ignored as duplicates.
     expect(replaced.bindingVersion).toBe(bindingVersionBefore + 1);
 
-    // THE REDDENING ASSERTIONS. Before the fix, `resetAllPlanes` called
-    // `control.beginFreshCycle()`, which reset both legs to `"connecting"`
-    // even though neither socket closed - an already-open `StreamSession`
-    // never re-reports `"open"`, so these two stayed `"connecting"` for the
-    // rest of the session and the pill derived `"reconnecting"` over a link
-    // that was never actually down (the staging "Still reconnecting…" pill,
-    // 2026-09-04).
     expect(replaced.hostTransportStatus).toBe("open");
     expect(replaced.recordsTransportStatus).toBe("open");
     expect(replaced.hasConnectedOnce).toBe(true);
     expect(replaced.snapshotLoaded).toBe(true);
     expect(pillStateOf(replaced)).toBe("synced");
-    expect(pillStateOf(replaced)).not.toBe("reconnecting");
-    expect(pillStateOf(replaced)).not.toBe("connecting");
 
     rig.handle.dispose();
   });
@@ -158,22 +126,16 @@ describe("a client-driven requestFreshSnapshot still resets the legs, because it
     rig.handle.store.getState().requestFreshSnapshot();
     await settle(rig.handle);
 
-    // The CONTRAST: this path genuinely closes and reopens the sockets, so
-    // resetting to "connecting" is honest here - unlike the authority
-    // replacement above, these legs really do have to report `"open"` again.
     const redialing = rig.handle.store.getState();
     expect(redialing.hostTransportStatus).toBe("connecting");
     expect(redialing.recordsTransportStatus).toBe("connecting");
     expect(redialing.hasConnectedOnce).toBe(false);
 
-    // The factories were re-invoked by `openTransport()` - a redial that
-    // reused the old (now-closed) socket's callbacks would silently do
-    // nothing, and this is the assertion that catches that.
+    // Reusing the closed sockets’ callbacks would make the redial ineffective.
     expect(rig.statusFactoryInvocations()).toBe(2);
     expect(rig.stateFactoryInvocations()).toBe(2);
 
-    // Drive the NEWLY captured callbacks - the rig always holds the latest
-    // ones - back to open, exactly as a real reconnect would.
+    // The rig drives the latest callbacks.
     rig.openLaneSockets();
     rig.deliverStatusSnapshot("authority-epoch-1", EDITOR_OF_LIVE_TASK);
     rig.deliverStateSnapshot("authority-epoch-1", "cold", 1);

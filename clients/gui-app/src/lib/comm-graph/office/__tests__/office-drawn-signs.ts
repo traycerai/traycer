@@ -35,7 +35,6 @@ import type {
 import { OFFICE_TILE } from "@/lib/comm-graph/office/office-types";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 
-/** One sign that has to be there. */
 interface DueSign {
   /** For a fault. */
   readonly name: string;

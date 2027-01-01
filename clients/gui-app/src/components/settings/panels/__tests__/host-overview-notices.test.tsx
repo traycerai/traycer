@@ -1,17 +1,6 @@
-// The notices strip (`host-overview-notices.tsx`) that replaced the
-// Status tab and the header's live update pill/phone strip. Three layers,
-// tested at the layer that actually decides the thing:
-//  - pure model (`host-overview-status-model.ts`): `inFlightUpdateKind`,
-//    `describeHostOfflineNotice`;
-//  - standalone components, rendered with hand-built props rather than
-//    through the whole panel, for a mechanism a single component owns
-//    (the answer card's quiet answers and in-flight hiding, Check now's
-//    in-flight hiding on the version list, the destructive-styled force
-//    controls);
-//  - the full panel, through the same harness `host-overview-tabs.test.tsx`
-//    uses, for a decision only the panel makes (the strip's placement and
-//    absence on every tab, the drain-gate/operation-card "one wait" rule,
-//    the completion acknowledgement living above the tabs entirely).
+// Test notice logic in the model and individual controls in isolation.
+// Only the full panel decides placement across tabs, hides the drain gate
+// when the host reports its own wait and handles completion above the tabs.
 
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
@@ -280,7 +269,7 @@ describe("describeHostOfflineNotice", () => {
     );
   });
 
-  it("drops the phase clause entirely when nothing was in flight (complete/failed/quiet, and no view at all)", () => {
+  it("omits the phase clause for a completed update or an absent view", () => {
     expect(
       describeHostOfflineNotice({
         hostName: "host-a",
@@ -470,6 +459,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           cliBinaryPath: "/home/u/.local/bin/traycer",
           cliVersion: "1.2.0",
           requiredCliVersion: "1.3.0",
+          needsNewerApp: false,
           desktopUpdate: null,
           hostName: "host-a",
         }),
@@ -594,6 +584,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
       cliBinaryPath: "/home/u/.local/bin/traycer",
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: null,
       hostName: "host-a",
     });
@@ -1112,7 +1103,7 @@ afterEach(() => {
 });
 
 describe("the notices strip: on every tab, not just one", () => {
-  it("shows the operation card on the default Installation tab and still after switching to Ports, with no pill or strip testid anywhere", async () => {
+  it("shows the operation card on the default Overview tab and keeps it visible on Ports without a pill", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -1387,7 +1378,7 @@ describe("the offline notice: gated on unreachable-for-a-reason-other-than-resta
 });
 
 describe("the auto-update row — no longer a caption on the version card; the switch sits directly below the answer card on Updates", () => {
-  it("shows on for an auto-policy host, off for a manual one, once Updates is selected", async () => {
+  it("shows the switch on for an auto-policy host when Updates is selected", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -1888,8 +1879,6 @@ describe("regression: activation debt does not narrate 'restart host to finish' 
     scopeOverrides.current = scopeFrom("host-a", fixture, {});
     renderPanel();
 
-    // The operation card is in the notices strip, visible on the default
-    // (Installation) tab already — it does not wait for Updates to mount.
     const card = await screen.findByTestId("host-overview-operation-card");
     expect(card.textContent).toContain(
       "Update installed — restart host to finish",

@@ -13,11 +13,6 @@ import { OutcomeLine } from "./request-shell";
 
 type NoticeAgent = NonNullable<TraycerNoticeSummary["agent"]>;
 
-/**
- * What Traycer told the agent, outside a person's answers: one notice is a
- * line that says what happened, and several in a row are one line that opens
- * to a line each. A notice opens to the whole text the agent was given.
- */
 export function TraycerNotices(props: {
   readonly message: ChatMessage;
 }): ReactNode {

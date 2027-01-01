@@ -1,13 +1,6 @@
-/**
- * Hydration race regression guard.
- *
- * `WindowsBridgeProvider` registers a one-shot hydration promise with
- * the reconciler at module load. Until the promise resolves, the
- * reconciler must NOT mutate `stripOrder` in response to source-store
- * changes - otherwise the persisted strip refs get filtered out before
- * the desktop snapshot's epic / draft data lands, then re-appended in
- * snapshot order, scrambling the user's tab arrangement on restart.
- */
+// Wait for the desktop snapshot before reconciling source changes.
+// Empty epic and draft stores would drop persisted refs, then restore
+// them in snapshot order and scramble the user's tabs on restart.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   __resetTabSyncCoordinatorForTesting,

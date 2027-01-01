@@ -1,13 +1,9 @@
-// The Overview re-provides a scoped STREAM binding beside its unary one (for
-// the Data & migration group), and the real hook reads `useAuthService` -
-// which this suite deliberately does not stand up. `null` keeps the panel on
-// the ambient stream, the arrangement every assertion below already assumed.
+// Use the ambient stream. The real scoped hook requires useAuthService.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
 
-// Same boundary as the sibling Overview suites: mock `useHostScope` and
-// `@/lib/host`'s `useHostBinding` rather than standing up a host runtime.
+// Stub scope and binding to avoid starting a host runtime.
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
@@ -101,22 +97,8 @@ import {
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { LOCAL_LIVENESS_PROOF_MS } from "@/lib/host/fleet-update/fleet-update-view";
 
-/**
- * The selected-Overview lifecycle-gate matrix.
- * The Overview used to build its update
- * projection with `freshUntilMs: Infinity` / `nowMs: dataUpdatedAt` /
- * `connected: true` — three ways of asserting a retained read is current — so
- * a host that reported `downloading` and then went unreachable stayed
- * `downloading` FOREVER: `holdsLifecycleGate` never released, an open restart
- * confirmation closed itself, and the Doctor bridge's restart route stayed
- * refused, on a host whose only way back was the restart being blocked.
- *
- * The fix (`observationFromCanonicalRead`, exercised directly in
- * `canonical-status-observation.test.ts`) makes the deadline DERIVED from the
- * read's own health. This file is the integration proof at the seam the
- * proof asked for: the real `HostOverviewPanel`, mounted, reading a real
- * `HostClient`.
- */
+// Derive freshness from read health. A retained download must not block
+// the restart needed to recover an unreachable host.
 
 const ALL_OVERVIEW_METHODS = [
   "host.status",
@@ -130,13 +112,7 @@ const ALL_OVERVIEW_METHODS = [
   "diagnostics.logs.tail",
 ] as const;
 
-/**
- * A local base `HostControllerStatus`, built here rather than imported: the
- * support module's own `NOT_INSTALLED_CONTROLLER_STATUS` is private to it (not
- * exported), by design — each suite owns the shape it needs rather than
- * sharing a mutable fixture that would let one suite's assumptions leak into
- * another's.
- */
+// Keep this mutable fixture local to isolate suite assumptions.
 const LOCAL_CONTROLLER_STATUS_BASE: HostControllerStatus = {
   download: null,
   mutation: null,
@@ -171,12 +147,7 @@ function scopeFrom(
   };
 }
 
-/**
- * A host binding whose `directory` answers with an empty listing and inert
- * change subscription — this suite never asserts on the directory itself,
- * only on the fact that `HostRestartSessions` can mount beneath it without
- * throwing.
- */
+// HostRestartSessions needs a directory even though these tests ignore it.
 function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,
@@ -201,10 +172,7 @@ function makeRunnerHost(
     workspaceFolderPickerPaths: undefined,
     hasLocalHost: undefined,
     traycerCli: undefined,
-    // Every existing test in this suite passes no management, which leaves
-    // the record leg inert (`useRunnerHostOrNull()?.hostManagement ?? null`
-    // resolves to `null`) — that behaviour must not change for them. Only the
-    // record-leg pins below pass one.
+    // Omit management to keep the local record out of wire-only tests.
     hostManagement,
   });
 }
@@ -225,21 +193,13 @@ function renderPanel(hostManagement: IHostManagement | undefined): void {
   );
 }
 
-// Same as `renderPanel`, but keeps the `QueryClient` reachable across a
-// `rerender` so a later mutation of `scopeOverrides.current` (an unusable
-// scope, say) is observed against the SAME cache — the retained-response
-// path this file's (c)/(c2) tests exist to prove can only fire if the query's
-// cached data survives the scope change instead of being torn down with it.
+// Reuse the query cache so data survives a scope change.
 function renderPanelPersistent(): { rerender: () => void } {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
   const runnerHost = makeRunnerHost(undefined);
-  // A fresh element on every call, not a captured/reused one: React bails out
-  // of re-rendering a subtree entirely when the SAME element reference is
-  // passed to `rerender` twice (`current.memoizedProps === pendingProps`), so
-  // reusing one `tree` value here would silently stop `useHostScope()` (and
-  // therefore `scopeOverrides.current`) from ever being re-read.
+  // Build fresh JSX so React re-reads the scope on every rerender.
   const buildTree = (): ReactNode => (
     <QueryClientProvider client={client}>
       <RunnerHostProvider runnerHost={runnerHost}>
@@ -564,8 +524,8 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
       scopeOverrides.current = scopeFrom("host-a", fixture);
       renderPanel(undefined);
 
-      // Let the initial read settle before asserting the negative — otherwise
-      // a false "not disabled" could just mean the query has not resolved yet.
+      // An enabled button alone could mean the initial status is pending.
+      // Wait for the control to mount before checking it.
       await screen.findByTestId("host-overview-edit-name");
       await waitFor(async () => {
         expect(await editNameDisabled()).toBe(false);
@@ -595,17 +555,8 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
   });
 
   it("(d2) a pre-@1.3 peer's COARSE 'updating' marker releases the gate once the read goes unhealthy — the retained wire field must not outlive the projection's demotion", async () => {
-    // (c) for the coarse leg. The pre-@1.3 fallback used to read the RAW
-    // `view.updateProgress.state` off the retained response, which TanStack
-    // keeps verbatim across a failed background refetch - so an old host whose
-    // updater crashed mid-swap (marker left at `updating`, nothing alive to
-    // clear it) locked Restart for as long as the response was retained. The
-    // fallback now reads the PROJECTED kind, which `projectFleetUpdateView`
-    // demotes to `unknown` on an unhealthy read.
-    //
-    // Falsification: put `view.updateProgress?.state === "updating"` back in
-    // `host-overview-panel.tsx`'s `updateInFlight` fallback and the second
-    // assertion goes red while (d) above stays green.
+    // Failed refetches retain the pre-@1.3 updating marker. Use the projected
+    // state so a stale marker cannot lock Restart after an updater crash.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let statusCalls = 0;
     const fixture = buildOverviewHostFixture({
@@ -628,7 +579,6 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel(undefined);
 
-    // Healthy read: the released behaviour, gate HOLDS (same as (d)).
     await waitFor(async () => {
       expect(await editNameDisabled()).toBe(true);
     });
@@ -665,95 +615,48 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel(undefined);
 
-    // The first, healthy read: active, gate HOLDS. Restart is refused, so it
-    // cannot yet be opened — proving the eventual open below is caused by the
-    // read going unhealthy, not by some other path.
+    // Establish the initial refusal before the read fails.
     await waitFor(async () => {
       expect(await editNameDisabled()).toBe(true);
     });
     expect(await restartMenuAriaDisabled()).toBe("true");
-    // The scope stays USABLE throughout this test (only the read itself goes
-    // unhealthy below), so the notices strip's operation card stays on
-    // screen the whole time — unlike (c2), where the scope itself goes
-    // unusable and the offline notice replaces it instead.
+    // Scope stays usable here, so the card remains visible.
     expect(
       (await screen.findByTestId("host-overview-operation-phase")).textContent,
     ).toBe("Downloading update to v2.1.0");
-    // Close the menu before advancing time — leaving a Radix dropdown open
-    // across an unrelated state change is not part of what this test proves.
+    // Close the Radix menu before the unrelated state change.
     fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
     await waitFor(() => {
       expect(screen.queryByTestId("host-overview-restart")).toBeNull();
     });
 
-    // `host.status` polls every 10s (`host-method-policy-table.ts`). Advance
-    // past it so the SAME query refetches and fails, retaining the last
-    // (active) response as TanStack does on a background refetch error.
+    // Cross the 10 s poll boundary. A failed refetch retains active data.
     await vi.advanceTimersByTimeAsync(11_000);
 
-    // THE FIX: the read is now unhealthy (isError), so
-    // `observationFromCanonicalRead` stamps an already-expired deadline and
-    // `projectFleetUpdateView` demotes to `unknown` — `holdsLifecycleGate`
-    // releases even though the retained payload still says "downloading".
     await waitFor(async () => {
       expect(await editNameDisabled()).toBe(false);
     });
     expect(await restartMenuAriaDisabled()).not.toBe("true");
-    // THE DISCRIMINATING CHECK, now visible on the card itself rather than on
-    // a since-deleted header pill: the retained view genuinely demoted to
-    // `kind: "unknown"` — `describeUpdateOperation`'s phrase table marks a
-    // demoted view "Last seen: …", which is a DIFFERENT sentence than the
-    // live one above, not merely the same words re-rendered. A view that
-    // stayed (wrongly) "live" here would still read "Downloading update to
-    // v2.1.0" with no "Last seen:" prefix.
+    // Only the demoted card adds the Last seen prefix.
     expect(
       screen.getByTestId("host-overview-operation-phase").textContent,
     ).toBe("Last seen: Downloading update to v2.1.0");
 
-    // Open the restart confirmation NOW THAT the gate has released, and prove
-    // it STAYS open — the render-time close at `anyPending && !ownDispatch`
-    // must not re-fire once the gate is genuinely released. The menu from
-    // the check above is still open; click its Restart item directly.
+    // The previous check left the menu open. Restart should stay open
+    // once the gate releases, despite the pending-operation close rule.
     fireEvent.click(screen.getByTestId("host-overview-restart"));
     await screen.findByTestId("confirm-destructive-dialog");
 
-    // Advance more polling ticks (all of which keep failing) to prove this is
-    // a STABLE release, not a one-tick flicker that the next failed poll
-    // would re-lock and re-close.
+    // Later failures must not close the dialog again.
     await vi.advanceTimersByTimeAsync(11_000);
     await vi.advanceTimersByTimeAsync(11_000);
     expect(screen.getByTestId("confirm-destructive-dialog")).toBeTruthy();
   });
 
   it("(c2) THE DEFECT ITSELF, unusable-scope leg — a retained active status whose SCOPE turns unusable must demote the SAME way an unhealthy read does", async () => {
-    // A DELIBERATE DEVIATION from (c)'s shape, recorded here rather than left
-    // implicit: `usable` gates the whole header-actions cluster on its own
-    // (`host-overview-panel.tsx`, `nameAction = !usable ? null : …` and
-    // `headerActions` a few lines below it) — a rule that predates this
-    // ticket and is correct on its own terms, a host this page cannot reach
-    // should not offer to rename or restart it. So once the scope goes
-    // unusable, `host-overview-edit-name` and `host-overview-restart` do not
-    // become ENABLED, they disappear entirely, and there is no control left to
-    // click to reopen a restart confirmation with. (c)'s "already open dialog
-    // stays open" shape does not carry over to this leg for that reason: there
-    // is no surface here that is gated by `holdsLifecycleGate` alone without
-    // also being gated by `usable`.
-    //
-    // The location changed, not whether it is guarded: the notices
-    // strip only draws `HostOverviewOperationCard` while `!offline`
-    // (`host-overview-panel.tsx`'s `operationShown`), and `offline` follows
-    // `!usable` directly — so once the scope goes unusable the card is
-    // withdrawn OUTRIGHT and the offline notice becomes the strip's only
-    // wording, carrying the same retained phase itself
-    // (`describeHostOfflineNotice`). That withdrawal is unconditional on
-    // `usable` alone, which is what isolates the wiring gap the coordinator
-    // flagged: if `hasLiveSource` were hard-coded `true` at the
-    // `observationFromCanonicalRead` call site instead of carrying `usable`,
-    // the demotion below would silently fail — but the operation card would
-    // still be gone either way, because THIS gate never looked at the
-    // observation's liveness in the first place. The assertion that isolates
-    // the wiring gap is therefore the offline notice's own text below, not a
-    // side-by-side card comparison.
+    // An unusable scope independently removes the controls and, in this
+    // case, replaces the operation card with the offline notice. Neither
+    // disappearance proves the retained view was demoted.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -767,8 +670,6 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture);
     const panel = renderPanelPersistent();
 
-    // Healthy AND usable: gate holds, exactly like (a)/(c), and the card
-    // reads the LIVE sentence — no "Last seen:" prefix.
     await waitFor(async () => {
       expect(await editNameDisabled()).toBe(true);
     });
@@ -781,24 +682,15 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
       (await screen.findByTestId("host-overview-operation-phase")).textContent,
     ).toBe("Downloading update to v2.1.0");
 
-    // Nothing about the READ changes — same handler, same cached response, no
-    // new error. Only the SCOPE stops being usable, the way a negotiated
-    // `@1.3` peer going unreachable would leave it: `client` unchanged so the
-    // query key is unchanged and the retained data survives, but
-    // `isHostScopeUsable(scope.status)` now reads false.
+    // Change only scope usability. Keep the client, query key and cached
+    // response, without introducing a read error.
     scopeOverrides.current = {
       ...scopeFrom("host-a", fixture),
       status: "unreachable",
     };
     panel.rerender();
 
-    // THE FIX: the retained attempt demotes to "last known" the moment the
-    // scope stops being usable, exactly as it does when the READ itself turns
-    // unhealthy in (c) — same predicate, different input. The Status tab
-    // withholds the update card entirely once the host can't be reached (the
-    // offline notice is the tab's ONLY unreachable wording then, and it
-    // carries the retained phase itself), so the retained "Last seen: …"
-    // sentence now lives there rather than on `host-overview-operation-card`.
+    // The offline notice carries the retained phase.
     await waitFor(() => {
       expect(
         screen.getByTestId("host-overview-offline-notice").textContent,
@@ -808,44 +700,25 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     });
     expect(screen.queryByTestId("host-overview-operation-phase")).toBeNull();
 
-    // And the orthogonal rule holds too: an unusable scope withdraws the
-    // controls rather than merely disabling them.
+    // An unusable scope withdraws controls entirely.
     expect(screen.queryByTestId("host-overview-edit-name")).toBeNull();
     await openHostHeaderMenu();
     expect(screen.queryByTestId("host-overview-restart")).toBeNull();
     expect(screen.queryByTestId("host-overview-run-doctor")).toBeNull();
 
-    // `describeLastSeenUpdateClause` (the offline notice's clause) reads the
-    // live kind OR a retained `lastKnownKind` through the identical phrase
-    // table, so its text alone does not distinguish a genuinely demoted view
-    // from one that stayed live — and the surface that USED to make that
-    // distinction (the header pill's own table, "Last seen: updating" vs.
-    // "Downloading…") no longer exists: the pill was deleted outright, and the
-    // operation card that still carries a demoted-vs-live table is itself
-    // withdrawn here by the `offline` gate above. The demotion mechanism
-    // itself stays covered independent of this scenario — see
-    // `inFlightUpdateKind`'s retained-view cases in
-    // `host-overview-notices.test.tsx`, and (c) above, where the
-    // scope stays usable and the operation card's own "Last seen: …" phrasing
-    // is directly visible.
+    // Offline text uses the same phrases for live and lastKnownKind.
+    // Check demotion separately in host-overview-notices.test.tsx and
+    // in the usable-scope case above, where the card distinguishes them.
   });
 
   it("(c3) an open restart confirmation CLOSES when the scope turns unusable — the withdrawal of the Restart control, one commit late", async () => {
-    // `host-overview-panel.tsx`: `if (!usable && restartConfirm ===
-    // "cooperative") closeRestartConfirm();`. The control that OPENS this dialog is
-    // already withdrawn on `!usable` (c2's own assertion), but a confirmation
-    // opened while the scope was still usable is not touched by that
-    // withdrawal — answered, it would dispatch `host.restart` over a client
-    // the scope no longer vouches for. Falsification: comment out that `if`
-    // in the panel and the final `waitFor` below goes red while the dialog
-    // stays on screen.
+    // Removing Restart cannot close an existing confirmation. Close it
+    // explicitly to avoid dispatch on a client the scope no longer trusts.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
       overrideHandlers: {
-        // No active attempt (`updateOperation: null`) and no coarse marker,
-        // so the lifecycle gate is released and Restart is enabled from the
-        // first render.
+        // No update or coarse marker blocks Restart initially.
         "host.status": () => statusWith(null, undefined),
       },
     });
@@ -859,15 +732,10 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     fireEvent.click(screen.getByTestId("host-overview-restart"));
     await screen.findByTestId("confirm-destructive-dialog");
 
-    // Control: rerendering with the scope still usable keeps the dialog
-    // open — otherwise the assertion below would prove nothing about
-    // `usable` specifically.
+    // Rule out rerendering alone as the cause of dismissal.
     panel.rerender();
     expect(screen.getByTestId("confirm-destructive-dialog")).toBeTruthy();
 
-    // THE FIX: the scope turns unusable — same predicate (c2) demotes the
-    // operation card on — and the already-open confirmation closes, one
-    // commit late with the controls that open it.
     scopeOverrides.current = {
       ...scopeFrom("host-a", fixture),
       status: "unreachable",
@@ -920,18 +788,12 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
     });
     renderPanel(management);
 
-    // Falsifies: `recordObservationView` reaching its qualified-stale arm
-    // instead of the live `restarting` one for a fresh, valid `live` proof —
-    // or the panel still calling `projectFleetUpdateView` directly with no
-    // `localAttempt` leg at all.
     await waitFor(() => {
       expect(
         screen.getByTestId("host-overview-operation-phase").textContent,
       ).toContain("Restarting host");
     });
     expect(screen.getByRole("progressbar")).toBeTruthy();
-    // The gate holds exactly as it would for a live WIRE `restarting`
-    // (matrix case (a)) — same predicate, this time fed by the record.
     await waitFor(async () => {
       expect(await editNameDisabled()).toBe(true);
     });
@@ -963,9 +825,7 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
     });
     renderPanel(management);
 
-    // Falsifies: `localLivenessProofHolds` checking only the stamp's age and
-    // dropping the `liveness !== "live"` guard — an `interrupted` verdict, no
-    // matter how fresh its stamp, must never reach the live `restarting` arm.
+    // A fresh timestamp cannot make an interrupted attempt live.
     await waitFor(() => {
       expect(
         screen.getByTestId("host-overview-operation-phase").textContent,
@@ -978,23 +838,9 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
   });
 
   it("INTEGRATION: the lifecycle gate releases on the renderer TICK, host.status failing throughout and the scope itself unreachable", async () => {
-    // The pin that needs the MOUNTED Overview
-    // rather than the pure projector: `fleet-update-view.test.ts` supplies
-    // `nowMs` directly and can never observe whether the panel is feeding it
-    // from a real ticking clock. Falsifies: wiring the panel's `nowMs` from
-    // `statusQuery.dataUpdatedAt` (or any other clock that stops advancing
-    // once `host.status` starts failing) instead of the 1s `useNowMs` tick —
-    // with either of those, this pin's second `waitFor` never resolves and
-    // the test times out still reading "Restarting host".
-    //
-    // The scope is UNREACHABLE throughout, which the suite's own (c2) pin
-    // proves withdraws `host-overview-edit-name` / the overflow menu entirely
-    // rather than merely disabling them — so `editNameDisabled()` cannot be
-    // this pin's observable. The card itself stays reachable independent of
-    // `usable` (also (c2)), and its phase sentence is exactly
-    // `holdsLifecycleGate`'s input run through `describeUpdateOperation`, so
-    // the sentence flipping from the live copy to "Last seen: …" is a
-    // gate-only observable and the one this pin asserts on.
+    // Mount the panel to verify expiry via its one-second record clock.
+    // dataUpdatedAt stops on failed reads. With an unreachable scope the
+    // controls disappear, so observe the phase on the card.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const fixture = buildOverviewHostFixture({
@@ -1011,12 +857,8 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
       scopeOverrides.current = {
         ...scopeFrom("host-a", fixture),
         status: "unreachable",
-        // The Status tab withholds the offline notice (and shows the update
-        // card instead) only while the health word already reads
-        // "Restarting…" - the same word this scope's own restart is
-        // narrating. Without this the default fixture health ("online") made
-        // the tab treat this restart as an ordinary disconnect and draw the
-        // offline notice over the operation card this pin is about.
+        // Restarting health keeps the card visible while unreachable. Default
+        // online health would show the offline notice instead.
         host: hostScopeOptionFixture({
           hostId: "host-a",
           isLocalMachine: true,
@@ -1049,10 +891,8 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
         ).toContain("Restarting host");
       });
 
-      // No new publication lands (`getHostControllerStatus` answers once;
-      // `staleTime: Infinity` keeps the query event-sourced, not re-read) and
-      // `host.status` keeps failing throughout. Advancing the clock past the
-      // 5s proof window is the only thing that changes.
+      // Keep the published timestamp fixed so only the clock can expire
+      // the five-second liveness proof.
       await vi.advanceTimersByTimeAsync(LOCAL_LIVENESS_PROOF_MS + 1_100);
 
       await waitFor(() => {
@@ -1159,37 +999,17 @@ describe("HostOverviewPanel — the 1s tick runs only while time can change the 
   );
 });
 
-/**
- * C-H3: the MOUNTED mirror for the WIRE slot of
- * `LocalUpdateClock`.
- *
- * The record slot already has one — the tick-fed integration pin above — so a
- * mutation to `recordNowMs` reddens at the seam as well as in the projector.
- * The wire slot had no mounted pin at all: `host-overview-panel.tsx` feeds
- * `wireNowMs` from `statusQuery.dataUpdatedAt`, and feeding it the same
- * one-second tick instead left the whole suite green. That mutation IS
- * the clock-mixing defect re-introduced at the call site, so the regression it caused once
- * is the thing this pin exists to catch a second time.
- */
+// Use statusQuery.dataUpdatedAt for the wire clock. Aging it on the
+// local record's tick could demote a healthy read during a slow poll.
 describe("HostOverviewPanel — the WIRE leg's freshness is its own read's instant (C-H3)", () => {
   it("a slow host.status round trip inside the poll window neither demotes the live attempt nor drops the lifecycle gate", async () => {
-    // Falsifies: `clock: { wireNowMs: nowMs, … }` in `host-overview-panel.tsx`
-    // — the tick instead of `statusQuery.dataUpdatedAt`. `freshUntilMs` is
-    // `dataUpdatedAt + 2.5 × the poll delay`, so with the accelerator holding
-    // the poll at 2 s the window is 5 s; a round trip longer than that makes a
-    // TICKING `wireNowMs` cross it while the read is perfectly healthy, and
-    // `preferLiveOverRecord`'s healthy-frame short-circuit stops firing. The
-    // card falls to "Last seen …" and the gate releases, once per cycle, for a
-    // host that is downloading normally. Fed from its own read's instant the
-    // comparison is `dataUpdatedAt <= dataUpdatedAt + window`, which cannot go
-    // stale while the query is healthy however long the trip took.
+    // At a 2 s poll interval the freshness window is 5 s (2.5 intervals).
+    // A ticking wire clock would demote a healthy response during a slow
+    // poll and release the gate while the host is still downloading.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let statusCalls = 0;
-      // The second poll HANGS past the fresh window and then answers normally.
-      // Deferred rather than delayed so the pending window is exact and the
-      // answer is the same live attempt — nothing about the DATA changes
-      // across this test, only how long the wire took to say it.
+      // Defer the same response to control only the round-trip time.
       let releaseSlowPoll: () => void = () => undefined;
       const slowPoll = new Promise<void>((resolve) => {
         releaseSlowPoll = resolve;
@@ -1212,7 +1032,6 @@ describe("HostOverviewPanel — the WIRE leg's freshness is its own read's insta
       scopeOverrides.current = scopeFrom("host-a", fixture);
       renderPanel(undefined);
 
-      // Baseline: the attempt is live and holds the gate.
       await waitFor(() => {
         expect(
           screen.getByTestId("host-overview-operation-phase").textContent,
@@ -1222,22 +1041,18 @@ describe("HostOverviewPanel — the WIRE leg's freshness is its own read's insta
         expect(await editNameDisabled()).toBe(true);
       });
 
-      // Let the accelerated poll fire and hang, then push the wall clock well
-      // past the 5 s fresh window while that request is still outstanding.
+      // Hold the accelerated poll past the freshness window.
       await vi.advanceTimersByTimeAsync(2_500);
       await waitFor(() => expect(statusCalls).toBeGreaterThan(1));
       await vi.advanceTimersByTimeAsync(8_000);
 
-      // THE PIN. The read has not failed and nothing newer has landed — the
-      // request is simply still in flight — so the last frame is still the
-      // best evidence there is and must still be treated as live.
+      // A slow poll alone must not demote the last healthy wire reading.
       expect(
         screen.getByTestId("host-overview-operation-phase").textContent,
       ).toContain("Downloading");
       expect(await editNameDisabled()).toBe(true);
 
-      // And it recovers normally once the slow answer lands, so the pin is
-      // about the window rather than about wedging the fixture.
+      // Release the poll to check recovery after the slow response.
       releaseSlowPoll();
       await vi.advanceTimersByTimeAsync(100);
       expect(

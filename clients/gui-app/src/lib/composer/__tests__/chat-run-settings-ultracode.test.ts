@@ -5,12 +5,7 @@ import {
   importedChatSettingsSeed,
 } from "@/lib/composer/chat-run-settings";
 
-/**
- * The request rides the built tuple only for Claude: it is saved intent, so a
- * Claude selection keeps whatever the caller states, and any other harness
- * states false even when the caller passes true. An imported chat starts false.
- */
-
+// Ultracode records saved intent specific to Claude.
 function build(harnessId: "claude" | "codex", ultracode: boolean) {
   return buildChatRunSettings({
     selection: { harnessId, modelSlug: "model-1", profileId: null },

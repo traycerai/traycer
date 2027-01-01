@@ -11,7 +11,14 @@ export function GitDiffEditStatusContent(props: {
   readonly appearance: FileStatusAppearance;
 }): ReactNode {
   const { editing } = props;
-  if (editing.loading && editing.canOfferEdit && !editing.active) {
+  // All tiles share the file read. A refetch must not unmount another
+  // tile's conflict trigger or its open resolution menu.
+  if (
+    editing.loading &&
+    editing.canOfferEdit &&
+    !editing.active &&
+    editing.state?.status !== "conflict"
+  ) {
     return (
       <FileStatusPill
         label="Preparing editor"

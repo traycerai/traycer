@@ -701,7 +701,6 @@ export function slackRecord(
   };
 }
 
-/** Slack's row once its bot approval is committed at this revision. */
 export function watchServiceReads() {
   type Listener = Parameters<
     typeof connectorServices.onConnectorServicesRead

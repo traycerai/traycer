@@ -81,12 +81,7 @@ function providerSecret(name: string): EnvironmentSecretV12 {
   return { ...secret(name), kind: "provider" };
 }
 
-/**
- * The team's page as `role` reads it. A team's own roles are admin, editor and
- * viewer: `owner` is the role of a user-owned configuration, and the boundary
- * reads an organization descriptor claiming it as a viewer
- * (`configurationRoleOf`), so a case about an editor must name one.
- */
+/** Only user-owned configurations allow the owner role. */
 function renderPanel(options: {
   readonly secrets: readonly EnvironmentSecretV12[];
   readonly listError: { current: Error | null };
@@ -239,9 +234,8 @@ describe("the Secrets page header", () => {
     await expectTeamSubtitle();
   });
 
-  // NEW-154-24: a viewer read "Read-only" top right with the subtitle twice,
-  // and a heading over no list. K1-a: a remote error body never reaches the
-  // person.
+  // Show viewers the standing line once. On failure, keep the remote
+  // error body out of the page.
   it("gives a viewer the standing line instead of a Read-only tag", async () => {
     renderPanel({
       secrets: [secret("OPENAI_API_KEY")],

@@ -131,7 +131,6 @@ export const ModelPricingCalculator = () => {
 
   const defaultProfile = profileById[defaultProfileId];
 
-  // Save to localStorage whenever selections change
   const updateSelectedSteps = (newSteps, profileType = "custom") => {
     setSelectedSteps(newSteps);
     setActiveProfile(profileType);

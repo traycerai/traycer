@@ -323,7 +323,6 @@ interface WantedChunk {
 
 /** One chunk of the floor, painted. */
 interface HeldChunk {
-  readonly rect: OfficeRect;
   readonly surface: OfficeStaticSurface;
 }
 
@@ -346,11 +345,7 @@ export class OfficeStaticLayer {
    *
    * A platform with no offscreen 2D context does not grow one between frames,
    * so a square that could not be made is not asked for again at frame
-   * cadence - that would allocate a canvas a second to throw away. But a
-   * refusal is not evidence about the OTHER squares: latching the whole layer
-   * meant one null answer retired the cache for the life of the mount, and
-   * every later frame returned before it had looked at the camera, the key or
-   * the factory at all.
+   * cadence just to discard another canvas. Other squares can still work.
    *
    * Held only for as long as the KEY that gave those coordinates their meaning,
    * and dropped with the bitmaps whenever it changes - a coordinate under a new
@@ -366,12 +361,8 @@ export class OfficeStaticLayer {
    * The ceiling this layer holds itself to, in chunks.
    *
    * Taken rather than read off the module constant so the layer and the PLAN
-   * it is handed are bound to one value. They were two: the planner refused a
-   * span over the `budget` it was given, while `sync` measured the plan it got
-   * back against `OFFICE_STATIC_CHUNK_BUDGET`. A caller planning with a larger
-   * budget therefore handed over a legal plan that `sync` rejected wholesale -
-   * releasing every held bitmap and returning no draws on every frame, with a
-   * silently disabled cache and a slower floor as the only symptom.
+   * it is handed agree on which spans fit. Otherwise sync can reject a
+   * valid plan and disable caching.
    */
   private readonly budget: number;
 
@@ -421,12 +412,6 @@ export class OfficeStaticLayer {
     const current = this.key;
     if (current === null || !officeStaticLayerKeysMatch(current, key)) {
       this.releaseChunks();
-      // AND EVERY REFUSAL WITH THEM. A refusal is remembered by coordinate, but
-      // a coordinate only names a chunk while the key holds: the world's size
-      // is part of the key, so the square at a given column and row under the
-      // new one is a different square of a different size - an 88-wide strip
-      // where a 512 failed, say. Keeping the old answer refuses a chunk this
-      // host was never asked to make.
       this.unsupportedChunks.clear();
       this.key = key;
     }
@@ -441,9 +426,7 @@ export class OfficeStaticLayer {
       // Outside the world entirely: nothing to paint, and nothing to blit.
       if (rect.width <= 0 || rect.height <= 0) continue;
       const id = chunkIdOf(chunk);
-      // A chunk this host has already failed to make. Asked for again at frame
-      // cadence it would allocate and throw away a canvas a second and still
-      // leave the frame a hole, so the whole frame draws itself instead.
+      // Fall back for the whole frame to avoid a hole in the floor.
       if (this.unsupportedChunks.has(id)) return NO_DRAWS;
       wanted.push({ id, rect });
     }
@@ -457,10 +440,6 @@ export class OfficeStaticLayer {
     for (const entry of wanted) {
       const held = this.hold(entry, paint);
       if (held === null) {
-        // ISOLATED TO THE CHUNK. Whatever else is in hand stays: a frame that
-        // does not need this square is still entitled to its cached floor, and
-        // a host that cannot make one 512-square has not thereby lost the
-        // ability to make the others.
         this.unsupportedChunks.add(entry.id);
         return NO_DRAWS;
       }
@@ -505,7 +484,7 @@ export class OfficeStaticLayer {
     surface.ctx.setTransform(1, 0, 0, 1, -rect.x, -rect.y);
     paint(surface.ctx, rect);
     this.paints += 1;
-    const held: HeldChunk = { rect, surface };
+    const held: HeldChunk = { surface };
     this.held.set(id, held);
     return held;
   }

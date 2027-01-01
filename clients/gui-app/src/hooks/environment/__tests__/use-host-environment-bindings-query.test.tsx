@@ -416,59 +416,85 @@ describe("useHostEnvironmentBindings retry", () => {
     expect(bindingCalls).toBe(1);
   });
 
-  it("redials the pool, not the subject, when the pool's binding read fails", async () => {
-    const pool = poolHostDirectoryEntry("wss://pool.test/rpc");
-    if (pool === null) throw new Error("expected a pool entry");
-    tierPlan.current = createHostRpcTierPlan(pool);
-    connectable.hostIds = [HOST_ID];
-    let bindingReads = 0;
-    const { spine, hosts } = buildEnvironmentClient({
-      hostId: HOST_ID,
-      handlers: {
-        "environment.status": () =>
-          environmentStatusFixture({ principal: { kind: "personal" } }),
-        "environment.binding.read": () => {
-          bindingReads += 1;
-          return Promise.reject(
-            new RetryableTransportError({
-              replaySafetyFromKey: false,
-              code: "RPC_ERROR",
-              message: "The relay did not answer.",
-              requestId: "req-pool",
-              method: "environment.binding.read",
-              fatalDetails: null,
-            }),
-          );
+  it.each(["initial read", "refresh"])(
+    "redials the pool when its binding %s fails",
+    async (phase) => {
+      const pool = poolHostDirectoryEntry("wss://pool.test/rpc");
+      if (pool === null) throw new Error("expected a pool entry");
+      tierPlan.current = createHostRpcTierPlan(pool);
+      connectable.hostIds = [HOST_ID];
+      let offline = phase === "initial read";
+      const { spine, hosts } = buildEnvironmentClient({
+        hostId: HOST_ID,
+        handlers: {
+          "environment.status": () =>
+            environmentStatusFixture({ principal: { kind: "personal" } }),
+          "environment.binding.read": () => {
+            if (!offline) return BINDING;
+            return Promise.reject(
+              new RetryableTransportError({
+                replaySafetyFromKey: false,
+                code: "RPC_ERROR",
+                message: "The relay did not answer.",
+                requestId: "req-pool",
+                method: "environment.binding.read",
+                fatalDetails: null,
+              }),
+            );
+          },
         },
-      },
-    });
-    hosts.set(pool.hostId, pool);
-    runtime.client = spine;
-    recordNegotiatedHostManifest(HOST_ID, {
-      "environment.status": { major: 1, minor: 1 },
-    });
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId: "viewer", username: "viewer" },
-    });
-    const { result } = renderHook(
-      () => useHostEnvironmentBindings([HOST_ID], true),
-      { wrapper },
-    );
+      });
+      hosts.set(pool.hostId, pool);
+      runtime.client = spine;
+      recordNegotiatedHostManifest(HOST_ID, {
+        "environment.status": { major: 1, minor: 1 },
+      });
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "viewer", username: "viewer" },
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useHostEnvironmentBindings([HOST_ID], true),
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={queryClient}>
+              {children}
+            </QueryClientProvider>
+          ),
+        },
+      );
 
-    await waitFor(() => {
-      expect(bindingReads).toBeGreaterThan(0);
-      expect(result.current.failedHostIds).toEqual([HOST_ID]);
-    });
-    expect(result.current.ownSettingsHostIds).toEqual([]);
-    expect(redialRemoteSessionsFor).not.toHaveBeenCalled();
+      if (phase === "refresh") {
+        await waitFor(() =>
+          expect(result.current.byHostId.get(HOST_ID)).toEqual(BINDING),
+        );
+        offline = true;
+        await queryClient.invalidateQueries();
+      }
+      await waitFor(() =>
+        expect(result.current.failedHostIds).toEqual([HOST_ID]),
+      );
+      expect(result.current.byHostId.has(HOST_ID)).toBe(false);
+      expect(result.current.accountByHostId.has(HOST_ID)).toBe(false);
+      expect(result.current.ownSettingsHostIds).toEqual([]);
+      expect(redialRemoteSessionsFor).not.toHaveBeenCalled();
 
-    result.current.retryFailed();
+      offline = false;
+      result.current.retryFailed();
 
-    expect(redialRemoteSessionsFor.mock.calls).toEqual([
-      [POOL_HOST_ID, "user-retry"],
-    ]);
-  });
+      expect(redialRemoteSessionsFor.mock.calls).toEqual([
+        [POOL_HOST_ID, "user-retry"],
+      ]);
+      await waitFor(() =>
+        expect(result.current.byHostId.get(HOST_ID)).toEqual(BINDING),
+      );
+      expect(result.current.accountByHostId.get(HOST_ID)).toEqual(BINDING);
+      expect(result.current.failedHostIds).toEqual([]);
+    },
+  );
 });
 
 describe("useHostEnvironmentBindings with a personal serving answerer", () => {

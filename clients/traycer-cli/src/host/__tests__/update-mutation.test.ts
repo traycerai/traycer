@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read verify mocked home
 import { join } from "node:path";
 import {
   afterAll,
@@ -70,7 +70,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 beforeAll(async () => {
   expect(osHome.current).not.toBe("");
-  expect(homedir()).toBe(osHome.current);
+  expect(homedir()).toBe(osHome.current); // home-use homedir read verify mocked home
   const paths =
     await vi.importActual<typeof import("../../store/paths")>(
       "../../store/paths",
@@ -307,11 +307,7 @@ describe("CLI capability-consuming mutation facades", () => {
     expect(lease.cancel).not.toHaveBeenCalled();
   });
 
-  // Change 7 (fixup ticket): the adoption cleanup used to `await
-  // adoption.cancel()` bare in `runWithHostStartAdoption`'s `finally` - a
-  // rejecting cancel() would then replace whatever the actuator itself
-  // threw or returned. It is now `.catch(() => undefined)`, so a lease
-  // that fails to cancel must never mask the primary outcome.
+  // A rejected cancel in finally must preserve the actuator's result or error.
   it("does not let a rejecting adoption cancel() mask the primary outcome", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
@@ -791,11 +787,7 @@ describe("CLI capability-consuming mutation facades", () => {
     });
   });
 
-  // `refreshHostServiceDefinitionWithAttempt`: the definition-only
-  // refresh facade. Unlike `installHostServiceWithAttempt` there is no host
-  // start adoption to publish or wait for - the mechanism under test is
-  // simply "the refresher's `refresh` runs exactly once, under the
-  // authority scope, with the label it was given".
+  // A definition-only refresh has no host start adoption to publish or await.
   it("refreshHostServiceDefinitionWithAttempt: refresher.refresh is called exactly once, inside the mutation authority, with the given label", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
@@ -824,11 +816,7 @@ describe("CLI capability-consuming mutation facades", () => {
     expect(refresh).toHaveBeenCalledWith(serviceOptions.label);
   });
 
-  // `refreshHostServiceDefinitionWithAttempt` runs its refresher
-  // callback INSIDE `withServiceMutationAuthority`'s scope (`update-
-  // mutation.ts:154`) - the pinned test at `:672-698` above only observes
-  // that the refresher ran; this observes the SCOPE itself, from inside the
-  // fake refresher, by calling `verifyServiceMutationAuthority` directly.
+  // Verify the scope from inside the refresher, then simulate capability loss.
   it("refreshHostServiceDefinitionWithAttempt runs its refresher inside the mutation authority scope: verifyServiceMutationAuthority resolves while live, rejects once the capability is lost", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;

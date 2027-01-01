@@ -184,11 +184,7 @@ const testState = vi.hoisted(() => ({
   backfillTasks: new Map<string, ListTaskLight>(),
   /** The id lists the in-progress lift asked that batch about. */
   backfillIdCalls: [] as ReadonlyArray<string>[],
-  /**
-   * What `useOrganization()` answers. `null` is the no-provider reading every
-   * case here predates, under which a row's organization dropdown is not
-   * rendered at all - so only a case that stages a supported one sees it.
-   */
+  /** `useOrganization()` value; `null` means no provider (no row dropdown). */
   organization: null as StagedOrganization | null,
   /** What a row's organization chip opens, so a case reads the `canEdit` it asked for. */
   openOrganizationDialog: vi.fn<(dialog: OrganizationDialog) => void>(),
@@ -408,10 +404,9 @@ vi.mock("@/hooks/epic/use-epic-set-task-kind-mutation", () => ({
 }));
 
 /**
- * `useEpicPinLocalHomeSupported` reads `useHostClient()`, which throws
- * outside a `<HostRuntimeProvider>` - absent in this file. Fixed at `false`:
- * every existing case here predates lane 9 item 5 and pins the pre-`@1.1`
- * reading (`local-home` permanently unavailable).
+ * The History row hook reaches `useHostClient()` through the host lookup.
+ * This fixture has no HostRuntimeProvider, so model a host without local
+ * pin support.
  */
 vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
   useHistoryRowLocalHomePinSupported: () => false,
@@ -1879,6 +1874,35 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
   });
 
   describe("selection mode versus the swipe tray", () => {
+    it.each(["touch", "mouse", "keyboard"])(
+      "accepts the first independent %s activation after a swipe that had no click",
+      async (source) => {
+        testState.items = [
+          historyItem({}),
+          historyItem({ id: "second", epicId: "second", title: "Second" }),
+        ];
+        renderPanel("page", "/");
+        const cards = await screen.findAllByTestId("epics-list-row-card");
+        openTrayByDrag(cards[0]);
+        await holdRow(cards[1]);
+
+        expect(screen.getByRole("status").textContent).toBe("1 selected");
+        const toggle = screen.getByRole("button", {
+          name: "Toggle selection for Open from landing",
+        });
+        if (source === "touch") tap(toggle);
+        else if (source === "keyboard") fireEvent.click(toggle, { detail: 0 });
+        else {
+          fireEvent.pointerDown(toggle, {
+            pointerType: "mouse",
+            isPrimary: true,
+          });
+          fireEvent.click(toggle, { detail: 1 });
+        }
+        expect(screen.getByRole("status").textContent).toBe("2 selected");
+      },
+    );
+
     // A few px of drift is included because a hold rarely lands perfectly
     // still, and it stays under the hold's own 6px slop.
     it("enters selection mode from a long-press with slight drift, with the tray absent", async () => {
@@ -2259,7 +2283,6 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       },
     );
 
-    // With no computer that combines them, a Type filter blocks adding labels.
     it.each<readonly [string, () => void]>([
       [
         "a filter could not be applied",

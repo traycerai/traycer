@@ -8,12 +8,6 @@ import { withUpdateContender } from "@traycer-clients/shared/host-update";
 // claim `rename` reads as ABSENT, not a "malformed or expired" refusal. An
 // absent grant lets a standalone start reach ordinary admission instead of
 // wedging a service-manager relaunch behind a proof nobody can still use.
-//
-// RED-FIRST against the pre-R4 worktree: `consumeHostStartAdoption`'s
-// post-claim expiry check (`host-start-adoption.ts` around the
-// `adoptionGrantExpired(parsed.issuedAtMs)` branch inside the claimed-read
-// try block) still returns `{ kind: "refused", reason: "host-start adoption
-// was malformed or expired" }`.
 
 const rmCalls = vi.hoisted(() => ({ paths: [] as string[] }));
 vi.mock("node:fs/promises", async (importOriginal) => {

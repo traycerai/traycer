@@ -41,21 +41,11 @@ import {
   simulatorStatusResponseSchemaV10,
 } from "./schemas";
 
-/**
- * Unary verbs of the host's simulator domain. Every one is an OPTIONAL
- * capability (`degrade: { kind: "unsupported" }` in the registry) and stays
- * off `RELEASED_FLOOR_METHOD_NAMES`: a host that predates the domain, or one
- * whose machine can run neither platform, reports the method as missing
- * rather than answering for it.
- *
- * The `@1.1` minors add only optional keys, so every request upgrade is the
- * identity: a `@1.0` request is a `@1.1` request with the new keys absent,
- * which the host reads as the `@1.0` meaning. There is no same-major
- * downgrade bridge; the `simulator.list` and `simulator.sessions` resolvers
- * branch on the caller's minor to serve a `@1.0` caller its own shape.
- *
- * Streams and typed settings actions have their own contract modules.
- */
+// Simulator RPCs here are optional. Keep them off RELEASED_FLOOR_METHOD_NAMES
+// so older or unsupported hosts can omit them. Version 1.1 accepts 1.0
+// requests unchanged because new keys are optional. Without a same-major
+// downgrade bridge, the list and sessions resolvers must project responses
+// to the caller's negotiated minor.
 
 /** The machine's simulators, pack and hub state, and this epic's sessions. */
 export const simulatorListV10 = defineRpcContract({

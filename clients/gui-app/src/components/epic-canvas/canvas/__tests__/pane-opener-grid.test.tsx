@@ -1,19 +1,9 @@
 /**
- * The pane opener's categorized root, held by this file (the focus contract on
- * the synthetic root is `pane-opener.test.tsx`; the keyboard and filter repros
- * are `pane-opener-chat-filters.test.tsx`):
- *
- * - Root layout: three headings, every cell in row-major order, and Workspace
- *   ending at Artifacts when recovery is unsupported.
+ * See pane-opener.test.tsx for focus and pane-opener-chat-filters.test.tsx
+ * for keyboard and filtering.
  * - Root arrows: ArrowRight/Left walk reading order and wrap; ArrowUp/Down stay
  *   in the column across headings and wrap, skipping a missing cell.
  * - One column (narrower than 20⅓rem): ArrowUp/Down move linearly.
- * - The selection moves on when its option disappears.
- * - Typing switches to one ranked list that reaches the moved chat pages by
- *   their old name, and clearing restores the grid.
- * - Back and Escape pop one sub-page and clear the query; two panes keep their
- *   own stacks and queries.
- * - Every destination opens into the invoking pane.
  * - A selected cell stays scrolled into view when the layout resizes (the
  *   browser spec holds this: jsdom has no layout).
  */
@@ -92,7 +82,7 @@ describe("PaneOpener categorized root", () => {
   const ROOT_ORDER = [
     "Bots",
     "Threads",
-    "Workers",
+    "Workers in 3D",
     "Office",
     "Files",
     "Diff",
@@ -209,7 +199,7 @@ describe("PaneOpener categorized root", () => {
     await press("ArrowDown", "Deleted artifacts");
     await press("ArrowLeft", "Artifacts");
     await press("ArrowUp", "Files");
-    await press("ArrowUp", "Workers");
+    await press("ArrowUp", "Workers in 3D");
     await press("ArrowUp", "Bots");
     // Up from the first row of a column wraps to the last row of that column.
     await press("ArrowUp", "Text search");
@@ -243,7 +233,7 @@ describe("PaneOpener categorized root", () => {
     });
 
     await press("ArrowDown", "Threads");
-    await press("ArrowDown", "Workers");
+    await press("ArrowDown", "Workers in 3D");
     await press("ArrowUp", "Threads");
     await press("ArrowUp", "Bots");
     await press("ArrowUp", "Mobile simulators");

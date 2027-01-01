@@ -563,6 +563,7 @@ function createDirtyEpicHandle(
   const chatRecordListAnswerSequence = createStore<number>(() => 0);
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
+    artifactDeleteView: null,
     noteArtifactWriteReceipt: () => undefined,
     displayedWriterByArtifactId: {},
     heldForRecordsByArtifactId: {},
@@ -710,7 +711,7 @@ function createDirtyEpicHandle(
     applyChatRecordTouches: () => undefined,
     applyChatRecordEvictions: () => undefined,
     applyChatRecordRefs: () => undefined,
-    applyChatRecordSnapshot: () => undefined,
+    applyChatRecordSnapshot: () => true,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
     noteChatRecordListCycle: () => undefined,

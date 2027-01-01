@@ -607,7 +607,7 @@ describe("Sentry's row while its admin has to approve", () => {
   });
 });
 
-/** The reads of the list of connectors that are out now. */
+/** Count connector list reads still in flight. */
 function listReads({ queryClient }: TeamPageHarness): number {
   return queryClient.isFetching(
     connectorServicesViewerFilter(TEAM_TEST_VIEWER),

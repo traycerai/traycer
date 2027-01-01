@@ -165,7 +165,6 @@ describe("epic-projector", () => {
 
     expect(handle.store.getState().artifacts.byId.a.title).toBe("Renamed");
     const treeAfter = handle.store.getState().tree;
-    // rootIds membership unchanged → reference preserved
     expect(treeAfter.rootIds).toBe(treeBefore.rootIds);
     handle.dispose();
   });
@@ -209,7 +208,6 @@ describe("epic-projector", () => {
 
     const after = handle.store.getState();
     expect(after.epic.title).toBe("New Title");
-    // Unrelated slices stay reference-stable
     expect(after.artifacts).toBe(beforeArtifacts);
     handle.dispose();
   });
@@ -272,11 +270,9 @@ describe("epic-projector", () => {
     ]);
 
     const after = handle.store.getState();
-    // Rename still re-allocates only A's slot; B stays ===.
     expect(after.artifacts.byId[a]).not.toBe(beforeA);
     expect(after.artifacts.byId[a].title).toBe("Renamed A");
     expect(after.artifacts.byId[b]).toBe(beforeB);
-    // A live-artifact rename leaves the tombstone slice ref untouched.
     expect(after.deletedArtifacts).toBe(deletedBefore);
     handle.dispose();
   });

@@ -208,14 +208,8 @@ function isPreservedOrphanRow(task: ListTaskLight): boolean {
 }
 
 /**
- * `localHomedTaskIds` is a REQUIRED argument, not an optional one: the two
- * response shapes that feed this projection carry the home marker in two
- * different places. `epic.listTasks@1.4` puts `home` on the row; a `z.record`
- * forced `epic.getTaskContexts@1.3` to put it in a sibling id list instead.
- * A caller with the sibling in hand and no parameter to pass it through
- * silently projects every context row as cloud-backed, which is exactly what
- * happened to worktree/branch/PR search hits. Callers with no id list pass
- * `EMPTY_LOCAL_HOMED_TASK_IDS` and say so.
+ * Pass the sibling local ids from `epic.getTaskContexts` or
+ * `EMPTY_LOCAL_HOMED_TASK_IDS` when there is no list.
  */
 export function buildHistoryItemsFromTasks(
   tasks: ReadonlyArray<HistoryListedTask>,
@@ -523,7 +517,7 @@ export function historyWorktreeSearchEpicIds(
         return true;
       }
       const path = worktree.worktreePath.toLowerCase();
-      if (normalized.includes("/")) return path.includes(normalized);
+      if (/[/\\]/u.test(normalized)) return path.includes(normalized);
       return worktreePathBasename(path).includes(normalized);
     }),
   );

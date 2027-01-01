@@ -38,9 +38,6 @@ interface Counts {
   captures: number;
   /** Merged input bytes of the staging merges only: placement and replay. */
   mergeInBytes: number;
-  /** The display's history compaction merges the whole frame chain once per
-   * batch of acknowledgements; it is not staging work and is reported apart. */
-  compactionInBytes: number;
   containment: number;
 }
 const zero = (): Counts => ({
@@ -48,7 +45,6 @@ const zero = (): Counts => ({
   inspections: 0,
   captures: 0,
   mergeInBytes: 0,
-  compactionInBytes: 0,
   containment: 0,
 });
 let counts = zero();
@@ -68,8 +64,6 @@ vi.mock("yjs", async (importOriginal) => {
         )
       )
         counts.mergeInBytes += bytes;
-      else if (/renderer-body-cut/.test(stack))
-        counts.compactionInBytes += bytes;
       return actual.mergeUpdates(updates);
     },
     encodeStateAsUpdate: (doc: Y.Doc, sv: Uint8Array | undefined) => {

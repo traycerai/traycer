@@ -47,7 +47,6 @@ export function useRoutingModels(
   return modelsIn(useRoutingCatalogs(), harnessId);
 }
 
-/** Whether a row is a pattern; a row without `*` names one model. */
 export function isPatternRow(candidate: TierCandidate): boolean {
   return candidate.modelFamily.includes("*");
 }

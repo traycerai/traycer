@@ -1,4 +1,8 @@
 import {
+  notifySubscribeWritten,
+  type SubscribeWriteObserver,
+} from "@traycer/protocol/host-transport/remote/stream-codec";
+import {
   hostDispatchIsCurrent,
   hostWithdrawal,
   noteHostHandoff,
@@ -146,10 +150,9 @@ export type HostBearerSourceProvider = (
 /**
  * Options for constructing the shared `/stream` transport.
  *
- * The timing knobs are explicit - no defaults on the constructor - so every
- * caller (production renderer, dev mock, test harness) is forced to think
- * about the values it wants. The ping loop is gated to ~25s per the tech
- * plan's decision #14; `pongTimeoutMs` is the "N missed pongs" cutoff.
+ * Each ping tick (typically every 25s) compares elapsed time since
+ * lastPongAt with pongTimeoutMs. A wake probe can rebase that clock.
+ * Callers supply both timings.
  */
 export interface WsStreamClientOptions<
   Registry extends VersionedStreamRpcRegistry,
@@ -251,11 +254,8 @@ export interface WsStreamClientOptions<
    * PARKS on the tracker's recovery edge instead of counting toward
    * `goTerminal`.
    *
-   * Required, not defaulted, for the same reason `evidence` and
-   * `clientIdentity` are: a new construction site has to answer the question.
-   * `null` means "no tracker wired" and restores the pre-existing behaviour
-   * exactly — correct for dev mocks, tests, and any client that has no
-   * server-time reference to key on.
+   * Require an explicit choice so a new caller cannot silently skip clock
+   * skew handling. Pass `null` when no server-time reference is available.
    */
   readonly clock: ServerClockSkewSignal | null;
   /**
@@ -294,9 +294,7 @@ export interface WsStreamClientOptions<
    * window. The desktop's own mutation lane covers restarts IT issued and is
    * structurally blind to those.
    *
-   * Required, not defaulted, for the same reason the unary transport's is:
-   * a new construction site has to say whether it feeds an authority or
-   * `NO_TRANSPORT_EVIDENCE`.
+   * Pass `NO_TRANSPORT_EVIDENCE` if there is no authority to notify.
    */
   readonly evidence: TransportEvidenceReporter;
   readonly webSocketFactory: IStreamWebSocketFactory;
@@ -311,9 +309,7 @@ export interface WsStreamClientOptions<
    * including every reconnect, since each redial re-authenticates and is
    * therefore re-gated by the host.
    *
-   * Required, not defaulted, for the same reason `evidence` is: a new
-   * construction site has to answer the question rather than inherit a silent
-   * answer. An absent identity reads to the host as legacy epoch 1, which a
+   * An absent identity counts as legacy epoch 1. Above that floor, a
    * floored host terminally refuses - so a defaulted value here would let a
    * composition root ship a build that cannot connect, with nothing at
    * compile time to say so.
@@ -335,7 +331,7 @@ export interface WsStreamClientOptions<
  * `subscribe(...)` returns an independent `IStreamSession` that owns its
  * own socket lifetime.
  *
- * Per-session lifecycle (mirrors the tech plan's decision #3 handshake):
+ * Per-session lifecycle:
  *   dial → send `open { token, manifest }` → await `openAck { manifest }`
  *        → run client-side subscribed-method compatibility mirror
  *        → send `subscribe { method, schemaVersion, params }`
@@ -354,11 +350,9 @@ export interface WsStreamClientOptions<
  * Builds the inert `IStreamSession` returned when `subscribe()` is called on a
  * closed client. "No live transport": it drops outbound frames and its
  * `close()` only suppresses the pending status emission - so a stale late
- * subscribe degrades without throwing. Unlike the earlier fully-silent
- * variant, it emits a single terminal `onStatusChange("closed", fatalError)`
- * on a microtask (deferred so a wrapper constructor finishes wiring its
- * handlers first), because a consumer that never learns its session is dead
- * renders a pending state forever - the "stuck git-diff skeleton" incident.
+ * subscribe degrades without throwing. Defer the terminal `closed` status
+ * to a microtask so wrappers can attach handlers and consumers won't
+ * wait indefinitely.
  */
 export function createInertStreamSession(closedReason: string): IStreamSession {
   let closed = false;
@@ -505,10 +499,9 @@ export class WsStreamClient<
     readonly endpointUrl: string;
   } | null = null;
   /**
-   * Whether any handshake of this client's has settled. Latched on, never off:
-   * a reconnect CLEARS `methodSupport` but does not restore this client's
-   * innocence - the point of that clearing is to re-probe, and a client that
-   * fell back to the memo afterwards would re-probe nothing.
+   * A reconnect keeps this flag set so clearing `methodSupport` forces a
+   * fresh probe. `noteHostMayHaveRestarted` resets it when no session is
+   * left to handshake again.
    */
   private hasCompletedHandshake = false;
   private readonly methodSchemaVersions = new Map<string, SchemaVersion>();
@@ -520,37 +513,19 @@ export class WsStreamClient<
    *
    * `methodSchemaVersions` above cannot answer that: it is rebuilt purely from
    * LIVE sessions, so it stays empty for every method this client has not
-   * subscribed to. Two documented pre-checks read through it and were dead in
-   * exactly that state - `useGlobalResourcesPreCheckUnsupported`, whose whole
-   * premise is "the verdict available BEFORE any global stream is opened", and
-   * the notification feed mode, which gated OPENING the cloud feed on a
-   * version only that feed's own open session could have published. The second
-   * was a deadlock: the mode could never leave `local`, so the cloud stream
-   * never opened, so the version never arrived.
+   * subscribed to. If opening a feed depends on its version, waiting for a
+   * live session to supply that version can block the feed indefinitely.
    */
   private readonly manifestSchemaVersions = new Map<string, SchemaVersion>();
   private readonly methodSupportListeners = new Set<() => void>();
   private readonly closedListeners = new Set<() => void>();
   /**
-   * Hosts this client has already run the mint flow for, successfully or not.
-   * ONE attempt per host per client, for the life of the client.
-   *
-   * The bound is deliberately blunt, because the failure it prevents is worse
-   * than the one it causes. A host that stays un-provisioned reports `missing`
-   * on EVERY reconnect, so an unbounded policy turns a reconnect loop (an
-   * expired sign-in, a flapping network) into a stream of mint requests, each
-   * superseding the last. Giving up instead costs only the delegated credential,
-   * and the host keeps running on the connection's client lease until the app is
-   * restarted.
-   *
-   * RE-ARMED on a fresh edge, though - see {@link lastHostCredentialState}.
-   * "One attempt per host per client" was written when a host that reported
-   * `missing` kept reporting `missing`: repeating the attempt could only
-   * repeat the same failure. A host that has since gone `active` and come back
-   * `needs-reauth` is not that host. It held a credential, the cloud refused
-   * it, and the host burned it precisely so that a client would mint another -
-   * so refusing on the strength of an attempt that already succeeded leaves it
-   * on the client lease until the app restarts.
+   * Limit minting to one attempt per host while demand stays unchanged.
+   * Repeated `missing` reports on reconnect would otherwise keep superseding
+   * credentials. When `canProvision` is true, a transition to `missing` or
+   * `needs-reauth` rearms the attempt. A `pending-elsewhere` result schedules
+   * a retry after a claim or backoff. Without a delegated credential the host
+   * relies on the client lease.
    */
   private readonly provisionAttemptedHostIds = new Set<string>();
   /**
@@ -769,16 +744,8 @@ export class WsStreamClient<
     discoveryObserver: StreamDiscoveryObserver | null,
   ): IStreamSession {
     if (this.closed) {
-      // Defense-in-depth (tech-plan D4): a subscribe on an already-closed
-      // client is a stale call from a torn-down consumer. Degrading to an
-      // inert "no live transport" session, rather than throwing, keeps a
-      // stray late subscribe from tearing the renderer down through its error
-      // boundary (the crash class this rework removed). Production showed
-      // this path IS reachable (a closed client left in the provider context
-      // after a host respawn), so the inert session emits a terminal status
-      // instead of staying silent, and the warning carries the close reason
-      // so the closer can be identified from the log alone. The companion
-      // `isClosed()` accessor lets callers detect this up front.
+      // Return a terminal session instead of throwing into the renderer on
+      // a stale subscribe after respawn. Log the close reason if known.
       const closedReason = this.closedReason ?? "unknown";
       console.warn(
         `[stream] subscribe on a closed WsStreamClient ignored (method=${String(
@@ -797,6 +764,7 @@ export class WsStreamClient<
     const session = new StreamSession<Registry>({
       method,
       paramsProvider,
+      onSubscribeWritten: paramsProvider.onSubscribeWritten,
       claimDeclaration: paramsProvider.claimDeclaration,
       declarationStillAuthorized: paramsProvider.declarationStillAuthorized,
       requiredSchemaVersion,
@@ -912,8 +880,7 @@ export class WsStreamClient<
   /**
    * Tears the client down. `reason` is a short caller-authored tag recorded on
    * the instance and logged, so a later "subscribe on a closed client"
-   * warning identifies WHO closed the transport - the instrumentation that
-   * pins down any repeat of the closed-client-left-in-context wedge.
+   * warning identifies who closed the transport.
    */
   close(reason: string): void {
     if (this.closed) {
@@ -1061,9 +1028,7 @@ export class WsStreamClient<
    * round trip this memo exists to remove, exactly after the auto-update that
    * makes the lanes available.
    *
-   * Withholding a negative degrades to `unknown`, which is the pre-memo
-   * behaviour and the probe path - correct by construction, and the whole win
-   * this lever was measured for is on the positive side anyway.
+   * Withhold negative results so `unknown` triggers a probe.
    */
   private seededMethodSupport(method: string): StreamMethodSupport {
     if (this.hasCompletedHandshake) return "unknown";
@@ -1133,15 +1098,6 @@ export class WsStreamClient<
   }
 
   /**
-   * Proactively drops and re-dials every open session immediately. Driven by a
-   * device-wake / network-online signal: after an OS sleep the sockets can be
-   * half-open (frozen by the OS) while the client still believes it is
-   * subscribed, and it would otherwise wait out the full pong timeout (~60s)
-   * before noticing and re-subscribing. Forcing the reconnect now makes the
-   * host re-run its subscribe handler (re-registering the live request
-   * context) within seconds of wake. No-op on a closed client.
-   */
-  /**
    * Pushes the freshly-rotated bearer onto every open session so each host
    * connection updates its credential lease IN PLACE, with no reconnect. Called
    * by the owner right after a proactive (or reactive) token refresh rotates the
@@ -1185,8 +1141,8 @@ export class WsStreamClient<
     if (this.closed) {
       return;
     }
-    // Wake-recovery trace (piped to the desktop log via the renderer-console
-    // bridge): proves the wake signal arrived and how many sessions re-dialed.
+    // Log the reason and session count to trace wake recovery through the
+    // desktop log bridge.
     console.debug(
       `[stream] reconnectAll reason=${reason} sessions=${this.ownedSessions.size} probeFirst=${options.probeFirst}`,
     );
@@ -1278,12 +1234,8 @@ export class WsStreamClient<
       // A host that HAD a credential and no longer has a usable one. The two
       // states it can arrive in are the two the host uses to ask for another:
       // `missing` after a discard (revoked, owner switch), `needs-reauth`
-      // after a burn - including the burn this change adds for a freshly
-      // refreshed credential the cloud refused anyway, which is the whole
-      // reason the re-arm has to exist at all. Without it that burn is a
-      // one-way door for the rest of the app session: the host stops serving
-      // its credential, asks for a replacement on every `openAck`, and the
-      // client - having minted once, hours ago, successfully - never answers.
+      // after a burn. Even a successful earlier mint must not block replacing
+      // a credential the cloud has since refused.
       this.provisionAttemptedHostIds.delete(hostId);
       // Whatever we handed this host, it is not holding it any more.
       this.handedOffHostIds.delete(hostId);
@@ -1302,9 +1254,8 @@ export class WsStreamClient<
       return;
     }
     if (!HOST_ID_UUID_PATTERN.test(hostId)) {
-      // The server rejects a non-UUID hostId outright - such a host cannot hold
-      // a delegated credential at all. Checked here so a legacy host does not
-      // spend a mint request on every app run to be told 400.
+      // Host.hostId is a Postgres UUID. Skip legacy non-UUID IDs here to
+      // avoid a mint request that would return 400 on every app run.
       this.provisionAttemptedHostIds.add(hostId);
       console.debug(
         `[stream] host credential provisioning skipped, hostId is not a UUID (client=${this.instanceId}, host=${hostId})`,
@@ -1849,21 +1800,10 @@ interface PendingHostCredentialProvision {
 }
 
 /**
- * The server requires a UUID hostId (`Host.hostId` is a Postgres `uuid`, so a
- * non-UUID cannot even be looked up on refresh) and answers 400 otherwise.
- * Mirrored client-side purely to avoid entering the INTERACTIVE mint for a host
- * that can never hold a credential.
- */
-/**
  * Floor under any `pending-elsewhere` retry. See {@link WsStreamClient.armProvisionRetry}
  * - a near-zero wait must not become a spin.
  */
 const PROVISION_RETRY_MIN_DELAY_MS = 1_000;
-/**
- * Spread over the retry, so several transports told to wait on the SAME claim
- * do not all come back on one millisecond and re-race what the claim exists to
- * serialize.
- */
 const PROVISION_RETRY_JITTER_MS = 250;
 
 const HOST_ID_UUID_PATTERN =
@@ -1927,6 +1867,7 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
    * `IStreamClient` seam this is invoked from.
    */
   readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  readonly onSubscribeWritten: SubscribeWriteObserver | undefined;
   readonly claimDeclaration: (() => boolean) | undefined;
   readonly declarationStillAuthorized: (() => boolean) | undefined;
   /** Exact client version to declare; rejects older peers before subscribe. */
@@ -2047,7 +1988,7 @@ const PONG_GAP_RECOVERY_SLACK_MS = 5_000;
 
 /**
  * How long a wake liveness probe waits for a pong before declaring the socket
- * dead and re-dialing (see `WsStreamSession.reconnectIfUnresponsive`).
+ * dead and re-dialing (see `StreamSession.reconnectIfUnresponsive`).
  *
  * This value IS the wake mechanism: a half-open socket fails only by timeout,
  * so nothing else distinguishes "survived the sleep" from "gone". Too short and
@@ -2154,8 +2095,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * host-older-than-data refusal IS one - so a host that acks and immediately
    * refuses would clear this key every lap and log the same line on every
    * reconnect forever, which is precisely the flood the key exists to stop.
-   * `handleOpenAckFrame` declines to reset the loop counters there for the
-   * same reason, and cites the incident it cost (int #4781, traycer#892).
    */
   private lastRetryableCloseLine: string | null = null;
   /**
@@ -2278,11 +2217,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * or `null` while it has none.
    *
    * `/stream` is a LIVE SESSION and the authority's strongest evidence class
-   * (invariant 5): it suppresses death accumulation entirely. Until this was
-   * announced, a healthy long-lived stream counted for nothing, so three fresh
-   * unary dials refused during an accept-loop or descriptor-pressure stall
-   * reached the confirmed-death streak and failed the local host over while
-   * its stream was still carrying frames.
+   * (invariant 5). It suppresses death accumulation entirely.
    *
    * The hostId is stored ALONGSIDE the id rather than re-read at retraction
    * time: `openFrameHostId` is cleared on the same paths that retract, and a
@@ -2442,12 +2377,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.onTransportDrop();
   }
 
-  /**
-   * Whether this session is carrying traffic right now. `"open"` is the only
-   * status that qualifies: `"connecting"` has not arrived yet, `"reconnecting"`
-   * has lost the socket, and `"closed"` is over. A disposed session is never
-   * open, whatever status it last published.
-   */
   isOpen(): boolean {
     return !this.disposed && this.status === "open";
   }
@@ -2513,14 +2442,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   /**
    * Wake recovery that keeps a socket which is still ALIVE.
    *
-   * `forceReconnect` on every session was the wake path's original shape, and
-   * it is wrong for the case that dominates: a lid-open on the same network,
-   * where the localhost/LAN socket to a local host survived the sleep intact.
-   * Dropping it re-runs `initialize()` for every stream on a machine whose
-   * Wi-Fi has not finished re-associating - so the cloud calls in those opens
-   * fail, and (before this layer) each failure became a fatal close. That is
-   * the overnight "all epics red by morning" report: the RECOVERY signal was
-   * causing the damage, once per dark wake, all night.
+   * Keeping a live local socket avoids rerunning `initialize()` and its
+   * cloud calls while Wi-Fi is still reconnecting.
    *
    * A half-open socket has no positive "dead" signal - the only way to learn
    * is to ask and wait - so the probe timeout IS the detector. It is set well
@@ -2638,8 +2561,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * which on `/stream` is fatal to the connection.
    *
    * A session that is not `subscribed` sends nothing HERE, and what it needs
-   * depends on where in the handshake it is - a distinction an earlier version
-   * of this comment got wrong, and the bug it caused is worth naming:
+   * depends on the handshake phase.
    *
    *   - Before the open frame goes out (`idle` / `dialing`), the drop is
    *     harmless: that frame reads the verdict afresh at send time.
@@ -3007,13 +2929,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.phase = "dialing";
     this.pendingBinaryEnvelope = null;
 
-    // Every handler ignores events from a socket that is no longer the active
-    // one. `teardownSocket` detaches handlers before closing, so a torn-down
-    // socket stays silent; this guard additionally protects against any socket
-    // that was superseded without teardown (the `connect()` single-dial guard
-    // makes that unreachable today, but keeping the four handlers symmetric
-    // means a future double-socket path can never let a stale socket drive the
-    // live session's state machine).
+    // Ignore late callbacks from superseded sockets, even without teardown.
     socket.onopen = () => {
       if (socket !== this.activeSocket) {
         return;
@@ -3536,6 +3452,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.onSendFailure(socket);
       return;
     }
+    notifySubscribeWritten(this.config.onSubscribeWritten, "legacy");
     if (this.firstDial) {
       this.firstDial.dial = socket.dialTiming;
       delete this.firstDial;
@@ -3563,15 +3480,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
     // Deliberately NOT resetting `reconnectAttempt` /
     // `noProgressUnauthorizedReconnects` here. The subscribe-ack only proves
-    // the transport handshake; resolver-side initialization failures land
-    // AFTER it as fatalError frames, and resetting the loop counters on every
-    // ack made both the reconnect backoff and the UNAUTHORIZED give-up bound
-    // unreachable for a host that acks then fails - an unbounded floor-delay
-    // loop that hammers authn each lap (int #4781, field: traycer#892). The
-    // counters reset on the first delivered APPLICATION frame instead - the
-    // proof the stream is actually usable (see `emitServerFrame`) - or after
-    // a sustained-subscription dwell for streams with nothing to say (see
-    // `armHealthyDwell`).
+    // the handshake. Resolver initialization can still fail afterward,
+    // so resetting on ack would let repeated failures evade both limits.
+    // Application frames reset backoff, but only a snapshot resets the auth
+    // streak on delivery. A sustained subscription resets both.
     this.lastPongAt = Date.now();
     // A fresh handshake supersedes any wake-probe baseline: this path emits
     // its own recovery edge below, and a stale baseline would double-count
@@ -3664,15 +3576,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
   }
 
-  /**
-   * Forwards a host-published restart tombstone to the selection authority.
-   *
-   * Silent when the host published none - every host predating the tombstone,
-   * and every ordinary fatal on a host that does publish them. Duplicates are
-   * forwarded rather than filtered here: the authority keys episodes by
-   * (hostId, tombstoneId) and treats a repeat as inert, and that rule belongs
-   * in the one place that can apply it across every window in the app.
-   */
   /**
    * Announces this connection's live session once its subscription is
    * established. Idempotent: a repeat while one is already announced is inert,
@@ -3887,10 +3790,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // A fatal frame ends this connection: it is no longer admitted when its
     // own refusal is reported.
     this.releaseAdmission();
-    // The restart tombstone (P1.4 / D5 / M1), read before any routing so every
-    // arm reports it. The host is stating that the outage it is about to cause
-    // is deliberate - the one thing this window cannot infer for a restart it
-    // did not issue.
+    // The authority deduplicates restart tombstones by host and ID. After
+    // handling registration probes, report any tombstone for the dialed host
+    // before routing the refusal. The host is warning of a deliberate outage
+    // that other windows cannot infer.
     //
     // `openFrameHostId`, not `endpoint()`: the identity THIS connection
     // dialed, for the same reason the credential path reads it - the endpoint
@@ -4051,9 +3954,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       // The details ride the `reconnecting` transition below as its
       // `retryCause` - never as a close reason, because the stream is not
       // closed - so a consumer that counts failed attempts can name the host's
-      // code. Before they did, a host that retries forever (a shipped 1.2.0
-      // host refusing a chat store written by 1.3, once per reconnect) was
-      // silent everywhere: the tile spun, and no log named the host's code.
+      // code.
       // This line is still what support has to go on where no tile is
       // watching. The reason is the host's text, so only its length is logged.
       const line =
@@ -4847,10 +4748,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   }
 
   /**
-   * {@link onTransportDrop} for a drop the host EXPLAINED: `retryCause` is the
-   * retryable close's details, published on the `reconnecting` transition this
-   * drop causes (see `StatusChangeHandler`). Its one caller is the retryable
-   * arm of `handleFatalErrorFrame`; every other drop has no cause to give.
+   * Schedule a reconnect after a drop. If there is a `retryCause`, publish it
+   * with the `reconnecting` transition (see `StatusChangeHandler`).
    */
   private dropAndReconnect(retryCause: FatalErrorDetails | null): void {
     if (this.disposed) {
@@ -4873,11 +4772,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   /**
    * Arms the sustained-subscription reset: staying subscribed past the dwell
    * is health even when the stream has nothing to say, so the loop counters
-   * reset exactly as a delivered application frame would reset them. The
-   * ack-then-fail loop this file's counters bound fails in milliseconds and
-   * can never dwell this long. (Predicate precedent: the CLI monitor's
-   * HEALTHY_OPEN_MS - "sustained openness past the subscribe-accept window
-   * is health".)
+   * reset together. An ack followed by an immediate failure cannot
+   * satisfy the dwell.
    */
   private armHealthyDwell(): void {
     this.clearHealthyDwell();
@@ -4922,8 +4818,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   }
 
   /**
-   * The single reset applied by all three health signals - a delivered
-   * application frame, the dwell timer, and an elapsed-time dwell settle.
+   * Reset after clock recovery or a sustained subscription, measured
+   * by the timer or elapsed time at teardown.
    */
   private resetLoopCounters(): void {
     this.grantReprobed = false;
@@ -5024,11 +4920,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.socketOwner = null;
     this.socketEndpointUrl = null;
     this.supportsCredentialUpdate = false;
-    // Reset with its siblings. Not currently reachable - the push is gated on
-    // `phase === "subscribed"`, which no redial reaches before the next
-    // `openAck` overwrites this - but a capability flag surviving the socket
-    // that advertised it is wrong on its own terms, and the two doors beside it
-    // already make the opposite decision.
+    // Capabilities belong to the socket that advertised them.
     this.supportsCloudVerdictUpdate = false;
     this.openFrameCloudAuthorized = undefined;
     this.supportsHostCredentialProvision = false;
@@ -5046,9 +4938,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
     // Fold the slow-client eviction streak into the attempt count so repeated
     // host evictions of a too-slow renderer escalate toward `maxBackoffMs`
-    // rather than retrying at the initial delay (which resets on every
-    // successful subscribe). For all other drops the streak is 0 and this is
-    // exactly `backoffFor(reconnectAttempt, ...)`.
+    // even when stream health resets the ordinary reconnect counter.
     const delay = backoffFor(
       Math.max(this.reconnectAttempt, this.slowClientReconnectStreak),
       this.config.initialBackoffMs,
@@ -5254,11 +5144,8 @@ interface PreparedStreamSubscribeRequest {
  * payload transform - the whole of what a manifest can predict about a
  * subscribe that has not happened.
  *
- * The rule is copied deliberately rather than shared through that function:
- * the transform half needs a live `params` value, which is precisely what a
- * pre-check does not have. Both sides encode the framework's asymmetric
- * contract - the older side never transforms, so the newer side declares the
- * older minor - and must move together.
+ * Pre-checks have no live `params` to transform. Match the protocol's
+ * minor selection because the older peer never transforms.
  *
  * `null` when either side does not carry the method at all, or across a major
  * skew, which streams have no bridge for.
@@ -5283,12 +5170,9 @@ function predictedSubscribeSchemaVersion(
  * framework's asymmetric contract, the older side never transforms, so the
  * newer side is the one that must downgrade what it declares: sending my own
  * canonical here would declare a minor the older peer's dispatch table has
- * never heard of, even though the abstract compatibility check passed (this
- * is what broke `chat.subscribe@1.1` against host-v1.0.0 - the compat check
- * passed, but the client still declared `1.1`, which host-v1.0.0's registry
- * has no contract for). Cross-major canonical skew never reaches here: the
- * open-ack selection has already chosen the highest shared installed major
- * before this request is prepared.
+ * never heard of, even though the compatibility check passed. The open ack
+ * selects a shared major, using the requested major for pinned state
+ * subscriptions.
  */
 export function prepareStreamSubscribeRequest(
   registry: VersionedStreamRpcRegistry,

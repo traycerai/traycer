@@ -4,11 +4,7 @@
  * stored id cannot be told to that host. Finder obeys the same rule as an
  * editor: it is a legal default only where its own gate holds.
  *
- * This suite drives the REAL hook (and the real `useOfferableEditors` /
- * `useFinderOpenAvailability` / settings store it composes), mocking only the
- * hook's inputs - the host handshake, the host directory entry, and the
- * platform/product signals. The stored default is set through the real Zustand
- * store rather than mocked, so its read/write wiring stays exercised too.
+ * Use the real settings store to exercise both reads and writes.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
@@ -185,8 +181,6 @@ describe("useEffectiveDefaultEditor", () => {
     });
 
     it("sends code-oss, not the vscode default, on a Code - OSS-only machine", () => {
-      // The report: the probe finds exactly ["code-oss"], and the stored
-      // default is the settings store's own "vscode".
       state.installedEditorIds = ["code-oss"];
       state.version = { major: 1, minor: 3 };
       useSettingsStore.setState({ defaultEditor: "vscode" });

@@ -491,7 +491,7 @@ test("the first picture stays visible while the computer only has the message", 
   await answerCreate(page);
   await page.evaluate("window.__newBotProbe.deliverPictureSnapshot()");
   await page.waitForFunction("window.__newBotProbe.openingRetired()");
-  const thumb = page.locator("[data-user-message-image-thumb]");
+  const thumb = page.locator("[data-attachment-image-tile]");
   await expect(thumb).toHaveCount(1);
   await nextFrames(page, 6);
   const picture = thumb.locator("img");
@@ -512,6 +512,11 @@ test("a pasted picture goes with its follow-up", async ({ page }) => {
   const editor = page.locator(EDITOR);
   await editor.click();
   await page.keyboard.type(LATER_TEXT);
+  await pastePicture(page);
+  const remove = page.getByRole("button", { name: /Remove Image#1/ });
+  await remove.click();
+  await expect(remove).toHaveCount(0);
+  await editor.click();
   await pastePicture(page);
   await page.keyboard.press("Enter");
   await expect(editor).toHaveText("");

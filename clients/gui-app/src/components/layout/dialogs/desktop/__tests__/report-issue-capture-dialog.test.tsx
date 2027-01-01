@@ -754,15 +754,77 @@ describe("Report issue capture dialog (deep interactions)", () => {
       });
       openErrorTriggeredReport();
       renderReportIssueDialog(createRunnerHost(harness));
-      await flushDialogEffects();
-
-      expect(screen.getByText("How often?")).not.toBeNull();
+      await screen.findByText("How often?");
       expect(screen.getByRole("button", { name: "Once" })).not.toBeNull();
       expect(screen.getByRole("button", { name: "Not sure" })).not.toBeNull();
       // Error-triggered opens have no type chips / location selector.
       expect(screen.queryByRole("radio", { name: "Bug" })).toBeNull();
       expect(screen.queryByText("Where did this happen?")).toBeNull();
     });
+  });
+
+  it("waits for this draft's evidence before showing the repeat count", async () => {
+    const host = createRunnerHost(
+      createSupportBridgeHarness({
+        snapshot: undefined,
+        submitReport: undefined,
+        buildPublicDraft: undefined,
+        openExternalLink: undefined,
+        frozenDesktopLines: undefined,
+        frozenHostLines: undefined,
+      }),
+    );
+    const freeze = vi.spyOn(host.support, "freezeEvidence");
+    const read = vi
+      .spyOn(host.support, "getFingerprintOccurrence")
+      .mockResolvedValueOnce({ firstSeen: 1, lastSeen: 2, count: 2 })
+      .mockResolvedValue({ firstSeen: 1, lastSeen: 3, count: 3 });
+    openErrorTriggeredReport();
+    renderReportIssueDialog(host);
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await screen.findByText("2nd time on this install");
+
+    const pending = Promise.withResolvers<void>();
+    freeze.mockImplementationOnce(async () => {
+      await pending.promise;
+      return { reportId: "second", contactEmail: null };
+    });
+    act(() => useDesktopDialogStore.getState().close());
+    act(openErrorTriggeredReport);
+    await waitFor(() => expect(freeze).toHaveBeenCalledTimes(2));
+    expect(read).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Once" })).toBeNull();
+
+    pending.resolve();
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await screen.findByText("3rd time on this install");
+    expect(screen.queryByText("How often?")).toBeNull();
+    expect(read.mock.calls[1]).toEqual(read.mock.calls[0]);
+  });
+
+  it("omits a selected frequency when a repeat count hides the choices", async () => {
+    const harness = createSupportBridgeHarness({
+      snapshot: undefined,
+      submitReport: undefined,
+      buildPublicDraft: undefined,
+      openExternalLink: undefined,
+      frozenDesktopLines: undefined,
+      frozenHostLines: undefined,
+    });
+    const host = createRunnerHost(harness);
+    const read = vi.spyOn(host.support, "getFingerprintOccurrence");
+    openErrorTriggeredReport();
+    const client = renderReportIssueDialog(host);
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    fireEvent.click(await screen.findByRole("button", { name: "Once" }));
+    read.mockResolvedValue({ firstSeen: 1, lastSeen: 3, count: 3 });
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() => expect(screen.queryByText("How often?")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Send report" }));
+    await screen.findByRole("heading", { name: "Report sent" });
+    expect(lastSubmittedForm(harness).frequency).toBeNull();
   });
 
   describe("route template labeling (KB3)", () => {

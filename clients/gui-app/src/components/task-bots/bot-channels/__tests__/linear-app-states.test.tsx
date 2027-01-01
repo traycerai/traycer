@@ -751,7 +751,7 @@ describe("Linear’s app states", () => {
   );
 
   it.each([
-    { level: "replies", label: "Every reply" },
+    { level: "replies", label: "People’s replies" },
     { level: "mentions", label: "Mentions only" },
   ] as const)(
     "keeps $label and Engineering’s scope after renaming and refetch",

@@ -20,7 +20,6 @@ interface CanvasRecordsSession {
 
 const sessions = new Set<CanvasRecordsSession>();
 
-/** The peer now serving the task, with the task session's transport to it. */
 function currentPeer(
   epicId: string,
 ): Parameters<RecordsCanvasLayoutStore["setPeer"]>[0] {

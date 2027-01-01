@@ -6,10 +6,7 @@ const PERSIST_KEY = persistKey(STORE_KEYS.watchHost);
 const LEGACY_RATE_LIMIT_KEY = persistKey(STORE_KEYS.rateLimitPopover);
 const LEGACY_RESOURCE_KEY = persistKey(STORE_KEYS.resourceMonitor);
 
-// The store's own `setState` goes through the persist middleware and WRITES,
-// so the reset has to end with an empty storage, not begin with one - a record
-// left behind here would look to the next case like a store that has already
-// been written.
+// Clear storage last because setState persists the reset.
 function resetStore(): void {
   useWatchHostStore.setState({ scopedHostId: null, scopedHostName: null });
   window.localStorage.clear();
@@ -22,11 +19,7 @@ function writeRecord(key: string, state: unknown): void {
   );
 }
 
-/**
- * A fresh module graph, so the module-load seed runs against whatever this case
- * put in storage first. The migration happens BEFORE hydration by construction,
- * so it cannot be exercised through the already-imported singleton.
- */
+// Migration runs on module load before hydration. Reload after seeding storage.
 async function launchWithFreshModules(): Promise<string | null> {
   vi.resetModules();
   const module = await import("@/stores/host-scope/watch-host-store");
@@ -159,8 +152,6 @@ describe("useWatchHostStore", () => {
       expect(await launchWithFreshModules()).toBeNull();
     });
 
-    // The adoption writes the new key, so the legacy records are read exactly
-    // once - a later launch reads only this store's own record.
     it("writes its own record so the adoption never runs twice", async () => {
       writeRecord(LEGACY_RATE_LIMIT_KEY, { scopedHostId: "host-usage" });
 

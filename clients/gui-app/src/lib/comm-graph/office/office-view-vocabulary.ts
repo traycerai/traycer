@@ -9,21 +9,10 @@
  * tile schema parsing a saved choice, a `Select` listing its options - used to
  * evaluate that whole graph to read one array of strings.
  *
- * The registry imports the ids from here rather than deriving them from its own
- * keys, which inverts the dependency but not the guarantee: `OFFICE_VIEWS` is
- * typed `Record<OfficeViewId, OfficeView>`, so a view in this union with no
- * entry there does not compile, and `office-view-registry-vocabulary.test.ts`
- * pins the ARRAY against those keys in order - the ordering the picker lists in
- * and every shared `describe.each` enumerates. Registering a view is still one
- * edit to the union, one to the registry, and none to the tests.
+ * `Record<OfficeViewId, OfficeView>` requires a registry entry for every id.
+ * The registry vocabulary test checks that the ids match the keys in order.
  */
 
-/**
- * Which office a layout is a layout OF. The union is the set of views that
- * SHIP: a view is named here and registered in `views/office-view.ts`
- * together, so the picker, the persisted choice and the shared suites all
- * follow one list and a half-registered view cannot exist.
- */
 export type OfficeViewId =
   | "floor"
   | "towers"
@@ -32,10 +21,7 @@ export type OfficeViewId =
   | "campus"
   | "city";
 
-/**
- * The registry's order, which is the order the picker lists and every shared
- * suite enumerates.
- */
+/** Registry order, including retired layouts excluded from the picker. */
 export const OFFICE_VIEW_IDS: ReadonlyArray<OfficeViewId> = [
   "floor",
   "towers",
@@ -76,14 +62,7 @@ export const OFFICE_VIEW_CHOICES: ReadonlyArray<OfficeViewChoice> = [
   "campus",
 ];
 
-/**
- * ONE guard, because there is one vocabulary.
- *
- * Both controls that offer the choice - the tile's picker and the Appearance
- * default - take a `string` back from their primitive and have to narrow it.
- * They used to do it separately, which is a way for two controls to disagree
- * about what a view is the moment a name is added or the sentinel changes.
- */
+/** Narrow raw strings from both the tile picker and Appearance settings. */
 export function isOfficeViewChoice(value: string): value is OfficeViewChoice {
   return OFFICE_VIEW_CHOICES.some((choice) => choice === value);
 }

@@ -133,6 +133,7 @@ import {
 import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
+  type DirectoryRead,
   fetchRegisteredHostsUnpinned,
   isWithinRelayFuseGrace,
   relayFleetRoute,
@@ -475,21 +476,19 @@ export interface MobileRunnerHostOptions {
   readonly fileSave: IFileSaveHost | null;
   /**
    * Whether this install's WebView actually puts an image on the system
-   * clipboard - see `IRunnerHost.canCopyImages`. Decided by the entry point
-   * rather than here, for the same reason as the members above: which platform
-   * this shell runs on is the entry's business, and nothing downstream of it
-   * may branch on the answer.
+   * clipboard. The entry point picks this capability and the two OS hooks
+   * below so callers can use them without platform checks. See
+   * `IRunnerHost.canCopyImages`.
    */
   readonly canCopyImages: boolean;
   /**
    * The OS back request, or `null` where the OS raises none - see
-   * `IRunnerHost.systemBack`. Decided by the entry point like the members
-   * above: which platform this is stays the entry's business.
+   * `IRunnerHost.systemBack`.
    */
   readonly systemBack: ISystemBackHost | null;
   /**
    * The status-bar tap, or `null` where the OS has none - see
-   * `IRunnerHost.statusBarTap`. Decided by the entry point, like `systemBack`.
+   * `IRunnerHost.statusBarTap`.
    */
   readonly statusBarTap: IStatusBarTapHost | null;
   /** The selection tick - see `IRunnerHost.haptics`. */
@@ -1013,11 +1012,16 @@ export class MobileRunnerHost implements IRunnerHost {
 
   validateAuthTokenIdentity(
     token: string,
+    signal: AbortSignal | null,
   ): Promise<AuthIdentityValidationResult> {
     // Access-only (tech plan §3): a stale token comes back `rejected` and the
     // caller routes the refresh spend through the locked `tokenStore.rotate`,
     // so validation can never consume a refresh token.
-    return validateAuthTokenIdentityAccessOnly(this.authnBaseUrl, token);
+    return validateAuthTokenIdentityAccessOnly(
+      this.authnBaseUrl,
+      token,
+      signal,
+    );
   }
 
   /**
@@ -1033,7 +1037,7 @@ export class MobileRunnerHost implements IRunnerHost {
    */
   async listRegisteredHosts(
     bearerToken: string,
-    trigger: ListRead | void,
+    trigger: DirectoryRead | void,
   ): Promise<HostListFetchResult> {
     const identity = this.selectionIdentity.current();
     const credentialVersion = this.mobileTokenStore.credentialVersion();
@@ -1046,7 +1050,9 @@ export class MobileRunnerHost implements IRunnerHost {
       credentialVersion,
       read,
       "directory",
-      trigger ?? "phone-directory:user-action",
+      typeof trigger === "object"
+        ? "registry-directory:ring"
+        : (trigger ?? "phone-directory:user-action"),
     );
     if (result.kind === "ok") {
       try {
@@ -3176,18 +3182,8 @@ class MobilePushPermissionHost implements IPushPermissionHost {
  * fast) from a long one (the OS has torn the socket down - redial without
  * asking). `null` keeps the conservative default downstream.
  *
- * The shell's plugin set is kept SMALL rather than fixed at a number, and each
- * member earns its place by being the only way to reach an OS capability:
- * core, keyboard, push-notifications, app-launcher, secure-storage,
- * native-settings, device, barcode-scanner, network, app, and the
- * filesystem/share pair a WKWebView save has no browser route to (see
- * `file-save.ts`). `@capacitor/app`
- * first earned its place because a URL the OS opens (a QR scanned by the
- * system camera) has no other route into JS (see `link-login-deep-links.ts`);
- * its lifecycle events are the second capability it is the only route to.
+ * Each mode names the pair that owns background and foreground events.
  */
-
-/** Which paired evidence source owns background/foreground on this platform. */
 type ResumeEvidenceMode = "ios-lifecycle" | "android-app-state" | "dom";
 
 /** The selected evidence pair for `Capacitor.getPlatform()`'s answer. */
@@ -3580,10 +3576,9 @@ class MobileNetworkPathWatcher {
    * that round trip also collapses - the resume/probe machinery, not this
    * edge, owns sub-roundtrip blips.
    *
-   * A read that never goes quiet means newer callbacks are already in
-   * flight and each will run its own confirmation - this one folds the raw
-   * observation into the baseline WITHOUT forcing (conservative: an
-   * unconfirmable edge must not tear down a possibly-healthy mux).
+   * A superseded confirmation writes nothing. If the current read fails or
+   * never finds a quiet interval, keep the raw observation as untrusted without
+   * disturbing a potentially healthy connection.
    */
   private async confirmAndApply(
     observed: ConnectionStatus,
@@ -3654,9 +3649,6 @@ class MobileNetworkPathWatcher {
       (status) => {
         this.callbackRevision += 1;
         if (this.preSeedObservations !== null) {
-          // Bootstrap has not reconciled - hold the observation, tagged with
-          // the lifecycle state it arrived under, instead of letting it
-          // BECOME the baseline.
           this.preSeedObservations.push({
             status,
             backgrounded: this.systemResume.isBackgrounded(),
@@ -3733,12 +3725,9 @@ class MobileNetworkPathWatcher {
   }
 
   /**
-   * The single bootstrap walk: chain the observations in order (snapshot A,
-   * every buffered callback, quiet snapshot B), emit at most ONE recovery
-   * signal, and adopt the newest observation as the live baseline. A flap
-   * that returned to the starting state still signals - the socket it killed
-   * stays dead - and a callback that merely re-announces a snapshot
-   * contributes no step.
+   * Walk snapshot A, buffered callbacks and quiet snapshot B in order.
+   * Even a flap back to the initial state can kill the socket. Emit at most
+   * one recovery signal and retain the newest observation as the baseline.
    *
    * A step is signal-worthy only if BOTH its endpoints were observed in the
    * foreground and no resume completed during bootstrap: an observation made

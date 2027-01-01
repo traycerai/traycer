@@ -16,18 +16,8 @@ import {
 } from "@/stores/layout/layout-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 
-/**
- * The usage-providers group's own filter and reorder, read at
- * `OrderGroupList` - the actual owner of both (`order-group-list.tsx`'s
- * `OrderGroupRows`/`reorderVisibleProviders`), not `useLayoutUsage()` or
- * `providerOrderItems` in isolation, which would prove the pieces agree with
- * themselves rather than that the list wires them together correctly.
- *
- * `useLayoutUsage` is mocked because this suite is about what `OrderGroupList`
- * does with a given `providerIds` set, not about resolving one - that
- * resolution is `provider-limit-windows.test.tsx` /
- * `provider-limit-windows-scoped-cache.test.tsx`'s own proof.
- */
+// Mock provider resolution so the real OrderGroupList
+// still wires together filtering and reordering.
 const usage = vi.hoisted(() => ({
   providerIds: [] as ReadonlyArray<RateLimitProviderId>,
 }));
@@ -44,9 +34,7 @@ vi.mock("@/components/layout-editor/inspector/provider-limit-windows", () => ({
 
 import { OrderGroupList } from "@/components/layout-editor/inspector/rows/order-group-list";
 
-// The real catalog, in its own canonical order (codex, claude-code,
-// antigravity, opencode, openrouter, huggingface, cursor, grok, kilocode, kimi) -
-// not a hand picked subset. `writeArrangement` runs every write through
+// Use the full catalog. `writeArrangement` runs every write through
 // `normalizeArrangement`, which merges in any canonical id the stored order
 // is missing (`mergeOrder`, arrangement-persist.ts); starting from the full
 // catalog makes that merge a no-op instead of a second, unrelated seam this
@@ -171,11 +159,7 @@ describe("the usage-providers list is filtered to the watched host's own provide
     usage.providerIds = ["claude-code", "openrouter"];
     render(renderList(arrangement({})));
 
-    // Neither the credit-only provider (kilocode) nor everything else the
-    // watched host has not reported gets a row - the list reflects
-    // `useLayoutUsage().providerIds`, not the full catalog. The two watched
-    // ids are drawn in the CATALOG's order (claude-code before openrouter),
-    // not the order they were named in.
+    // Unreported providers, including credit-only kilocode here, stay out.
     expect(rowOrder()).toEqual(["claude-code", "openrouter"]);
   });
 
@@ -215,8 +199,7 @@ describe("reordering the visible providers preserves the omitted ones' own slots
     fireEvent.keyDown(row("claude-code"), { key: "ArrowDown", altKey: true });
 
     const stored = useLayoutStore.getState().arrangement.usageProviders;
-    // Every hidden provider sitting between claude-code and kilocode -
-    // including openrouter - keeps its exact index across the move.
+    // Hidden providers must retain their exact indexes.
     expect(stored).toEqual([
       "codex",
       "kilocode",

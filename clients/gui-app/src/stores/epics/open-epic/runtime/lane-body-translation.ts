@@ -1,30 +1,19 @@
 /**
  * `artifact.subscribe@1.0`'s body events in the rooms replica's vocabulary.
  *
- * The twin of `lane-control-translation.ts`, and it exists for the same reason:
- * the rooms replica, the artifact-body tier, the lease policy and the memory
- * accounting are identical on both arms, so translating at this boundary keeps
- * ONE implementation of "what a body is and when it may be applied" rather than
- * one per wire.
+ * Translate at the wire boundary to keep protocol details out of the
+ * replica, body tier, lease policy and accounting.
  *
  * ## The key changes meaning, and that is the point
  *
- * `EpicRoomEvent.artifactRoomId` is a ROOM id on `@1` and an ARTIFACT id here.
- * That is not a lie being papered over - it is the whole reason
- * `getArtifactRoomId` became `getArtifactBodyDocKey`. The field names the key
- * the body tier holds this document under, and each arm addresses bodies by
- * the id its wire uses: `@1` has rooms that host many bodies, and
- * `artifact.subscribe` has no rooms at all. Nothing downstream of the tier
- * reads it as a room id any more.
+ * `EpicRoomEvent.artifactRoomId` is the body tier's document key.
+ * `artifact.subscribe` uses the artifact id, even at major 1.
  *
  * ## What does NOT translate
  *
- * `stale-authority-epoch` is not an availability state and must never be
- * rendered as one - the client's whole epic view is void, and the answer is to
- * replace the replica, not to grey out one tile. So it is returned as its own
- * outcome for the caller to route into `requestReplacement`, and a translation
- * that folded it into `"unavailable"` would leave the epic silently stale
- * while looking like it had handled the frame.
+ * `stale-authority-epoch` invalidates the whole epic. Return a distinct outcome
+ * for `requestReplacement` so the caller cannot mistake it for one unavailable
+ * tile.
  */
 import type {
   DocReplicaEvent,
@@ -37,10 +26,8 @@ import type { EpicArtifactRoomAvailability } from "../types";
 /**
  * What one body-lane event means to the rooms plane.
  *
- * A union rather than `EpicRoomEvent | null`, because the non-room outcome is
- * an INSTRUCTION and a `null` would read as "nothing happened" - which is
- * exactly wrong for a voided epoch, where doing nothing leaves the whole epic
- * silently stale.
+ * An explicit replacement instruction prevents a voided epoch from looking like
+ * an ignorable `null` event.
  */
 export type LaneBodyTranslation =
   /** Apply this to the rooms replica. */
@@ -78,10 +65,7 @@ function roomSnapshotOf(
     artifactRoomId: event.docId,
     update: event.update,
     hostStateVectorBase64: event.hostStateVectorBase64,
-    // Both stated by the authority, and both forwarded rather than
-    // decided here. This is the pair the tier's merge-vs-seed-vs-replace
-    // rule reads, and the reason that rule could move out of the applier
-    // at all.
+    // The tier uses the authority’s seed and guid to merge, seed or replace.
     seed: event.seed,
     docGuid: event.docGuid,
     ...(event.readOnly === true ? { readOnly: true } : {}),
@@ -97,11 +81,7 @@ function roomSnapshotOf(
   };
 }
 
-/**
- * One body-lane event, translated. Total over the union: a member added by a
- * later minor is a compile error here rather than a body that silently stops
- * updating.
- */
+/** Keep the mapping exhaustive so new event kinds fail compilation here. */
 export function laneBodyTranslationOf(
   event: DocReplicaEvent,
 ): LaneBodyTranslation {
@@ -119,11 +99,7 @@ export function laneBodyTranslationOf(
           // would read as "the host holds nothing" and silently un-retire the
           // body's dirty mark.
           hostStateVectorBase64: null,
-          // FORWARDED, not decided here - the same rule `doc-snapshot`'s guid
-          // follows one case up. `DocUpdateEvent.docGuid` is required and its
-          // own doc names the replica as the owner of the drop; dropping it at
-          // this boundary was the invariant going missing exactly where that
-          // comment predicted it would.
+          // The replica needs the guid to drop updates from older generations.
           docGuid: event.docGuid,
           ...(event.publishedSeq === undefined
             ? {}
@@ -137,10 +113,8 @@ export function laneBodyTranslationOf(
           kind: "room-coverage",
           artifactRoomId: event.docId,
           coverageStateVectorBase64: event.coverageStateVectorBase64,
-          // Same forward, same reason. `DocCoverageAckEvent` carries a
-          // required guid too, and an ack from a superseded generation retires
-          // the CURRENT document's dirty watermark against bytes the host has
-          // never seen.
+          // The replica must reject stale acks before they retire the current
+          // generation’s dirty watermark for bytes the host has never seen.
           docGuid: event.docGuid,
           ...(event.publishedSeq === undefined
             ? {}

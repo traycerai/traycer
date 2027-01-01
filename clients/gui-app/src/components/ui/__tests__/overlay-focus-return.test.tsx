@@ -95,10 +95,6 @@ function ActivePaneSurfaces() {
   );
 }
 
-function UnfocusedPaneSurface() {
-  return <PaneSurface surfaceRef="unfocused" focused={false} />;
-}
-
 function TileOpenerDialog({
   removeLayerWithOpener,
   removePaneWithOpener,
@@ -867,7 +863,7 @@ describe("overlay focus return", () => {
   it("keeps focus on the body when only an unfocused surface has an active pane", async () => {
     render(
       <>
-        <UnfocusedPaneSurface />
+        <PaneSurface surfaceRef="unfocused" focused={false} />
         <ProgrammaticDialog onCloseAutoFocus={undefined} />
       </>,
     );

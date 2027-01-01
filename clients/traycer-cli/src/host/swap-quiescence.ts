@@ -125,20 +125,10 @@ export type SwapQuiescenceGap =
    * No host is running RIGHT NOW, but a service manager has the job loaded
    * after a crash and is about to restart it.
    *
-   * `statusService` reports a CLI-owned label purely from `pid.json` on both
-   * darwin and linux, so a launchd job inside `KeepAlive{SuccessfulExit:
-   * false}`'s throttle window - or a systemd unit in `Restart=on-failure`'s
-   * relaunch window - reads `stopped`, the lifecycle skips stopping it, and
-   * the pid probe below then finds nothing and calls it quiescent. That is
-   * precisely the epic's headline shape: a 1.2.0 host crash-looping on v9
-   * data while an install lands underneath it.
-   *
-   * A DELIBERATE stop is not this, and it is not exempted from it either: it
-   * is waited out. Neither manager respawns a clean exit, so the supervisor
-   * winding down from the stop this install just performed settles within
-   * its post-mortem, and only a job that is still loaded with a live pid or
-   * an unclean last exit once {@link SERVICE_SETTLE_TIMEOUT_MS} has passed
-   * answers this way.
+   * PID-only status can miss a launchd or systemd job between crash and
+   * respawn. Wait even after a deliberate stop to allow supervisor shutdown. A
+   * loaded job with a live pid or unclean exit can still block after
+   * SERVICE_SETTLE_TIMEOUT_MS.
    */
   | "service-may-respawn"
   /**
@@ -232,7 +222,7 @@ export async function observeLocalArchiveInstallQuiescence(
   return await observeSwapQuiescence(environment, surveyRoots, logger);
 }
 
-async function installDirectoryIsEmpty(path: string): Promise<boolean> {
+export async function installDirectoryIsEmpty(path: string): Promise<boolean> {
   try {
     return (
       (await lstat(path)).isDirectory() && (await readdir(path)).length === 0
@@ -312,17 +302,10 @@ type WriterEvidenceSources =
 /**
  * Every source that could speak for a writer of the surveyed roots.
  *
- * ONE root is the shipped path: that root's own pid record, its own holder
- * record, and this environment's service label - production and staging never
- * union roots, so nothing below changes for them.
- *
- * MORE than one is the dev survey's union (the run slot's home, the unslotted
- * dev home, the identity pool), and answering it needs all three source kinds
- * because each is blind where another sees:
- *
- * - `pid.json` is SLOT-scoped, published once a hostId is known into the home
- *   the host STARTED in. It names published hosts in homes this process can
- *   enumerate, and says nothing about a pooled identity home.
+ * A multi-root dev survey spans the run slot, unslotted dev home and
+ * identity pool. Each source covers a different gap.
+ * - `pid.json` identifies published hosts in enumerable slot homes. Pooled
+ *   identity roots have no pid record.
  * - `holder.json` sits in the DATA ROOT itself, written the moment the Layer 0
  *   lock is won. It is what makes this walk less convention-bound: a host may
  *   be started with any `--host-data-dir` beneath `~/.traycer/host` and can
@@ -330,9 +313,7 @@ type WriterEvidenceSources =
  *   but the holder record of a root is written by whoever took that root,
  *   wherever they came from. Best-effort, so it can only ADD a refusal (see
  *   the source type above).
- * - the SERVICE LABEL of each enumerated slot, because a loaded job with no
- *   live child is precisely the writer the settle wait exists to catch, and
- *   reading only this process's label left every sibling slot unprobed.
+ * - Probe every slot's service label for jobs that could start a child.
  *
  * Resolved on EVERY round rather than once per swap - before the first probe,
  * again after every settle sleep, and once more before clearing: a slot can
@@ -381,9 +362,6 @@ async function resolveWriterEvidenceSources(
     };
   }
   const paths = new Set<string>([own, hostPidMetadataPathIn(hostDevHomeDir())]);
-  // Every SURVEYED root's HOLDER record. This is the half that does not depend
-  // on the `dev-runs` convention being an exhaustive list of homes - it is not,
-  // and cannot be made one.
   const holderPaths = new Set<string>(
     surveyRoots.roots.map((root) => hostHolderRecordPathIn(root.path)),
   );
@@ -489,10 +467,7 @@ async function publishedHostProcessState(
       return { established: false, reason: "writer-still-running" };
     }
   }
-  // The holder records answer for roots whose writer publishes no pid HERE -
-  // a pooled identity home never gets one, and a host started with a
-  // hand-passed `--host-data-dir` publishes into a home this process may never
-  // enumerate. Same liveness rule, so the two kinds cannot disagree.
+  // Pooled roots and custom data directories may have no enumerable pid file.
   for (const path of sources.holderPaths) {
     const evidence = await readHostHolderEvidenceAt(path, environment);
     if (evidence.kind === "absent") continue;
@@ -538,24 +513,11 @@ const SERVICE_SETTLE_POLL_MS = 500;
 const SERVICE_PROBE_TIMEOUT_MS = 10_000;
 
 /**
- * No process is running - but "running" is not the same question as "cannot
- * start". Asked LAST, only once the pid evidence would otherwise clear, so the
- * ordinary machine pays a probe and only on a downgrade.
- *
- * The manager is polled until it no longer holds a job that could start a
- * host, or the window runs out. The ordinary running-host downgrade takes the
- * first road: `beforeSwap` stops the host child, the clean stop purges
- * `pid.json`, and `stopService` returns while launchd still considers the job
- * running - the supervisor outlives its child by the whole post-mortem
- * (`relaunchServiceAfterRestart`'s own rationale) - and a few polls later the
- * job has no pid and a clean last exit, which neither manager respawns.
- *
- * Deliberately NOT an exemption keyed on this install's own stop. The manager
- * answers for every loaded label at once (the CLI's and Desktop's), and a
- * stop of the published host says nothing about a second supervisor whose
- * child is still booting, unpublished: that one keeps its live pid, never
- * settles here, and is refused - which an exemption for "the stop we just
- * performed" would have waved through along with the supervisor it meant.
+ * Probe the manager last, after pid evidence clears. It may still start a
+ * host. Poll until the job settles or the budget expires. A supervisor can
+ * outlive its child during shutdown, but neither manager respawns a clean
+ * exit under these policies. Never exempt the install's own stop because
+ * another loaded label may still be booting an unpublished child.
  *
  * Once the manager has settled after a wait, the pid record is read again: a
  * host started outside any manager during the window would have published by
@@ -570,7 +532,6 @@ async function quiescenceOnceServiceSettles(
   const startedAt = performance.now();
   const remainingMs = (): number =>
     SERVICE_SETTLE_TIMEOUT_MS - (performance.now() - startedAt);
-  let waited = false;
   // The sources THIS round probes. Re-resolved after every sleep rather than
   // captured once for the wait: a run slot can be created while the manager is
   // being waited on, and its job can start a writer exactly as a sibling
@@ -642,9 +603,6 @@ async function quiescenceOnceServiceSettles(
           ),
         );
         unreachable.catch(() => undefined);
-      }
-      if (!waited) {
-        waited = true;
         logger.debug(
           "Host store-format floor: the service manager still holds a host job after the stop; waiting for it to settle",
           { environment, timeoutMs: SERVICE_SETTLE_TIMEOUT_MS },
@@ -732,9 +690,7 @@ async function quiescenceOnceWritersRechecked(
   return processGap ?? QUIESCED;
 }
 
-/** What the round actually asked about, which is what clearance is measured against. */
 interface ProbedSources {
-  /** The records this round read. */
   readonly records: WriterEvidenceRecords;
   /**
    * Every label probed in this observation, which OUTLIVES the resolution it
@@ -753,11 +709,8 @@ interface ProbedSources {
  * rather than an equality one, and a root torn down during a swap is not
  * turned into a refusal.
  *
- * Labels are not symmetric with that, which is why they are compared against
- * everything probed in this observation rather than against the last
- * resolution: a job survives the deletion of the directory that named it, so
- * "no longer enumerated" is not "no longer able to start a writer". The settle
- * loop keeps probing such a label until the manager itself says otherwise.
+ * Keep probing every observed label. Deleting a slot directory does not unload
+ * its job.
  */
 function sourcesAppearedSince(
   probed: ProbedSources,

@@ -87,14 +87,9 @@ export interface DockRowHotspot {
   /** A hidden row materialising because the editor is pointing at it (L-14). */
   readonly ghost: boolean;
   /**
-   * A layout session is live, so this row's own node has to BE a box.
-   *
-   * At rest the row wrapper is `display: contents` and the panel below it owns
-   * the geometry; a `contents` box has no rect, so the hover outline and the
-   * travelling ring would measure `0,0,0,0` (the same trap `drag-engine.ts`
-   * refuses a `contents` clamp for). This is more load-bearing under
-   * L-87, not less: the sample workspace mounts these very rows, so the canvas
-   * the editor opens is made of them.
+   * Give the row a measurable box during layout editing, including in the
+   * sample workspace. At rest the panel owns the geometry and its wrapper
+   * uses display: contents, which gives the outline and ring a zero rect.
    */
   readonly editing: boolean;
 }
@@ -112,26 +107,14 @@ export interface DockQueueRegion {
 }
 
 /**
- * The joined frame the full-size rows share (L-97).
+ * The negative margin and missing bottom border join the composer with
+ * its top corners squared. Panels supply top separators. Matching the
+ * composer's width keeps the corner pill still when a list opens.
  *
- * One frame tucked under the composer, not a stack of cards: `-mb-px` plus
- * `border-b-0` is what makes the dock and the input read as one surface, and
- * the panels inside it draw their own `border-t` separators. As wide as the
- * box, whose top corners square under it (`ComposerTopJoinContext`), so the
- * pill on its top-right corner stands where it stands on the bare box and
- * does not move when a list opens.
- *
- * The fill is `bg-foreground/3`, not the `bg-muted/30` this frame used to
- * carry. gui-app's AGENTS.md bans a muted fill on a RAISED surface: every
- * preset's dark variant defines `--muted` identical to `--card`, so a bordered
- * box over `bg-canvas` painted with it is invisible in most of the eighteen
- * presets and only looks right in the default pair. An alpha of the foreground
- * is surface-independent by construction, and `/3` is the same tint
- * `composer-shell.tsx` paints the composer with - which is the whole point
- * here, since the frame's bottom edge IS the composer's top edge.
- *
- * `empty:hidden` because a chips-only chat keeps the dock alive (A.4.4) and a
- * bordered box with nothing in it is not a frame, it is a bug.
+ * Match the composer's foreground tint. AGENTS.md forbids bg-muted on
+ * raised surfaces because dark themes can give muted and card the same
+ * color.
+ * Hide the empty frame when only chips keep the dock mounted.
  */
 const DOCK_FRAME_CLASS =
   "@container relative isolate -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
@@ -233,13 +216,7 @@ interface DockRowPlan {
   readonly showRow: boolean;
 }
 
-/**
- * Whether a row draws as a FULL row inside the frame.
- *
- * Sample fill inside a real chat is gone with the in-place scene (L-87): the
- * sample workspace mounts these same panels against sample data (L-98), so
- * there is one code path and no stand-in leaves.
- */
+/** The sample workspace uses the same panels and row plan as live chats. */
 function planDockRow(
   section: ChatDockSection,
   hotspot: DockRowHotspot,
@@ -342,9 +319,7 @@ function ChatDockStack(props: {
   readonly queueRow: ReactNode;
 }): ReactNode {
   const { attached, rows, queueRow } = props;
-  // The pills are dock members too, now that they stand above the composer
-  // rather than inside its workspace row: a fully compact chat has no row at
-  // all and must still draw them (A.4.4).
+  // A fully compact chat still needs pills even with no full rows.
   const strip = useChatDockCompactStrip();
   const lead = use(ChatDockRowLeadContext);
   const shownRequests = useOpenRequestsShown();
@@ -365,12 +340,9 @@ function ChatDockStack(props: {
   const [pillActionsHost, setPillActionsHost] = useState<HTMLDivElement | null>(
     null,
   );
-  // "This dock has drawn once over settled data", reported by the strip
-  // because the strip is the one component that may compute it: the fact is
-  // "has committed at least once", which no render can derive, and
-  // `chat-dock-compact-strip.tsx` is where that is already reasoned about and
-  // where the lint rule for it is already answered. One latch, two consumers -
-  // the pills' arrival ring and the attached panel's grow (L-148, L-152).
+  // Render cannot tell whether a loaded snapshot and chips have committed.
+  // The strip signals that first commit for both the pills' arrival ring
+  // and the panel's grow animation.
   const [stripSettled, setStripSettled] = useState(false);
   const markStripSettled = useCallback(() => {
     setStripSettled(true);
@@ -392,12 +364,9 @@ function ChatDockStack(props: {
       )
       ?.focus();
   }, [strip, openSection, dock]);
-  // ONE slot, kept mounted across a switch and keyed by nothing (L-152): the
-  // pills are a switcher over a single box, so replacing what is inside it
-  // must ease the box's height from one content's to the other's rather than
-  // collapse and regrow. `AnimatePresence` is what lets it COLLAPSE on close
-  // instead of vanishing; with the frame's `empty:hidden` that also means a
-  // chips-only chat is back to no frame at all the moment the collapse ends.
+  // Keep one stable key so switching sections animates between heights.
+  // AnimatePresence lets the slot collapse before empty:hidden removes
+  // the frame in a chips-only chat.
   const attachedSlot =
     strip === null || openSection === null || attached === null ? null : (
       <ChatDockAttachedPanelSlot
@@ -433,18 +402,13 @@ function ChatDockStack(props: {
           snapshotLoaded={props.snapshotLoaded}
           dock={dock}
         >
-          <DockShell onDock={setDock} topSpacing={props.topSpacing}>
-            {/* One stack, two clusters (A.5, L-97): the line with the pill,
-              then the joined frame tucked under the input. The pill stands
-              ON the frame rather than between it and the composer, because
-              anything between the two would have to break the `-mb-px` tuck
-              that makes dock and composer one surface.
-
-              They stay separate `data-layout-cluster` containers because a
-              drag between them would have to change the member's Size as a
-              side effect of a move, which is not what L-68..L-71 describe - so
-              `normalizeArrangement`'s cross-cluster refusal keeps meaning what
-              it says. */}
+          <DockShell
+            onDock={setDock}
+            topSpacing={props.topSpacing === "compact" ? "compact" : null}
+          >
+            {/* Keep the pill above the frame so the frame meets the composer.
+              Keep the drag within its data-layout-cluster. Moving a
+              member between the strip and frame would also resize it. */}
             <ChatDockLine
               lead={lead}
               sections={lineSections}
@@ -453,14 +417,8 @@ function ChatDockStack(props: {
               snapshotLoaded={props.snapshotLoaded}
               onSettled={markStripSettled}
             />
-            {/* The box the dock's rows are laid out in, which is what a canvas
-              drag reorders inside, under ONE quick-verb menu for the
-              whole stack (L-144). A right-click anywhere on a row that does
-              not belong to a control with a menu of its own - its header, its
-              empty space - offers that member's verbs; the cluster resolves
-              which member from the element under the pointer, exactly as the
-              composer's toolbar clusters do, so the dock's members cost one
-              Radix root between them. */}
+            {/* One menu root serves the stack. Resolve the row under the
+              pointer unless the target control owns a menu. */}
             <LayoutClusterContextMenu>
               <div
                 {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
@@ -470,24 +428,12 @@ function ChatDockStack(props: {
                 data-dock-list-open={dockListOpenMark(attached, lineList)}
                 className={dockFrameClass(pillShown)}
               >
-                {/* The one pill-opened panel, topmost and replaceable (L-142):
-                  clicking another pill puts a different section here, clicking
-                  the open pill empties it. The fixed full rows follow, in dock
-                  order, so the members the user chose to keep stay next to the
-                  composer where they have always been.
-
-                  The presence root is mounted unconditionally and only the
-                  exit VALUE is gated on motion (L-152), the pattern the pill
-                  strip beside it already keeps: `useMotionEnabled` includes
-                  PANE VISIBILITY, so a conditional root here would reconcile
-                  a different element every time the user switched tabs and
-                  destroy the open panel's scroll position with it. */}
-                {/* Keyed by whether a worker list (or the requests' list) took over: within the dock
-                  group the key stays `"dock"` (so switching tabs never
-                  remounts the open panel, and dock->dock swaps crossfade and
-                  dock->closed collapses as before), while a cross-group swap
-                  to or from a worker list unmounts/mounts synchronously in the
-                  same commit with no exit overlap. */}
+                {/* Fixed rows stay next to the composer below the open panel.
+                  Motion depends on pane visibility. Keep the presence root
+                  mounted across tab changes to preserve panel scroll.
+                  The dock key lets panels crossfade and collapse. Change it
+                  for a worker or requests list so the groups swap in one
+                  commit without overlapping exits. */}
                 <ChatDockPhoneSwitcher />
                 <AnimatePresence
                   key={lineListOpen ? "worker" : "dock"}
@@ -513,7 +459,7 @@ function ChatDockStack(props: {
  */
 function DockShell(props: {
   readonly onDock: (element: HTMLDivElement | null) => void;
-  readonly topSpacing: ChatPinnedStackTopSpacing;
+  readonly topSpacing: ChatPinnedStackTopSpacing | null;
   readonly children: ReactNode;
 }): ReactNode {
   const { onDock, topSpacing, children } = props;
@@ -541,7 +487,7 @@ function DockShell(props: {
           // ground.
           courierSkin ? "pointer-events-none" : "pointer-events-auto bg-canvas",
           readingWidth.className,
-          DOCK_TOP_PADDING[topSpacing],
+          topSpacing !== null && DOCK_TOP_PADDING[topSpacing],
         )}
         style={{ maxWidth: readingWidth.maxWidth }}
       >
@@ -604,7 +550,7 @@ type DockQueueProps = Pick<
  * its task opens (`OpeningChatTranscript`), which the chat's own dock replaces.
  */
 export function ChatDockLeadLine(props: {
-  readonly lead: ChatDockRowLead | null;
+  readonly lead: ChatDockRowLead;
   readonly epicId: string;
   readonly chatId: string;
   readonly queued: ReadonlyArray<OpenChatQueuedPromptItem>;
@@ -822,9 +768,9 @@ function useLineSwallowsPresses(
  * (`useLineSwallowsPresses` keeps presses there off it). The status keeps a
  * readable minimum while it has words, and the pill's segments scroll before
  * it gives that up. A phone's one chip and its arrows do not scroll, so on a
- * screen too narrow for both the text gives way to them. Hidden when it holds
- * nothing; the strip stays mounted with the dock either way, since its arrival
- * latch is what keeps a chat opening from ringing every segment it opens with.
+ * screen too narrow for both the text gives way to them. Keep the same line
+ * above a frame or pill before the chat kind and its status are known. The
+ * transcript already leaves a half-rem above it.
  */
 function ChatDockLine(props: {
   readonly lead: ChatDockRowLead | null;
@@ -842,7 +788,7 @@ function ChatDockLine(props: {
     <div
       ref={setLine}
       data-testid="chat-dock-chip-row"
-      className="flex h-7 min-w-0 items-end justify-end gap-2 bg-canvas empty:hidden"
+      className="flex h-7 min-w-0 items-end justify-end gap-2 bg-canvas"
     >
       {lead === null ? null : (
         <div
@@ -881,14 +827,9 @@ function DockLineList(props: {
 }
 
 /**
- * Plain functions, never JSX components (never invoked as `<X .../>`): each
- * dock row's hotspot ref is a plain callback threaded through here as data,
- * and the react-compiler's ref-safety check treats a same-named prop crossing
- * an actual COMPONENT boundary as a suspect ref access even though this one
- * is not - see the identical `dockHotspot`/`hotspotRef` shape that passes
- * clean one function up, inlined into `ChatLowerDock`'s own render instead of
- * split into child components. Calling these as ordinary functions (not JSX)
- * keeps everything in the one component the compiler already trusts.
+ * Call these as plain functions. Passing `hotspotRef` as a prop here
+ * triggers the React compiler's ref-safety check even though it is
+ * just a callback.
  */
 function dockRows(props: {
   readonly rows: ReadonlyArray<DockRowPlan>;
@@ -915,13 +856,8 @@ function dockRows(props: {
 }
 
 /**
- * One dock member's panel, either as a fixed full row inside the frame or as
- * THE attached panel above them.
- *
- * The same component either way, and the presentation is read from the strip
- * context by the panel itself (`useChatDockSectionAttached`) rather than
- * passed down: a member is either a pill or a row, never both, so the two
- * readers of that one fact cannot disagree.
+ * A member is either a pill or a fixed row. Both use the same panel,
+ * which reads its presentation from strip context to avoid disagreement.
  */
 function dockPanel(props: {
   readonly section: ChatDockPanel;

@@ -278,7 +278,6 @@ export function possessive(name: string): string {
   return `${name}'s`;
 }
 
-/** Joins items with `, ` and ` and ` before the final item. */
 export function formatNaturalList(items: readonly string[]): string {
   if (items.length === 0) return "";
   if (items.length === 1) return items[0];

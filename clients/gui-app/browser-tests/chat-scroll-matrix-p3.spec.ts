@@ -7,28 +7,14 @@ import {
 } from "./support/chat-scroll-oracle";
 import { fixture, nextFrames } from "./support/fixtures";
 
-/**
- * TLC path P3 on the windowed line: a saved free reading position inside a
- * turn that is still a placeholder when the tab opens.
- *
- * The tab opens over a warm store whose window holds only the bootstrap tail
- * (`?mountLater=1`, a tab reopened in a new renderer session). Its saved
- * position names the second part of a split turn (`?splitTurn=`), in the
- * shape the live capture writes (`anchorRowKey` the turn, `anchorMessageId`
- * the part). The mount restore can only reach the turn's placeholder; the
- * hydration retry replays the part once the turn hydrates. The turn before it
- * (`?inflate=`) renders far taller than its placeholder estimate, and the
- * turns after it are one-liners (`?shortAfterSplit=1`), so the placeholder
- * clamp can land at the strict bottom.
- *
- * Varied: the turns between the saved turn and the end (`DISTANCES`), and how
- * far the inflated row's real height exceeds its estimate, in viewports
- * (`SCALES`). At rest with no input, every test checks (a) the saved part is
- * at its saved offset and (b) the mode and pill match strict-bottom geometry;
- * then it writes `scrollTop` directly (drag-select autoscroll, the iOS
- * status-bar tap, native find) and checks (c) a remount brings the written
- * position back, or (d) an appended reply leaves it alone.
- */
+// Reopen with just the bootstrap tail hydrated. The saved anchor names
+// the turn by row key and its second part by message ID. Restore first
+// reaches a placeholder, then retries the part on hydration. A tall
+// preceding turn and short later ones can clamp the view to the bottom.
+// Vary distance in turns and excess height in viewports. Check offset,
+// mode and pill against strict-bottom geometry. A direct scrollTop write
+// models movement without a gesture (such as native find) and must survive
+// a remount or append.
 
 const SCROLL = '[data-testid="chat-messages-scroll"]';
 const VIEWPORT = { width: 900, height: 700 };
@@ -59,17 +45,13 @@ interface KeyRow {
 }
 
 interface Witness {
-  /** A frame at the strict bottom while the saved turn was a placeholder. */
   readonly bottomWhileCold: boolean;
-  /** The inflated row's placeholder height, then its drawn height. */
   readonly inflatedEstimate: number | null;
   readonly inflatedMeasured: number | null;
-  /** Frames during which the hydration retry's saved anchor was pending. */
   readonly pendingFrames: number;
 }
 
 interface Opened {
-  readonly turn: number;
   readonly saved: SavedPart;
   readonly stopTimeline: () => Promise<string>;
   readonly stopWitness: () => Promise<Witness>;
@@ -200,7 +182,6 @@ async function openSaved(
     () => window.__chatScrollProbe.geometry() !== null,
   );
   return {
-    turn,
     saved,
     stopTimeline,
     stopWitness: () =>
@@ -227,7 +208,6 @@ async function rowKeyTop(page: Page, key: string): Promise<number | null> {
   );
 }
 
-/** The first list item (by row key, parts included) the top edge crosses. */
 async function readingKeyRow(page: Page): Promise<KeyRow | null> {
   return page.evaluate((selector) => {
     const node = document.querySelector<HTMLElement>(selector);
@@ -293,7 +273,6 @@ function describeView(view: ChatScrollView): string {
   );
 }
 
-/** Writes `scrollTop` with no reader input, and returns where it rested. */
 async function writeScrollTop(
   page: Page,
 ): Promise<{ view: ChatScrollView; row: KeyRow }> {
@@ -341,7 +320,6 @@ async function finish(
   ).toEqual([]);
 }
 
-/** (a) and (b) at rest after the tab opened. */
 async function checkRestored(
   page: Page,
   opened: Opened,

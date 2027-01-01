@@ -162,10 +162,6 @@ it.each([
   },
 );
 
-function lineBreak(): Y.XmlElement {
-  return new Y.XmlElement("hardBreak");
-}
-
 function mention(id: string): Y.XmlElement {
   const element = new Y.XmlElement("mention");
   element.setAttribute("id", id);
@@ -181,7 +177,11 @@ it("updates an unchanged line in place across an inline swap and a follow-up edi
     const doc = new Y.Doc();
     doc.clientID = clientId;
     const line = new Y.XmlElement("paragraph");
-    line.push([new Y.XmlText("see"), lineBreak(), new Y.XmlText("ok")]);
+    line.push([
+      new Y.XmlText("see"),
+      new Y.XmlElement("hardBreak"),
+      new Y.XmlText("ok"),
+    ]);
     doc.getXmlFragment(artifactBodyFragmentName(artifactId)).push([line]);
     return doc;
   };
@@ -233,7 +233,7 @@ it("puts the next edit into the person's own copy of a changed line, not into a 
       const line = new Y.XmlElement("paragraph");
       line.push([
         new Y.XmlText("see"),
-        lineBreak(),
+        new Y.XmlElement("hardBreak"),
         new Y.XmlText(`ok${suffix}`),
       ]);
       doc.getXmlFragment(artifactBodyFragmentName(artifactId)).push([line]);

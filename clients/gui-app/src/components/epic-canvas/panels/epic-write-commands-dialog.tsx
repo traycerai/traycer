@@ -36,10 +36,9 @@ export interface EpicWriteCommandsDialogProps {
  * get the green back is precisely what the freshness contract forbids. Dismiss
  * is therefore not a convenience; it is the other end of the sync pill.
  *
- * Retry is OFFERED, never taken. The one state where that matters most is
- * `unknown-outcome`: the write may already have been applied, and the queue
- * deliberately does not auto-retry it, so the decision to re-issue is the
- * user's alone.
+ * The dialog offers Retry for eligible changes. An unconfirmed Delete waits
+ * for the records feed or its expiry. A later Delete press acts on the row
+ * the person sees then.
  */
 export function EpicWriteCommandsDialog(props: EpicWriteCommandsDialogProps) {
   const commands = useEpicWriteCommands();
@@ -50,14 +49,8 @@ export function EpicWriteCommandsDialog(props: EpicWriteCommandsDialogProps) {
 
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      {/*
-       * `sm:` and no width of its own: `DialogContent` already supplies
-       * `w-full` plus the safe-area cap, and its own note says an UNMODIFIED
-       * `max-w-*` from a caller DISPLACES that cap. `max-w-lg` did exactly
-       * that, which is what the `w-[min(92vw,…)]` beside it was compensating
-       * for. A modified `sm:max-w-lg` overrides only the primitive's
-       * `sm:max-w-sm` and leaves the cap standing.
-       */}
+      {/* Override only sm:max-w-sm. An unqualified max-w-lg would
+          displace DialogContent's safe-area cap. */}
       <DialogContent
         className="flex flex-col sm:max-w-lg"
         data-testid="epic-write-commands-dialog"

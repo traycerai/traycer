@@ -58,24 +58,10 @@ const IDLE_BACKUP_ALARM_MS = 45 * 60_000;
  *
  * ## `behind` is two states wearing one name
  *
- * The host reports `behind` whenever its durable store is ahead of its
- * publication receipt, and that is true of every chat an agent is currently
- * writing - the publisher deliberately waits for a chat to quiesce first. So
- * the alarm copy fired for the whole time the user watched a chat being
- * created, which is noise rather than signal.
- *
- * Each behind row is therefore classified locally before anything is
- * aggregated:
- *
- * - working right now, or written inside {@link IDLE_BACKUP_ALARM_MS} - the
- *   publisher is doing its job, and the row renders as a neutral
- *   "Backing up…".
- * - untouched for longer - the debounce has had every chance to fire and the
- *   receipt still has not moved, so it renders the warning it always did.
- *
- * Both signals are LOCAL and already on this machine (host-published agent
- * activity for the epic, and the chat projection's own `updatedAt`). No new
- * host round trip was added for the distinction.
+ * Publication waits for a quiet chat, so an active chat can be behind
+ * without a fault. Before aggregating, {@link isSettling} checks activity
+ * and recent edits or publications locally, without another host request.
+ * Expected lag stays neutral. Stale lag warrants a warning.
  */
 export function useEpicChatBackupStatus(
   epicId: string,
@@ -305,14 +291,9 @@ function isHaltCause(
  * vocabulary - a chat the client classified as stale says "behind", because
  * behind is all the host claimed.
  *
- * `too-large` no longer sits with the other failures. The publisher used to
- * stop dead on a chat above its pre-encode ceiling; it now publishes the
- * largest prefix that fits and reports the remainder as ordinary `behind`. So a
- * `too-large` HALT now means something narrower, and worth naming: the host
- * could not read the chat's owner out of any prefix of it either, which leaves
- * nothing to publish and no retry that would change the answer. Still an alarm,
- * because a halt is still a halt - but "Backup failing" read as a transient
- * upload problem the user could wait out, and this one they cannot.
+ * A fitting prefix can leave backup behind. A `too-large` halt can mean the
+ * host hit an encoding limit. Retrying the same oversized input will not fix
+ * that.
  */
 function labelForHaltCauses(causes: readonly ChatBackupHaltCause[]): string {
   if (causes.some((cause) => cause === "conflict" || cause === "escalation")) {

@@ -2,8 +2,6 @@
  * A worker entry that boots the runtime host, for the one suite that runs
  * inside a real worker realm.
  *
- * This is NOT a copy of `epic-runtime-worker-entry.ts` kept for convenience.
- * It exists because of one decision the shim cannot satisfy.
  * `@vitest/web-worker` runs worker code against a `self` that is a plain
  * object whose prototype is the jsdom global: it carries `document` and lacks
  * `importScripts`, so `resolveWorkerScopeTransport` correctly refuses it, and
@@ -15,23 +13,12 @@
  *   latter against a real jsdom window and the real entry module;
  * - everything the entry does AFTER the guard - this module, below.
  *
- * What is left uncovered by construction is the shipped entry's composition of
- * the two, which is one line. Do not "fix" that by loosening the guard.
+ * This leaves the shipped guard and boot untested together. Keep the guard.
  *
- * **This module must track the shipped entry.** The delta is the worker-scope
- * decision and nothing else. The shipped entry resolves the scope transport
- * first, then calls `listenForErrorReportOptIn(self)`, then boots. This file
- * does the same: the message-target check below stands in for
- * `resolveWorkerScopeTransport`, which the shim's `self` fails, and only then
- * comes the opt-in and the boot. A real worker realm imports `@sentry/browser`
- * and waits for the page's opt-in. The boot pin never opts in, so the listener
- * stays and posts nothing, and `ready` still has to arrive. If the shipped
- * entry ever grows another line beyond resolve-then-listen-then-boot, that
- * line belongs here too - otherwise the boot pin keeps passing against a
- * composition that no longer ships, which is the failure this whole
- * arrangement is trying not to have. The shipped entry's IMPORTS are held by
- * the worker-entry arm of the graph ratchet (empty allowlist); its BODY is
- * held by nothing but this sentence.
+ * Mirror `epic-runtime-worker-entry.ts` after narrowing. Check the message
+ * target first, listen for error reporting opt-in, then boot the core.
+ * The probe never opts in, so the listener must stay silent without blocking
+ * `ready`. The graph check covers imports only. Mirror any new steps here.
  */
 import {
   type BridgeMessageTargetLike,
@@ -72,9 +59,7 @@ if (!isMessageTargetLike(scope)) {
 
 listenForErrorReportOptIn(self);
 
-// Tracks the shipped entry per the rule above: it composes the core, so this
-// does too. Without it the boot pin would prove a bare bridge boots, which
-// stopped being what ships the moment the entry grew this line.
+// Boot the core as well as the bridge, matching the shipped entry.
 installEpicRuntimeCore(
   startEpicRuntimeWorkerHost(createMessageTargetTransport(scope)),
   buildProxiedRuntimeFactories,

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -12,11 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// A genuinely dead pid, established the same way
-// `store/__tests__/cli-lock.test.ts` does for its cross-process tests: spawn
-// a short-lived real process, wait for it to exit, then use that now-dead
-// pid - never a magic number that might collide with an unrelated live
-// process on the test machine.
+// Use an exited child's PID. A made-up PID could belong to a live process.
 async function deadPid(): Promise<number> {
   const shortLived = spawn("sleep", ["0.1"]);
   const pid = await new Promise<number>((resolve, reject) => {
@@ -35,35 +32,20 @@ async function deadPid(): Promise<number> {
   return pid;
 }
 
-// The update-progress marker is the cross-process handoff the host daemon
-// polls after spawning `traycer host update` detached (it does not wait
-// for the process). This suite exercises the real filesystem contract
-// against a sandboxed HOME, mirroring the pattern `host-restart-finalize
-// .test.ts` uses - `store/paths` resolves `homedir()` once at module load,
-// so each test re-points HOME and drops the module cache.
+// The daemon polls the marker after launching a detached update. Set HOME
+// before fresh imports so the real filesystem handoff uses an isolated root.
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-update-progress-test-"));
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
 });
 
@@ -283,8 +265,6 @@ describe("update-progress-marker", () => {
         deleteUpdateProgressMarkerIfUnchanged,
       } = await import("../update-progress-marker");
       await writeUpdateProgressMarker("production", failed);
-      // The race: between the caller's read and its delete, another updater
-      // replaced the marker.
       await writeUpdateProgressMarker("production", {
         state: "updating",
         error: null,
@@ -296,8 +276,6 @@ describe("update-progress-marker", () => {
       expect(
         await deleteUpdateProgressMarkerIfUnchanged("production", failed),
       ).toBe("changed");
-      // Restored byte-for-byte, and the scratch the compare-and-delete took
-      // it through is gone.
       expect(await readUpdateProgressMarker("production")).toEqual({
         state: "updating",
         error: null,
@@ -346,18 +324,10 @@ describe("update-progress-marker", () => {
       expect(scratchAndStagingFiles()).toEqual([]);
     });
 
-    // The marker lock (`underMarkerLock`): between a conditional swap's take
-    // (`rename(marker → scratch)`) and its restore the live path is EMPTY,
-    // and without the lock a create-if-absent lands there: A's stale clear
-    // takes B's live marker out, C's claim lands in the gap, A's restore
-    // loses to it and B's record ends in a scratch while B runs unannounced
-    // under C's marker. Falsification: run `fn` in `underMarkerLock` without
-    // taking the lock and C's claim answers `created`, the live path holds
-    // C's record, and B's is gone. Timing: C is BLOCKED on the lock (its
-    // poll sees a live holder and never breaks it), so the 150 ms check is
-    // deterministic; the one way this pin can flake is a runner stall of
-    // 2 s or more between C's start and the release, after which C answers
-    // `failed` on the lock's own wait - rerun, do not investigate.
+    // Taking B's marker into scratch leaves the live path empty until restore.
+    // The lock keeps C from claiming that gap and stranding B's live record.
+    // Check at 150 ms, well before the 2 s lock deadline. A longer runner
+    // stall can make C time out before release.
     it("holds the marker lock across the take and the restore: a create-if-absent racing a conditional clear WAITS, and the displaced live record is put back", async () => {
       let releaseTake: () => void = () => undefined;
       const takeHeld = new Promise<void>((resolve) => {
@@ -476,9 +446,8 @@ describe("update-progress-marker", () => {
     });
 
     it("reports `failed` (not `changed`) and retains the displaced marker in its scratch when neither restore route can land it", async () => {
-      // Falsification: discard the restore's landing and return `changed`
-      // (the old shape) - the caller then logs "another updater owns it
-      // now" over an EMPTY live path.
+      // Reporting `changed` would tell the caller another updater owns an
+      // empty path.
       vi.doMock("node:fs/promises", async (importOriginal) => {
         const actual =
           await importOriginal<typeof import("node:fs/promises")>();
@@ -531,11 +500,8 @@ describe("update-progress-marker", () => {
         expect(
           await deleteUpdateProgressMarkerIfUnchanged("production", a),
         ).toBe("failed");
-        // Neither `link` nor the `wx` fallback could land the displaced
-        // marker back at the live path - it stays retained in its scratch
-        // rather than being dropped, the live path is left empty, and the
-        // outcome says so: a `changed` here would promise a record that is
-        // not there.
+        // Both link and exclusive write failed. Keep the displaced record
+        // in scratch for recovery.
         expect(await readUpdateProgressMarker("production")).toBeNull();
         const scratchFiles = scratchAndStagingFiles().filter((name) =>
           name.includes(".reconcile-"),
@@ -552,11 +518,8 @@ describe("update-progress-marker", () => {
     });
   });
 
-  // `host update`'s republish-under-the-lock (the empty-path arm of
-  // `reassertMarkerUnderLock`): land `next` only into a still-empty live
-  // path, refusing rather than overwriting a marker another updater landed
-  // first. Unlike a read-then-rename, the refusal leaves the existing
-  // marker's bytes completely untouched.
+  // Republish under the lock with exclusive creation. A read followed by
+  // rename could overwrite a concurrent writer's bytes.
   describe("createUpdateProgressMarkerIfAbsent", () => {
     it("creates the marker when none exists, and the file decodes to `next`", async () => {
       const { createUpdateProgressMarkerIfAbsent, readUpdateProgressMarker } =
@@ -595,8 +558,6 @@ describe("update-progress-marker", () => {
       expect(await createUpdateProgressMarkerIfAbsent("production", next)).toBe(
         "exists",
       );
-      // Byte-identical, not merely equivalent JSON - the old read-then-rename
-      // could still land its own write over what it read.
       expect(readFileSync(path, "utf8")).toBe(before);
       expect(scratchAndStagingFiles()).toEqual([]);
     });
@@ -612,13 +573,11 @@ describe("update-progress-marker", () => {
         writerId: "writer-a",
         writerStartIdentity: null,
       };
-      // Absent path: the create outcome.
       expect(
         await createUpdateProgressMarkerIfAbsent("production", created),
       ).toBe("created");
       expect(scratchAndStagingFiles()).toEqual([]);
 
-      // Present path: the refuse outcome, against the marker just created.
       expect(
         await createUpdateProgressMarkerIfAbsent("production", {
           ...created,
@@ -629,9 +588,8 @@ describe("update-progress-marker", () => {
     });
 
     it("replaces a MALFORMED file (a crash mid-write) instead of reporting `exists` forever", async () => {
-      // Falsification: return `landing` unchanged for `exists` (the old
-      // shape) and this reports `exists` while the read answers `null` - the
-      // pair every caller loops on until it gives up, on every later update.
+      // Pairing a null read with `exists` would exhaust retries on every
+      // update until someone removed the malformed file.
       const { createUpdateProgressMarkerIfAbsent, readUpdateProgressMarker } =
         await import("../update-progress-marker");
       const { hostUpdateProgressMarkerPath } =
@@ -656,10 +614,8 @@ describe("update-progress-marker", () => {
     });
 
     it("leaves an UNRECOGNISED record (a shape this CLI does not read) in place as `exists`", async () => {
-      // A valid JSON object with a state this CLI predates is another
-      // writer's marker, not garbage: its liveness cannot be honoured, so it
-      // is never replaced outside the lock. Falsification: fold
-      // `unrecognised` into `malformed` and this replaces it.
+      // An unknown state may belong to a newer writer whose liveness we
+      // cannot judge. Preserve its bytes.
       const { createUpdateProgressMarkerIfAbsent, readUpdateProgressMarker } =
         await import("../update-progress-marker");
       const { hostUpdateProgressMarkerPath } =
@@ -685,22 +641,11 @@ describe("update-progress-marker", () => {
     });
   });
 
-  // The conditional replace backs `host update`'s failure stamp: it computes
-  // `next` from a record it already holds (the `updating` marker THIS
-  // invocation wrote), and another updater can land its own `updating` at
-  // the same path before the stamp writes. Replacing unconditionally there
-  // would bury that updater's live progress under a failure that is not
-  // about it.
   describe("createUpdateProgressMarkerIfAbsent when the landing cannot happen", () => {
     it("answers `failed` (never `created`) when neither landing route finds the file or its directory, and leaves no staging file", async () => {
-      // `link` answers ENOENT and the `wx` fallback's read of the staged
-      // file answers ENOENT too - the staged file vanished between staging
-      // and landing. `landMarkerAtomically` reports that as its own value
-      // so callers do not name a retained scratch; the create must still
-      // read it as a FAILURE. Falsification: handle only `"failed"` at the
-      // create's landing check (the round-10 shape) and this returns
-      // `created` over an EMPTY live path - `host update` then records
-      // ownership of a marker that does not exist.
+      // ENOENT on both link and the fallback read means no staging file
+      // remains to recover. Creation still failed, so the caller must not
+      // claim ownership of an empty path.
       vi.doMock("node:fs/promises", async (importOriginal) => {
         const actual =
           await importOriginal<typeof import("node:fs/promises")>();
@@ -735,6 +680,8 @@ describe("update-progress-marker", () => {
     });
   });
 
+  // A failure stamp must compare against its own `updating` record or it
+  // could overwrite a newer writer's progress.
   describe("replaceUpdateProgressMarkerIfUnchanged", () => {
     const expectedUpdating = {
       state: "updating" as const,
@@ -777,8 +724,6 @@ describe("update-progress-marker", () => {
         replaceUpdateProgressMarkerIfUnchanged,
       } = await import("../update-progress-marker");
       await writeUpdateProgressMarker("production", expectedUpdating);
-      // The race: between the caller's read (of `expectedUpdating`) and its
-      // replace, another updater landed its own `updating` at the same path.
       const theirs = {
         state: "updating" as const,
         error: null,
@@ -909,8 +854,6 @@ describe("update-progress-marker", () => {
         await expect(
           deleteUpdateProgressMarkerIfUnchanged("production", failed),
         ).resolves.toBe("cleared");
-        // The marker exists again and matches: replaces despite every `rm`
-        // rejecting.
         await writeUpdateProgressMarker("production", expectedUpdating);
         await expect(
           replaceUpdateProgressMarkerIfUnchanged(
@@ -927,18 +870,8 @@ describe("update-progress-marker", () => {
       }
     });
 
-    // The new record is staged (`ensureHostHomeDir` + `stageMarkerFile`)
-    // BEFORE the live record is ever taken into the scratch, precisely so
-    // nothing after the take can throw. A throw at the STAGING write itself
-    // - before the take - must therefore leave the live path completely
-    // untouched: still `expected`, byte-identical, with no `.reconcile-*`
-    // or `.tmp-*` leftover from a take that never happened.
-    //
-    // Falsification: move the staging call back below the take (the shape
-    // this replaced) and the live path reads null instead of `expected` -
-    // the take would have already moved the record into the scratch before
-    // the staging write throws, so the "failed, nothing changed" promise
-    // breaks.
+    // Stage before moving the live marker to scratch. A staging exception
+    // must leave the original bytes in place and no temporary files.
     it('reports "failed" and leaves the live path untouched when the STAGING write throws, before the live record is ever taken', async () => {
       let plainWriteCalls = 0;
       vi.doMock("node:fs/promises", async (importOriginal) => {
@@ -956,12 +889,8 @@ describe("update-progress-marker", () => {
               options !== null &&
               "flag" in options &&
               options.flag === "wx";
-            // Keyed on the BYTES being staged, not on a call count: this
-            // test's own setup (`writeUpdateProgressMarker`, seeding the
-            // `updating` record) must land, and only `stageMarkerFile`'s
-            // write of the `failed` record inside the call under test
-            // throws. A count would silently retarget the injection if
-            // setup ever gained a write.
+            // Target the failed record by content so extra setup writes
+            // cannot shift the fault onto the initial updating record.
             if (!isWx && String(data).includes('"state": "failed"')) {
               plainWriteCalls += 1;
               throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
@@ -995,13 +924,9 @@ describe("update-progress-marker", () => {
     });
   });
 
-  // The pre-lock publish: claim the live path for `next` without overwriting
-  // a marker whose writer may still be acting on it. Backs `host update`'s
-  // `publishUpdating` (see the production comment on
-  // `claimUpdateProgressMarkerBeforeLock`). Returns `{outcome}` - a
-  // "replaced-stale" claim's replaced record is gone, not returned: see
-  // `updateProgressRecordHasLiveWriter` for why putting a record no writer
-  // is acting on back would be worse than the blind publish it replaces.
+  // Before taking the lock, defer to possible live writers. Discard a
+  // replaced stale record so a dead writer's progress or an earlier
+  // failure cannot mask the new outcome.
   describe("claimUpdateProgressMarkerBeforeLock", () => {
     const next = {
       state: "updating" as const,
@@ -1022,11 +947,8 @@ describe("update-progress-marker", () => {
     });
 
     it("publishes over a MALFORMED file instead of deferring forever", async () => {
-      // A crash mid-write left bytes that are not a record. The read answers
-      // `null`, the create used to answer `exists`, and three rounds of that
-      // ended `deferred` - on this update and every later one, until someone
-      // deleted the file by hand. Falsification: make the create report
-      // `exists` for a malformed file again and this claim reads `deferred`.
+      // A null read followed by `exists` for a partial write would defer
+      // every claim after three attempts.
       const { claimUpdateProgressMarkerBeforeLock, readUpdateProgressMarker } =
         await import("../update-progress-marker");
       const { hostUpdateProgressMarkerPath } =
@@ -1054,10 +976,7 @@ describe("update-progress-marker", () => {
       expect(await readUpdateProgressMarker("production")).toEqual(next);
     });
 
-    // `deadPid()` spawns a real `sleep` process to get a genuinely dead pid -
-    // not available on win32 (no `sleep`), the same reason
-    // `store/__tests__/cli-lock.test.ts` skips its own real-process tests
-    // there.
+    // Windows lacks the `sleep` command used by deadPid().
     it.skipIf(process.platform === "win32")(
       "replaces an `updating` record whose writer process is dead - the replaced record is gone",
       async () => {
@@ -1151,15 +1070,8 @@ describe("update-progress-marker", () => {
       expect(scratchAndStagingFiles()).toEqual([]);
     });
 
-    // I/O-failure trio: the same non-EEXIST landing failure
-    // (`link` throws EPERM, the `wx` create fallback throws ENOSPC) drives
-    // `createUpdateProgressMarkerIfAbsent`, `replaceUpdateProgressMarkerIfUnchanged`,
-    // and `claimUpdateProgressMarkerBeforeLock` all to their `"failed"`
-    // outcome - never silently collapsed into `"exists"` / `"changed"` /
-    // `"deferred"`, which callers retry or defer to differently. Reuses the
-    // exact double-mock shape `deleteUpdateProgressMarkerIfUnchanged`'s
-    // "retains the displaced marker in its scratch" test above provokes the
-    // same failure with.
+    // Create, replace and claim must distinguish I/O failure on both link
+    // and exclusive write from contention, which callers retry or defer.
     function mockUnlandableWrites(): void {
       vi.doMock("node:fs/promises", async (importOriginal) => {
         const actual =
@@ -1188,11 +1100,8 @@ describe("update-progress-marker", () => {
       });
     }
 
-    // Same failure, but only for the STAMP landing: the `wx` fallback throws
-    // ENOSPC on its first call, then succeeds - so the swap's restore of the
-    // record it still holds in scratch (the "expected record is still held
-    // in the scratch while `next` lands" branch in the production comment)
-    // actually lands.
+    // Fail only the first exclusive write so the stamp fails but the
+    // restore from scratch can succeed.
     function mockStampFailsRestoreSucceeds(): void {
       let wxWriteCalls = 0;
       vi.doMock("node:fs/promises", async (importOriginal) => {
@@ -1235,7 +1144,6 @@ describe("update-progress-marker", () => {
         expect(
           await createUpdateProgressMarkerIfAbsent("production", next),
         ).toBe("failed");
-        // The path is left exactly as it was found - empty, not `next`.
         expect(await readUpdateProgressMarker("production")).toBeNull();
       } finally {
         vi.doUnmock("node:fs/promises");
@@ -1266,10 +1174,8 @@ describe("update-progress-marker", () => {
             next,
           ),
         ).toBe("failed");
-        // `failed` now means "nothing on the live path changed": the swap
-        // kept `expected` in scratch while `next` tried to land, and puts it
-        // back byte-for-byte once the stamp can't land but the restore can -
-        // neither the old record nor `next` is lost.
+        // The swap keeps the original bytes in scratch until the stamp
+        // lands, so it can restore them here.
         expect(await readUpdateProgressMarker("production")).toEqual(expected);
       } finally {
         vi.doUnmock("node:fs/promises");
@@ -1300,10 +1206,8 @@ describe("update-progress-marker", () => {
             next,
           ),
         ).toBe("failed");
-        // The one case `failed` cannot promise "nothing changed": the
-        // restore attempt (putting `expected` back from scratch) fails the
-        // same way the stamp did, so the live path is left empty and the
-        // marker layer warns about it by name.
+        // Persistent failure also blocks restoration. The marker layer
+        // warns with the retained scratch file name.
         expect(await readUpdateProgressMarker("production")).toBeNull();
       } finally {
         vi.doUnmock("node:fs/promises");
@@ -1332,10 +1236,7 @@ describe("update-progress-marker", () => {
     });
   });
 
-  // `updateProgressRecordHasLiveWriter`: the one predicate behind every
-  // "is this record mine to replace/restore?" decision (see its own doc
-  // comment). Direct pins, independent of the claim/replace/delete
-  // primitives that consult it.
+  // Test the liveness predicate independently of its callers.
   describe("updateProgressRecordHasLiveWriter", () => {
     it("a `failed` record is never live, even with a live pid's writerId", async () => {
       const { updateProgressRecordHasLiveWriter } =
@@ -1386,21 +1287,6 @@ describe("update-progress-marker", () => {
       },
     );
 
-    it("an `updating` record with writerId null (an older CLI's marker) fails open as live - unprovable as abandoned", async () => {
-      const { updateProgressRecordHasLiveWriter } =
-        await import("../update-progress-marker");
-      expect(
-        updateProgressRecordHasLiveWriter({
-          state: "updating",
-          error: null,
-          targetVersion: "1.4.0",
-          updatedAt: "2026-07-03T00:00:00.000Z",
-          writerId: null,
-          writerStartIdentity: null,
-        }),
-      ).toBe(true);
-    });
-
     it("an `updating` record with an unparseable writerId fails open as live", async () => {
       const { updateProgressRecordHasLiveWriter } =
         await import("../update-progress-marker");
@@ -1418,9 +1304,8 @@ describe("update-progress-marker", () => {
   });
 
   describe("updateProgressRecordHasProvenLiveWriter", () => {
-    // The takeover under the lock retains a displaced record for restore on
-    // POSITIVE evidence only. Falsification: implement it as the fail-open
-    // predicate and the first two pins report `true`.
+    // Retaining a displaced marker for restore under the lock requires
+    // positive evidence. Uncertainty suffices to defer before the lock.
     it("a record with NO writer id is not proven live (the fail-open predicate still calls it live)", async () => {
       const {
         updateProgressRecordHasLiveWriter,
@@ -1499,16 +1384,9 @@ describe("update-progress-marker", () => {
   });
 
   describe("updateProgressRecordWrittenByThisProcess", () => {
-    // The ship-path predicate of ticket 07's detective half, and until now
-    // exercised by NOTHING (cold review C): its two siblings above have
-    // describes, and the executor suite that drives the fence MOCKS this
-    // module, supplying its own `record.writerId === "test-writer"` in place
-    // of the real comparison. Mutating the real function left that suite
-    // 165/165 green, which is the definition of an unpinned function.
-    //
-    // Both directions matter and they fail differently: read ours as foreign
-    // and every healthy update aborts on its own mirror writes; read a
-    // stranger's as ours and the fence detects nothing at all.
+    // The update-run suite mocks the writer comparison. A false negative
+    // here aborts a healthy update on its own writes. A false positive
+    // hides a competing updater.
     it("a record this process built reads as ours - identity, so a REWRITE still reads as ours", async () => {
       const { progressRecord, updateProgressRecordWrittenByThisProcess } =
         await import("../update-progress-marker");
@@ -1521,9 +1399,7 @@ describe("update-progress-marker", () => {
         new RegExp(`^${process.pid}-[0-9a-f]{12}$`),
       );
       expect(updateProgressRecordWrittenByThisProcess(mine)).toBe(true);
-      // The property the mirror leans on: the id is minted once per process,
-      // not per record, so the executor's repeated writes stay ours. An
-      // equality-with-a-remembered-value implementation reddens here.
+      // The writer ID belongs to the process so mirror rewrites stay ours.
       const rewrite = progressRecord({
         state: "failed",
         error: "stage lost",
@@ -1553,10 +1429,8 @@ describe("update-progress-marker", () => {
     it("a NULL writer id reads as FOREIGN, not as 'unknown, assume ours'", async () => {
       const { updateProgressRecordWrittenByThisProcess } =
         await import("../update-progress-marker");
-      // The row that decides whether the fence works at all: a marker with no
-      // writer id is one written by a CLI predating the field, which is
-      // precisely the lock-blind pre-1.3.0 actor the fence exists to detect.
-      // A fail-open reading here would blind the detector to its only target.
+      // Treat missing IDs as foreign to detect pre-1.3.0 writers that
+      // ignore the lock.
       expect(
         updateProgressRecordWrittenByThisProcess({
           state: "updating",
@@ -1570,16 +1444,10 @@ describe("update-progress-marker", () => {
     });
   });
 
-  // A file that is there but cannot be READ (a marker a `sudo traycer host
-  // update` left root-owned; here, mode 000) is neither absent nor a record
-  // this CLI can compare. Nothing is replaced: the create answers `exists`
-  // (the caller's bounded loop then gives up with its own warning) and the
-  // claim defers. Root reads a 000 file, so the pin is skipped there.
-  // Falsification: fold `unreadable` into `absent` in `readMarkerState` and
-  // the create tries to replace the file it could not read - answering
-  // `exists` only because its swap's compare fails - while the claim pin
-  // still holds; fold it into `malformed` (with empty bytes) and the create
-  // REPLACES the file, reddening the byte-identical assertion.
+  // An unreadable marker could be a root-owned file from a sudo update.
+  // Treating it as absent or malformed risks replacing unknown bytes.
+  // Create reports `exists` until the caller exhausts retries and warns.
+  // Root can read mode 000, so skip the permission check there.
   describe.skipIf(
     process.platform === "win32" ||
       (typeof process.getuid === "function" && process.getuid() === 0),
@@ -1637,15 +1505,9 @@ describe("update-progress-marker", () => {
     });
   });
 
-  // A pid alone is not the writer: the OS reuses pids, so a record whose
-  // pid is alive is the writer's only if the process behind the pid was
-  // created when the writer was. The record carries the writer's creation
-  // stamp (`writerStartIdentity`) and both predicates hold the pid against
-  // it. Every pin here uses THIS process's pid with a stamp that is, or is
-  // not, this process's own - the recycled-pid case made real without
-  // waiting for the OS to recycle one. Falsification: judge the pid alone
-  // (the pre-round rule) and every "recycled" pin reports live; map a
-  // mismatch to `unknown` instead of `dead` and the claim pin defers.
+  // The OS reuses PIDs. A mismatched creation stamp identifies a dead
+  // writer even when the PID is live, so the claim can replace its record.
+  // Vary the stamp to simulate reuse without waiting for the OS.
   describe("writer identity - a live pid with another process's creation stamp is not the writer", () => {
     const next = {
       state: "updating" as const,
@@ -1666,10 +1528,7 @@ describe("update-progress-marker", () => {
       return own;
     }
 
-    // A well-formed token on this platform whose canonical payload differs
-    // from this process's: the shape of a token some OTHER process, created
-    // at another moment, would have stamped before the OS handed its pid to
-    // us.
+    // Keep the platform token valid while changing its payload.
     async function recycledStamp(): Promise<string> {
       return `${await ownStamp()} recycled`;
     }
@@ -1708,12 +1567,8 @@ describe("update-progress-marker", () => {
       expect(updateProgressRecordHasProvenLiveWriter(record)).toBe(false);
     });
 
-    // The own-pid arm above compares against a cached self-read and maps a
-    // mismatch straight to `dead`; ANOTHER live pid goes through the
-    // liveness probe and a fresh stamp read (`alive-different`). This
-    // worker's parent (the vitest main process) is a live pid that is not
-    // us. Falsification: map `alive-different` to `unknown` and the
-    // recycled pin here still passes the fail-open predicate.
+    // Self checks use a cached stamp. The live parent exercises the fresh
+    // liveness and stamp probes, where `alive-different` must count as dead.
     it("another live process's pid with a stamp that is not that process's own is a recycled pid; with its own stamp it is live (control)", async () => {
       const {
         updateProgressRecordHasLiveWriter,
@@ -1782,11 +1637,8 @@ describe("update-progress-marker", () => {
       expect(onDisk?.writerStartIdentity).toBe(stamp);
     });
 
-    // A record with NO stamp (an older CLI's, or a writer whose probe
-    // failed) is judged by the pid alone - the documented residual. The
-    // `updateProgressRecordHasLiveWriter` / `...ProvenLiveWriter` suites
-    // above pin it: every `${process.pid}-abcdef` record there carries
-    // `writerStartIdentity: null` and reads live.
+    // An older CLI or a failed writer probe can leave the stamp missing.
+    // With a parseable writer ID, liveness then depends on the PID alone.
 
     it("a stamp that is not a well-formed token reads back as `null` at the parse boundary and the record is judged by the pid alone", async () => {
       const { readUpdateProgressMarker, updateProgressRecordHasLiveWriter } =

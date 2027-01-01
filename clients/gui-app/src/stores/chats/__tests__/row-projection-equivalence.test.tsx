@@ -24,11 +24,8 @@ import {
  * transcript - and nothing about that failure is loud. It looks like a chat
  * whose messages are subtly shuffled.
  *
- * So this is the test that actually pins the claim: every other test in this
- * feature checks a RULE, and only this one checks that the two implementations
- * of all the rules together land on the same list. It drives the real hook -
- * no re-implementation, no shared fixture builder that could be wrong in the
- * same direction twice.
+ * Compare the real hook with the projection in order. A shared builder
+ * could introduce the same mistake on both sides.
  *
  * ## Why the comparison filters
  *
@@ -222,7 +219,6 @@ function bothEnumerations(
   };
 }
 
-/** Asserts the two enumerations are identical, id for id, in order. */
 function expectSameRows(input: Partial<RenderedMessagesInput>): void {
   const { rendered, projected } = bothEnumerations(input);
   expect(projected).toEqual(rendered);

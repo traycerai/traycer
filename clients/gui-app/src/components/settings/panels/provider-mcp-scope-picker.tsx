@@ -55,25 +55,10 @@ const GLOBAL_VALUE = "scope:global";
 const BROWSE_VALUE = "action:add-workspace";
 
 /**
- * The MCP tab's scope control: ONE picker that always names the concrete
- * destination, replacing a `[Global | Project]` chip pair plus a separate
- * folder `<Select>` that only appeared in Project.
- *
- * The split was the problem. Global never named anything, so "where does this
- * server go?" had no answer on screen; Project auto-picked the single resolved
- * folder and rendered it as STATIC TEXT, so the most common case never looked
- * like a choice at all; and both scopes labelled folders by basename only,
- * which cannot distinguish two worktrees of one repo. Global and Project are
- * two answers to one question, so they are one control here, and the trigger
- * states the target in every state.
- *
- * The trigger is deliberately ONE line at `h-7`, matching `Button size="sm"`
- * exactly, because it shares a toolbar row with "Add MCP server": a two-line
- * control beside a one-line button reads as a layout mistake, not as emphasis.
- * The second line's content did not disappear - the subtitle rides inline as
- * muted text, and the full absolute path (the part that actually disambiguates
- * two worktrees) moved to the trigger's tooltip and stays on every row of the
- * open list, where there is room for it.
+ * Name the destination in one picker, even with just one project.
+ * Keep the subtitle inline so the trigger matches the single-line Add
+ * button at h-7. Show absolute paths in the tooltip and project rows
+ * because worktrees can share a basename.
  */
 export function McpScopePicker(props: {
   /** False when the provider advertises only one scope for `list`. */
@@ -136,12 +121,8 @@ export function McpScopePicker(props: {
             type="button"
             variant="outline"
             size="sm"
-            // The DESTINATION is in the accessible name, not only the static
-            // role. `aria-label` replaces the visible text outright, so a bare
-            // role label told a screen-reader user what the control is for
-            // while withholding the one thing it displays - which of Global or
-            // a specific project it currently points at. That is the whole
-            // content of the trigger for a sighted user.
+            // aria-label replaces visible text, so include the destination
+            // to tell screen reader users which scope is selected.
             aria-label={`${locationLabel}: ${triggerTitle}`}
             className="w-[min(100%,22rem)] min-w-0 justify-start text-left"
           >
@@ -288,11 +269,6 @@ function NoWorkspacesNote(props: { readonly loading: boolean }): ReactNode {
   );
 }
 
-/**
- * What the trigger says, in every state. Global is a destination like any
- * other, so it gets a name and a subtitle rather than being the one case that
- * describes nothing.
- */
 function triggerContent(args: {
   readonly effectiveScope: ProviderNativeScope;
   readonly active: McpScopeTarget | null;

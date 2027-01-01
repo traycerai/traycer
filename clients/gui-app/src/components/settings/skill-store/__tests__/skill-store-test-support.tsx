@@ -691,7 +691,7 @@ export class SkillStoreShell {
   entryFile: "unsent" | "sent" | "unread" = "unsent";
   /** Routes whose change arrives and whose answer is lost on the way back. */
   losing = new Set<SkillsRoute>();
-  /** `null` answers the route as the field holds it; a result answers instead of it. */
+  /** Delete a route's override to fall back to its normal handling. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
   /** The entries `log` answers for History, and for the bell, as the server sends them. */
   log: readonly LogEntry[] = [];
@@ -889,8 +889,8 @@ export class SkillStoreShell {
 
   /**
    * `places` searches across environments and `worker-changes` goes by a chat;
-   * the rest are one person's routes in an environment.
-   * Split so each method stays within the complexity limit. The answers are unchanged.
+   * the rest are one person's routes in an environment. Separate handlers
+   * keep each method within the complexity limit.
    */
   private answerTo(
     route: SkillsRoute,
@@ -1743,7 +1743,6 @@ export function openModeSelect(dialog: HTMLElement): HTMLElement {
   return screen.getByRole("listbox");
 }
 
-/** Closes an open setting dropdown via Escape. */
 export function closeModeSelect(): void {
   fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
 }
@@ -1756,7 +1755,6 @@ export function chooseSkillMode(dialog: HTMLElement, mode: SkillSetting): void {
   fireEvent.keyDown(option, { key: "Enter" });
 }
 
-/** A mode dropdown (`Mode`, `Mode`) by its accessible name. */
 export function labeledModeSelectOf(
   container: HTMLElement,
   ariaLabel: string,

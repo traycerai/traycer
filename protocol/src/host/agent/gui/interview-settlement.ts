@@ -1,27 +1,13 @@
 /**
  * The single settlement authority for an interview block.
  *
- * Live GUI settlement, runtime-originated settlement, detached rewrite,
- * hydration/replay from the durable event log, notification reconciliation and
- * fork transforms all wrote the same logical block through different code
- * paths, each with its own status/error switch. That is why a late
- * `interview.errored` cleanup could overwrite a user's Skip reason with adapter
- * noise, and why a restart between an accepted answer and adapter cleanup could
- * reopen an interview whose answer had already escaped to a provider.
+ * Share this pure policy across live settlement, detached rewrites, replay and
+ * reconciliation. Cleanup must preserve the user's Skip reason, and a restart
+ * must not reopen an accepted interview.
  *
- * This module is that policy, once, as a pure function. It lives in
- * `@traycer/protocol` - beside the interview schemas and the runtime
- * accumulator - because BOTH sides need it: the OSS runtime accumulator routes
- * its `interview.*` events through it, and the internal host imports it for
- * orchestration and persistence. It has no host dependencies and performs no
- * IO.
- *
- * Two identities carry the whole idempotency story:
- *
- * - `settlementId` is the settlement key. Reapplying the same id is a no-op,
- *   which is what makes replay and reconciliation safe to run repeatedly.
- * - `diagnosticId` is deduplicated independently in `diagnostics`, so a retried
- *   cleanup cannot multiply codes.
+ * Replaying a settlementId preserves canonical authority. Diagnostics
+ * deduplicate independently by diagnosticId, and a replay can still
+ * report delivery progress.
  *
  * The key property is MONOTONICITY: no later, weaker event removes an
  * established fact. Every rule below is a specialization of that.
@@ -47,10 +33,8 @@ export type InterviewSettlementSource = InterviewSettlementAuthority["source"];
  * only. `reason` is user-visible text; content-free cleanup codes belong in
  * `diagnostic`, never here.
  *
- * `diagnostic` and `delivery` ride along because a settlement that LOSES the
- * canonical slot can still legitimately contribute both - that is the entire
- * reason they exist as separate fields instead of as writes into legacy
- * `error`.
+ * Diagnostics can survive a lost settlement. Delivery progress belongs
+ * only to the canonical settlement.
  */
 export interface InterviewSettlement {
   readonly settlementId: string;
@@ -62,37 +46,19 @@ export interface InterviewSettlement {
   /** Content-free cleanup/conflict/delivery code, or null. */
   readonly diagnostic: InterviewSettlementDiagnostic | null;
   /**
-   * Content-free outbox projection for a detached settlement, or null for "not
-   * reported" (an active waiter, a provider-originated settlement, a legacy
-   * row).
-   *
-   * HOW IT IS APPLIED DEPENDS ON THIS SETTLEMENT'S RELATION TO THE BLOCK, and
-   * `null` does not mean one thing across all three:
-   *
-   * - Taking the canonical slot ⇒ adopted WHOLESALE, `null` included. Here
-   *   `null` genuinely clears, because a new settlement brings its own outbox
-   *   item (or none) and must not inherit the previous settlement's.
-   * - A replay of the settlement already holding the slot ⇒ merged under the
-   *   ordering rules, where `null` is "not reported" and clears nothing: the
-   *   outbox is authoritative and silence is not a retraction.
-   * - Any other settlement ⇒ ignored outright. An outbox item belongs to one
-   *   accepted settlement and nobody else may speak for it.
+   * A detached settlement owns its outbox item. A new winner replaces the
+   * projection even with null, since inheriting a previous item's delivery
+   * would misreport the new answer. On replay of the same settlement, null
+   * means unreported and clears nothing. Ignore unrelated projections.
    */
   readonly delivery: InterviewDeliveryProjection | null;
   /**
-   * Wall-clock ms to stamp on the block IF this settlement contributes
-   * something. A settlement that contributes nothing leaves `timestamp`
-   * untouched, which is what keeps replay idempotent all the way down to the
-   * rendered ordering.
+   * Wall-clock ms. Advance only on a real change so replay preserves
+   * rendered order.
    */
   readonly timestamp: number;
 }
 
-/**
- * Every field the reducer owns, as one patch: canonical facts, the legacy
- * projection regenerated from them, authority metadata, content-free
- * diagnostics, and the delivery projection.
- */
 export interface InterviewSettlementPatch {
   readonly status: InterviewBlock["status"];
   readonly answers: InterviewAnswer[];
@@ -137,17 +103,8 @@ export type ReducibleInterviewBlock = Pick<
 >;
 
 /**
- * The patch that says "nothing changed" for this block - every field this
- * module owns, at the value the block already holds.
- *
- * One place where the owned key set is written down, and the single source for
- * the no-op patch. Both write paths return this shape, so a caller can persist
- * a patch without knowing which produced it, and a test can assert that a
- * `changed: false` result really is field-for-field the block rather than
- * checking a handful of fields and hoping.
- *
- * `InterviewSettlementPatch` is what makes it exhaustive: a new owned field
- * added to that interface fails to compile here until it is accounted for.
+ * Both write paths return this shape when nothing changes. The
+ * InterviewSettlementPatch type checks the owned fields at compile time.
  */
 export function ownedPatch(
   block: ReducibleInterviewBlock,
@@ -187,12 +144,8 @@ function sameNumbers(
 }
 
 /**
- * Absent and `null` selection are the SAME absence.
- *
- * The schema makes `selection` a present key, but an in-process caller can
- * hand this module an answer built without it (see `normalizeAnswer`). Reading
- * `undefined === null` as a difference would report a genuine no-op replay as
- * a change, so the comparison coerces both sides before deciding.
+ * In-process callers may omit selection. Treat it like null on either
+ * side so replaying an equivalent answer leaves the block unchanged.
  */
 function sameSelection(
   left: InterviewSelectionEvidence | null,
@@ -212,13 +165,8 @@ function sameSelection(
 }
 
 /**
- * Structural, not reference, equality - deliberately.
- *
- * `changed` is what suppresses a redundant persist and broadcast, and the
- * arrays reaching this point are freshly built on every call (a merged array, a
- * literal `[]`). A reference check would report every duplicate settlement as a
- * change and defeat the idempotency the whole module is for. Interviews are
- * small and bounded, so the walk is free.
+ * Compare bounded answer arrays structurally. Fresh arrays on replay
+ * would otherwise trigger redundant persistence and broadcasts.
  */
 function sameAnswers(
   left: ReadonlyArray<InterviewAnswer>,
@@ -257,22 +205,9 @@ function sameAuthority(
 }
 
 /**
- * EVERY field, `generation` included - and that last one is load-bearing.
- *
- * `changed` is what tells a caller whether to persist, so a field omitted here
- * is a field that can be silently dropped. Leaving `generation` out looked
- * harmless (a bump with an otherwise identical projection changes nothing a
- * renderer draws) and was not: `mergeDelivery` returns the newer generation,
- * `changed` reports false, a caller honouring it skips the write, and the
- * block keeps the OLD generation - after which a stale update at the newer
- * generation outranks what is actually stored.
- *
- * The counterexample is a NON-`delivered` one. `delivered` is absorbing across
- * generations, so it can no longer be un-delivered this way even if this
- * equality regressed; the reachable loss is a `pending`/`delivering`/`failed`
- * projection whose attempt counter never lands, letting a superseded update
- * win later. Stated precisely because the earlier version of this comment
- * named the delivered case, which the absorbing rule has since closed.
+ * Compare every field. Even a generation-only change must persist or a
+ * superseded attempt can outrank stored pending, delivering or failed
+ * state. Delivered is terminal across generations.
  */
 function sameDelivery(
   left: InterviewDeliveryProjection | null,
@@ -306,19 +241,9 @@ function mergeDiagnostics(
 }
 
 /**
- * Coerce an answer's `selection` to an explicit `null`.
- *
- * The schema defaults `selection`, so anything that came through zod already
- * has the key. In-process callers are the gap: the host builds settlements
- * from durable event metadata and from its own adapters without necessarily
- * re-parsing, so an answer can reach this module with `selection` ABSENT while
- * its type says the key is present. That is not a theoretical hole - it
- * silently breaks `changed`, because `undefined !== null` makes a genuine
- * no-op replay report as a change, which then persists and re-broadcasts.
- *
- * Normalizing on the way IN means everything this reducer writes carries an
- * explicit null. `sameSelection` is defensive about the other direction, for
- * blocks that were built the same way before this existed.
+ * Adapters and durable metadata can bypass the schema's selection default.
+ * Write explicit null for missing selections. sameSelection also handles
+ * missing keys in existing blocks.
  */
 function normalizeAnswer(answer: InterviewAnswer): InterviewAnswer {
   return answer.selection === undefined || answer.selection === null
@@ -335,11 +260,7 @@ function normalizeAnswers(answers: InterviewAnswer[]): InterviewAnswer[] {
 }
 
 /**
- * How far a delivery has progressed toward the provider.
- *
- * `delivered` is the highest rank and is ABSORBING: nothing replaces it, so a
- * reordered or replayed `pending` cannot un-deliver an answer the provider
- * already has.
+ * Progress within an attempt. The delivered state is terminal across attempts.
  */
 const DELIVERY_RANK: Readonly<
   Record<InterviewDeliveryProjection["status"], number>
@@ -351,48 +272,19 @@ const DELIVERY_RANK: Readonly<
 };
 
 /**
- * Merge a delivery projection so it converges under out-of-order arrival.
+ * Callers must match the canonical settlement before merging outbox
+ * updates. Replay, reconnect and reconciliation may reorder them.
+ * A missing projection can be filled. Different delivery ids are
+ * incomparable, so only reconcileInterviewDelivery can repair a wrong id.
  *
- * The outbox is authoritative but its updates are NOT ordered on the way here:
- * they ride settlement application, which replay, reconciliation and a
- * reconnect can all deliver out of order. Last-writer-wins would let a
- * requeued `pending` land after `delivered` and tell the user their answer was
- * never sent.
+ * For one id, delivered wins before generation. Otherwise a newer attempt
+ * wins, allowing a retry to move from failed to pending while rejecting
+ * stale pending updates. Within an attempt use rank, then prefer
+ * retryable: false on ties.
  *
- * The order of the checks is the specification, and it is not lexicographic on
- * `(generation, statusRank)` - `delivered` is tested FIRST, above generation:
- *
- * 1. Nothing recorded yet ⇒ take the incoming projection. Safe only because
- *    of where this is called from: `applyInterviewSettlement` reaches it ONLY
- *    on a same-settlement replay, and `reconcileInterviewDelivery` only after
- *    matching the block's canonical `settlementId`. This function orders
- *    updates WITHIN one outbox item; it never decides whose item it is, and a
- *    caller that skips that decision reintroduces the identity leak.
- * 2. A DIFFERENT `deliveryId` is a different outbox item, and two items carry
- *    no relative order, so the ordinary path preserves what is recorded and
- *    never swaps identity. Repairing a genuinely wrong cached id is
- *    `reconcileInterviewDelivery`'s job, not this function's.
- * 3. `delivered` is ABSORBING ACROSS GENERATIONS, in both directions: a stored
- *    `delivered` survives any incoming update, and an incoming `delivered`
- *    beats any stored non-delivered one. Delivery is terminal - the provider
- *    has the answer - so no later attempt bookkeeping can make it untrue.
- * 4. Then a strictly NEWER generation wins. That is what makes a legitimate
- *    requeue (`failed → pending`, backwards by rank) expressible without also
- *    admitting a stale replayed `pending`: a retry increments the generation,
- *    a replay does not.
- * 5. Then, within one generation, a strictly higher rank wins.
- * 6. Same generation and status, disagreeing only on `retryable`:
- *    `retryable: false` wins regardless of which side it arrived on.
- *
- * WHAT THIS DOES AND DOES NOT GUARANTEE. Rules 3-6 are commutative on every
- * pair whose members differ in status, generation, or retryability, so a set
- * of updates for one `deliveryId` converges to the same projection under any
- * arrival order. The single exception is two DIFFERENT `delivered`
- * projections for the same id: rule 3 keeps whichever was stored first, so the
- * retained `generation` label depends on arrival order. The observable state
- * - `delivered`, terminal - is identical either way, and a second `delivered`
- * at a different generation is not a state the outbox is expected to produce.
- * It is called out here so the guarantee is not read as broader than it is.
+ * Nonterminal updates converge regardless of arrival order. If two
+ * delivered projections disagree, retain the first one's labels, including
+ * generation. Their terminal state agrees.
  */
 function mergeDelivery(
   existing: InterviewDeliveryProjection | null,
@@ -401,18 +293,12 @@ function mergeDelivery(
   if (incoming === null) return existing;
   if (existing === null) return incoming;
 
-  // Identity first: the ordinary path never swaps one delivery for another.
   if (existing.deliveryId !== incoming.deliveryId) return existing;
 
-  // `delivered` is absorbing ACROSS GENERATIONS, and it has to be checked
-  // before them. Ordering generation first was a hole: a requeued `pending` at
-  // a newer generation outranked a stored `delivered` and un-delivered an
-  // answer the provider already had. Delivery is terminal - once the provider
-  // has the answer, no later attempt bookkeeping can make that untrue.
+  // A later attempt cannot undo delivery to the provider.
   if (existing.status === "delivered") return existing;
   if (incoming.status === "delivered") return incoming;
 
-  // Then attempt order, then progress within an attempt.
   if (incoming.generation > existing.generation) return incoming;
   if (incoming.generation < existing.generation) return existing;
   if (DELIVERY_RANK[incoming.status] > DELIVERY_RANK[existing.status]) {
@@ -422,32 +308,15 @@ function mergeDelivery(
     return existing;
   }
 
-  // Same attempt, same status, disagreeing only on retryability: the
-  // CONSERVATIVE fact wins, not the recorded one. `retryable: false` is the
-  // more terminal claim - it says no automatic retry is coming - so taking it
-  // regardless of arrival order makes this branch commutative. Preferring
-  // "whatever landed first" would let two peers converge on different states
-  // from the same pair of updates, and would sometimes promise a retry that
-  // the outbox had already ruled out.
+  // Never promise an automatic retry the outbox has ruled out.
   return incoming.retryable ? existing : incoming;
 }
 
 /**
- * Whether an incoming settlement takes the canonical slot.
- *
- * 1. No existing authority ⇒ it wins. This is what repairs an ambiguous legacy
- *    block, and what lets hydration project a durable event onto a block that
- *    crashed before its own projection landed.
- * 2. An accepted GUI settlement is never displaced - not by a later runtime
- *    resolution, and not by a second GUI settlement (the pending gate makes
- *    that a duplicate, and first-wins is the monotonic reading).
- * 3. Runtime authority yields to GUI authority, because the GUI settlement is
- *    the acceptance point the user actually experienced.
- * 4. `failed` never overwrites an established outcome. This is the explicit
- *    "a later runtime error cannot change `skipped` to `failed`" rule,
- *    generalized: an adapter reporting failure after ANY settled outcome is
- *    reporting cleanup, not the outcome. It still contributes its diagnostic
- *    through the losing path below.
+ * Preserve the first accepted GUI settlement because it records the user's
+ * decision. GUI authority can displace runtime authority. Once an outcome
+ * exists, a later failure is cleanup and may only contribute a diagnostic
+ * or same-settlement delivery progress.
  */
 function settlementWins(
   block: ReducibleInterviewBlock,
@@ -459,45 +328,23 @@ function settlementWins(
     if (existing.source === "gui") return false;
     return settlement.source === "gui";
   }
-  // No RECORDED authority - but that is not the same as no authority.
-  //
-  // A canonical `outcome` is itself payload authority, and it can outlive its
-  // provenance: `settlement` carries `.catch(null)`, so a block written by a
-  // newer build with an unrecognized `source` degrades to `settlement: null`
-  // while keeping `outcome: "skipped"`. Treating that as unowned let any
-  // runtime settlement win and destroy the skip - losing the provenance would
-  // have silently lost the FACT, which is precisely backwards.
-  //
-  // So a block with a canonical outcome is treated as holding at-least-runtime
-  // authority, exactly as if its `source` had been recorded as `runtime`: only
-  // a GUI settlement may replace it. A block with no outcome AND no authority
-  // is genuinely ambiguous - a legacy row, or one whose projection crashed
-  // before landing - and there the first settlement repairs it.
-  //
-  // The cost is narrow and deliberate: a RUNTIME settlement replayed against a
-  // degraded block cannot restore the missing provenance either, because
-  // letting it write authority would let it claim it authored a settlement it
-  // may not have. Provenance stays missing; the outcome stays right.
+  // An unknown source can parse as null while its outcome survives. Give
+  // that outcome at least runtime authority. A runtime replay cannot claim
+  // authorship or erase a Skip. Only a block missing both facts is open
+  // to repair by the first settlement.
   if (block.outcome !== null) return settlement.source === "gui";
   return true;
 }
 
 /**
  * Apply one canonical settlement to an interview block.
- *
- * Pure and total: every writer (active runtime checkpoint, GUI answer/Skip,
- * runtime-originated settlement, detached rewrite, hydration/reconciliation,
- * fork transforms) routes through this and no other status/error switch.
  */
 export function applyInterviewSettlement(
   block: ReducibleInterviewBlock,
   settlement: InterviewSettlement,
 ): InterviewSettlementResult {
   const incomingAnswers = normalizeAnswers(settlement.answers);
-  // Saved drafts exist ONLY for an explicit Skip - they are the values the user
-  // had typed when they declined to answer. A settlement that resolves or fails
-  // has no such thing, so drafts arriving with one are dropped at the boundary
-  // rather than carried and rendered as "saved" work the user never saved.
+  // Only an explicit Skip can represent saved, unsent work.
   const incomingDrafts =
     settlement.outcome === "skipped"
       ? normalizeAnswers(settlement.draftAnswers)
@@ -507,11 +354,7 @@ export function applyInterviewSettlement(
     block.settlement !== null &&
     block.settlement.settlementId === settlement.settlementId;
 
-  // A settlement that does not take the canonical slot - a duplicate, a
-  // cleanup event, or a reapplication - can still contribute a diagnostic and
-  // a delivery projection. What it can never do is move the outcome or write
-  // legacy `error`: that field is the user-visible reason, not a scratch pad
-  // for adapter noise.
+  // Duplicates and cleanup must preserve the user-visible reason.
   const wins = !alreadyApplied && settlementWins(block, settlement);
 
   // Runtime adapters may first emit a structurally valid but empty resolution
@@ -528,33 +371,10 @@ export function applyInterviewSettlement(
     settlement.outcome === "answered" &&
     incomingAnswers.length > 0;
 
-  // WHO OWNS THE PAYLOAD. Answers and drafts are user content, so writing them
-  // is gated on winning the canonical slot - not merely on being non-empty.
-  //
-  // Getting this wrong is silent data loss, and the earlier version of this
-  // function did: it preferred any non-empty incoming payload regardless of
-  // authority, so a runtime resolution carrying DIFFERENT answers overwrote an
-  // accepted GUI submission, and re-applying a settlement under its own id
-  // with an altered payload rewrote the block it was supposed to no-op on. The
-  // empty-vs-non-empty protection that motivated it is real but narrower than
-  // it looked: it only ever needed to stop an EMPTY payload from erasing
-  // recorded content, never to let a losing writer install its own.
-  //
-  // So the rule is simply: a settlement that does not win never writes payload.
-  // There is deliberately no "fill an unowned block" path, because an unowned
-  // block cannot produce a loser - `settlementWins` returns true whenever
-  // `block.settlement` and `block.outcome` are both null, so every losing
-  // settlement is by construction facing a block that already has canonical
-  // content to protect. An earlier draft carried that branch and it was
-  // unreachable; the comment describing it was worse than the code, because it
-  // documented a policy this reducer does not implement.
-  //
-  // Non-empty beats empty INSIDE the winner's own payload. That is what
-  // protects the OpenCode sequence: the adapter resolves the card with the
-  // user's real answers, then the converter emits a SECOND
-  // `interview.resolved` whose answers are empty (its question tool's output
-  // is an unparseable English sentence). Without it the card regresses to
-  // "No answer".
+  // Apart from the runtime repair above, only a winner can supply answers.
+  // Keep existing answers on empty input unless a Skip wins. OpenCode can
+  // resolve with real answers and later emit an empty resolution because
+  // the converter cannot parse its question tool's English output.
   const answersSource = fillsEmptyRuntimeAnswers
     ? incomingAnswers
     : wins
@@ -564,20 +384,9 @@ export function applyInterviewSettlement(
       : block.answers;
   const outcome = wins ? settlement.outcome : block.outcome;
 
-  // Drafts are normalized against the EFFECTIVE outcome on every write, not
-  // only on a winning one.
-  //
-  // Saved drafts exist solely for an explicit Skip, so `outcome !== "skipped"`
-  // and non-empty drafts is a contradiction - and it is reachable two ways: a
-  // historical row written before this invariant existed, and a losing
-  // settlement that still reports `changed` because it contributed a delivery
-  // generation or a diagnostic. Gating the normalization on `wins` left both
-  // untouched, so a card could show a submitted answer and "drafts saved"
-  // side by side indefinitely.
-  //
-  // Historical rows still PARSE untouched - the schema stays permissive on
-  // purpose, because history must always load - and the first real write
-  // through this reducer is what repairs them.
+  // Legacy rows must remain readable even with contradictory drafts.
+  // Enforce Skip-only drafts on every write, including a losing settlement
+  // that adds only a diagnostic or delivery update.
   const mergedDrafts =
     outcome !== "skipped"
       ? []
@@ -587,14 +396,9 @@ export function applyInterviewSettlement(
           : block.draftAnswers
         : block.draftAnswers;
 
-  // The legacy projection is REGENERATED from the merged canonical result, not
-  // mutated independently - that separation is what lets an old renderer keep
-  // a valid reading of a block a new renderer reads canonically.
-  //
-  //   answered → completed / submitted answers / no error
-  //   skipped  → errored   / no submitted answers / the skip reason
-  //   failed   → errored   / existing answers if any / the failure reason
-  //   null     → every legacy field left exactly as found
+  // Old renderers use status, answers and error. Derive these from the
+  // merged outcome. A winning Skip clears submitted answers and exposes
+  // the skip reason. A failure without a reason preserves the old error.
   const answers = wins && outcome === "skipped" ? [] : answersSource;
   const status =
     outcome === null
@@ -617,33 +421,8 @@ export function applyInterviewSettlement(
     block.diagnostics,
     settlement.diagnostic,
   );
-  // Delivery is CORRELATED to settlement authority, and the three cases are
-  // genuinely different operations - not one merge behind a guard.
-  //
-  //   wins          ⇒ ADOPT `settlement.delivery` wholesale, `null` included.
-  //   alreadyApplied ⇒ MERGE, because this is the same outbox item reporting
-  //                    progress and the ordering rules apply.
-  //   otherwise     ⇒ PRESERVE `block.delivery` exactly.
-  //
-  // Adopt-on-win is the part that is easy to get wrong, and merging there is
-  // actively harmful. A winner REPLACES the canonical settlement, so it brings
-  // a different outbox item: merging its projection against the previous
-  // settlement's would order two unrelated items against each other. With a
-  // stored `{d1, delivered}` and a winning `{d2, pending}`, `mergeDelivery`
-  // sees mismatched ids and keeps `d1` - so the block would go on claiming
-  // DELIVERED for an answer the new settlement has not sent. A winning `null`
-  // has to clear for the same reason: the new settlement has no outbox item
-  // (an active waiter, a provider-originated settlement), and inheriting the
-  // old projection would attribute a stale delivery to a fresh answer.
-  //
-  // Preserve-on-loss is what `mergeDelivery` cannot do for itself: its first
-  // rule is "nothing recorded yet ⇒ take the incoming projection", so a
-  // GUI-answered block with `delivery: null` meeting an unrelated losing
-  // runtime settlement that carried a `pending` projection would ADOPT it,
-  // attaching an outbox identity belonging to a different settlement.
-  //
-  // `mergeDelivery` orders updates WITHIN one outbox item. Deciding whose item
-  // it is happens here, above it.
+  // Only a replay may merge progress. A winner brings its own projection,
+  // including null, and an unrelated loser cannot fill even an empty slot.
   const delivery = wins
     ? settlement.delivery
     : alreadyApplied
@@ -671,15 +450,9 @@ export function applyInterviewSettlement(
       settlement: authority,
       diagnostics,
       delivery,
-      // Carried through untouched: this reducer never writes future settlement
-      // facts, only preserves any stored envelope.
       settlementExtensions: block.settlementExtensions,
-      // Rule 6: timestamps advance only with a settlement that contributed
-      // something, and they never go BACKWARDS. A pure replay leaves the block
-      // byte-identical, ordering included; an out-of-order contributor (a
-      // reconnect redelivering an older event, a reconciliation pass) may add
-      // a diagnostic or a delivery generation without dragging the block's
-      // rendered position backwards past updates that already landed.
+      // Late diagnostics or delivery updates must never move a block back
+      // in rendered order. Replays without changes leave its time intact.
       timestamp: changed
         ? Math.max(settlement.timestamp, block.timestamp)
         : block.timestamp,
@@ -688,36 +461,13 @@ export function applyInterviewSettlement(
 }
 
 /**
- * Repair a block's cached delivery projection from AUTHORITATIVE outbox truth.
+ * Only the outbox can correct a wrong delivery id for the same settlement. A
+ * settlement may have no item. A fork or interrupted write can leave a wrong id
+ * that ordinary replay cannot resolve.
  *
- * A separate, explicitly-named mode - not a weakening of
- * `applyInterviewSettlement`. The ordinary reducer merges projections that
- * arrive as a side effect of settlement application, where "this update is
- * older than it looks" is the common case and identity must be treated as
- * immutable. This one is the outbox stating what it actually holds, which is
- * the only source entitled to say a cached `deliveryId` is simply wrong.
- *
- * THE IMMUTABLE-IDENTITY INVARIANT, and what happens when it is violated. One
- * accepted settlement owns exactly one outbox item for its lifetime, so a
- * block's `deliveryId` never legitimately changes. `mergeDelivery` therefore
- * refuses a conflicting id outright rather than guessing which is current -
- * two ids carry no relative order, and picking the newer-looking one would let
- * a stale replay install an identity the outbox has never heard of. That
- * refusal is correct for the ordinary path and leaves exactly one gap: a block
- * whose cached id is genuinely wrong (a fork copied a projection, a crash
- * interleaved two writes) can never self-correct. This function is that gap's
- * only exit.
- *
- * Keyed on the block's canonical `settlementId`, and a mismatch is a NO-OP
- * rather than an error: reconciliation runs against whatever the block happens
- * to hold, and a block that has since been re-settled - or was never settled
- * at all - is not the one this outbox item describes. Repairing it anyway
- * would attach a delivery to the wrong answer, which is worse than leaving a
- * stale projection that the next subscribe corrects.
- *
- * Returns the same patch shape as the reducer so both write paths stay
- * interchangeable at the persistence boundary, and reports `changed: false`
- * when the block already agrees.
+ * Ignore a missing or mismatched settlement. It may have changed since
+ * the outbox read, and repair would attach delivery to the wrong answer.
+ * Return the reducer's patch shape for the same persistence path.
  *
  * Exported for Phase 2: the host's outbox reconciliation calls this, and
  * nothing else may swap a delivery identity.
@@ -733,8 +483,6 @@ export function reconcileInterviewDelivery(
   },
 ): InterviewSettlementResult {
   const owned = ownedPatch(block);
-  // No canonical authority, or a different settlement: this outbox item does
-  // not describe this block. Leave it exactly as found.
   if (
     block.settlement === null ||
     block.settlement.settlementId !== authoritative.settlementId
@@ -742,21 +490,15 @@ export function reconcileInterviewDelivery(
     return { changed: false, patch: owned };
   }
 
-  // Same identity ⇒ ordinary monotone merge; the outbox does not get to move a
-  // delivery backwards just because it is authoritative about WHICH item is
-  // current. A conflicting identity ⇒ adopt it wholesale, which is the repair.
+  // Repair a conflicting id wholesale. For the same id, preserve progress.
   const delivery =
     block.delivery !== null &&
     block.delivery.deliveryId === authoritative.delivery.deliveryId
       ? mergeDelivery(block.delivery, authoritative.delivery)
       : authoritative.delivery;
 
-  // This is a WRITE through the same persistence boundary as the reducer, so
-  // it owes the same invariant: drafts exist only for an explicit Skip. A
-  // historical row carrying `answered`/`failed` alongside drafts is repaired
-  // here too, otherwise a block could be reconciled repeatedly and keep its
-  // contradiction forever purely because the repair happened to arrive on this
-  // path rather than the reducer's.
+  // Repair legacy drafts here too, even if this block only sees outbox
+  // reconciliation. Saved drafts require an explicit Skip.
   const draftAnswers = block.outcome === "skipped" ? block.draftAnswers : [];
 
   const changed =
@@ -776,21 +518,9 @@ export function reconcileInterviewDelivery(
 }
 
 /**
- * Whether this block says the interview is settled - the BLOCK half of the
- * union settlement rule.
- *
- * Three independent authorities, any one of which is sufficient:
- *
- * - a canonical settlement authority is recorded;
- * - a canonical outcome is recorded (a block repaired from a durable event
- *   whose authority metadata predates this contract);
- * - the legacy `status` is terminal. This is WEAK authority: it blocks
- *   reopening but cannot manufacture a canonical outcome, which is exactly why
- *   an old completed/errored interview reads as terminal-but-ambiguous rather
- *   than as `answered`/`failed`.
- *
- * The event half - "a canonical settlement event exists" - lives with whoever
- * holds the event log; `settledInterviewBlockIds` unions the two.
+ * Authority, an outcome or a terminal legacy status each prevent reopening.
+ * Legacy status alone cannot distinguish a Skip from a failure or supply
+ * a canonical outcome. settledInterviewBlockIds also checks the event log.
  */
 export function isInterviewBlockSettled(
   block: Pick<ReducibleInterviewBlock, "status" | "outcome" | "settlement">,
@@ -803,18 +533,9 @@ export function isInterviewBlockSettled(
 }
 
 /**
- * The single settlement-membership policy, unioning both authorities.
- *
- * Session hydration and notification reconciliation MUST use this same call.
- * They used to answer the question separately - one from persisted blocks, one
- * from the event log - and so could disagree about whether an interview was
- * still pending. Each source repairs the other's blind spot: a crash between
- * the durable append and the block projection leaves the event without the
- * block, and a block-authority-only reading of that state resurrects a
- * settled pending gate.
- *
- * Neither source is discarded when the other is missing, which is the whole
- * point of the union.
+ * Hydration and notification reconciliation must use this union. A
+ * crash can leave a settlement event without its block projection, and
+ * older blocks can lack a settlement event.
  */
 export function settledInterviewBlockIds(input: {
   readonly blocks: ReadonlyArray<

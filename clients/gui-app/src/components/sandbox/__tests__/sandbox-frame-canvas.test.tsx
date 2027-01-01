@@ -1,3 +1,4 @@
+import { readSpan } from "./served-page-test-support";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { createRef, type Ref } from "react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -66,8 +67,7 @@ function artifactSource(
     treePath: "",
     entryPath: "index.html",
     manifest,
-    // jsdom never loads the custom-scheme iframe, so nothing is read.
-    readSpan: () => Promise.resolve({ unavailable: "missing" }),
+    readSpan,
     resolveOutsideReference: () => null,
   };
 }

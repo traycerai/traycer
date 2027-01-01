@@ -41,8 +41,8 @@ describe("requestLandingTerminalClose", () => {
   });
 
   it("reports a joiner as unowned even when the owner rejects", async () => {
-    // The joiner must not read a rejection as its own failure either - it
-    // schedules retries off this, and the owner is the one that will retry.
+    // Rejection reaches both callers. A joiner still needs a chance to retry
+    // because its own close never ran.
     let rejectClose = (): void => undefined;
     const close = vi.fn(
       (): Promise<void> =>

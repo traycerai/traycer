@@ -4,10 +4,6 @@ import { MessageSquareClock } from "@/components/notifications/message-square-cl
 import type { IndicatorTone } from "@/components/notifications/notification-indicator-tones";
 import { cn } from "@/lib/utils";
 
-/**
- * What a status glyph draws: a notification tone, a running turn, or
- * background-only work.
- */
 export type StatusGlyphStatus = IndicatorTone | "running" | "background";
 
 /**

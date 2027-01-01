@@ -169,8 +169,7 @@ const extensions: AnyExtension[] = [
 
 const schema = getSchema(extensions);
 
-// One long-lived manager for export/import; its private `marked` keeps its
-// tokenizer registrations off the module singleton like the editors do.
+// Isolate marked per editor and manager to avoid global tokenizer buildup.
 const markdownManager = new MarkdownManager({
   extensions,
   marked: createIsolatedMarked(),

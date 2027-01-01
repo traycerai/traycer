@@ -24,7 +24,6 @@ export interface SideTabLiveAgents {
   readonly coverage: AgentActivityCoverage;
 }
 
-/** The most pips a meter draws; the rest become "+N". */
 const METER_MAX_PIPS = 4;
 /** The breathing pips' 1.6 s period and stagger, so a run of them reads as a wave. */
 const BREATHE_CYCLE_MS = 1600;
@@ -115,10 +114,6 @@ const ATTENTION_PIP: Readonly<Record<MeterAttention, MeterPip>> = {
   failed: "failed",
 };
 
-/**
- * "2 running, 1 background, waiting for you" - the meter's accessible name.
- * A floor says "2+ running", the account row's "N+" language.
- */
 function sideTabMeterLabel(
   agents: SideTabLiveAgents,
   attention: MeterAttention | null,

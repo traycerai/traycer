@@ -162,32 +162,6 @@ async function readNonterminalUpdateAttempt(
   };
 }
 
-// Runner-aware `traycer host status` - reads pid metadata, bootstrap
-// markers, and the log tail.
-//
-// OBSERVATIONAL, AND THAT IS THE CONTRACT. This command used to call
-// `maybeAutoBootstrap` first, so asking a clean machine for its status could
-// download a host, register an OS service, and start it - none of which the
-// help ("Show host status (pid, websocket URL, recent activity)") promised,
-// and none of which a reader of a *status* command can be expected to want.
-// The audit filed that as CLI-001. Provisioning now lives only in the
-// commands that say they provision: `host ensure` (convergent
-// install/register/start), `host install`, and `host service install`.
-// `traycer login` had already dropped its own auto-bootstrap call for the
-// same reason; this removes the last one.
-//
-// The command body writes nothing; the entry's slot refresh runs before it, as
-// it does for every command (`index.ts`). The reads below touch pid.json,
-// bootstrap.log, the lifecycle records (`host/lifecycle-snapshot.ts`), the
-// update attempt record with the install record it is compared against, the
-// last-attempt and download-failure records and the update lock's holder, and
-// nothing else, so `host status` is safe to poll, safe in CI, and safe on a
-// machine whose host is deliberately uninstalled.
-//
-// JSON mode emits the runner's NDJSON envelope; the legacy `--json`
-// pretty-print is replaced by the runner's `{ type:"result", status:"ok",
-// data: ... }` line so Desktop can parse it through `runTraycerCliJson`.
-// Free-form human text is never mixed into the JSON stream.
 // Only the public registration receipt is suitable for display. The CLI never
 // opens the host's private key file or asks the directory for a comparison.
 async function verificationCode(
@@ -216,6 +190,10 @@ async function verificationCode(
   }
 }
 
+// Keep status safe to poll on an uninstalled machine. The CLI entry handles
+// slot refresh first. The command itself must never write or provision a host.
+// Desktop parses the runner’s NDJSON result via `runTraycerCliJson`, so keep
+// human text out of the JSON stream.
 export const hostStatusCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
@@ -396,19 +374,8 @@ function renderHumanStatus(
     lines.push(...kvBlock(c, lastUpdateRows(c, output.lastDownloadFailure)));
   }
 
-  // Reading a status is no longer what starts a host (CLI-001), so the
-  // not-running branch has to SAY what does. Without this the command is
-  // observational and unhelpful in the same breath: it reports a stopped host
-  // and leaves the reader with no next move, which is precisely the dead end
-  // the implicit bootstrap used to paper over.
-  //
-  // And the move has to be one that WORKS from this state. While a nonterminal
-  // update record stands, `service install` refuses, and `host ensure` /
-  // `service start` refuse every record the supervisor's relaunch would (a
-  // claim-less or stale activation park, most active phases), so pointing at
-  // `ensure` can send the reader into the refusal loop the 2026-09-27 staging
-  // outage sat in for an hour. The one command that resumes every record is
-  // `host update`, so that is the hint when a record stands.
+  // A pending update can block install or start. Show its recovery hint
+  // and suggest `host ensure` only when there is no recovery hint.
   if (!output.running) {
     lines.push("");
     lines.push(c.dim(nextMoveHint(updateRecovery)));
@@ -487,7 +454,6 @@ function formatStartedAt(iso: string, c: Colorizer): string {
 
 function formatRelative(then: Date): string | null {
   const diffMs = Date.now() - then.getTime();
-  if (!Number.isFinite(diffMs)) return null;
   const sec = Math.round(diffMs / 1000);
   if (sec < 0) return null;
   if (sec < 60) return `${sec}s ago`;

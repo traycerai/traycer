@@ -28,15 +28,12 @@ import {
   type SpooledReport,
 } from "../crash-report-spool";
 
-// The real module, with a failure that a test switches on and `afterEach`
-// switches off: `rename` refuses, or `writeFile` leaves its file and fails.
 const injected = vi.hoisted(() => ({
   failRename: false,
   failWriteAfterCreate: false,
   failBoundedRead: false,
 }));
 
-// The bounded reader, failing as a system call does while the flag is on.
 vi.mock("../host-update-attempt-fs", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../host-update-attempt-fs")>();

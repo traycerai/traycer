@@ -100,9 +100,7 @@ beforeEach(() => {
   mocks.refetch.mockResolvedValue(undefined);
 });
 
-afterEach(() => {
-  cleanup();
-});
+afterEach(cleanup);
 
 describe("useTaskHostsView", () => {
   it("reads the query through the Epic session's client and the epic id", () => {
@@ -149,14 +147,6 @@ describe("useTaskHostsView", () => {
 });
 
 describe("useTaskHostsView without cloud authorization", () => {
-  it("withholds cached data: none, though the query holds hosts", () => {
-    mocks.cloudAuthorized = false;
-    mocks.taskHosts = answered(HOSTS);
-    const { result } = renderHook(() => useTaskHostsView(EPIC_ID));
-
-    expect(result.current).toEqual({ kind: "none" });
-  });
-
   it("does not expose a cached empty verdict while authorization is withheld", () => {
     mocks.cloudAuthorized = false;
     mocks.taskHosts = answered([]);

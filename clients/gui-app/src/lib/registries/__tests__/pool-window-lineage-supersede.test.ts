@@ -147,13 +147,11 @@ describe("a window's connections to the server pool", () => {
     });
     clients.push(client);
 
-    // Connection 1 gives the window its editable copy.
     await waitFor(() => expect(endpoint.sockets).toHaveLength(1));
     const first = endpoint.sockets.at(0);
     if (first === undefined) throw new Error("expected connection 1");
     await waitFor(() => expect(first.subscriptions).toHaveLength(1));
 
-    // The window types a word. Its bytes stall on connection 1.
     pool.stall(first);
     const typed: Uint8Array[] = [];
     windowDoc.on("update", (update: Uint8Array) => typed.push(update));
@@ -162,7 +160,6 @@ describe("a window's connections to the server pool", () => {
     if (word === undefined) throw new Error("expected the typed update");
     client.applyUpdate(DOC_GUID, word, null, null);
 
-    // Connection 1 drops with the word still in flight; connection 2 gets its copy.
     await waitFor(() => expect(pool.stalledCount).toBe(1));
     first.closeFromServer();
     await waitFor(() => expect(endpoint.sockets).toHaveLength(2));
@@ -170,8 +167,6 @@ describe("a window's connections to the server pool", () => {
     if (second === undefined) throw new Error("expected connection 2");
     await waitFor(() => expect(second.subscriptions).toHaveLength(1));
 
-    // The window sends the same word again on connection 2, then the stalled
-    // bytes of connection 1 reach the pool.
     client.applyUpdate(DOC_GUID, word, null, null);
     await waitFor(() => expect(pool.saved).toHaveLength(1));
     pool.deliverStalled();

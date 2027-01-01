@@ -8,14 +8,9 @@ import {
   runCommandForBytes,
 } from "../process-runner";
 
-// EXPERIMENT (unmodified production code): `runCommand`/
-// `runCommandForBytes` (process-runner.ts:22-124 / :141-173) wrap
-// `execFile` with `timeout: options.timeoutMs`. Node's own timeout sends
-// SIGTERM and destroys the child's stdio streams, but the promisified
-// callback fires only on the child's `close` event, which needs the child
-// to actually EXIT. A child that traps/ignores SIGTERM - or whose stdout
-// pipe is held open by a surviving grandchild - may never close, leaving
-// the promise pending long after `timeoutMs`.
+// execFile's timeout closes stdio even if a grandchild holds the pipe,
+// but the callback still waits for the child to exit. A child ignoring
+// SIGTERM needs escalation to SIGKILL after the grace period.
 //
 // REAL processes, REAL timers (no fake timers - the subject is the real OS
 // signal/exit/pipe-close interaction, which fake timers cannot stand in
@@ -94,7 +89,7 @@ describe.skipIf(process.platform === "win32")(
     }
 
     const TIMEOUT_MS = 200;
-    // Mirrors PROCESS_TIMEOUT_KILL_GRACE_MS in service/process-runner.ts (a literal, so this file still loads on pre-fix bytes).
+    // Mirrors PROCESS_TIMEOUT_KILL_GRACE_MS in service/process-runner.ts.
     const KILL_GRACE_MS = 2_000;
     const RACE_MS = TIMEOUT_MS + KILL_GRACE_MS + 1_000;
 

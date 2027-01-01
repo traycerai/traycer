@@ -68,6 +68,7 @@ import {
 } from "@/lib/notifications/notification-chime";
 import {
   DEFAULT_NOTIFICATION_NOTIFY,
+  resolvePersistedNotificationNotify,
   type NotificationNotifyByEvent,
 } from "@/lib/notifications/notification-notify";
 import {
@@ -121,8 +122,7 @@ export interface TilePlacementSettings {
  * Whether a tab the AGENT opens via its browser REPL (`openTab`) reaches the
  * canvas at all. `surface` places it using the browser tile placement; `off`
  * keeps it fully in the background (hidden view + sidebar listing).
- * Deliberately default-off: surfacing is opt-in, unlike the pre-setting
- * behavior which always split the canvas.
+ * Surfacing is opt-in.
  */
 export type AgentTabSurfacing = "off" | "surface";
 
@@ -148,10 +148,6 @@ export type TerminalCursorStyle = "block" | "bar" | "underline";
 
 export const DEFAULT_TERMINAL_CURSOR_STYLE: TerminalCursorStyle = "block";
 export const DEFAULT_TERMINAL_CURSOR_BLINK = true;
-/**
- * Auto, so a first-ever office opens on the view that actually fits the tile
- * it is in rather than on whichever one this build happens to list first.
- */
 export const DEFAULT_AGENT_OFFICE_VIEW: OfficeViewChoice = "floor";
 
 // Shape drawn when the terminal loses focus (xterm's `cursorInactiveStyle`,
@@ -177,7 +173,7 @@ export type NavigatorResourceMetric = "cpu" | "memory" | "processes";
 /**
  * Every reading a row chip can draw, in chip order. Which of them draw is the
  * Resource monitor's Metrics selection, and whether any draw is its "Readings
- * on agent rows" switch (L-174) - see `useNavigatorResourceMetrics`.
+ * on agent rows" switch - see `useNavigatorResourceMetrics`.
  */
 export const NAVIGATOR_RESOURCE_METRICS: ReadonlyArray<NavigatorResourceMetric> =
   ["cpu", "memory", "processes"];
@@ -258,18 +254,13 @@ export interface SettingsState {
    * Which office view an epic's office opens on when nobody has picked
    * one for that tile.
    *
-   * A DEFAULT, not a setting the tiles follow: a tile that has been given a
-   * view of its own keeps it, so changing this moves only the tiles nobody has
-   * touched. `"auto"` measures the tile and picks by what fits.
+   * A tile keeps its explicit choice when the default changes.
    */
   agentOfficeDefaultView: OfficeViewChoice;
   /**
-   * A monotonic counter bumped every time {@link agentOfficeDefaultView}
-   * changes value. A following comm-graph tile records the generation its Auto
-   * outcome was measured under, so a tile that was CLOSED while the default left
-   * Auto and returned can tell a stale outcome from a still-current one on the
-   * next mount - which a mounted-only witness cannot. Persisted, so a quiet
-   * restart matches and does not force a re-measure.
+   * Persist a random stamp to distinguish default changes, even a switch
+   * away from Auto and back. Compare for equality only. Incrementing would
+   * let concurrent changes in separate windows produce the same stamp.
    */
   agentOfficeDefaultViewGeneration: number;
   pointerCursors: boolean;
@@ -374,7 +365,7 @@ export interface SettingsState {
   workspaceFileWordWrap: boolean | null;
   /**
    * How tall an opened compact-dock pill panel stands, as a share of the chat
-   * pane it is attached to (L-142, L-145).
+   * pane it is attached to.
    *
    * One value for every pill panel rather than one per section: the pills are
    * a switcher over a single slot attached to the composer, so a per-section
@@ -694,10 +685,6 @@ export const useSettingsStore = create<SettingsState>()(
       },
       setDefaultPermission: makeSetter(set, "defaultPermission"),
       setPreventSleepWhileRunning: makeSetter(set, "preventSleepWhileRunning"),
-      // Not `makeSetter`: a real change also rolls the generation to a fresh
-      // collision-free stamp, so a tile closed across the change can tell a
-      // stale Auto outcome from a current one on remount - even against another
-      // window that changed the default at the same time.
       setAgentOfficeDefaultView: (value) =>
         set((s) =>
           s.agentOfficeDefaultView === value
@@ -893,11 +880,9 @@ export const useSettingsStore = create<SettingsState>()(
       // could never be reached again. `linkOpen`, `tilePlacement` and
       // `agentTabSurfacing` are resolved from the persisted record rather than
       // from `merged` because this is also where the one-shot migration off
-      // their pre-refactor keys runs. `agentOfficeDefaultView` is re-derived
-      // because its vocabulary is a REGISTRY: a blob written by a build that
-      // ships more office views than this one names a view nothing here can
-      // plan, and it has to come back as Auto - which always has an answer -
-      // rather than as that name. `defaultSelection` is re-derived because
+      // their pre-refactor keys runs. Recheck agentOfficeDefaultView against
+      // the local registry because another build may offer different views.
+      // `defaultSelection` is re-derived because
       // nothing writes it after first launch, so a blob saved before
       // `profileId` existed keeps that older shape forever (see
       // `resolvePersistedDefaultSelection`). `artifactIconColors` is
@@ -1095,25 +1080,6 @@ function resolvePersistedNotificationChimeSounds(
   return resolved;
 }
 
-/**
- * Per kind, the stored switch when it is a boolean and the default otherwise:
- * a blob written before the switches existed, or before a kind was added,
- * takes that kind's default rather than turning it on or off by accident.
- */
-function resolvePersistedNotificationNotify(
-  value: unknown,
-): NotificationNotifyByEvent {
-  const persisted = isRecord(value) ? value : {};
-  const resolved: Record<NotificationChimeEventType, boolean> = {
-    ...DEFAULT_NOTIFICATION_NOTIFY,
-  };
-  for (const eventType of NOTIFICATION_CHIME_EVENT_TYPES) {
-    const stored = persisted[eventType];
-    if (typeof stored === "boolean") resolved[eventType] = stored;
-  }
-  return resolved;
-}
-
 export function isLinkOpenMode(value: unknown): value is LinkOpenMode {
   return value === "in-app" || value === "external";
 }
@@ -1286,12 +1252,7 @@ function resolvePersistedAgentOfficeView(value: unknown): OfficeViewChoice {
 }
 
 /**
- * The generation is a monotonic stamp a tile compares for equality to decide
- * whether an inherited Auto outcome still holds, and the setter reads it back
- * to increment. A blob with a non-number (a string increments as `"5" + 1 ->
- * "51"`), a negative, or a fractional generation would never match a tile's
- * stamp - every inherited office would remeasure on each reload - so anything
- * that is not already a finite non-negative integer resets to the baseline 0.
+ * Keep nonnegative integer stamps and reset other values to zero.
  */
 function resolvePersistedAgentOfficeGeneration(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0
@@ -1300,12 +1261,6 @@ function resolvePersistedAgentOfficeGeneration(value: unknown): number {
 }
 
 function nextAgentOfficeDefaultViewGeneration(): number {
-  // A collision-free revision stamp, NOT a per-window counter. The generation
-  // is compared by EQUALITY - a tile trusts its Auto outcome only while its
-  // stamp still equals the current generation - so two windows that change the
-  // default before either sees the other's `storage` event must not land on the
-  // same next value. `+1` guarantees they collide; a random draw over the
-  // safe-integer range does not, and ordering is never read here.
   return Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
 }
 

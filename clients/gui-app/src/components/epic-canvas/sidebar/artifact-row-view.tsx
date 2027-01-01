@@ -24,9 +24,6 @@ export interface ArtifactRowViewProps {
 }
 
 /**
- * What an artifact row draws inside its row element: chevron, icon, name and
- * status dot.
- *
  * Presentational on purpose: the artifact tree wraps it in its draggable
  * button (or its selection label) and keeps every data and dnd concern, and
  * the sample workspace's sidebar draws the same row from sample data, so the

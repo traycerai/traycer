@@ -1248,6 +1248,46 @@ describe("RequestQuestionCard typed answers", () => {
     ]);
   });
 
+  it("keeps a sent answer's mention a chip on the closed line and in the opened card", () => {
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(
+            "mention-settled",
+            TYPED_NAME,
+            settlement({
+              answers: [
+                {
+                  fieldId: "name",
+                  value: {
+                    optionIds: [],
+                    text: "use @git:branch:feat/chips, not @src/app.ts",
+                  },
+                },
+              ],
+            }),
+          )}
+        />,
+      ),
+    );
+
+    const chipsIn = (root: HTMLElement) =>
+      [...root.querySelectorAll('[data-composer-chip="mention"]')].map(
+        (chip) => chip.textContent,
+      );
+    const chips = [
+      expect.stringContaining("feat/chips"),
+      expect.stringContaining("app.ts"),
+    ];
+    const closed = screen.getByRole("button", { expanded: false });
+    expect(chipsIn(closed)).toEqual(chips);
+    fireEvent.click(closed);
+    expect(
+      chipsIn(screen.getByRole("textbox", { name: "Project name" })),
+    ).toEqual(chips);
+  });
+
   it("takes an image attachment back out of the doc and does not count it as an answer", () => {
     renderCard("image", TYPED_NAME, "open");
     fireEvent.focus(screen.getByRole("textbox", { name: "Project name" }));

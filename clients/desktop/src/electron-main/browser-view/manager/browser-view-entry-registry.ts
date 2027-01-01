@@ -38,7 +38,6 @@ export class BrowserViewEntryRegistry<
     return this.entriesByGuestKey.get(guestKey);
   }
 
-  /** The entry bound to one window's tile, or undefined when nothing is. */
   getTile(windowId: string, tile: BrowserViewTileKey): Entry | undefined {
     return this.getSurfaceByKey(browserViewSurfaceKey({ ...tile, windowId }));
   }

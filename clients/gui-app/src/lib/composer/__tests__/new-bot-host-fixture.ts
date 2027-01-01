@@ -46,7 +46,6 @@ export function computerRow(
   return withOwner(base, options.owner);
 }
 
-/** A sandbox row: `awake` by default, an ordinary one unless `summary` says more. */
 export function sandboxRow(
   hostId: string,
   options: {

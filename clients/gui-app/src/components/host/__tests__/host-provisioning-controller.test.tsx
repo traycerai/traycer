@@ -512,10 +512,7 @@ describe("HostProvisioningController - retry/force gestures and the busy-keep la
     expect(convergeReady).toHaveBeenLastCalledWith(true);
   });
 
-  // Kills: dropping the `toastFromRunnerError` in `reinstall()`'s rejection
-  // handler. The state restore below is NOT the feedback - the Reinstall
-  // button reappearing is indistinguishable from a click that never
-  // registered, which is the whole defect.
+  // Restoring the button alone looks like a missed click. Surface the error.
   it("reinstall() says so when the sentinel could not be cleared, and restores removed", async () => {
     const convergeReady = vi.fn((): Promise<MutationOutcome<ConvergeReadyOk>> =>
       Promise.resolve({ kind: "ok", value: { running: false, version: null } }),
@@ -575,8 +572,6 @@ describe("HostProvisioningController - removed-by-user latch", () => {
     vi.restoreAllMocks();
   });
 
-  // Kills: deleting `setRemoved(isRemovedOutcome)` in `markBusyKeep`, or the
-  // removal-state cache mirror write beside it.
   it("a running:false convergeReady outcome latches removed and mirrors the removal-state cache; a running:true settle clears both", async () => {
     const convergeReady = vi.fn((): Promise<MutationOutcome<ConvergeReadyOk>> =>
       Promise.resolve({ kind: "ok", value: { running: false, version: null } }),
@@ -626,20 +621,14 @@ describe("HostProvisioningController - removed-by-user latch", () => {
     ).toEqual({ removedByUser: false });
   });
 
-  // Kills: dropping the optimistic `setRemoved(false)` / cache write in
-  // `reinstall()`, or calling `run()` before `clearRemoval()` resolves
-  // instead of after.
+  // Update the cache optimistically but wait for clearRemoval before retrying.
   it("reinstall() optimistically drops removed, then clears the sentinel and re-runs convergeReady with force:false", async () => {
     const convergeReady = vi.fn((): Promise<MutationOutcome<ConvergeReadyOk>> =>
       Promise.resolve({ kind: "ok", value: { running: false, version: null } }),
     );
     const baseManagement = makeHostManagement(convergeReady);
-    let resolveClearRemoval: () => void = () => {
-      throw new Error("clearRemoval resolver was not initialized");
-    };
-    const clearRemovalPromise = new Promise<void>((resolve) => {
-      resolveClearRemoval = resolve;
-    });
+    const { promise: clearRemovalPromise, resolve: resolveClearRemoval } =
+      Promise.withResolvers<void>();
     const clearRemoval = vi.fn(() => clearRemovalPromise);
     const management: IHostManagement = {
       ...baseManagement,
@@ -914,8 +903,7 @@ describe("useHostProvisioning lastProgress producer", () => {
     });
     const { queryClient, readLifecycle } = mountProvisioningLifecycle(host);
 
-    // The automatic launch-time ensure is retired - the producer under test
-    // is fed by user-initiated attempts now, so drive the first one directly.
+    // Start a user-initiated attempt to drive the progress producer.
     act(() => {
       readLifecycle()?.provisioning.retry();
     });
@@ -1319,9 +1307,6 @@ describe("HostProvisioningController - the staged wait versus live progress", ()
     const { queryClient, management, readLifecycle } = mountWithLane();
     expect(readLifecycle()?.slowStartStage).toBe("loading");
 
-    // A real download: advancing events, wall-clock well past the threshold.
-    // Nothing has failed, the progress bar is on screen, and the user is being
-    // told to Retry - which is the complaint that started this whole epic.
     for (const [percent, bytes] of [
       [10, 25_000_000],
       [30, 75_000_000],
@@ -1353,13 +1338,8 @@ describe("HostProvisioningController - the staged wait versus live progress", ()
     // arrival-keyed timer for ever, and the escape hatch would never appear for
     // the user who most needs it.
     //
-    // THE ARITHMETIC IS THE TEST. No single gap here reaches the threshold, so an
-    // arrival-keyed timer never fires; the total time since the lane last MOVED
-    // does, so a position-keyed one does. Measured while building this: the first
-    // observed position is itself a real advance (null is not a position), so the
-    // clock that matters starts at the first event and not at mount - an earlier
-    // version of this test assumed otherwise and failed for that reason rather
-    // than for the behaviour it was checking.
+    // Each gap is below the threshold. The first position counts as an
+    // advance, so measure stalled time from that event, not from mount.
     vi.useFakeTimers();
     const { queryClient, management, readLifecycle } = mountWithLane();
     expect(readLifecycle()?.slowStartStage).toBe("loading");
@@ -1453,26 +1433,9 @@ describe("HostProvisioningController - the staged wait versus live progress", ()
   });
 
   it("does NOT promote during a bundled first launch - the local-source path the desktop actually takes", () => {
-    // The payloads below are the REAL first-launch emissions, not a synthetic
-    // lane. Quoted from the producer, which never runs `download` on this path:
-    //
-    //   installer/bundled-host.ts:6-11  - production desktop bundles ship the
-    //     archive beside the CLI, so `host ensure` takes the LOCAL-SOURCE path.
-    //     `download` - the only stage that emits an advancing position - never
-    //     runs at all.
-    //   installer/install.ts:709-714    - verify: stage "verify", percent null,
-    //     bytes null, totalBytes = the archive size. `totalBytes` is excluded
-    //     from the position key by design (a size is not a position), so this is
-    //     CONSTANT while it hashes ~800 MB.
-    //   installer/install.ts:236-241    - extract announce, all comparable
-    //     fields null.
-    //   installer/extract-heartbeat.ts:41-47 - every 2s, throttled, per archive
-    //     entry: stage "extract", message `extracting host <version>`, percent
-    //     null, bytes null, totalBytes null. CONSTANT for the whole extract,
-    //     which that file's own comment says "can run for minutes".
-    //
-    // So the position key is "verify||" for the whole hash and "extract||" for
-    // the whole extract: two advances in total, minutes apart.
+    // A bundled install skips download. Verification advances by bytes
+    // hashed and extraction by entry count (workUnits). The archive's
+    // fixed totalBytes cannot indicate progress.
     vi.useFakeTimers();
     const { queryClient, management, readLifecycle } = mountWithLane();
 
@@ -1541,19 +1504,8 @@ describe("HostProvisioningController - the staged wait versus live progress", ()
   });
 
   it("STILL promotes to slow when NO lane event ever arrives - the wait is baselined at mount", () => {
-    // THE MOST IMPORTANT ARM ON THIS SURFACE, and the one whose failure direction
-    // is unacceptable to leave inferred.
-    //
-    // A host process that never spawns is the commonest hard failure, and it
-    // produces a boot with no lane event at all - so there is never a "first
-    // position" to start a clock from. If the wait were baselined only by the
-    // first advance, this shape would NEVER promote: no Retry, no Report issue,
-    // just a screen that sits there. That is strictly worse than the defect this
-    // fix addresses, and silent where that one at least showed a button.
-    //
-    // So the timer is armed from MOUNT and progress RESETS it, rather than
-    // progress arming it. Asserted rather than reasoned about: the mutation that
-    // arms it on first advance instead reddens exactly this test.
+    // A host that never spawns emits no progress. Arm the timer at mount
+    // so Retry and Report issue still appear, then reset it on advances.
     vi.useFakeTimers();
     const { readLifecycle } = mountWithLane();
 
@@ -1589,17 +1541,8 @@ describe("HostProvisioningController - the staged wait versus live progress", ()
    */
 });
 
-// When Force resolves the terminal-host refusal
-// (`{ kind: "deferred", message }`), does the person's own recovery flow
-// (`presentation.forceProvisioning` -> `run(true, ...)` -> the shared
-// `useRunnerConvergeReady` mutation) end up with SENTENCE, verbatim, on
-// `provisioning.error`? Nothing existing pins this: the `force()`/`retry()`
-// tests above only ever resolve `"ok"`/`"busy"`/a bare `"failed"` with no
-// message assertion, and `default-host-ready-gate.test.tsx:671-675`/`:745-759`
-// hand-feed `provisioningError` directly rather than deriving it from a real
-// `convergeReady` call. The gate's OWN verbatim rendering of that message is
-// already covered there, so this pin stops at the field the real hook
-// produces.
+// Check the real mutation through provisioning.error. The gate tests
+// cover rendering the resulting message.
 describe("a deferred (terminal-host) convergeReady outcome reaches provisioning.error verbatim", () => {
   afterEach(() => {
     cleanup();

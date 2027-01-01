@@ -1,3 +1,4 @@
+import { beginMove, updateMove } from "@/stores/settings/move-activity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -475,6 +476,54 @@ afterEach(() => {
 });
 
 describe("claimed-computer narration consumers", () => {
+  it("hides both the restart and the provisional claim, then shows the claimant on refusal without a new read", async () => {
+    const attemptId = crypto.randomUUID();
+    beginMove({
+      userId: USER_ID,
+      hostId: WINDOW_HOST_ID,
+      hostName: "Atlas",
+      attemptId,
+      direction: "team_to_personal",
+      sourceEnvironmentId: ENVIRONMENT_ID,
+      targetEnvironmentId: "personal",
+      destinationKind: "personal",
+      commitGeneration: 6,
+      committed: false,
+      acceptanceId: null,
+      stopped: false,
+      lastAnswer: Date.now(),
+    });
+    queueClaimPlan(
+      ENVIRONMENT_ID,
+      claims(
+        {
+          ...claim(WINDOW_HOST_ID, "Priya", "2026-11-10T00:00:00.000Z"),
+          own: false,
+        },
+        {
+          ...claim(WINDOW_HOST_ID, "Earlier", "2026-11-09T00:00:00.000Z"),
+          own: true,
+        },
+      ),
+    );
+    const harness = createClaimHarness([
+      organizationEnvironment(ENVIRONMENT_ID, ENVIRONMENT_LABEL),
+    ]);
+    attachWindow(WINDOW_HOST_ID);
+    setHostClaimedState(WINDOW_HOST_ID);
+    harness.show(true, []);
+    const { queryKey } = claimedQuery(harness, ENVIRONMENT_ID);
+    await waitFor(() =>
+      expect(harness.queryClient.getQueryState(queryKey)?.status).toBe(
+        "success",
+      ),
+    );
+    expect(screen.queryByTestId("window-host-modal")).toBeNull();
+    act(() => updateMove(attemptId, null));
+    await screen.findByText("Priya claimed this computer");
+    expect(claimCallCount(ENVIRONMENT_ID)).toBe(1);
+  });
+
   it("shows the claim and team in the window cover", async () => {
     queueClaimPlan(
       ENVIRONMENT_ID,
@@ -1412,6 +1461,31 @@ describe("claimed-computer narration consumers", () => {
 
     await screen.findByText("Priya claimed this computer");
     assertWindowClaim("Priya", "Acme");
+  });
+
+  it("does not name an earlier claimant when the newest claim is the viewer’s own", async () => {
+    queueClaimPlan(
+      ENVIRONMENT_ID,
+      claims(claim(WINDOW_HOST_ID, "Priya", "2026-10-01T00:00:00.000Z")),
+    );
+    queueClaimPlan(
+      "team-beta",
+      claims({
+        ...claim(WINDOW_HOST_ID, "Rao", "2026-11-10T00:00:00.000Z"),
+        own: true,
+      }),
+    );
+    const harness = createClaimHarness([
+      organizationEnvironment(ENVIRONMENT_ID, ENVIRONMENT_LABEL),
+      organizationEnvironment("team-beta", "Beta"),
+    ]);
+    attachWindow(WINDOW_HOST_ID);
+    setHostClaimedState(WINDOW_HOST_ID);
+    harness.show(true, []);
+    await waitFor(() => expect(claimCallCount("team-beta")).toBe(1));
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("No host is available")).toBeTruthy();
+    expect(screen.queryByText(/claimed this computer/u)).toBeNull();
   });
 
   it("chooses the newest of two claims from one team", async () => {

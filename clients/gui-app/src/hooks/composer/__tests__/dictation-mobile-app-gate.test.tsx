@@ -261,9 +261,7 @@ describe("dictation on other builds", () => {
     expect(result.current.dictationControl).not.toBeNull();
     pressDictationChord();
     expect(recorder.start).toHaveBeenCalledTimes(1);
-    // A ready model is never re-ensured: ensure is the download. #2471 made
-    // a focused composer re-send it every four minutes to keep the host's
-    // 1.2 GB recogniser loaded, and that is what this guards against.
+    // ensureModel downloads the model. Never use it to warm a ready one.
     expect(host.ensureModel).not.toHaveBeenCalled();
   });
 
@@ -271,8 +269,8 @@ describe("dictation on other builds", () => {
     setMobileApp(false);
     vi.useFakeTimers();
     renderComposerDictation();
-    // #2471 warmed on a window focus and then every four minutes; neither
-    // may send anything now.
+    // Neither window focus nor repeated four-minute intervals should start
+    // another download for a ready model.
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });

@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
@@ -114,13 +115,13 @@ vi.mock("../../service/home-binding", async (importOriginal) => {
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@traycer/protocol/config/data-root")>();
-  const { homedir } = await import("node:os");
+  const { homedir } = await import("node:os"); // home-use homedir fixture mocked install root
   return {
     ...actual,
     currentDataRootResolution: (): DataRootResolution => ({
       kind: "default",
-      root: actual.defaultDataRoot(homedir()),
-      bootstrapDir: actual.dataBootstrapDir(homedir()),
+      root: actual.defaultDataRoot(homedir()), // home-use homedir fixture mocked install root
+      bootstrapDir: actual.dataBootstrapDir(homedir()), // home-use homedir fixture mocked bootstrap directory
     }),
   };
 });
@@ -337,6 +338,7 @@ async function writeStaged(): Promise<HostStagedRecord> {
     arch: currentInstallArch(),
     executableSha256: null,
   };
+  writeRuntimeDependencies(stagedDir, record);
   await writeHostStagedRecordAt(stagedDir, record);
   return record;
 }

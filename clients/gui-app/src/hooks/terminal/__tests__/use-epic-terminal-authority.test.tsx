@@ -249,10 +249,9 @@ describe("useEpicTerminalAuthority", () => {
   });
 
   it("does not re-import after a failed import just because the tile re-rendered", async () => {
-    // The mocked authority rebuilds `capability` on every render, as the real
-    // hook does. Before the import effect was keyed on primitives, the
-    // failure's own re-render re-fired it: one host RPC and one toast per
-    // round trip, for as long as the tile stayed mounted.
+    // Both real and mocked authorities rebuild capability on every render.
+    // Depending on its identity would let a failure trigger repeated RPCs
+    // and toasts.
     const ref = legacyRef("terminal-storm", "instance-storm");
     authorityState.importLegacy.mockRejectedValue(
       new Error("ENOENT: no such file or directory, realpath '/legacy'"),

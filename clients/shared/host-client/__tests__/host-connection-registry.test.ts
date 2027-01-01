@@ -242,12 +242,8 @@ describe("subscribeHostRowChanged — per-host precision", () => {
   });
 
   it("notifies a per-host subscriber when that host's row ARRIVES for the first time (null -> present)", () => {
-    // The arrival path: a consumer subscribed before the directory ever had
-    // this host's row (the ordinary case for a freshly-booted local host that
-    // has not published yet). This is the half `useHostDirectoryEntry` is
-    // built to replace after P4.2 deletes the old slot event, and it is
-    // structurally distinct from every "row already present, then changes"
-    // case above - `record.entry` starts at `null`, not at some prior row.
+    // A local host may still be booting when the consumer subscribes,
+    // so record.entry starts at null.
     const directory = stubDirectory();
     const hostId = freshHostId();
     // Deliberately no `directory.setEntry(hostId, ...)` yet - `findById`
@@ -327,7 +323,6 @@ describe("hostDirectoryEntryEquals — each field is load-bearing", () => {
     const hostId = freshHostId();
     const a = localEntry(hostId, {});
     const b = { ...a };
-    expect(a).not.toBe(b);
     expect(hostDirectoryEntryEquals(a, b)).toBe(true);
   });
 
@@ -439,13 +434,6 @@ describe("hostDirectoryEntryEquals — each field is load-bearing", () => {
     };
     expect(hostDirectoryEntryEquals(hex, base64)).toBe(true);
     expect(hostDirectoryEntryEquals(base64, hex)).toBe(true);
-  });
-
-  it("a local entry's absent publicKey never breaks equality with itself", () => {
-    const hostId = freshHostId();
-    const a = localEntry(hostId, {});
-    const b = { ...a };
-    expect(hostDirectoryEntryEquals(a, b)).toBe(true);
   });
 });
 
@@ -571,7 +559,6 @@ describe("hostLeaseSnapshotEquals", () => {
         detail: { ...BASE_INCOMPATIBLE_DETAIL },
       },
     };
-    expect(a.dead).not.toBe(b.dead);
     expect(hostLeaseSnapshotEquals(a, b)).toBe(true);
   });
 
@@ -724,23 +711,9 @@ describe("acquireHostConnection — ref-count and keep-warm linger", () => {
 
 describe("resetHostConnectionRegistry — production StrictMode-remount semantics", () => {
   it("keeps a subscribed listener alive across reset + reinstall (StrictMode double-invoke) — a genuine row change under the NEW source still reaches it", () => {
-    // Models React's setup-cleanup-setup double-invoke: `HostRuntime.
-    // dispose()` (this reset) then a fresh `start()` (a new source, same
-    // rendered consumer) - the consumer never unmounted, so its subscription
-    // must survive. If the reset instead dropped listeners (the bug being
-    // fixed), this would see zero calls no matter what the new source says.
-    //
-    // The NOTE that stood here recorded the OLD install behaviour - a silent
-    // adopt loop that overwrote every cached answer with no equality check and
-    // no notification - and concluded the cache half of reset's contract was
-    // not observable through this path. That silence was itself the defect
-    // (Codex #1243 T-59): a subscriber surviving the remount, which is exactly
-    // what this test establishes, holds its pre-reset snapshot forever when
-    // the new source's answer differs and no later change happens to arrive.
-    // `installHostConnectionRegistrySource` now reconciles like any other
-    // change event, so the install IS observable, and this test asserts both
-    // halves: the adopt notifies for a row that moved, and the subscription
-    // still receives an ordinary later change.
+    // StrictMode can dispose and restart HostRuntime while the consumer
+    // stays mounted. Its subscription must survive both steps and hear
+    // about a changed row on install even if no later event arrives.
     const hostId = freshHostId();
     const oldDirectory = stubDirectory();
     oldDirectory.setEntry(hostId, localEntry(hostId, {}));
@@ -762,14 +735,10 @@ describe("resetHostConnectionRegistry — production StrictMode-remount semantic
       directory: newDirectory.source,
       leases: null,
     });
-    // The install itself now reports: `resetHostConnectionRegistry` nulled the
-    // cached answer and the new source has a row, so this record's answer
-    // genuinely moved and a survivor has to hear about it. This is the arm
-    // that was silent before the fix.
+    // Reset cleared the cached row, so installation itself must notify.
     expect(listener).toHaveBeenCalledTimes(1);
 
-    // ...and the subscription is still attached for ordinary later changes,
-    // which is the original subject of this test.
+    // Ordinary changes must still reach the same subscriber.
     newDirectory.setEntry(
       hostId,
       localEntry(hostId, { label: "renamed-again" }),

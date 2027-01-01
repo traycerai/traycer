@@ -183,8 +183,6 @@ function refusalFromSetRole(
 }
 
 /**
- * The members read while it is not ready: loading, the failure on one line
- * with Retry, or a host that does not serve it, which only an update fixes.
  * An admin's failure names the one-time notice the same read carries.
  */
 function MembersReadFallback(props: {
@@ -335,6 +333,7 @@ export function MembersView(props: {
   const peopleCount = acceptedPeopleCount(members);
   const pendingCount = pendingInviteCount(members);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteKey, setInviteKey] = useState(0);
   const [removeTarget, setRemoveTarget] = useState<PendingRemove | null>(null);
   const [removeRefusal, setRemoveRefusal] = useState<string | null>(null);
   const [demotion, setDemotion] = useState<PendingDemotion | null>(null);
@@ -400,6 +399,7 @@ export function MembersView(props: {
   };
 
   const openInvite = (): void => {
+    setInviteKey((key) => key + 1);
     setInviteOpen(true);
   };
 
@@ -537,6 +537,7 @@ export function MembersView(props: {
         />
       ) : null}
       <InviteDialog
+        key={inviteKey}
         open={inviteOpen}
         teamName={teamName}
         busy={invitePending}

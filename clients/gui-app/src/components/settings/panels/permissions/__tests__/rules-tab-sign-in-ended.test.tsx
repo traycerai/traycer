@@ -104,6 +104,7 @@ const STORED: AutoPolicyGetResponse = {
 };
 vi.mock("@/hooks/auto-mode/use-auto-policy-query", () => ({
   useAutoPolicyQuery: () => ({
+    isEnabled: true,
     data: STORED,
     isError: false,
     refetch: () => Promise.resolve({ isError: false }),

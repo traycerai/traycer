@@ -839,11 +839,9 @@ function BrowserTabRebindWait(props: {
  * which the host's degrade-to-attach arm can produce - where clearing only on
  * rejection would leave a disabled button forever.
  *
- * The pending state is `disabled` plus an inline spinner and NEVER a swapped
- * label (`AGENTS.md`'s pending-UX rule): the copy above stays put and the
- * button keeps saying what it does. A rejection is the reader's answer - the
- * host's reason, toasted. `role="status"` rather than `alert`: nothing is
- * wrong, this is a standing fact about where the tab is.
+ * While pending, disable the button and show a spinner beside its label.
+ * On rejection, toast the host's reason when available.
+ * Use `status` because the tab's location is informational.
  */
 function BrowserTabOtherWindowNote(props: {
   readonly onShowHere: () => Promise<void>;

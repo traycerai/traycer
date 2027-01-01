@@ -47,7 +47,7 @@ interface DeviceFlowIpcBridge {
  *
  * The poll loop is owned by the window that started it: when that window's
  * `webContents` is destroyed we cancel the attempt, so closing a window mid
- * device-flow never leaks a 10-minute poll (Finding 9).
+ * device-flow never leaks a 10-minute poll.
  */
 export function registerDeviceFlowIpc(bridge: DeviceFlowIpcBridge): void {
   // The registered scheme (environment- and slot-specific) rides the

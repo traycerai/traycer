@@ -145,13 +145,8 @@ describe("useMutationStateOf / useIsMutatingOf against the real mutation cache",
     expect(watcher.result.current).toEqual([]);
     expect(select).not.toHaveBeenCalled();
 
-    // A real, independent subscriber on the cache catches every event
-    // synchronously (`MutationCache.notify` delivers to its listeners inside
-    // its own `notifyManager.batch`, before `notify` returns) - unlike the
-    // watcher's re-render, which the real scheduler can defer. Mounted before
-    // the mutate/settle below too, so the assertions that follow prove it is
-    // a live, working listener (it DOES see "added"/"updated"), not merely
-    // one that happens to stay empty.
+    // Cache events arrive synchronously even when watcher renders are deferred.
+    // Observe mutation and settlement first to prove the listener is live.
     const events: Array<{ readonly type: string }> = [];
     const unsubscribe = queryClient
       .getMutationCache()
@@ -172,9 +167,6 @@ describe("useMutationStateOf / useIsMutatingOf against the real mutation cache",
     expect(callsAfterSettle).toBeGreaterThan(callsAfterPending);
     expect(events.length).toBeGreaterThan(eventsAfterPending);
 
-    // This is the deterministic witness for "no leaked event" below, with no
-    // sleep or drain count needed: if a stray `observerOptionsUpdated` got
-    // through, it would already be in `events` by the time the loop returns.
     events.length = 0;
 
     // No further `mutate()` call below: each re-render only passes a new
@@ -311,11 +303,7 @@ describe("useMutationStateOf / useIsMutatingOf against the real mutation cache",
     const select = vi.fn(
       (mutation: { state: { status: string } }) => mutation.state.status,
     );
-    // `select` is hoisted (the SAME reference on every render, unlike the
-    // previous test's fresh closure); `mutationKey` is a brand-new array
-    // literal every render, but one with the SAME content every time - the
-    // shape a call site building its key from stable, unchanged inputs
-    // produces, as opposed to a genuinely different key.
+    // Keep select stable and rebuild a structurally equal key each render.
     const watcher = renderHook(
       (_props: { renderTick: number }) =>
         useMutationStateOf(
@@ -335,10 +323,7 @@ describe("useMutationStateOf / useIsMutatingOf against the real mutation cache",
       });
     }
 
-    // Structurally-equal filters and an unchanged select, against cache
-    // data that never changed, must not cost another cache scan: `select`
-    // is called no more than it already was at mount, and the result stays
-    // the exact same array.
+    // Unchanged inputs and data should reuse the snapshot without rescanning.
     expect(select.mock.calls.length).toBe(callsAfterMount);
     expect(watcher.result.current).toBe(firstSnapshot);
   });

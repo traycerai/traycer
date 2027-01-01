@@ -1,22 +1,13 @@
 /**
  * The two ends of the runtime bridge.
  *
- * `postMessage` gives us an untyped pipe with no relationship between a
- * message and its reply. These endpoints turn it into the two things the
- * runtime actually needs: a typed event stream in both directions, and a
- * request/response call from the main thread into the worker with real promise
- * semantics.
+ * `postMessage` provides an untyped pipe with no request correlation.
+ * Both directions support typed events and promise-based calls.
  *
- * Calls run ONE way. The worker asks the main thread for nothing - see
- * `bridge-protocol.ts`'s header for why that is derived rather than assumed,
- * and what would have to be true for a worker->main call to reappear.
- *
- * The endpoints own the correlation and the failure modes around it, because
- * those are the ones nobody writes correctly by hand on the second occasion: a
- * reply for a call that already settled, a handler that throws, a disposal with
- * calls still outstanding (the hung-promise case - the UI waits forever on a
- * worker that is gone, with nothing logged), a reply carrying another call's
- * payload, and a foreign frame on the same port.
+ * The endpoints correlate calls, drop late replies, check response shapes
+ * and report handler failures. Ignore messages outside the bridge frame
+ * shapes. Disposal rejects pending calls so the UI cannot wait forever
+ * on a worker that is already gone.
  *
  * Deliberately NOT a general-purpose RPC layer. It carries this protocol only,
  * the caller owns any deadline. Only an explicitly repeatable, transfer-free
@@ -88,14 +79,9 @@ export type RuntimeWorkerCallHandlers = {
 /**
  * The main thread's side of the worker->main call.
  *
- * Answers a plain response rather than a {@link BridgeReply}, and the asymmetry
- * with {@link RuntimeWorkerCallHandlers} is deliberate. Bytes travel ONE way on
- * this bridge - the replica lives in the worker, so it is the worker that hands
- * over buffers - and the main-thread answer is a small scalar record. Giving
- * these handlers a transfer list would make every one of them write
- * `transfer: NO_TRANSFER` to say something that is true by construction. A
- * second main call that genuinely carried bytes would change this signature, and
- * it would arrive with the justifying paragraph `MainCallMap` already demands.
+ * Worker replies can transfer buffers from the replica. Main handlers
+ * return plain responses so they need not specify an empty transfer list
+ * on every call.
  */
 export type MainCallHandlers = {
   readonly [K in MainCallKind]: (
@@ -163,7 +149,6 @@ export class BridgeResponseMismatchError extends Error {
  * `call` only, because `call` is the only member any consumer uses: every
  * main-to-worker EVENT (bootstrap, the stream pushes, shutdown) is the
  * spawner's own.
- * Add a member here when a caller needs it, not in advance.
  */
 export interface RuntimeWorkerPort {
   call<K extends RuntimeWorkerCallKind>(
@@ -177,11 +162,8 @@ export interface RuntimeWorkerPort {
  * The ask half of the OTHER direction, and the only half the relocated
  * composition root is handed.
  *
- * Narrower than {@link WorkerBridgeEndpoint} for the same reason
- * {@link RuntimeWorkerPort} is narrower than {@link MainBridgeEndpoint}: the
- * event stream has one owner, and the modules that need to ask the main thread
- * something (the transport's auth recovery, its credential mint) have no
- * business emitting a projection or subscribing to a bootstrap.
+ * As with {@link RuntimeWorkerPort}, keep event ownership separate.
+ * A caller needs neither projection delivery nor bootstrap subscription.
  */
 export interface MainThreadPort {
   call<K extends MainCallKind>(
@@ -229,10 +211,6 @@ interface PendingCall<TResponse> {
  * promise left to settle, and throwing inside a message listener is an
  * unhandled error with no owner - and a disposal must ABORT rather than leave
  * promises hanging.
- *
- * Factored out rather than inlined because the ordering that makes a
- * synchronous reply land (register, THEN post) and the disposal that aborts
- * rather than hangs are the two things a hand-written copy gets wrong.
  */
 interface PendingCallTable<TResponse> {
   nextId(): number;
@@ -425,9 +403,6 @@ export function createMainBridgeEndpoint(
       disposed = true;
       unsubscribe();
       listeners.clear();
-      // Reject rather than leave hanging. A worker torn down with a read
-      // outstanding is the case where the UI otherwise sits on a spinner with
-      // nothing in any log to say why.
       table.abortAll(new BridgeDisposedError());
     },
   };
@@ -505,18 +480,6 @@ export function createWorkerBridgeEndpoint(
   };
 }
 
-/**
- * Per-MEMBER dispatch, which this became the moment `MainCallMap` grew a
- * second member - and the previous shape said so in advance.
- *
- * It read `handlers[call.kind](call.request)`, indexed rather than switched,
- * under a comment explaining that a single-key `MainCall` is not a union, so
- * `default: assertNever(call)` could not compile. That comment also named this
- * edit as the forcing function: a second member makes `handlers[call.kind]` a
- * union of function types whose call site demands the INTERSECTION of their
- * parameters, which no request satisfies. It did exactly that, on exactly that
- * line, which is why this switch exists rather than a cast around the index.
- */
 function invokeMainCall(
   handlers: MainCallHandlers,
   call: MainCall,

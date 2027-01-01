@@ -1,7 +1,3 @@
-/**
- * The filters under a Sentry event: the levels' and the alert rules' menus.
- * Over a fake connector client (`bot-triggers-test-support.tsx`).
- */
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

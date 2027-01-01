@@ -2,10 +2,6 @@
  * What the UI is allowed to say about ONE outstanding write command, and which
  * actions it may offer.
  *
- * Pure, so the six states can be pinned without rendering anything. The rules
- * it encodes are not stylistic - each state is a different fact about WHERE the
- * write is, and collapsing any two of them tells the user something untrue:
- *
  * - `queued` is accepted locally and NOT sent. Nothing durable holds it, so the
  *   copy must not imply it is saved anywhere.
  * - `sending` is in flight, with no earlier attempt in doubt.
@@ -14,15 +10,10 @@
  *   the user's decision to take, never one this surface takes for them. A write
  *   stays in this stage while a retry of it waits or is under way, since the
  *   earlier attempt may still have run, and no other retry is offered then.
- * - `rejected` is the authority refusing. Terminal.
- * - `superseded` is a remote merge winning. Terminal, and reachable FROM
- *   `committed`, so a record can be superseded after it was committed.
- * - `committed` is HOST-committed, never "saved": a commit is one host's
- *   statement, and a concurrent write from another host can still supersede it.
  *
- * `E_EPIC_READ_ONLY` is pulled out of `rejected` as its own stage. It is a
- * distinct host verdict - the epic cannot be written at all, so retrying is
- * futile rather than merely unlikely - and old hosts never emit it.
+ * Rejection and supersession are terminal. A remote merge can supersede a
+ * host commit, so never describe it as saved everywhere. Old hosts do not
+ * send `E_EPIC_READ_ONLY`, a distinct refusal that retry cannot fix.
  */
 import {
   commandOutcomeUnknown,
@@ -66,20 +57,12 @@ export interface EpicWriteCommandPresentation {
    */
   readonly detail: string | null;
   /**
-   * Whether to OFFER a retry. Never a trigger to take one: an
-   * `unknown-outcome` command may already have been applied, and the whole
-   * reason the queue leaves it alone is that only the user can decide to
-   * re-issue it.
+   * Offer a retry without triggering one. The write may have run already.
    */
   readonly canRetry: boolean;
   /**
-   * Whether the record can be acknowledged away. Terminal records only - the
-   * queue refuses to discard a pending one, because removing the overlay while
-   * the write is still in flight is a silent rollback wearing a different hat.
-   *
-   * This is the affordance that keeps the sync indicator honest: a terminal
-   * record stays in the queue until the user clears it, so WITHOUT a way to
-   * clear it the indicator could never legitimately go green again.
+   * Only terminal records can be cleared to dismiss outstanding alerts.
+   * Removing a pending overlay could silently roll back an in-flight edit.
    */
   readonly canDiscard: boolean;
 }
@@ -114,10 +97,7 @@ export function presentEpicWriteCommand(
       canDiscard: true,
     };
   }
-  // Delivery is read BEFORE state: an `unknown-outcome` command is still
-  // `pending`, and reporting it as pending is exactly the over-claim this
-  // stage exists to prevent - nothing is in flight and nothing will be
-  // without the user.
+  // Check uncertainty before pending state to avoid implying delivery.
   const expired = isUnconfirmedWriteExpiry(command.resolution);
   if (commandOutcomeUnknown(command) || expired) {
     const awaitsPerson = command.delivery === "unknown-outcome";
@@ -127,7 +107,7 @@ export function presentEpicWriteCommand(
       detail: awaitsPerson
         ? "This was sent, but its result never came back, so it may or may not have been applied. It is not retried automatically."
         : HOST_UNKNOWN_OUTCOME_NOTICE,
-      canRetry: awaitsPerson,
+      canRetry: awaitsPerson && command.intent.kind !== "delete-artifact",
       canDiscard: expired,
     };
   }
@@ -166,10 +146,8 @@ export function presentEpicWriteCommand(
 }
 
 /**
- * `hostId` names the machine that committed it, and the copy says so. A commit
- * is host-committed, not epic-global: shared epics have several participants
- * whose hosts write the same epic, so UX language must never imply the change
- * is durable everywhere.
+ * Name the committing host when known. Its acknowledgement does not
+ * guarantee durability across devices. Another device can replace the edit.
  */
 function presentCommitted(
   resolution: CommandRecord<EpicWriteCommandIntent>["resolution"],

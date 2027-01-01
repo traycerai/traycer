@@ -1,3 +1,6 @@
+import { appLogger } from "@/lib/logger";
+import { NewSandboxStart } from "@/lib/sandboxes/new-sandbox-start";
+import { waitingSends } from "@/lib/host/send-interest";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { QueryObserver } from "@tanstack/react-query";
@@ -153,6 +156,53 @@ const awake = (): Promise<SandboxListFetchResult> => Promise.resolve(READY);
 function gaps(times: readonly number[]): number[] {
   return times.slice(1).map((at, index) => at - times[index]);
 }
+
+it("names the create settlement that first lists the new computer", async () => {
+  const info = vi.spyOn(appLogger, "info");
+  let online = false;
+  const listing = await offlineListing(() => online);
+  online = true;
+  start(listing, {
+    surfaceKey: composerSurfaceKey("listing-create"),
+    target: PERSONAL_NEW,
+    userId: null,
+    list: awake,
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(info).toHaveBeenCalledWith(
+    "[remote-listed]",
+    expect.objectContaining({
+      hostId: NEW_HOST_ID,
+      listedBy: "create-settled",
+    }),
+  );
+});
+
+it.each(["new", "joined"])(
+  "names the first asker for a %s registration read",
+  async (mode) => {
+    const info = vi.spyOn(appLogger, "info");
+    let online = false;
+    const { directory, reads } = await offlineListing(() => online);
+    const before = reads.length;
+    const send = new NewSandboxStart(Date.now, Date.now());
+    send.awake(readyRow, "initial", "row");
+    online = true;
+    const first =
+      mode === "joined" ? directory.refresh("registry-directory:ring") : null;
+    send.needsListing(directory, false, "registration");
+    await (first ?? directory.refresh());
+    expect(reads).toHaveLength(before + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(info).toHaveBeenCalledWith(
+      "[remote-listed]",
+      expect.objectContaining({
+        hostId: NEW_HOST_ID,
+        listedBy: mode === "joined" ? "push" : "registration",
+      }),
+    );
+  },
+);
 
 it("hands off a new sandbox within seconds when the listing was read before it reached the relay", async () => {
   const listing = await offlineListing((elapsed) => elapsed >= 2_000);
@@ -624,3 +674,95 @@ it("shares one pace between two starts waiting on the same directory", async () 
   const together = listing.startReads().filter((at) => at > joinedAt);
   expect(Math.min(...gaps(together))).toBeGreaterThanOrEqual(PACE_MS);
 });
+
+it.each(["missing", "dialable"])(
+  "preserves the Awake refresh across an attaching listing that answers %s",
+  async (answer) => {
+    setup.observeHostRegistration(NEW_HOST_ID, null);
+    onTestFinished(() => {
+      setup.observeHostRegistration(NEW_HOST_ID, null);
+    });
+    const held = Promise.withResolvers<RemoteHostDirectoryEntry>();
+    const started = Promise.withResolvers<void>();
+    const missing = sandboxHostEntry("other-host", null);
+    const dialable = sandboxHostEntry(NEW_HOST_ID, null);
+    let reads = 0;
+    const listing = listingDirectory(() => {
+      reads += 1;
+      if (reads <= 2) return missing;
+      if (reads === 3) {
+        started.resolve();
+        return held.promise;
+      }
+      return dialable;
+    });
+    const { directory } = listing;
+    directory.onChange(() =>
+      observeSandboxSetup(directory.snapshot(), new Set()),
+    );
+    await directory.start();
+    const hold = waitingSends(directory).hold(directory, {
+      userId: "user-1",
+      hostId: NEW_HOST_ID,
+      current: () => true,
+    });
+    onTestFinished(hold.release);
+    const list = vi
+      .fn(awake)
+      .mockResolvedValueOnce(
+        listOf(row({ state: "creating", phase: "attaching" })),
+      );
+    const settings = vi.fn(() => Promise.resolve(LEGACY_READY_SETTINGS));
+    const run = start(listing, {
+      surfaceKey: composerSurfaceKey("discovery-across-awake"),
+      target: PERSONAL_NEW,
+      userId: null,
+      list,
+      readSettings: settings,
+    });
+    await run.paused;
+    expect(reads).toBe(2);
+    hold.observe("arriving");
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(PACE_MS);
+    expect(run.stage()?.step).toBe("applying");
+    expect(settings).not.toHaveBeenCalled();
+    expect(reads).toBe(3);
+    held.resolve(answer === "missing" ? missing : dialable);
+    await run.completed;
+    expect(reads).toBe(answer === "missing" ? 4 : 3);
+    expect(settings).toHaveBeenCalledOnce();
+    expect(run.stage()?.phase).toBe("handoff");
+  },
+);
+
+it.each(["active", "released", "found"])(
+  "rechecks a listing older than attaching only on a live miss (%s)",
+  async (mode) => {
+    const held = Promise.withResolvers<RemoteHostDirectoryEntry>();
+    const missing = sandboxHostEntry("elsewhere", null);
+    const target = sandboxHostEntry(NEW_HOST_ID, null);
+    let reads = 0;
+    const { directory } = listingDirectory(() => {
+      reads++;
+      if (reads === 2) return held.promise;
+      return missing;
+    });
+    await directory.start();
+    const old = directory.refresh();
+    const hold = waitingSends(directory).hold(directory, {
+      userId: "user-1",
+      hostId: NEW_HOST_ID,
+      current: () => true,
+    });
+    onTestFinished(hold.release);
+    hold.observe("arriving");
+    hold.observe("unknown");
+    hold.observe("arriving");
+    if (mode === "released") hold.release();
+    held.resolve(mode === "found" ? target : missing);
+    await old;
+    if (mode === "active") await vi.waitFor(() => expect(reads).toBe(3));
+    expect(reads).toBe(mode === "active" ? 3 : 2);
+  },
+);

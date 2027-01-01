@@ -174,8 +174,7 @@ export function customProviderDraftFrom(
     // A SINGLE env reference is shown, because it is not a secret and the field
     // can represent it exactly. SEVERAL cannot be shown in one field at all, so
     // the field stays empty - and an untouched save sends `env: null`, which
-    // leaves every one of them where it is. Showing `env[0]` alone is what
-    // dropped `env[1]` back when untouched had to be spelled as a resend.
+    // preserves all fallback entries.
     apiKey: values.env?.length === 1 ? `{env:${values.env[0]}}` : "",
     apiKeyEdited: false,
     // The rows that came off the config are LOCKED; the blank row substituted
@@ -251,10 +250,8 @@ export function relockCustomProviderDraft(
 /**
  * Upstream's id rule, verbatim: `/^[a-z0-9][a-z0-9-_]*$/`.
  *
- * UNDERSCORES ARE LEGAL after the first character. Ours banned them, which
- * refused ids the host accepts and condemned existing declarations that already
- * used one. The leading-character class is also what makes `__proto__` fail
- * this on its own, so the hazard needs no separate rule on the minting path.
+ * Underscores are allowed only after the first character, so minting IDs
+ * needs no separate check for `__proto__`.
  */
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-_]*$/;
 
@@ -333,9 +330,7 @@ function providerIdError(
 /**
  * Upstream's base-URL rule, verbatim: a PREFIX test, not a URL parse.
  *
- * Ours parsed with `new URL`, which rejects values their form accepts. Being
- * stricter than the thing we are mirroring is still being wrong - whether the
- * endpoint answers is not knowable from the string.
+ * Parsing would reject values upstream accepts without proving reachability.
  */
 function baseUrlError(baseUrl: string): string | null {
   if (baseUrl.length === 0) return "Base URL is required";

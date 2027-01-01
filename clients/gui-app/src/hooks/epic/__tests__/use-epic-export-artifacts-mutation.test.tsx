@@ -210,11 +210,8 @@ describe("useEpicRecoveryExportArtifacts", () => {
         includeNested: false,
       }),
     ).rejects.toThrow("“Second” is still loading.");
-    // THE REDDENING ONE. The first body must be RELEASED before the second is
-    // materialized: a lease is what keeps a room resident, so retaining every
-    // hold until the build made the whole selection hot at once - unbounded,
-    // because the sidebar does not bound the selection. Sequential
-    // materialization was never the property that mattered.
+    // Release each lease before materializing the next body or an
+    // unbounded sidebar selection could keep every room resident.
     expect(events).toEqual([
       "acquire:artifact-a",
       "fragment:artifact-a",

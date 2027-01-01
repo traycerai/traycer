@@ -14,10 +14,14 @@ import {
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
-import Mention from "@tiptap/extension-mention";
+import Mention, {
+  type MentionNodeAttrs,
+  type MentionOptions,
+} from "@tiptap/extension-mention";
 import { PluginKey } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { exitSuggestion } from "@tiptap/suggestion";
+import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import {
   editorOverlayAttachment,
@@ -30,11 +34,15 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { dataAttributeMap } from "@/components/chat/composer/editor/extensions/attribute-helpers";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import { useStayInViewWhileTyping } from "./use-stay-in-view-while-typing";
 import { useShortKeyboardViewport } from "@/hooks/ui/use-keyboard-focus-layout";
-import { useMentionCollaboratorsForClient } from "@/hooks/comments/use-mention-collaborators";
+import {
+  useMentionCollaboratorsForClient,
+  type MentionCollaborator,
+} from "@/hooks/comments/use-mention-collaborators";
 import {
   CommentMentionPortal,
   type MentionSuggestionListHandle,
@@ -43,6 +51,23 @@ import { filterCollaborators, useStableCollaboratorRef } from "./mention-utils";
 
 const MAX_MENTION_RESULTS = 8;
 const commentMentionPluginKey = new PluginKey("comment-mention");
+
+interface PickedPersonAttrs extends MentionNodeAttrs {
+  readonly contextType: "user";
+}
+
+/**
+ * Keeps what a mention is of. The host notifies only those whose mention says
+ * `contextType: "user"`, and a schema without the attribute would drop it, also
+ * from a saved comment opened for editing.
+ */
+const CommentMention = Mention.extend<
+  MentionOptions<MentionCollaborator, PickedPersonAttrs>
+>({
+  addAttributes() {
+    return { ...this.parent?.(), ...dataAttributeMap(["contextType"]) };
+  },
+});
 
 interface MentionAttrs {
   readonly id: string | null;
@@ -122,6 +147,8 @@ export interface CommentComposerHandle {
   focus(): void;
   /** The same at once, where `focus` does it a frame later. */
   focusNow(): void;
+  /** Take the latest native selection before the hidden box loses focus. */
+  rememberSelection(): void;
   /** Focus the editor with the caret behind the text, to go on writing it. */
   focusEnd(): void;
 }
@@ -174,11 +201,9 @@ function SubmitButton(props: {
  * local user until they hit Submit; the thread Y.Map only learns about it
  * through the host RPC.
  *
- * Mention picker uses the canonical Tiptap v3 suggestion → React bridge:
- * the suggestion plugin's `render` lifecycle lifts state into the
- * composer's React tree (`setSuggestionState`), and a ref-forwarded list
- * component handles arrow / Enter / Escape via `onKeyDown`. Positioning
- * uses `@floating-ui/dom` (Tippy was removed in Tiptap v3).
+ * Render the mention list in React so the plugin can delegate arrows and
+ * Enter through its ref. The plugin clears the list itself on Escape.
+ * Floating UI positions the list.
  */
 export function CommentComposer(props: CommentComposerProps) {
   const {
@@ -271,7 +296,7 @@ export function CommentComposer(props: CommentComposerProps) {
   const mentionExtension = useMemo(
     () =>
       // eslint-disable-next-line react-hooks/refs -- Tiptap invokes suggestion callbacks outside React render; the ref keeps the editor instance stable while reading the latest collaborators.
-      Mention.configure({
+      CommentMention.configure({
         HTMLAttributes: { class: "comment-mention" },
         renderText({ node }) {
           const attrs = readMentionAttrs(node.attrs);
@@ -301,7 +326,9 @@ export function CommentComposer(props: CommentComposerProps) {
               setSuggestionState({
                 items: p.items,
                 command: (attrs) => {
-                  attachment.read(() => p.command(attrs));
+                  attachment.read(() =>
+                    p.command({ ...attrs, contextType: "user" }),
+                  );
                 },
                 clientRect: () =>
                   attachment.read(() => p.clientRect?.() ?? null),
@@ -314,7 +341,9 @@ export function CommentComposer(props: CommentComposerProps) {
               setSuggestionState({
                 items: p.items,
                 command: (attrs) => {
-                  attachment.read(() => p.command(attrs));
+                  attachment.read(() =>
+                    p.command({ ...attrs, contextType: "user" }),
+                  );
                 },
                 clientRect: () =>
                   attachment.read(() => p.clientRect?.() ?? null),
@@ -515,6 +544,14 @@ export function CommentComposer(props: CommentComposerProps) {
         if (editor === null || !editor.isInitialized) return;
         readEditorOverlayAnchor(editor, (view) => view.focus());
         editor.commands.scrollIntoView();
+      },
+      rememberSelection() {
+        if (editor === null || !editor.isInitialized) return;
+        readEditorOverlayAnchor(editor, (view) => {
+          const selection = readEditorSelection(view);
+          if (!selection.eq(view.state.selection))
+            view.dispatch(view.state.tr.setSelection(selection));
+        });
       },
       focusEnd() {
         editor?.commands.focus("end");

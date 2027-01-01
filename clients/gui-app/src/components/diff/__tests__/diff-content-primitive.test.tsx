@@ -637,6 +637,7 @@ function createEditAdapter(): DiffClickToEditAdapter {
       onTokenClick: vi.fn(),
       onTokenEnter: vi.fn(),
     },
+    editStateKey: "diff-test",
     editorOptions: {},
     onKeyDownCapture: vi.fn(),
     onPointerDownCapture: vi.fn(),

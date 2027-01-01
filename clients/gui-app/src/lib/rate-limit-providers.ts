@@ -16,18 +16,9 @@ type ProviderUsageState = ProviderCliState &
   Pick<ProvidersListResponse["providers"][number], "localSignIn">;
 
 /**
- * Fetch cost class for a rate-limit-capable provider - the load-bearing split
- * the polling scheduler branches on:
- *
- * - `"httpFetch"`: the host resolves a credential it already has and issues a
- *   plain HTTP call (openrouter, kilocode, huggingface, opencode, cursor, kimi).
- *   Cheap, so their observers opt into the table-owned fixed cadence and fetch
- *   for themselves.
- * - `"ephemeralProcess"`: the host spawns a real CLI subprocess to read usage
- *   (codex, claude-code, grok, antigravity). Expensive, so their observers never fetch:
- *   every read goes through `fetchProviderRateLimits`, which tells the host
- *   whether the read is forced and so lets it answer an automatic one from its
- *   gauge. How many probes run at once is bounded on the host, per provider.
+ * Eligible HTTP observers poll on a fixed cadence. CLI probes go through
+ * fetchProviderRateLimits so the host can reuse a gauge for automatic
+ * reads. The host separately limits concurrent probes per provider.
  */
 export type RateLimitFetchLane = "httpFetch" | "ephemeralProcess";
 
@@ -63,13 +54,7 @@ export function isRateLimitCapableProvider(
   return parsed.success;
 }
 
-/**
- * The one named home for the provider -> lane mapping. Load-bearing in the
- * query options (which lane enables the table-owned fixed cadence), the turn-completion
- * refresh hook (which trigger goes through `fetchProviderRateLimits`), and the
- * interval timer (which providers it walks) - so it lives here once rather
- * than being re-derived at each of those three sites.
- */
+/** Keep query cadence, turn refresh and interval polling in agreement. */
 export function rateLimitFetchLane(
   providerId: RateLimitProviderId,
 ): RateLimitFetchLane {
@@ -94,22 +79,10 @@ export function rateLimitFetchLane(
 }
 
 /**
- * Whether the terminal/ambient credential is currently valid for a rate-limit
- * pull. This gates the persistent ambient app-shell poll; managed profiles
- * instead use `resolveRateLimitFetchEligibility` plus their own profile auth.
- *
- * - `availabilityPending`: provider availability has not settled, so no target
- *   may use it yet. `authPending` is deliberately target-local: it is an
- *   aggregate bit once profiles exist, and must not suppress a settled sibling.
- * - `"authenticated"`: verified good credentials.
- * - `"configured"`: credentials are present but unverified (e.g. an API key set
- *   for openrouter/kilocode/huggingface before the first probe) - included
- *   because the pull
- *   itself is what verifies them, and it degrades gracefully if they are bad.
- * - `"unauthenticated"` / `"unavailable"` / `"unknown"`: no usable credential
- *   to authenticate a usage call, so the provider is not polled.
- * - `enabled: false`: the user turned the provider off; don't spend a fetch on
- *   a provider they have disabled.
+ * Availability gates all targets. Check authPending only for ambient reads
+ * with no ambient profile. Aggregate auth can still be pending for a
+ * settled sibling.
+ * Configured credentials qualify because the usage pull verifies them.
  */
 function isRateLimitProviderAvailableForUsage(
   state: ProviderCliState,

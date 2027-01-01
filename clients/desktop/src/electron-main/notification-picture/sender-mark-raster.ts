@@ -9,7 +9,7 @@ import type { RgbaRaster } from "./png-rgba";
 /**
  * A system notification's picture side, in pixels: enough for the largest
  * slot a desktop gives it (Windows' 48 DIP logo at 250%, a 64 pt macOS
- * thumbnail at 2x) and a whole multiple of the mascot's cells.
+ * thumbnail at 2x).
  */
 export const NOTIFICATION_PICTURE_SIZE = 128;
 

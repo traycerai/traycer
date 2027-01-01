@@ -30,12 +30,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-// `findLiveServiceSupervisor` (host/service-supervisor-relaunch.ts, NEW for
-// the crash-relaunch race with `host ensure`) narrows `readLiveSupervisorRun` to "the
-// SERVICE's own supervisor" - an admission of `granted` or `unattended`. A
-// `foreground` run (`traycer host start` by hand) is a different question
-// and must take the ordinary path, which is the one control this suite
-// exists to pin.
+// Only granted and unattended runs belong to the service. A foreground
+// supervisor must follow the ordinary path even when live.
 
 const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", () => ({
@@ -141,11 +137,6 @@ describe("findLiveServiceSupervisor", () => {
     });
   });
 
-  // Dropping the `=== "foreground"` check in `findLiveServiceRelaunch`
-  // would make this row `{ supervisorPid: process.pid }` instead of `null`,
-  // even though `readLiveSupervisorRun` genuinely found a live run - the two
-  // assertions in one test pin exactly that distinction, not merely "returns
-  // null for some reason".
   it("returns null for a foreground admission even though readLiveSupervisorRun still finds it", async () => {
     const hostHomeDir = await freshHome();
     const identity = readProcessStartIdentity(process.pid);

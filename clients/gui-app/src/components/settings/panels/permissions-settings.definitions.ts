@@ -224,7 +224,6 @@ export function isPermissionsTab(
   return PERMISSIONS_TABS.some((tab) => tab === value);
 }
 
-/** The tab-trigger group each tab anchors on. */
 export const PERMISSIONS_TAB_GROUPS = {
   modes: PERMISSIONS.definitions.modesTab,
   judge: PERMISSIONS.definitions.judgeTab,
@@ -234,10 +233,6 @@ export const PERMISSIONS_TAB_GROUPS = {
   browser: PERMISSIONS.definitions.browserTab,
 } as const;
 
-/**
- * The tab a settings-search landing opens: a tab trigger's anchor names its
- * tab, and the Modes row lives on Modes. `null` for an anchor on no tab.
- */
 export function permissionsTabForAnchor(
   anchor: string | null,
 ): PermissionsTab | null {

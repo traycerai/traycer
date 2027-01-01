@@ -8,7 +8,6 @@
 
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 
-/** The longest an activity label's detail runs before it is cut. */
 const ACTIVITY_LABEL_MAX_LENGTH = 96;
 const ACTIVITY_LABEL_ELLIPSIS = "...";
 

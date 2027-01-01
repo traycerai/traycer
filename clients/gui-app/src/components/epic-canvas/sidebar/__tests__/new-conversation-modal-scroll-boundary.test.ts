@@ -1,11 +1,7 @@
 /**
  * Where the New Conversation modal's height cap and its scroll region live.
  *
- * Both halves are load-bearing and neither is visible off a phone, which is why
- * they are asserted from the source rather than left to review. The card is
- * `-translate-y-1/2` centred, so an uncapped one grew with the draft and
- * spilled off BOTH edges of the screen with nothing to scroll - on a phone the
- * lines someone had just typed simply left the box.
+ * Without a cap the centered card can overflow both edges of a phone screen.
  *
  * The cap alone would not fix that (an overflowing child is still painted), so
  * a scroll region is the other half - and it must sit on the BODY, never on

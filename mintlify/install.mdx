@@ -176,7 +176,11 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
 
 <Steps>
   <Step title="Remove Traycer's background host">
-    In Traycer, open **Settings › Hosts**, select this computer, and choose **Remove Traycer from** its name in the **⋯** menu. Then click **Remove Traycer** to confirm. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
+    Save your work, tell anyone else using this computer's host and close the work and terminals. Traycer 2.0.1 can interrupt running work during removal. If a newer version is available, update first.
+
+    Open **Settings › Hosts**, select this computer and choose **Remove Traycer from** its name in the **⋯** menu. If the host has no row, look for **Remove Traycer** under **Hosts**. Confirm with **Remove Traycer**. Your agents, history and credentials stay on this computer.
+
+    If removal is blocked, incomplete or unverified, see [Removal help](#removal-help). When you're done, click **Quit Traycer** or quit from the app menu or tray.
   </Step>
   <Step title="Remove the app">
     - **macOS:** drag Traycer from Applications to the Trash. If you installed it with Homebrew, run `brew uninstall --cask traycer-desktop`.
@@ -190,4 +194,28 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
 
 Your local data stays in the selected data folder, by default `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). If you already removed the CLI, read the retained `~/.traycer-bootstrap/location.json` (`%USERPROFILE%\.traycer-bootstrap\location.json` on Windows) to find a folder you moved. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
 
-**A host on another machine:** **Remove from account** in that host's **⋯** menu only takes it off your account; nothing on that machine is uninstalled. To uninstall there, run `traycer host uninstall --all` on that machine, which stops the host, removes its service registration and removes the install.
+<a id="removal-help" />
+
+### When Traycer can't be removed
+
+The dialog lists what is running on this computer, including work started from another device.
+
+- **A chat:** stop it, or wait for it to finish. A chat that is only waiting for a set time doesn't hold up removal. It won't run at that time once Traycer is removed.
+- **A terminal:** right-click it in the terminals panel and choose **Close**, or type `exit` in it. Closing its tab leaves it running.
+- **A shell:** stop it from the task that started it.
+- **A session with no name:** it may have no title, or you may not have access. Ask others using this host to check their work too.
+- **Work in progress:** wait for the work to finish, then check again.
+
+**Couldn't check running sessions** means Traycer couldn't confirm it's safe to remove the host. Reconnect, sign in and choose **Try again**. For **Traycer removal incomplete**, close any programs using Traycer's files and choose **Try again**. Traycer checks for work again.
+
+For **Traycer removal unverified**, run `traycer host service status` in your system's terminal. A Mac login item can remain. Check **System Settings › General › Login Items & Extensions**. On Windows, another user's task stays in place.
+
+If the host is too old to check or there's no removal button, [update the CLI](#the-cli) and use your system's terminal. A terminal inside Traycer counts as running work.
+
+<Warning>
+  Save your changes, tell everyone using the host and close all work first. Both `traycer host stop` and `--force` can end running work, including other people's, and lose unsaved changes.
+</Warning>
+
+If the dialog says **Stop the host before removing Traycer**, run `traycer host stop`, then reopen the dialog. Without the app, run `traycer host uninstall --all`. If the host won't respond, use `traycer host uninstall --all --force` only if you're prepared to lose that work. Opening the app after command-line removal can reinstall the host. To keep the app without a host, finish removal in the app.
+
+**A host on another machine:** **Remove from account** in that host's **⋯** menu only takes it off your account; nothing on that machine is uninstalled. To uninstall there, finish its work and close its terminals, then run `traycer host uninstall --all` on that machine. Check the result for any service left behind.

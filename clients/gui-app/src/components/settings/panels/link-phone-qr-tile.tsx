@@ -197,10 +197,6 @@ const QrSymbolSvg = memo(function QrSymbolSvg(props: {
  * the code's remaining life. The text line beneath the tile carries the
  * countdown, and a frame that visibly drained read as "hurry" — the code
  * rotates on its own, so there is nothing to hurry for.
- *
- * The band still owns the tile's edge geometry (see the constants above): it
- * straddles the paper's boundary so no antialiased sliver of white survives
- * beyond it in dark mode.
  */
 function TileFrame() {
   const side = 100 - FRAME_CENTRE_INSET_PERCENT * 2;

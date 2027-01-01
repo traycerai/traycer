@@ -22,6 +22,8 @@ import type {
 
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
+  /** `StampedSource.isMarked`. A page without markers can hold its own stale ones. */
+  readonly isMarked: boolean;
   readonly styleProperties: readonly string[];
   readonly scrolledListsMax: number;
   readonly scrolledListsMaxBytes: number;
@@ -276,7 +278,10 @@ export function canvasBootstrap(
     const rawMarker = element.getAttribute("data-traycer-pos");
     const number =
       rawMarker === null || !/^\d+$/.test(rawMarker) ? NaN : Number(rawMarker);
-    const marker = Number.isSafeInteger(number) && number >= 0 ? number : null;
+    const marker =
+      config.isMarked && Number.isSafeInteger(number) && number >= 0
+        ? number
+        : null;
     const styles = getComputedStyle(element);
     const labels = (element.getAttribute("aria-labelledby") ?? "")
       .split(/\s+/)
@@ -367,6 +372,8 @@ export function canvasBootstrap(
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
+    // Without markers, a nearer parent in the file looks like one a script made.
+    if (!config.isMarked) return { element: null };
     let element = locate(params)?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
@@ -562,6 +569,15 @@ export function canvasBootstrap(
     range.setEnd(to.node, to.at + 1);
     return range;
   };
+  // Boxes are measured on screen, but an element scrolls in its own pixels, and
+  // its margins count in them: taken as the same where a browser doesn't tell an
+  // element's zoom.
+  const zoomOf = (element: Element): number => {
+    const zoom: unknown = element.currentCSSZoom;
+    return typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0
+      ? zoom
+      : 1;
+  };
   const scrollToRange = (range: Range): void => {
     // Typed as HTML alone, and in a drawing it is not.
     const element: Element | null = range.startContainer.parentElement;
@@ -571,13 +587,7 @@ export function canvasBootstrap(
     const inside = range.getBoundingClientRect();
     // What scrolls its own text is not scrolled by what brings it into view.
     // To the middle, or to the start of what is longer than that has room for.
-    // Boxes are measured on screen, but an element scrolls in its own pixels:
-    // taken as the same where a browser doesn't tell an element's zoom.
-    const ownZoom: unknown = element.currentCSSZoom;
-    const zoom =
-      typeof ownZoom === "number" && Number.isFinite(ownZoom) && ownZoom > 0
-        ? ownZoom
-        : 1;
+    const zoom = zoomOf(element);
     element.scrollBy({
       top:
         (inside.top -
@@ -592,8 +602,7 @@ export function canvasBootstrap(
       behavior: "instant",
     });
     // Only an element can be brought into view, and one longer than the view
-    // can be in it without the range: its margins cut it down to the range. The
-    // frame's own `scrollIntoView` counts those on screen too.
+    // can be in it without the range: its margins cut it down to the range.
     const box = range.getBoundingClientRect();
     const { cssText } = element.style;
     element.style.scrollMargin = [
@@ -602,7 +611,7 @@ export function canvasBootstrap(
       box.bottom - around.bottom,
       around.left - box.left,
     ]
-      .map((margin) => `${String(margin)}px`)
+      .map((margin) => `${String(margin / zoom)}px`)
       .join(" ");
     element.scrollIntoView({
       block: box.height > window.innerHeight ? "start" : "center",
@@ -775,8 +784,9 @@ export function canvasBootstrap(
   // the reader can see stays where they pressed it.
   const scrollIntoClearView = (element: HTMLElement | SVGElement) => {
     const { scrollMarginTop, scrollMarginBottom } = element.style;
-    element.style.scrollMarginTop = `${String(pinnedBarHeight(element) + 12)}px`;
-    element.style.scrollMarginBottom = "12px";
+    const zoom = zoomOf(element);
+    element.style.scrollMarginTop = `${String((pinnedBarHeight(element) + 12) / zoom)}px`;
+    element.style.scrollMarginBottom = `${String(12 / zoom)}px`;
     element.scrollIntoView({
       block: "nearest",
       inline: "nearest",
@@ -1011,7 +1021,6 @@ export function canvasBootstrap(
     };
     image.src = address;
   };
-  /** Watches each address it finds that names one of the files. */
   const holds = (text: string, base: string, files: Set<string>): boolean => {
     let found = false;
     for (const match of text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)) {
@@ -1108,7 +1117,6 @@ export function canvasBootstrap(
     );
     return now === undefined || now === first;
   };
-  /** No script switched the sheet off or to another medium. */
   const isInUse = (
     sheet: CSSStyleSheet,
     { media }: HTMLLinkElement | HTMLStyleElement,
@@ -1547,9 +1555,7 @@ export function canvasBootstrap(
       alt: false,
       shift: false,
     });
-  // Whether this board is the fullscreen one: the app says so in the host
-  // context it sends every framed page, and only then does Escape take two
-  // steps.
+  // The app's host context tells the board whether it is fullscreen.
   let fullscreen = false;
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     const data = event.data;
@@ -1564,10 +1570,8 @@ export function canvasBootstrap(
     if (displayMode === "inline" || displayMode === "fullscreen")
       fullscreen = displayMode === "fullscreen";
   });
-  // A control that reads arrows itself: it keeps the arrows, and in
-  // fullscreen Escape first lets go of it. Of the inputs, only the kinds an
-  // arrow moves inside count; a checkbox, a button or a file input that was
-  // clicked holds no key.
+  // Only these input types own arrows by default. A checkbox, button or file
+  // input can still be inside an arrow control such as a grid.
   const ARROW_INPUT_TYPES = new Set([
     "text",
     "search",
@@ -1586,13 +1590,16 @@ export function canvasBootstrap(
   ]);
   const ARROW_OWNERS =
     "textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=slider],[role=spinbutton],[role=listbox],[role=option],[role=menu],[role=menubar],[role=menuitem],[role=radiogroup],[role=radio],[role=tablist],[role=tab],[role=grid],[role=tree]";
-  const ownsArrows = (
-    target: EventTarget | null,
-  ): target is HTMLElement | SVGElement =>
-    (target instanceof HTMLElement || target instanceof SVGElement) &&
-    ((target instanceof HTMLInputElement &&
-      ARROW_INPUT_TYPES.has(target.type)) ||
-      target.closest(ARROW_OWNERS) !== null);
+  // Reads the event's path, not its target: for a control in a shadow root
+  // that is only the root's host.
+  const ownsArrows = (path: readonly EventTarget[]): boolean =>
+    path.some(
+      (element) =>
+        element instanceof Element &&
+        ((element instanceof HTMLInputElement &&
+          ARROW_INPUT_TYPES.has(element.type)) ||
+          element.matches(ARROW_OWNERS)),
+    );
   // Whether the page used a key, read in the task after dispatch. A handler
   // signals use by cancelling the key (`defaultPrevented`); native controls
   // such as a dialog, popover or search field act without a handler and
@@ -1611,22 +1618,26 @@ export function canvasBootstrap(
       return heard || event.defaultPrevented;
     };
   };
-  // A bare Escape on a board that is not being tried out is the board's: it
-  // steps selection out while editing and leaves comment mode, so the page
-  // never keeps it. A page being read keeps its own; one being commented on
-  // gives it up to leave the mode. A board being tried out asks its page
-  // first, and treats the key as used only on a browser signal (a cancelled
-  // key or a native `input`, `cancel` or `beforetoggle` event); otherwise
-  // the key goes on to the board. A fullscreen board takes it in two steps:
-  // while a control that reads arrows has the keyboard, Escape only lets go
-  // of it, so the next arrow steps the board and the next Escape leaves.
+  // Reading pages keep bare Escape. Editing and comments use it to step
+  // out of selection or leave comments. In uncovered play the page can
+  // answer by cancelling the key or with input, cancel or beforetoggle.
+  // In fullscreen play, blur an arrow control on an unanswered Escape
+  // so arrows can step the board before the next Escape is forwarded.
   window.addEventListener(
     "keydown",
     (event) => {
       if (isRead() || event.code !== "Escape" || !bare(event)) return;
+      // Read now: an event has no path once its dispatch is over.
+      const path = event.composedPath();
       const settle = (): void => {
-        if (fullscreen && mode === "play" && ownsArrows(event.target)) {
-          event.target.blur();
+        const [focused] = path;
+        if (
+          fullscreen &&
+          mode === "play" &&
+          (focused instanceof HTMLElement || focused instanceof SVGElement) &&
+          ownsArrows(path)
+        ) {
+          focused.blur();
           return;
         }
         forwardShortcut(event);
@@ -1656,7 +1667,7 @@ export function canvasBootstrap(
       mode !== "play" ||
       (event.code !== "ArrowLeft" && event.code !== "ArrowRight") ||
       !bare(event) ||
-      ownsArrows(event.target)
+      ownsArrows(event.composedPath())
     )
       return;
     setTimeout(() => {
@@ -1725,17 +1736,16 @@ export function canvasBootstrap(
         : rootOverflow;
     return effective !== "hidden" && effective !== "clip";
   };
-  const scrollableHere = (start: Element | null, dx: number, dy: number) => {
+  const scrollableHere = (
+    path: readonly EventTarget[],
+    dx: number,
+    dy: number,
+  ) => {
     const vertical = Math.abs(dy) >= Math.abs(dx);
     const delta = vertical ? dy : dx;
     if (delta === 0) return false;
-    for (
-      let el: Element | null = start;
-      el !== null;
-      el =
-        el.parentElement ??
-        (el === document.documentElement ? null : document.documentElement)
-    ) {
+    for (const el of path) {
+      if (!(el instanceof Element)) continue;
       const axis = vertical ? ("overflowY" as const) : ("overflowX" as const);
       // The body is the viewport's scroller only while the root propagates
       // its overflow (root computed visible); under a hidden root a
@@ -1777,11 +1787,7 @@ export function canvasBootstrap(
       const dy = sideways ? 0 : event.deltaY;
       const now = Date.now();
       if (wheelTarget === null || now - wheelAt > 250)
-        wheelTarget = scrollableHere(
-          event.target instanceof Element ? event.target : null,
-          dx,
-          dy,
-        )
+        wheelTarget = scrollableHere(event.composedPath(), dx, dy)
           ? "page"
           : "canvas";
       wheelAt = now;
@@ -1797,9 +1803,13 @@ export function canvasBootstrap(
   document.addEventListener("click", (event) => {
     if (config.canvasLinks === "native") return;
     if (mode !== "play" || event.defaultPrevented || event.button !== 0) return;
-    const anchor =
-      event.target instanceof Element ? event.target.closest("a[href]") : null;
-    if (anchor === null) return;
+    const anchor = event
+      .composedPath()
+      .find(
+        (element): element is Element =>
+          element instanceof Element && element.matches("a[href]"),
+      );
+    if (anchor === undefined) return;
     const href = anchor.getAttribute("href") ?? "";
     let url: URL;
     try {
@@ -1942,17 +1952,22 @@ const PRELUDE_LIMITS = {
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
-export function buildCanvasPrelude(nonce: string): string {
+export function buildCanvasPrelude(nonce: string, isMarked: boolean): string {
   return renderCanvasPrelude({
     nonce,
+    isMarked,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
 }
 
-export function buildHtmlSelectionPrelude(nonce: string): string {
+export function buildHtmlSelectionPrelude(
+  nonce: string,
+  isMarked: boolean,
+): string {
   return renderCanvasPrelude({
     nonce,
+    isMarked,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",

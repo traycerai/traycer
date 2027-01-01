@@ -16,7 +16,6 @@ function summaryOf(message: string): string {
   return `code=RPC_ERROR method=epic.get requestId=req-77 <${message.length} chars>`;
 }
 
-/** The exception values left after the cut, for an event saying `values`. */
 function cut(
   values: readonly string[],
   originalException: unknown,

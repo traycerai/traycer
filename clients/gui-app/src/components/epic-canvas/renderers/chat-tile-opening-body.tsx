@@ -9,7 +9,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
-import type { ChatDockRowLead } from "@/components/chat/chat-dock-compact-context";
+import {
+  IDLE_DOCK_LEAD,
+  type ChatDockRowLead,
+} from "@/components/chat/chat-dock-compact-context";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { ChatDockLeadLine } from "@/components/chat/chat-lower-dock";
 import { SeededChatTimeline } from "@/components/chat/chat-timeline";
@@ -97,14 +100,10 @@ export function OpeningChatTranscript(props: {
 }
 
 /**
- * A new task's chat before its task opens: the tile's frame with the first
- * message and the messages queued behind it, laid out where the live tile
- * lays them out, painted from the first frame, with the chat's view eye, its
- * minimap's rail and its working line in their places. The live chat
- * replaces the eye, the rail and the line in the commit it draws its own in
- * (`liveDrawn`), and the transcript once its list shows its rows
- * (`HostedTileRecordBody`). The rail takes no input here: it has no list to
- * move.
+ * Match live positions from the first frame. At liveDrawn the live tile takes
+ * over the eye, rail and working line. HostedTileRecordBody replaces the
+ * transcript when its rows appear. The opening rail has no list to move,
+ * so it must ignore input.
  */
 export function OpeningTranscript(props: {
   readonly chat: OpeningChat;
@@ -184,6 +183,7 @@ export function OpeningTranscript(props: {
   if (rows.length === 0) return null;
   const timeline = (
     <SeededChatTimeline
+      aboveDock
       rows={rows}
       firstMessageHeader={firstMessageHeader}
       contentInsetEndAdjustment={dockHeight}
@@ -240,7 +240,7 @@ export function OpeningTranscript(props: {
                     rows={rows}
                     listStartRef={listStartRef}
                     transcriptWindow={null}
-                    senderFirst={false}
+                    teammateChat={false}
                     inViewRefreshRef={inViewRefreshRef}
                     listRef={listRef}
                     atEndRef={atEndRef}
@@ -265,7 +265,7 @@ export function OpeningTranscript(props: {
               : createPortal(
                   <TabHostContext value={chat.hostId}>
                     <ChatDockLeadLine
-                      lead={courierChat ? OPENING_WORKING_LEAD : null}
+                      lead={courierChat ? OPENING_WORKING_LEAD : IDLE_DOCK_LEAD}
                       epicId={chat.epicId}
                       chatId={chat.chatId}
                       queued={queued}

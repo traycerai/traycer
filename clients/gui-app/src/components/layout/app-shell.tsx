@@ -77,11 +77,9 @@ function AppShellBody(props: AppShellProps) {
   // screen - see its own doc comment for why that differs from the
   // placement-only `statusBarHostsAnyRegion`.
   const showStatusBar = useStatusBarVisible();
-  // Observed, never rendered. A publication fork resolves itself now - the
-  // banner and the dialog that used to read this query are gone - but the
-  // caches a fork invalidates have no push channel for the moment an episode
-  // opens or closes. One app-wide mount supplies that edge, because an episode
-  // is a HOST fact and not a property of any open tab.
+  // Observe fork events because invalidated caches have no push channel for
+  // episode starts and ends. One app-wide mount supplies that edge because an
+  // episode is a host fact, not a property of any open tab.
   useChatForkEventQuery();
   // App-wide rather than composer-local: every text entry in the app raises the
   // same keyboard, and the drag that dismisses it usually starts on the content
@@ -102,7 +100,7 @@ function AppShellBody(props: AppShellProps) {
   // is on screen.
   const sessionConnectivity = useHostSessionConnectivity();
   // The app column, handed to the layout editor: the element it decorates, puts
-  // the edit firewall on, and docks BESIDE (4.5). State rather than a ref
+  // the edit firewall on, and docks BESIDE. State rather than a ref
   // because the editor has to re-run its effects when the node arrives.
   const [appColumn, setAppColumn] = useState<HTMLDivElement | null>(null);
   const shellStrip = useShellStrip();
@@ -115,7 +113,7 @@ function AppShellBody(props: AppShellProps) {
     <PrimaryFocusCoordinatorProvider>
       {/* A flex ROW, and the only structural change the editor asks of the
         shell: a side dock is the inspector taking its share of this row, so
-        the app reflows beside it in one frame and is never scaled (L-02).
+        the app reflows beside it in one frame and is never scaled.
         No new wrapper - `aria-hidden` and the firewall go on the column
         below, which must never be an ancestor of the inspector. */}
       <div className="flex min-h-safe-dvh bg-canvas text-canvas-foreground">

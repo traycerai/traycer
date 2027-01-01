@@ -323,13 +323,6 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
     // `disabledReason` are independent fields of `PROFILE_REMOVE_PRESENTATION`
     // - the name is composed from the reason constant directly - so a sighted
     // user reaches the explanation only through this tooltip.
-    //
-    // Falsification: give the ambient arm's `disabledReason` any OTHER
-    // non-null string and this reddens alone - the button stays disabled
-    // (`!== null` still holds) and keeps its name, so both arms above stay
-    // green. An earlier version of this test asserted the accessible name a
-    // second time and called that two properties; it survived exactly this
-    // mutation.
     expect(tooltipTextNear(button)).toBe(AMBIENT_REMOVE_DISABLED_REASON);
   });
 

@@ -46,11 +46,8 @@ import {
 const ACCEPTED_TYPES = "image/png,image/jpeg,image/webp";
 
 /**
- * Six slots fill whole lines of two and of three, the columns the in-row
- * gallery has in a dialog. A catalog that fits shows every tile; a longer one
- * shows the first five and spends the sixth slot on a "View N more" tile that
- * opens the full catalog. Never five-plus-more for exactly six: that tile would
- * be taking the slot the sixth wallpaper could have had.
+ * Six slots fill compact rows of two or three. Reserve the last for
+ * "View N more" only if the full catalog can open and has over six entries.
  */
 const COMPACT_SLOTS = 6;
 const COMPACT_TILES = COMPACT_SLOTS - 1;
@@ -69,10 +66,8 @@ function isAbortError(error: unknown): boolean {
 }
 
 /**
- * The curated wallpaper whose apply is in flight, read off the mutation cache
- * rather than component state. The download outlives this panel (the abort
- * controller lives in `lib/appearance/start-page-wallpaper.ts`), so a reopened
- * panel has to be able to find it again.
+ * Downloads outlive this panel. Read the mutation cache so a reopened
+ * panel can find the pending wallpaper.
  */
 function usePendingCuratedId(): string | null {
   const pending = useMutationStateOf(
@@ -99,10 +94,8 @@ function usePendingCuratedId(): string | null {
 }
 
 /**
- * Appearance's Start page section. Plain rows like every other one on
- * the page; each one writes straight through to the settings store (autosave).
- * There is no standalone preview card: the start page itself is the preview,
- * and the curated tiles render under the current effect so they preview it too.
+ * Settings autosave. The start page itself is the preview, and curated
+ * tiles show the current effect too.
  */
 export function StartPageSettingsSection() {
   const wallpaper = useSettingsStore((state) => state.startPageWallpaper);
@@ -452,7 +445,6 @@ export function StartPageSettingsSection() {
   );
 }
 
-/** `compact` is the in-row gallery with its slot cap; `full` is the dialog. */
 type GalleryDensity = "compact" | "full";
 
 const TILE_GRID: Record<GalleryDensity, string> = {
@@ -468,10 +460,8 @@ function CuratedWallpaperGallery(props: {
   readonly appliedId: string | null;
   readonly pendingId: string | null;
   /**
-   * The effect the start page is currently rendering with, so every tile is
-   * a miniature of what applying it would look like - the same component the
-   * start page paints with, fed the thumbnail. `null` (no wallpaper set, so
-   * no effect rows either) shows the thumbnails as they are.
+   * Preview thumbnails with the same component and effect as the start
+   * page. With no wallpaper set, null leaves the thumbnails untreated.
    */
   readonly treatment: StartPageWallpaper | null;
   readonly density: GalleryDensity;
@@ -535,11 +525,8 @@ function CuratedWallpaperGallery(props: {
           type="button"
           aria-label={`View ${hidden} more wallpapers`}
           onClick={props.onViewAll}
-          // `self-start`: a button centres its content in whatever height the
-          // grid row gives it, and this one has no caption below its box to
-          // fill that row the way a wallpaper tile does - left stretched, the
-          // box floats to the row's middle instead of lining up with the
-          // thumbnails beside it.
+          // Without a caption, a stretched button centers its box below the
+          // tops of adjacent thumbnails. Align it to the start instead.
           className="block w-full self-start text-left"
         >
           <div className="flex aspect-[16/10] w-full items-center justify-center rounded-md border border-dashed border-border bg-foreground/5 text-ui-sm text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground">
@@ -564,11 +551,9 @@ function CuratedWallpaperTile(props: {
       type="button"
       aria-pressed={applied}
       aria-label={entry.title}
-      // Only the downloading tile is disabled: another tile is how the
-      // user changes their mind, and that click aborts the one in
-      // flight (last action wins). The APPLIED tile stays enabled - a
-      // control a screen reader can reach and a pointer cannot press
-      // reads as broken - and no-ops instead.
+      // Choosing a new tile aborts the pending download. Keep the applied
+      // tile enabled as a no-op so pointer and screen reader users can
+      // both reach it.
       disabled={pending}
       onClick={() => {
         if (applied) return;

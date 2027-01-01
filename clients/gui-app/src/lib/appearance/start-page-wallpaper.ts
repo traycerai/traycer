@@ -32,11 +32,8 @@ import {
  * half on its own, so "wallpaper set" and "wallpaper bytes present" can
  * never drift apart.
  *
- * Keeping the two halves paired needs more than one writer at a time: every
- * write runs as one link of `writeQueue`, and each takes a `writeTicket` when
- * its user action starts. A link whose ticket is stale has been superseded and
- * writes nothing at all, so bytes and row are only ever written together, by
- * the last action the user took.
+ * `writeQueue` serializes writes so the bytes and settings stay paired.
+ * A queued write with a stale `writeTicket` skips both halves.
  */
 const START_PAGE_WALLPAPER_KEY = "start-page-wallpaper";
 
@@ -402,9 +399,6 @@ export function useStartPageWallpaperImage(): StartPageWallpaperImage {
   const name = useSettingsStore(
     (state) => state.startPageWallpaper?.name ?? null,
   );
-  // Reuse the retained image only when it is the wallpaper this mount is
-  // reading. A different name or revision starts empty; painting the previous
-  // picture there is the wrong image, not the host-switch flash.
   const image = useSyncExternalStore(
     subscribeImage,
     () => wallpaperSnapshot(name, version),

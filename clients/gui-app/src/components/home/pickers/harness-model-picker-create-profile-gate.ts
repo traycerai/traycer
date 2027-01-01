@@ -24,11 +24,9 @@ export const EMPTY_PROVIDER_STATE_BY_HARNESS_ID: ReadonlyMap<
 
 /**
  * Host-scoped, capability-gated "Add a profile" support for the
- * picker. OAuth sign-in needs a local host that advertises login args for
- * the browsed provider - this mirrors Settings' `providerCanStartProfileOauth`
- * gate (`providers-settings-panel.tsx`), scoped to whichever host the
- * picker's `createProfileHostId` prop resolves to (a tab's host, or the
- * app-wide default when `null`) instead of always the renderer-default host.
+ * picker. Browser sign-in needs non-null oauthArgs (even [] counts) and
+ * either a local host or a remote-safe flow. Use createProfileHostId when
+ * supplied and the app-wide default when null.
  *
  * The whole row, not its `loginCapability` alone: whether the host would act
  * on the click (the provider is on, a CLI is there to run) is on the row

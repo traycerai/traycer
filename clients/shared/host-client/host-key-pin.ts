@@ -7,22 +7,11 @@ import {
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { TimerHandle } from "../host-transport/timer-handle";
 
-/**
- * Trust-on-first-use pinning of a host's Noise static key
- * (browser-security-hardening H11).
- *
- * The key a client runs its Noise-NK handshake against is whatever
- * `GET /api/v3/hosts` said it is. That makes the control plane a MITM position
- * by construction: a compromised (or compelled) registry can answer with its
- * own key, terminate the E2E channel, and read every RPC and stream the client
- * believed only its host could see. Nothing in the transport can notice - the
- * handshake succeeds, because it succeeds against whatever key it was handed.
- *
- * The deterministic upgrade is to remember the FIRST key seen for a `hostId`
- * and refuse a later different one. It does not protect the first sight of a
- * host - nothing local can - but it turns a silent, repeatable interception
- * into a one-shot that has to win the enrolment race and is visible forever
- * after.
+/*
+ * Trust the first Noise static key pinned for each hostId and refuse changes.
+ * The handshake alone accepts the key supplied by GET /api/v3/hosts, so a
+ * compromised registry could intercept RPCs and streams. Pinning cannot
+ * authenticate first contact.
  *
  * Registry consumers admit rows before publishing them, and the dial gate
  * checks them again before starting a handshake. A post-quantum key is held
@@ -45,17 +34,10 @@ export interface HostKeyPinStore {
   /** The key pinned for `hostId`, or `null` when this host has never been seen. */
   read(hostId: string): Promise<string | null>;
   /**
-   * Records `publicKey` as `hostId`'s pin on FIRST SIGHT, and answers with the
-   * key that is pinned once it returns - which is `publicKey` only when this
-   * call is the one that established it.
-   *
-   * Read-and-first-write in one store operation, rather than a `read` here and
-   * a `pin` there, because two registry reads run concurrently (the renderer's
-   * directory poll and main's own jar-stream resolve). Split in two, both see
-   * an unpinned host and both write, and the second key silently replaces the
-   * first - which is precisely the enrolment race this pin exists to make
-   * one-shot. A store that loses the race returns the winner's key and the
-   * caller refuses the host.
+   * Atomically install the first key and return the winning key. Renderer
+   * polling and main's session lookup can race. Separate reads and writes
+   * would let a later key overwrite the first. The caller refuses a host
+   * whose offered key differs from the winner.
    */
   pin(hostId: string, publicKey: string): Promise<string>;
   /** PQ pin access follows the same atomic first-write rule as the static pin. */

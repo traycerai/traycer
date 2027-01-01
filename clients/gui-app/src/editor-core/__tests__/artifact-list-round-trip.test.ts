@@ -808,8 +808,9 @@ describe("a task item's lazy continuation line", () => {
       expect(childTypes(item)).toEqual(["paragraph"]);
       expect(paragraphText((item.content ?? [])[0])).toBe(expectedText);
       if (state === "non-empty") {
-        const bullet = (parseMarkdown(`- first\n${lead}plain`).content ??
-          [])[0];
+        const bullet = (
+          parseMarkdown(`- first\n${lead}plain`).content ?? []
+        )[0];
         const bulletItem = (bullet.content ?? [])[0];
         expect(paragraphText((bulletItem.content ?? [])[0])).toBe(expectedText);
       }
@@ -1357,12 +1358,8 @@ describe("a continuation line follows marked's block rules under a task item", (
 });
 
 describe("an ordered list after a paragraph survives the serializer in every item kind", () => {
-  const CHILDREN: ReadonlyArray<readonly [string, JsonContent]> = [
-    [
-      "an ordered list starting at 10",
-      listWith("orderedList", [itemOf(textPara("x"))], 10),
-    ],
-  ];
+  const name = "an ordered list starting at 10";
+  const child = listWith("orderedList", [itemOf(textPara("x"))], 10);
 
   function container(kind: string, content: JsonContent[]): JsonContent {
     if (kind === "a task item") {
@@ -1378,13 +1375,11 @@ describe("an ordered list after a paragraph survives the serializer in every ite
   }
 
   for (const kind of ["a task item", "a bullet item", "an ordered item"]) {
-    for (const [name, child] of CHILDREN) {
-      it(`keeps ${name} after a paragraph in ${kind}`, () => {
-        const source = container(kind, [textPara("first"), child]);
-        const md = jsonContentToMarkdown(source, SERIALIZER_OPTIONS);
-        expect(skeleton(parseMarkdown(md))).toBe(skeleton(source));
-      });
-    }
+    it(`keeps ${name} after a paragraph in ${kind}`, () => {
+      const source = container(kind, [textPara("first"), child]);
+      const md = jsonContentToMarkdown(source, SERIALIZER_OPTIONS);
+      expect(skeleton(parseMarkdown(md))).toBe(skeleton(source));
+    });
   }
 });
 
@@ -1488,7 +1483,6 @@ const CONTINUATION_ROWS: ReadonlyArray<ContinuationRow> = [
     check: (children) => {
       expect(children[0].type).toBe("paragraph");
       expect(textOfNode(children[0])).toBe("First");
-      expect(textOfNode(children[0])).not.toContain("header");
     },
   },
   {
@@ -1886,7 +1880,6 @@ describe("a horizontal rule survives the serializer in every position", () => {
     const source = itemsDoc("bulletList", 1, [rule]);
     const md = jsonContentToMarkdown(source, SERIALIZER_OPTIONS);
     expect(md).toBe("-\n  ---");
-    expect(md).not.toBe("- ---");
     const parsed = parseMarkdown(md);
     expect(skeleton(parsed)).toBe(
       skeleton(itemsDoc("bulletList", 1, [empty, rule])),

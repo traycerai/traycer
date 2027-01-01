@@ -58,6 +58,12 @@ vi.mock("@/components/host/host-restart-sessions", () => ({
   KnownHostSessionsList: () => null,
 }));
 
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useRouter: () => null,
+  useNavigate: () => vi.fn(),
+}));
+
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
 
 /**
@@ -68,9 +74,7 @@ import { isConcealed } from "@/components/settings/host-scope/concealment-test-h
  * covered by `host-overview-data-tab.test.tsx`.
  */
 
-// `vi.hoisted` so the values exist when the hoisted `vi.mock` factory below
-// runs; the binding is annotated (matching `runnerHostMock`) rather than cast,
-// since this file deliberately carries no `as` at all.
+// `vi.hoisted` makes these bindings available to the hoisted `vi.mock` below.
 const {
   removeFromAccountSpy,
   removeFromAccountHostIds,
@@ -106,6 +110,7 @@ const uninstallMock = vi.hoisted(() => ({
     | {
         // The completed arm of `TraycerUninstallResult`; the row switches on it.
         readonly kind: "removed";
+        readonly removedHost: boolean;
         readonly serviceRegistrationRetained: boolean | null;
         readonly serviceWarning: string | null;
       }
@@ -122,8 +127,7 @@ vi.mock("@/providers/use-runner-host", () => ({
 }));
 
 // No host started in a terminal in any row here: this suite renders without a
-// QueryClient, and the foreground gate has its own suite over the real hook
-// chain (`host-danger-zone-foreground.test.tsx`).
+// QueryClient, and `host-removal-foreground.test.tsx` covers the real hook.
 vi.mock("@/hooks/host/use-local-host-foreground-run", () => ({
   useLocalHostForegroundRun: () => false,
 }));
@@ -134,6 +138,12 @@ vi.mock("@/hooks/runner/use-runner-uninstall-traycer-mutation", () => ({
     isSuccess: uninstallMock.isSuccess,
     mutate: uninstallMock.mutate,
     isPending: false,
+  }),
+}));
+
+vi.mock("@/hooks/runner/use-runner-host-removal-state-query", () => ({
+  useRunnerHostRemovalStateQuery: () => ({
+    data: { removedByUser: false, removalIncomplete: false },
   }),
 }));
 
@@ -301,16 +311,21 @@ describe("removing a host", () => {
     ).toBeNull();
   });
 
-  it("offers retry when the service is positively retained", () => {
+  it("offers a retry that asks again when the service is positively retained", () => {
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
     uninstallMock.isSuccess = true;
     uninstallMock.data = {
       kind: "removed",
+      removedHost: true,
       serviceRegistrationRetained: true,
       serviceWarning: null,
     };
 
-    render(<LocalRecoveryDangerZone />);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <LocalRecoveryDangerZone />
+      </QueryClientProvider>,
+    );
 
     expect(screen.getByText("Traycer removal incomplete")).not.toBeNull();
     expect(
@@ -320,8 +335,9 @@ describe("removing a host", () => {
     ).not.toBeNull();
     expect(screen.queryByText("Traycer removed")).toBeNull();
     expect(screen.queryByTestId("settings-quit-after-uninstall")).toBeNull();
-    screen.getByTestId("settings-retry-uninstall").click();
-    expect(uninstallMock.mutate).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("settings-retry-uninstall"));
+    screen.getByRole("dialog", { name: "Remove Traycer from this computer?" });
+    expect(uninstallMock.mutate).not.toHaveBeenCalled();
   });
 
   it("reports unknown service teardown without offering a pointless retry", () => {
@@ -329,6 +345,7 @@ describe("removing a host", () => {
     uninstallMock.isSuccess = true;
     uninstallMock.data = {
       kind: "removed",
+      removedHost: true,
       serviceRegistrationRetained: null,
       serviceWarning: null,
     };
@@ -354,6 +371,7 @@ describe("removing a host", () => {
       "The Traycer Host task on this PC is owned by another Windows user, so it was left in place; everything of yours was removed.";
     uninstallMock.data = {
       kind: "removed",
+      removedHost: true,
       serviceRegistrationRetained: true,
       serviceWarning: warning,
     };
@@ -431,6 +449,7 @@ describe("removing a host", () => {
     uninstallMock.isSuccess = true;
     uninstallMock.data = {
       kind: "removed",
+      removedHost: true,
       serviceRegistrationRetained: true,
       serviceWarning: null,
     };
@@ -443,11 +462,11 @@ describe("removing a host", () => {
     );
     expect(retry.disabled).toBe(true);
     fireEvent.click(retry);
-    expect(uninstallMock.mutate).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     changeRole("editor");
     fireEvent.click(screen.getByTestId("settings-retry-uninstall"));
-    expect(uninstallMock.mutate).toHaveBeenCalledOnce();
+    screen.getByRole("dialog", { name: "Remove Traycer from this computer?" });
   });
 
   it.each(["Remove Traycer", "Remove from account"])(

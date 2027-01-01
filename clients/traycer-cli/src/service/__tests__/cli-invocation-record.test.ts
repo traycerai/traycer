@@ -62,7 +62,6 @@ beforeAll(() => {
 
 const mocks = vi.hoisted(() => ({
   crashOnNextRename: false,
-  crashOnLifecycleRename: false,
   failNextWrite: false,
   failLifecycleTempWrite: false,
   // 1-indexed call number of writeFile to fail (txn=1, staging=2,
@@ -229,15 +228,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           code: "EPERM",
         });
       }
-      if (
-        mocks.crashOnLifecycleRename &&
-        String(to).endsWith("cli-invocation.lifecycle")
-      ) {
-        mocks.crashOnLifecycleRename = false;
-        throw Object.assign(new Error("SIMULATED_LIFECYCLE_RENAME_FAILURE"), {
-          code: "EPERM",
-        });
-      }
       return actual.rename(from, to);
     },
     rm: async (...args: Parameters<typeof actual.rm>) => {
@@ -313,7 +303,6 @@ beforeEach(async () => {
     await chmod(cliInvocationStateDir(hostHome), 0o700);
   }
   mocks.crashOnNextRename = false;
-  mocks.crashOnLifecycleRename = false;
   mocks.failNextWrite = false;
   mocks.failLifecycleTempWrite = false;
   mocks.failWriteCallNumber = 0;
@@ -3066,7 +3055,6 @@ describe("cross-process transaction ownership", () => {
       pauseReadyPath: thirdPauseReady,
       pauseReleasePath: thirdPauseRelease,
     });
-    let firstExited = false;
     let secondExited = false;
     let thirdExited = false;
     try {
@@ -3114,17 +3102,12 @@ describe("cross-process transaction ownership", () => {
       await writeFile(secondPauseRelease, "go\n");
       await writeFile(thirdPauseRelease, "go\n");
       await writeFile(firstOsRelease, "release\n");
-      if (!firstExited) {
-        expect(await waitForExit(first)).toBe(0);
-        firstExited = true;
-      }
+      expect(await waitForExit(first)).toBe(0);
       if (!secondExited) {
         await waitForExit(second);
-        secondExited = true;
       }
       if (!thirdExited) {
         await waitForExit(third);
-        thirdExited = true;
       }
     }
     expect(await readWorkerResult(firstResult)).toBe("ok\n");
@@ -3139,27 +3122,6 @@ describe("cross-process transaction ownership", () => {
     expect(await exists(dead.path)).toBe(false);
     expect(await exists(cliInvocationLifecyclePath(hostHome))).toBe(true);
   }, 30_000);
-
-  it("leaves the abandoned marker in place when register() throws", async () => {
-    const dead = await writeDeadUniqueMarker();
-    await expect(
-      runServiceRegistrationWithInvocationRecord({
-        environment: "production",
-        hostHomeDir: hostHome,
-        waitMs: 2_000,
-        pollIntervalMs: 20,
-        serviceLabel: LABEL,
-        cli: npmCli(),
-        register: async () => {
-          throw new Error("os-install-refused");
-        },
-      }),
-    ).rejects.toThrow("os-install-refused");
-    // A throw from `register()` never reaches the lifecycle write, so
-    // `sweepAbandonedResidue` never runs - the abandoned residue this owner
-    // elected around stays exactly where it was.
-    expect(await exists(dead.path)).toBe(true);
-  });
 
   it("leaves the abandoned marker in place when register() throws", async () => {
     const dead = await writeDeadUniqueMarker();

@@ -6,19 +6,10 @@ import {
   writeStdout,
 } from "../../std-write";
 
-// Worker for `std-write-closed-reader.test.ts`. Keeps writing through the
-// REAL `std-write` seam after the parent has closed its end of the pipe, so
-// the kernel answers every later write with EPIPE.
-//
-// `WORKER_STREAM` picks which descriptor is written. `WORKER_INJECT_ERROR_CODE`
-// additionally makes the stream's own write path fail with that code after the
-// first write, for the case where the error is NOT a closed reader.
-// `WORKER_OWN_ERROR_LISTENER=after-guard` installs a no-op `error` listener BEFORE the
-// first write, the way `acknowledgeRelocationEntry` does for a relocated
-// host-stopping command, so another listener already owns stream errors.
-// `WORKER_OWN_ERROR_LISTENER=once-before-guard` instead registers a
-// `once("error")` listener BEFORE the guards are installed; it reports what
-// it saw on fd 2, so the parent can tell the error was handled.
+// Closing the parent reader forces real EPIPE writes. The persistent
+// listener models acknowledgeRelocationEntry. Register the one-shot listener
+// first to verify the guard prepends itself and counts that listener before
+// Node removes it. The listener reports the handled error on fd 2.
 const stream = process.env.WORKER_STREAM;
 if (stream !== "stdout" && stream !== "stderr") {
   throw new Error(

@@ -351,10 +351,7 @@ export function createTransitionJournalStore(
 }
 
 /**
- * Concrete activation persistence.  This is deliberately unwired: T8 owns
- * consumer/command cutover, while T7 establishes the crash-safe store that
- * those consumers will use.  Every journal write uses the exact temp+rename
- * convention as transition.json.
+ * Use the same atomic temp-file rename as transition.json.
  */
 export function createActivationJournalStore(
   environment: Environment,
@@ -395,14 +392,8 @@ export function createActivationJournalStore(
 /**
  * One read path for every durable lifecycle record this module owns.
  *
- * The CLI used to carry a second, lossier reader beside the store adapters:
- * it returned `T | null`, so *no journal*, *corrupt journal* and *a journal at
- * a schema version a newer desktop wrote* all arrived as the same value, and
- * a v2 file made the reclaim probe silently never run with nothing anywhere
- * to say why. Routing every read through the shared total decoder
- * (`decodeDurableRecord`, the same one `shared/host-lifecycle/macos/probe.ts`
- * uses against this same `transition.json`) keeps the plan's five-arm algebra
- * intact and leaves exactly one place that turns bytes into a record.
+ * Use the shared decoder to distinguish absent, unreadable, corrupt and
+ * unsupported records. A newer schema must not silently suppress a probe.
  */
 async function readDurableBytes(path: string): Promise<DurableBytes> {
   let result: FileReadResult;

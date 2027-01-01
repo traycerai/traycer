@@ -198,7 +198,6 @@ function wingCol(
 ): number {
   return building.col + 3 + wing * wingStep(packing.mode);
 }
-/** How many of a team share one room. */
 function roomSize(mode: ObliqueMode): number {
   return mode === "building" ? 8 : 9;
 }
@@ -580,12 +579,10 @@ interface OpenedRoom {
   last: ArrivalSeat;
 }
 
-/** Whether `next` is the desk after `seat` on one storey. */
 function isNextTo(seat: ArrivalSeat, next: ArrivalSeat): boolean {
   return seat.storey === next.storey && seat.slotIndex + 1 === next.slotIndex;
 }
 
-/** Whether a desk is free and in no room. */
 function isPlainSeat(seat: ArrivalSeat): boolean {
   return !seat.taken && seat.storey.slots[seat.slotIndex].room === null;
 }
@@ -609,7 +606,6 @@ class ArrivalSeatQueue {
   }
 }
 
-/** What the people a plan has to seat find when they come. */
 interface Growth {
   readonly input: OfficePlanInput;
   /** The seats that are still spoken for. */
@@ -869,7 +865,6 @@ function cornerSeats(
   }
   return corners;
 }
-/** Whether a building's HQ is not in its corner office. */
 function hqStandsElsewhere(
   packing: ObliquePacking,
   partition: OfficePopulation,
@@ -879,7 +874,6 @@ function hqStandsElsewhere(
       hqAgentId !== null && packing.assignment.get(hqAgentId) !== seatId,
   );
 }
-/** The computer whose building each seat is in. */
 function hostIdBySeat(
   packing: ObliquePacking,
 ): ReadonlyMap<string, string | null> {
@@ -954,7 +948,6 @@ function newInAnothersRoom(
     )
     .map(({ agentId }) => agentId);
 }
-/** Leaves an agent standing. */
 function giveUp(
   packing: ObliquePacking,
   spokenFor: Map<string, string>,
@@ -1073,13 +1066,11 @@ function clearPlaces(
   }
   settleRooms(packing, partition);
 }
-/** Who has each desk of the plan, by its seat. */
 function holdersOf(packing: ObliquePacking): ReadonlyMap<string, string> {
   return new Map(
     Array.from(packing.assignment, ([agentId, seatId]) => [seatId, agentId]),
   );
 }
-/** What every room says about who is in it. */
 function roomPlates(
   packing: ObliquePacking,
   partition: OfficePopulation,
@@ -1351,14 +1342,12 @@ function sign(signs: OfficeSign[], value: ObliqueSign): void {
  * it carries the room's id so that a counter can be read off the room under the
  * cursor instead of being baked into the text at plan time.
  *
- * Each of the three rooms hangs its plate at its own top-left corner and takes
- * its own width, which is what keeps the four off each other on the one storey
- * they share: the ward's is the only plate on the plaza's top row, and the
- * other three sit on the front walk, columns apart.
+ * The ward and front desk use their own widths at their top-left corners.
+ * The archive sign sits two rows above its door to clear the front desk.
  *
  * THE ARCHIVE IS THE EXCEPTION, because it is a door and not a room: its span is
  * one tile, which holds no word. It takes `ARCHIVE_SIGN_WIDTH_TILES` and runs
- * RIGHTWARDS from the door along the wall row - rightwards because the door is in
+ * rightwards from that column because the door is in
  * the near outer wall at `building.col` and there is no wall to the left of it.
  */
 function civicSign(
@@ -1423,7 +1412,6 @@ const PLAZA_FIXTURES: ReadonlyArray<readonly [OfficeErrandKind, number]> = [
   ["cooler", 1],
   ["water-plant", 1],
 ];
-/** What every wing after the first adds: two tables and two nap spots. */
 const PLAZA_WING_FIXTURES: ReadonlyArray<readonly [OfficeErrandKind, number]> =
   [
     ["cafe", 2],
@@ -1508,7 +1496,6 @@ function plazaProps(
     }
     col += width;
   }
-  // Every additional wing gets two tables and two nap spots, each a fixture.
   for (let wing = 1; wing < building.wings; wing += 1) {
     for (const [i, [kind, width]] of PLAZA_WING_FIXTURES.entries()) {
       const tile = {
@@ -1539,11 +1526,9 @@ function plazaProps(
 
 // ---- The plaza's civic rooms ------------------------------------------- //
 //
-// A HOST'S FOUR CIVIC ROOMS ARE PHYSICAL, so it has one of each, and they live
-// on its PLAZA storey: the only storey with a way in from outside, and the only
-// one a vehicle can reach. Every other storey carries `civic: []` and
-// `road: null`. An agent that crashes on storey seven walks down to these beds
-// the one way this view joins storeys at all, which is the stairwell.
+// Each host's three civic rooms share the plaza, the only storey vehicles
+// can reach. Other storeys have no civic rooms or road. Agents reach the
+// plaza beds via the stairwell.
 
 /** How many of the plaza band's five rows the bay takes: all but the lane. */
 const PLAZA_BAY_ROWS = 4;
@@ -1635,14 +1620,8 @@ function kerbBelow(road: OfficeRoad, col: number): OfficeTilePos {
 /**
  * `<host>/civic/<kind>`, for both storeyed views.
  *
- * THE STOREY ORDINAL IS GONE, and Towers and Building were the near miss that
- * shows why it had to go rather than be pinned: with a previous layout to carry,
- * a new host's storeys are appended and a known host keeps its band, so the ids
- * held - measured, 0 of 10 lost. Planned WITHOUT a previous - a fresh scene, the
- * first sync after a reload - the same arrival moved host-b's civic storey from
- * index 0 to 3 and lost all ten, in both views. So their stability was a
- * property of the carry, not of the id, and a session's first plan is exactly
- * the plan that has no carry.
+ * A fresh plan can reorder storeys when a host joins. Host and kind keep
+ * seat claims stable even without a previous layout.
  */
 function civicRoomIdOf(hostId: string | null, kind: OfficeCivicKind): string {
   return [hostKey(hostId), "civic", kind].join("/");
@@ -1695,9 +1674,8 @@ interface PlazaCivic {
 /**
  * The plaza's civic rooms, their furniture and the street they face.
  *
- * Two are places that were already standing here and are given
- * their record now: the help desk IS the reception, and the archive is a
- * door in the outer wall. The ward adds beds; waiting agents keep their desks.
+ * Reception doubles as the help desk. The archive occupies a door in the
+ * outer wall. The ward has beds and waiting agents keep their desks.
  */
 function buildPlazaCivic(
   geometry: Geometry,
@@ -1848,7 +1826,7 @@ interface FloorRequest {
   readonly bounds: OfficeTileRect;
   readonly corridorTiles: OfficeTilePos[];
   readonly errandSpots: OfficeErrandSpot[];
-  /** The plaza storey's three rooms; every other storey's is empty (ruling 1b). */
+  /** The plaza storey's three rooms. Other storeys have none. */
   readonly civic: ReadonlyArray<OfficeCivicRoom>;
   readonly road: OfficeRoad | null;
 }
@@ -1929,8 +1907,7 @@ function paintBuilding(
     hostId: building.hostId,
     agentIds: [],
   });
-  // The plaza's own name stops where the ward's bay starts. It used to run to
-  // the far wall, which is now somebody else's plate.
+  // Stop the plaza sign where the ward's bay starts.
   const areaCol = building.col + 3;
   sign(geometry.signs, {
     kind: "area",
@@ -1970,7 +1947,6 @@ interface StoreyLocation {
 }
 interface PlanContext {
   readonly packing: ObliquePacking;
-  readonly input: OfficePlanInput;
   readonly geometry: Geometry;
   readonly agents: ReadonlyMap<string, OfficeAgentInput>;
   readonly assigned: ReadonlyMap<string, string>;
@@ -2092,7 +2068,6 @@ function materializeSeats(
       roomId: slot.room,
       hostId: building.hostId,
       manager: slot.manager,
-      // Desks and cubbies only, until K2 plans this view's bays and lounge.
       civicRoomId: null,
     };
     if (agentId !== undefined && agents.has(agentId)) {
@@ -2105,12 +2080,8 @@ function materializeSeats(
 /**
  * A SOLO FLOOR'S PLATE AT DECREASING LENGTHS, widest first.
  *
- * The count is the part a narrow plate loses LAST, not first. It used to be
- * cut mid-number - `BULLPEN · 9…` on a plate that had room for eleven
- * characters and a reading nineteen long - because the drawing step trims what
- * it is given and this plate was giving it a sentence. Said as a ladder, the
- * words go before the number does, and a plate that can only carry two
- * characters says `BP` rather than half a word.
+ * Building drops the description before the count, then falls back to
+ * Bullpen and finally BP for a two-character plate.
  *
  * A plate that names a LEAD needs no list: the renderer re-letters it from
  * whoever that agent is called at the cursor, so its ladder is derived there
@@ -2446,7 +2417,6 @@ function materialize(
   }
   const context: PlanContext = {
     packing,
-    input,
     geometry,
     agents,
     assigned: holdersOf(packing),

@@ -913,7 +913,6 @@ describe("the script of an embedded page", () => {
   });
 
   it.each([
-    { what: "its document with a frame in it", frames: 1, holds: null, n: 1 },
     { what: "its document without frames", frames: 0, holds: null, n: 0 },
     { what: "a box that contains a frame", frames: 1, holds: true, n: 1 },
     { what: "a box that contains none", frames: 1, holds: false, n: 0 },
@@ -1346,14 +1345,12 @@ describe("the script of an embedded page", () => {
     "reports the finger as kept when a page listener prevented it $when",
     ({ on, reports }) => {
       const page = embeddedPage(0, 1);
-      const events = [
-        page.emit("touchstart", { touches: page.finger({ x: 0, y: 0 }) }),
-        page.emit("touchmove", { touches: page.finger(UP) }),
-      ];
-      for (const [index, type] of ["touchstart", "touchmove"].entries()) {
-        const event = events[index];
-        if (event !== undefined) event.defaultPrevented = type === on;
-      }
+      const start = page.emit("touchstart", {
+        touches: page.finger({ x: 0, y: 0 }),
+      });
+      const move = page.emit("touchmove", { touches: page.finger(UP) });
+      start.defaultPrevented = on === "touchstart";
+      move.defaultPrevented = on === "touchmove";
 
       page.turn();
 

@@ -106,10 +106,8 @@ vi.mock("@dnd-kit/core", () => ({
   },
 }));
 
-// The chips follow the Resource monitor's own region values now (L-60), so
-// the row asks this hook rather than reading a settings field. A deliberate
-// subset here, so the chip assertions below prove the row passes the hook's
-// answer through rather than a default of its own.
+// Return a deliberate subset to prove the row uses the hook's metrics
+// instead of its own defaults.
 vi.mock("@/hooks/resources/use-navigator-resource-metrics", () => ({
   useNavigatorResourceMetrics: () => ["memory"],
 }));

@@ -118,8 +118,6 @@ import {
 // sign-in inline; a run that cannot prompt (JSON mode, CI, non-TTY stdout)
 // warns and continues, and so does a declined or failed sign-in. A later
 // `traycer login` can authorize the installed host without a reinstall.
-// An attended team install requires sign-in before staging. A piped install
-// token instead authorizes the host directly, without reading the CLI sign-in.
 //
 // Provisioning: a signed-in run that started a host follows up with a
 // short-lived stream connection carrying the CLI mint flow
@@ -338,10 +336,7 @@ export async function maybeProvisionCredential(
   // minutes, and the credentials file moves both ways across that window:
   // an inline sign-in or a concurrent `traycer login` in another terminal
   // makes an `unauthenticated` pre-flight stale exactly as a concurrent
-  // sign-out makes a `signed-in` one stale. Gating on the stale verdict
-  // skipped the probe for a run that had perfectly good credentials by the
-  // time the host was up - and the file read is trivial next to the install
-  // that just happened.
+  // sign-out makes a `signed-in` one stale.
   //
   // Deliberately NOT gated on output mode - `--json` is the automation
   // surface that most needs a credentialed host, and a Desktop shellout
@@ -1209,12 +1204,10 @@ interface GiveInFlight {
   refused: boolean;
 }
 
-/** Both named, and `seen` above `own`: a later tenure than the give's. */
 function isLater(seen: number | null, own: number | null): boolean {
   return seen !== null && own !== null && seen > own;
 }
 
-/** Both named, and `seen` at or below `own`: no tenure after the give's. */
 function notPast(seen: number | null, own: number | null): boolean {
   return seen !== null && own !== null && seen <= own;
 }

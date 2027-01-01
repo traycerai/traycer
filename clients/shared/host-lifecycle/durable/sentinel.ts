@@ -4,19 +4,13 @@
 // These files are durable *refusals to start*. Getting them wrong in the
 // permissive direction costs one unwanted host start, which the user can see
 // and undo. Getting them wrong in the restrictive direction is a silent
-// lockout with no diagnosis — the v1.1.7/v1.1.8 failure this epic exists to
-// remove. The decoder is therefore total over the bytes on disk and **may not
+// lockout with no diagnosis. The decoder **may not
 // fall through to a value**: an unrecognised shape is `corrupt`, never
 // `observed(true)`.
 //
-// The decoder is **keyed** (rev 8). `observed(true)` is the only verdict that
-// suppresses a start, so every shape that reaches it is load-bearing. A
-// decoder that accepts *any* known sentinel key on *any* sentinel file lets a
-// stray or mis-keyed `{"stoppedByUser":true}` sitting at the removed-by-user
-// path decode as "the user removed Traycer" — silently preventing the host
-// from ever running, from a file no writer in either repo produces at that
-// path. Cross-sentinel and mixed shapes are corrupt, and `corrupt` proceeds
-// (and is repaired — see `./repair`).
+// Only observed(true) suppresses a start. Reject the other sentinel's
+// legacy key as corrupt so a keyed stop decision cannot count as removal.
+// Bare booleans and value-only payloads work at either key (see ./repair).
 
 import type { Evidence } from "../evidence";
 import type { DurableBytes } from "./decoder";
@@ -127,13 +121,8 @@ export function decodeBooleanSentinel(
 
   // Rule 3 — self-agreement. The canonical envelope deliberately carries the
   // same fact twice (`value` plus the file's own legacy key, so the shipped
-  // desktop reader can still read it — see `./repair`). Two encodings of one
-  // fact can therefore contradict each other, which the encoder never does but
-  // a torn write or a hand edit does: `{"v":1,"value":true,"removedByUser":false}`
-  // is the shape that arrives from a half-written file. A record that disagrees
-  // with itself is unattributable — the same principle as Rule 2 — so it is
-  // `corrupt` rather than resolved by whichever key the reader happens to check
-  // first. A present-but-non-boolean own key is equally unattributable.
+  // desktop reader can still read it — see `./repair`). If both keys are
+  // present, conflicting or non-boolean values make the record corrupt.
   const ownKey = obj[expectedKey];
   if (ownKey !== undefined && obj.value !== undefined) {
     if (

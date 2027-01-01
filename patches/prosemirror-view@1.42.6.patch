@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index d52a526..808e08c 100644
+index d52a526..5f49898 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -1352,7 +1352,7 @@ var NodeViewDesc = function (_ViewDesc4) {
@@ -11,7 +11,27 @@ index d52a526..808e08c 100644
        iterDeco(this.node, this.innerDeco, function (widget, i, insideNode) {
          if (widget.spec.marks) updater.syncToMarks(widget.spec.marks, inline, view, i);else if (widget.type.side >= 0 && !insideNode) updater.syncToMarks(i == _this6.node.childCount ? prosemirrorModel.Mark.none : _this6.node.child(i).marks, inline, view, i);
          updater.placeWidget(widget, view, off);
-@@ -3681,9 +3681,16 @@ handlers.focus = function (view) {
+@@ -3453,7 +3453,18 @@ editHandlers.compositionend = function (view, event) {
+ function scheduleComposeEnd(view, delay) {
+   clearTimeout(view.input.composingTimeout);
+   if (delay > -1) view.input.composingTimeout = setTimeout(function () {
+-    return endComposition(view);
++    // LatinIME can still own the word before a chip when Android's idle
++    // timer fires. Redrawing it loses the IME range and the next commit
++    // inserts twice. Keep the fallback for a lost compositionend on blur.
++    if (delay == timeoutComposition && view.composing && view.hasFocus() &&
++      view.input.compositionNode && view.domSelectionRange().focusNode == view.input.compositionNode) {
++      var sel = view.state.selection, next = sel.$head.nodeAfter;
++      if (sel.empty && next && next.isAtom && !next.isText) {
++        scheduleComposeEnd(view, delay);
++        return;
++      }
++    }
++    endComposition(view);
+   }, delay);
+ }
+ function clearComposition(view) {
+@@ -3681,9 +3692,16 @@ handlers.focus = function (view) {
      view.dom.classList.add("ProseMirror-focused");
      view.domObserver.start();
      view.focused = true;
@@ -31,7 +51,7 @@ index d52a526..808e08c 100644
    }
  };
  handlers.blur = function (view, _event) {
-@@ -5022,7 +5029,7 @@ function looksLikeEnter(content, from, to) {
+@@ -5022,7 +5040,7 @@ function looksLikeEnter(content, from, to) {
    var newTextlines = 0,
      newLeaves = 0;
    content.nodesBetween(from, to, function (node, pos) {
@@ -41,7 +61,7 @@ index d52a526..808e08c 100644
    return newLeaves == 0 && newTextlines == 1;
  }
 diff --git a/dist/index.js b/dist/index.js
-index dc0d117..00fb9c5 100644
+index dc0d117..8b623aa 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1390,7 +1390,7 @@ class NodeViewDesc extends ViewDesc {
@@ -53,7 +73,30 @@ index dc0d117..00fb9c5 100644
          iterDeco(this.node, this.innerDeco, (widget, i, insideNode) => {
              if (widget.spec.marks)
                  updater.syncToMarks(widget.spec.marks, inline, view, i);
-@@ -3927,10 +3927,16 @@ handlers.focus = view => {
+@@ -3648,8 +3648,20 @@ editHandlers.compositionend = (view, event) => {
+ };
+ function scheduleComposeEnd(view, delay) {
+     clearTimeout(view.input.composingTimeout);
+-    if (delay > -1)
+-        view.input.composingTimeout = setTimeout(() => endComposition(view), delay);
++    if (delay > -1) view.input.composingTimeout = setTimeout(() => {
++        // LatinIME can still own the word before a chip when Android's idle
++        // timer fires. Redrawing it loses the IME range and the next commit
++        // inserts twice. Keep the fallback for a lost compositionend on blur.
++        if (delay == timeoutComposition && view.composing && view.hasFocus() &&
++            view.input.compositionNode && view.domSelectionRange().focusNode == view.input.compositionNode) {
++            let sel = view.state.selection, next = sel.$head.nodeAfter;
++            if (sel.empty && next && next.isAtom && !next.isText) {
++                scheduleComposeEnd(view, delay);
++                return;
++            }
++        }
++        endComposition(view);
++    }, delay);
+ }
+ function clearComposition(view) {
+     if (view.composing) {
+@@ -3927,10 +3939,16 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
@@ -74,7 +117,7 @@ index dc0d117..00fb9c5 100644
      }
  };
  handlers.blur = (view, _event) => {
-@@ -5380,7 +5386,7 @@ function looksLikeEnter(content, from, to) {
+@@ -5380,7 +5398,7 @@ function looksLikeEnter(content, from, to) {
      content.nodesBetween(from, to, (node, pos) => {
          if (node.isTextblock && pos >= from && pos < to)
              newTextlines++;
@@ -102,10 +145,29 @@ index b55af62..e5ac234 100644
    })
    return newLeaves == 0 && newTextlines == 1
 diff --git a/src/input.ts b/src/input.ts
-index b385cc1..17f8270 100644
+index b385cc1..91fd9d9 100644
 --- a/src/input.ts
 +++ b/src/input.ts
-@@ -839,10 +839,16 @@ handlers.focus = view => {
+@@ -575,4 +575,17 @@ editHandlers.compositionend = (view, event) => {
+ function scheduleComposeEnd(view: EditorView, delay: number) {
+   clearTimeout(view.input.composingTimeout)
+-  if (delay > -1) view.input.composingTimeout = setTimeout(() => endComposition(view), delay)
++  if (delay > -1) view.input.composingTimeout = setTimeout(() => {
++    // LatinIME can still own the word before a chip when Android's idle
++    // timer fires. Redrawing it loses the IME range and the next commit
++    // inserts twice. Keep the fallback for a lost compositionend on blur.
++    if (delay == timeoutComposition && view.composing && view.hasFocus() &&
++      view.input.compositionNode && view.domSelectionRange().focusNode == view.input.compositionNode) {
++      let sel = view.state.selection, next = sel.$head.nodeAfter
++      if (sel.empty && next && next.isAtom && !next.isText) {
++        scheduleComposeEnd(view, delay)
++        return
++      }
++    }
++    endComposition(view)
++  }, delay)
+ }
+@@ -839,10 +852,16 @@ handlers.focus = view => {
      view.dom.classList.add("ProseMirror-focused")
      view.domObserver.start()
      view.focused = true

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The cloud's Traycer list is the only boundary faked beside the host client;
-// the toolbar store, the staged store and the picker are real.
+// The toolbar store, staged store and picker are real.
 const cloud = vi.hoisted(() => ({
   models: undefined as ReadonlyArray<unknown> | undefined,
 }));

@@ -1,20 +1,16 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-/** Where the suite below runs; only there is the engine loaded early. */
 const SUITE_RUNS_ON_THIS_PLATFORM = process.platform === "darwin";
 // Loads the doctor's module graph while this file is collected, outside every
 // test's time budget: on a cold machine that first load alone outlasts it.
 // Each test still evaluates its own copy after `vi.resetModules()`.
 if (SUITE_RUNS_ON_THIS_PLATFORM) await import("../engine");
 
-// Wiring pin: `probeMacosWedgedJob` existing is not the same thing as
-// runDoctor consulting it. This mocks the probe module and asserts a
-// wedged verdict actually reaches the issue list. darwin-only because the
-// engine gates the probe behind the platform check - the same reason this
-// pin matters: a gate nobody exercises is how wiring silently dies.
+// Only macOS runs the probe. Verify its mocked verdict reaches runDoctor.
 
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
@@ -22,30 +18,19 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-wedge-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../launchd-wedge");
@@ -125,7 +110,6 @@ describe.runIf(SUITE_RUNS_ON_THIS_PLATFORM)(
       const issue = result.issues.find((i) => i.code === "SERVICE_JOB_WEDGED");
       expect(issue).toBeDefined();
       expect(issue?.severity).toBe("error");
-      // The engine passed its own label pair to the probe.
       expect(probeCalls).toHaveLength(1);
       expect(probeCalls[0]).toMatchObject({
         labelId: "ai.traycer.host.production",

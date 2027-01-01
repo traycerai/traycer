@@ -3,12 +3,8 @@ import type { IncompatibilityUpgradeGuidance } from "@traycer/protocol/framework
 import { routeIncompatibleRecovery } from "../engine";
 import { CLIENT_UPGRADE_HINT_FOR_SOURCE } from "../../host/compat-recovery";
 
-// T7/C2 fixup: Doctor must route a handshake incompatibility to an action that
-// can actually heal the host under the softened production trigger (ordinary
-// launches no longer auto-update). The two gaps the Codex gate caught:
-//   1. a MUTUAL verdict (both stale) must update the host, not just restart.
-//   2. DOWNGRADE_UNSUPPORTED (client newer ⇒ host stale) must update the
-//      host, even though the frame carries no upgradeGuidance.
+// Restart alone cannot upgrade a stale host. Doctor must offer a host update
+// for mutual staleness and for DOWNGRADE_UNSUPPORTED without guidance.
 
 function guidance(
   hostShouldUpgrade: boolean,
@@ -36,8 +32,6 @@ describe("routeIncompatibleRecovery", () => {
       "homebrew",
       null,
     );
-    // The host is stale, so the actionable fix is an update even though the
-    // client is stale too. The client side rides along as copy in the summary.
     expect(r.fixAction).toBe("host-install-latest");
     expect(r.terminalCommand).toBe("traycer host update");
     expect(r.plan.summary).toContain(CLIENT_UPGRADE_HINT_FOR_SOURCE.homebrew);

@@ -18,10 +18,6 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { __resetAgentActivityStoreForTests } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
-import {
-  DEFAULT_LAYOUT_SNAPSHOT,
-  useLayoutStore,
-} from "@/stores/layout/layout-store";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import {
@@ -48,19 +44,12 @@ import {
  * workspace's transcript, dock, composer and rail) and an EPIC window (a task's
  * panel with the real rail and task header, and its content sheet).
  *
- * This is the jsdom twin of the browser fixture
- * `src/__tests__/browser/layout-editor-canvas.tsx?settings=1&header=app&
- * readings=both&account=1&hosts=1`, composed from the same production
- * components and answering the same host boundary: the host messenger is the
- * ONLY thing faked (`MockHostMessenger` with the methods the fixture answers,
- * `MockRunnerHost` for the platform), exactly where the fixture fakes it.
- * Nothing between the settings store and the pixels is stubbed: the real
- * `AppHeader` and its tab strip, the real `SideTabStrip`, the real
- * `AppStatusBar` and its usage and resource segments, the real
- * `SampleWorkspaceBody`, the real `EpicSurfaceSheets`, `EpicLeftPanelRail` and
- * `PanelTaskHeader`.
+ * Use production headers, tab strips and status bar around the sample
+ * workspace or epic panel. Mock the host boundary so layout settings
+ * still flow through the real stores and components.
  *
- * The fixture itself is not imported: it mounts itself at import (a top-level
+ * Avoid importing the browser fixture layout-editor-canvas.tsx.
+ * It mounts itself on import (a top-level
  * `createRoot`, `window` listeners, a resource stream) and states a
  * composition this harness states once more, in one place, on purpose.
  */
@@ -83,10 +72,8 @@ export async function mountSweepWindow(
 }
 
 /**
- * The real Layout tab of Settings, mounted once beside nothing else, in the
- * same providers and stores as the windows. The sweep never operates it: it is
- * where the controls a person can operate are LISTED from, so the plan is held
- * to the page rather than to its own idea of the page.
+ * Mount the Layout tab under the same providers to inventory controls
+ * and operate them to verify the writes mirrored by the sweep.
  */
 export async function mountSweepSettingsPanel(): Promise<SweepMount> {
   return mountSweepTree("panel");
@@ -208,10 +195,4 @@ async function mountSweepTree(
   };
   await mount.settle();
   return mount;
-}
-
-/** Every store the sweep writes, put back for whatever runs next in the file. */
-export function clearSweepStores(): void {
-  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  useLayoutEditorStore.getState().endSession();
 }

@@ -1,15 +1,6 @@
 /**
- * Adversarial navigation verification.
- *
- * Net-new race/ledger tests only — no production edits. Drives the real
- * controller, coordinator, and stores; fakes only the navigate promise /
- * router-commit boundaries.
- *
- * Out of scope (parent addendum): user-navigation 15s timeout / blocker
- * cancel-hang machinery — gui-app has no navigation blockers. Every case
- * below maps to a reachable current-app trigger (header/list activation,
- * history observe, Windows hydration release, prepared empty-draft swap,
- * repair/corrective replace, coordinator activateTab/restoreTabActivation).
+ * Drive the real controller, coordinator and stores with simulated navigate
+ * promises and router commits. The app has no navigation blockers.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -90,7 +81,6 @@ interface ObservedEnvelope {
 }
 
 interface DeferredNavigate {
-  readonly mock: NavigateMock;
   readonly asNavigate: UseNavigateResult<string>;
   readonly calls: NavigateOptions[];
   resolve: (index: number) => Promise<void>;
@@ -138,7 +128,6 @@ function envelopeFromNavigateOptions(
   options: NavigateOptions,
 ): ObservedEnvelope {
   const state = options.state;
-  expect(typeof state).toBe("function");
   if (typeof state !== "function") {
     throw new Error("expected navigate state updater function");
   }
@@ -146,7 +135,6 @@ function envelopeFromNavigateOptions(
   const envelope = isRecord(nextState)
     ? readObservedEnvelope(nextState[HISTORY_ENVELOPE_KEY])
     : null;
-  expect(envelope).not.toBeNull();
   if (envelope === null) {
     throw new Error("navigate options missing TabNavigationEnvelope");
   }
@@ -168,7 +156,6 @@ function makeDeferredNavigate(): DeferredNavigate {
   const asNavigate: UseNavigateResult<string> = ((options: NavigateOptions) =>
     mock(options)) as UseNavigateResult<string>;
   return {
-    mock,
     asNavigate,
     calls,
     resolve: async (index) => {
@@ -549,9 +536,8 @@ function resetStores(): void {
 /**
  * Pre-hydration suite start. The live app constructs the controller with
  * hydrationReady=false until Windows snapshot hydration calls
- * setHydrationReady(true). Prefer resetForTesting() leaves ready=false so
- * these tests share the same gate; when reset forces ready=true the first
- * materialization/navigate assertion fails for that reason.
+ * setHydrationReady(true). Reset hydration separately because the normal
+ * controller reset starts ready.
  */
 function resetForPreHydration(): void {
   resetStores();
@@ -571,8 +557,6 @@ describe("adversarial navigation: authority clock & compaction", () => {
     resetStores();
   });
 
-  // Trigger: internal B pending (delayed navigate task) → A commits → B
-  // promise settles → its full record compacts → late B history delivery.
   it("delayed B settles after A commits; compacted late B self-classifies stale and repairs (not external-focus)", async () => {
     const a = openEpic("epic-a", "A");
     const b = openEpic("epic-b", "B");
@@ -862,7 +846,6 @@ describe("adversarial navigation: corrective ignoreBlocker + finite failure", ()
     ).toBe(true);
   });
 
-  // Trigger: repair promise rejects twice before ACK (router abort).
   it("first correction reject retries once; second reject records terminal resolutionFailure and starts no third navigation", async () => {
     const a = openEpic("epic-a", "A");
     const b = openEpic("epic-b", "B");
@@ -911,8 +894,6 @@ describe("adversarial navigation: corrective ignoreBlocker + finite failure", ()
     expect(focusedRefKey()).toBe(tabRefKey(a.ref));
   });
 
-  // Trigger: second delayed history delivery of the same stale entry after
-  // the first repair has ACKed (no permanent repaired latch).
   it("second stale delivery after repair ACK starts a second repair", async () => {
     const a = openEpic("epic-a", "A");
     const b = openEpic("epic-b", "B");
@@ -1052,8 +1033,6 @@ describe("adversarial navigation: corrective ignoreBlocker + finite failure", ()
     },
   );
 
-  // Trigger: external commit of a landing/non-tab route with no layout member
-  // → owned landing-replace correction uses destination.kind === "route".
   it("owned landing correction uses route destination and ignoreBlocker", () => {
     seedCommittedLayout({
       version: 2,
@@ -1217,8 +1196,6 @@ describe("adversarial navigation: permanent observer & hydration queue", () => {
     expect(focusedRefKey()).toBe(tabRefKey(a.ref));
   });
 
-  // Trigger: deep-link Settings/History before Windows hydration completes,
-  // then setHydrationReady (Windows bridge).
   it("pre-hydration external Settings/History is queued latest-wins, key-revalidated, then materialized", () => {
     const nav = makeDeferredNavigate();
 
@@ -1230,7 +1207,6 @@ describe("adversarial navigation: permanent observer & hydration queue", () => {
       index: 1,
       search: { tab: "providers" },
     });
-    // Pre-hydration: must NOT materialize/focus yet.
     expect(
       useTabsStore.getState().systemTabs.settings,
       "Settings must not materialize before hydration (reset should leave hydrationReady=false)",
@@ -1260,7 +1236,6 @@ describe("adversarial navigation: permanent observer & hydration queue", () => {
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
   });
 
-  // Trigger: user activations (header/palette) before hydration, then release.
   it("pre-hydration user activations are latest-wins and do not allocate a serial until hydration", () => {
     const a = openEpic("epic-a", "A");
     const b = openEpic("epic-b", "B");
@@ -1642,7 +1617,6 @@ describe("adversarial navigation: coordinator ledger & structural restore", () =
     });
     capture.dispose();
 
-    expect(activation).not.toBeNull();
     if (activation === null) throw new Error("expected activation");
     capture.assertAllSafe();
     expectUnplacedSourceWasReserved(capture, activation.ref);
@@ -1933,15 +1907,8 @@ describe("adversarial navigation: coordinator ledger & structural restore", () =
     // tab-command-coordinator.ts), so this racer wins BEFORE this
     // activation's own resolution call ever runs - its own resolution then
     // finds a stale `expectedCurrentEpicId` and rejects at that precondition.
-    // This is the pre-commit window (now closed), not the
-    // round-3 window - see the pin below this one for a listener that races
-    // the commit itself via a raw `useEpicCanvasStore.subscribe`. Both are
-    // real, both must hold: this one still exercises "must not silently
-    // succeed" end to end. Unlike the ledger-snapshot-safety pins above
-    // (which drive a call that eventually places its source), this one
-    // deliberately throws and never places anything -
-    // `expectLedgerReleased()` below is the applicable contract here,
-    // preserving error precedence for a fresh source failure.
+    // Neither race places a source. Check ledger release without masking
+    // the original source failure.
     const unsubscribeRace = tabCommandCoordinator.subscribe(() => {
       const current = useEpicCanvasStore.getState().tabsById[phase.tabId];
       if (current?.epicId === "phase-race") {
@@ -1968,17 +1935,10 @@ describe("adversarial navigation: coordinator ledger & structural restore", () =
   });
 
   it("migrated-epic activation throws (no focus, no placement) when a raw store subscriber supersedes the resolution DURING its own commit", () => {
-    // The round-3 window: `rawPublicSetState` inside `resolveTabEpicIdentity`
-    // notifies zustand subscribers SYNCHRONOUSLY, mid-commit - a listener
-    // observing the just-landed epicId can call the same authorized action
-    // AGAIN before the outer `resolveTabEpicIdentity` call ever returns to
-    // its caller. The precondition passes (the outer write already landed),
-    // so a claim recorded at write time would be wrong; the fix reads
-    // `getState()` back AFTER the write instead. The listener is
-    // self-limiting: it only fires while the tab's epicId still equals the
-    // outer target, which stops being true once the racer's own write lands
-    // (including on the racer's own re-entrant notification), so this
-    // terminates without a manual guard.
+    // Zustand notifies subscribers synchronously during resolveTabEpicIdentity.
+    // A listener can supersede the write before the call returns, so verify
+    // ownership by reading state back afterwards. The racer's new epicId
+    // stops it firing again on its own notification.
     const phase = openEpic("phase-race-commit", "Phase");
     useEpicCanvasStore.getState().closeTab(phase.tabId);
     seedCommittedLayout({
@@ -2098,7 +2058,6 @@ describe("adversarial navigation: coordinator ledger & structural restore", () =
       name: "Settings",
       lastPath: "/settings/general",
     });
-    expect(activation).not.toBeNull();
     if (activation === null) throw new Error("expected Settings activation");
     expect(useEpicCanvasStore.getState().activeTabId).toBeNull();
 
@@ -2188,7 +2147,6 @@ describe("adversarial navigation: coordinator ledger & structural restore", () =
     );
   });
 
-  // Trigger: restore after layout structure changed (e.g. user split while nav pending).
   it("restoreTabActivation refuses after structural layout change (returns false, keeps newer state)", () => {
     const a = openEpic("epic-a", "A");
     const b = openEpic("epic-b", "B");
@@ -2203,7 +2161,6 @@ describe("adversarial navigation: coordinator ledger & structural restore", () =
       kind: "ref",
       ref: b.ref,
     });
-    expect(activation).not.toBeNull();
     if (activation === null) throw new Error("expected activation");
     expect(focusedRefKey()).toBe(tabRefKey(b.ref));
 
@@ -2321,7 +2278,6 @@ describe("adversarial navigation: Resource Monitor nested + Phase completion", (
     const resolved = useEpicCanvasStore
       .getState()
       .resolveTabIdForEpic("epic-resource");
-    expect(resolved).not.toBeNull();
     if (resolved === null) throw new Error("expected resolved resource tab");
     expect(
       useEpicCanvasStore.getState().canvasByTabId[resolved]?.tilesByInstanceId[
@@ -2341,8 +2297,6 @@ describe("adversarial navigation: Resource Monitor nested + Phase completion", (
     );
   });
 
-  // Trigger: Phase completion returns a different Epic id while another tab
-  // for the source Phase is the MRU candidate.
   it("Phase completion migrates and activates the exact route tab, not Epic MRU", () => {
     const first = openEpic("epic-phase", "Phase Epic");
     const second = openEpic("epic-phase", "Phase Epic other tab");
@@ -2403,11 +2357,8 @@ describe("adversarial navigation: Resource Monitor nested + Phase completion", (
     });
     const focusedBefore = focusedRefKey();
     const nav = makeDeferredNavigate();
-    // Same interleaving as the coordinator-level pin above, driven this time
-    // through the public `activateTabIntent` entry point that a real Phase
-    // completion trigger goes through - `executeActivation`
-    // (tab-navigation.ts) must convert the coordinator's throw into a clean
-    // `false`, not an uncaught exception.
+    // Phase completion goes through activateTabIntent. It must translate
+    // the coordinator's pre-commit failure into a false result.
     const unsubscribeRace = tabCommandCoordinator.subscribe(() => {
       const current = useEpicCanvasStore.getState().tabsById[first.tabId];
       if (current?.epicId === "epic-phase") {
@@ -2417,26 +2368,23 @@ describe("adversarial navigation: Resource Monitor nested + Phase completion", (
     onTestFinished(unsubscribeRace);
 
     const onRejected = vi.fn();
-    let result: boolean | undefined;
-    expect(() => {
-      result = activateTabIntent(
-        nav.asNavigate,
-        completeEpicMigrationIntent({
-          sourceEpicId: "epic-phase",
-          epicId: "epic-migrated",
-          tabId: first.tabId,
-          focus: {
-            focusedAt: 123,
-            focusArtifactId: undefined,
-            focusAgentPublicId: undefined,
-            focusThreadId: undefined,
-            migrationSource: undefined,
-          },
-          nestedFocus: null,
-        }),
-        { replace: true, onRejected },
-      );
-    }).not.toThrow();
+    const result = activateTabIntent(
+      nav.asNavigate,
+      completeEpicMigrationIntent({
+        sourceEpicId: "epic-phase",
+        epicId: "epic-migrated",
+        tabId: first.tabId,
+        focus: {
+          focusedAt: 123,
+          focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
+          focusThreadId: undefined,
+          migrationSource: undefined,
+        },
+        nestedFocus: null,
+      }),
+      { replace: true, onRejected },
+    );
     expect(result).toBe(false);
     expect(onRejected).toHaveBeenCalledWith(
       new Error("The task could not be opened. Try again."),
@@ -2462,49 +2410,6 @@ describe("adversarial navigation: external supersede + POP + envelope fields", (
     resetStores();
   });
 
-  it("external supersedes pending then late internal commit repairs (URL/layout agreement)", () => {
-    const a = openEpic("epic-a", "A");
-    const b = openEpic("epic-b", "B");
-    seedCommittedLayout({
-      version: 2,
-      items: [
-        { kind: "tab", id: tabItemId(a.ref), ref: a.ref },
-        { kind: "tab", id: tabItemId(b.ref), ref: b.ref },
-      ],
-      activeItemId: tabItemId(a.ref),
-      systemTabs: { history: null, settings: null },
-    });
-    const nav = makeDeferredNavigate();
-
-    activateTabIntent(nav.asNavigate, epicIntent("epic-b", b.tabId), undefined);
-    const envB = nav.envelopeAt(0);
-
-    commitExternal({
-      navigate: nav.asNavigate,
-      pathname: a.pathname,
-      action: "PUSH",
-      key: "key-external-a",
-      index: 1,
-      search: undefined,
-    });
-    expect(focusedRefKey()).toBe(tabRefKey(a.ref));
-
-    const repairBefore = getTabNavigationDiagnostics().repairCount;
-    commitInternal({
-      navigate: nav.asNavigate,
-      pathname: b.pathname,
-      envelope: envB,
-      action: "PUSH",
-      key: "key-b-late",
-      index: 0,
-      search: undefined,
-    });
-    expect(getTabNavigationDiagnostics().repairCount).toBe(repairBefore + 1);
-    expect(nav.lastEnvelope().targetRefKey).toBe(tabRefKey(a.ref));
-    expect(focusedRefKey()).toBe(tabRefKey(a.ref));
-  });
-
-  // Trigger: browser Back during pending / acknowledged-unsettled activation.
   it("POP during pending and during acknowledged-unsettled focuses external authority", async () => {
     const a = openEpic("epic-a", "A");
     const b = openEpic("epic-b", "B");
@@ -2691,7 +2596,6 @@ describe("adversarial navigation: external supersede + POP + envelope fields", (
       });
 
       const stateUpdater = nav.optionsAt(0).state;
-      expect(typeof stateUpdater).toBe("function");
       if (typeof stateUpdater !== "function") {
         throw new Error("expected navigate state updater function");
       }

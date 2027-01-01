@@ -100,14 +100,8 @@ function runVitest(configPath: string, filePath: string | undefined): number {
     throw result.error;
   }
 
-  // A child killed by a SIGNAL reports `status: null` with `signal` set. The
-  // previous `result.status ?? 1` collapsed that to a bare exit 1, which is
-  // why every shard death in CI has looked like an ordinary failure: an OOM
-  // kill (137) and a segfault (139) were both reported as 1, with no summary
-  // because the child never got to print one. Surface the signal explicitly
-  // and return 128+n, the shell convention, so the next occurrence is
-  // self-identifying instead of ambiguous. Do not exit here: a red main
-  // suite used to skip the follow-up config.
+  // Use the configured shell-style exit code for known signals. Return
+  // so later configs still run even if this suite was killed.
   if (result.signal !== null) {
     const signalExit = SIGNAL_EXIT_CODES[result.signal] ?? 1;
     console.error(

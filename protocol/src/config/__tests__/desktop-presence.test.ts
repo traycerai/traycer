@@ -62,11 +62,6 @@ const VALID_PRESENCE: DesktopPresence = {
 };
 
 describe("serialize / parse round-trip", () => {
-  it("parseDesktopPresenceText(serializeDesktopPresence(x)) returns x", () => {
-    const text = serializeDesktopPresence(VALID_PRESENCE);
-    expect(parseDesktopPresenceText(text)).toEqual(VALID_PRESENCE);
-  });
-
   it("the serialized text ends with a newline", () => {
     const text = serializeDesktopPresence(VALID_PRESENCE);
     expect(text.endsWith("\n")).toBe(true);

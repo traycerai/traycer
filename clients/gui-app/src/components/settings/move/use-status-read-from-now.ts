@@ -7,13 +7,9 @@ import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-re
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 
-/**
- * The computer's `environment.status`, as answered since the caller mounted:
- * the cached one is from before whatever the caller learned, so it is asked
- * again at mount unless a read is already out, whose answer is as new.
- * `data` is null until then; `unread` once that read cannot be had (it failed,
- * or the computer does not serve it).
- */
+// Cached status predates this opening. An in-flight read can still answer
+// after mount, so refetch only if none is pending. Until an answer arrives,
+// unread flags failure or missing support.
 export function useStatusReadFromNow(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string,

@@ -986,10 +986,6 @@ describe("live emission shows agent states only", () => {
   });
 });
 
-/**
- * PIN, green on the base and after the fix: the rows of the AGENT
- * `host.operation.finished` producers keep showing and counting.
- */
 describe("agent operation rows still show in the notification center", () => {
   beforeEach(resetStores);
 

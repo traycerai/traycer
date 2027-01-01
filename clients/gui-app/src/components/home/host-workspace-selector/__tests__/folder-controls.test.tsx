@@ -16,6 +16,8 @@ import type {
   WorktreeFolderIntent,
   WorktreeWorkspaceSummary,
 } from "@traycer/protocol/host/worktree-schemas";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createTwoPeerHostClient } from "@/lib/host/test-support/two-peer-host-client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
@@ -29,7 +31,23 @@ import {
 
 // The host-wide uncommitted query (used only for the import-row annotation).
 vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: () => ({ data: undefined, isLoading: false }),
+  useHostQuery: ({
+    client,
+    options,
+  }: {
+    client: WorkspaceRunItem["hostClient"];
+    options: { enabled: boolean };
+  }) => ({
+    data:
+      client !== null && options.enabled
+        ? {
+            worktrees: [
+              { worktreePath: "/wt/feat-login", uncommittedCount: 3 },
+            ],
+          }
+        : undefined,
+    isLoading: false,
+  }),
 }));
 
 // Render the Radix dropdown menu (and its submenu) inline + always-open so the
@@ -875,7 +893,39 @@ describe("FolderRow", () => {
 });
 
 describe("WorkspaceFolderRows", () => {
-  function DialogBoundaryRows(): ReactNode {
+  it("shows uncommitted changes when the first folder is missing", () => {
+    const { spine } = createTwoPeerHostClient({
+      queryClient: new QueryClient(),
+      computer: mockLocalHostEntry,
+      computerHandlers: {},
+      poolHandlers: {},
+    });
+    render(
+      <TooltipProvider>
+        <DialogBoundaryRows
+          items={[
+            item({
+              key: "/missing",
+              missing: true,
+              unresolved: true,
+              summary: null,
+              isGitRepo: false,
+            }),
+            item({ hostClient: spine, isPrimary: false }),
+          ]}
+        />
+      </TooltipProvider>,
+    );
+    fireEvent.click(
+      screen.getAllByTestId("folder-location-trigger").slice(-1)[0],
+    );
+    fireEvent.click(screen.getByTestId("folder-location-existing"));
+    expect(screen.getByText("3 uncommitted")).toBeTruthy();
+  });
+
+  function DialogBoundaryRows(props: {
+    readonly items: ReadonlyArray<WorkspaceRunItem>;
+  }): ReactNode {
     const [boundaryEl, setBoundaryEl] = useState<HTMLDivElement | null>(null);
     return (
       <div data-testid="dialog-overlay-boundary" ref={setBoundaryEl}>
@@ -884,7 +934,7 @@ describe("WorkspaceFolderRows", () => {
             <WorkspaceFolderRows
               recentWorkspaces={null}
               moveToRecent={false}
-              items={[item({})]}
+              items={props.items}
               trailingSlot={null}
               onAddFolder={NOOP_ADD}
               addFolderPending={false}
@@ -905,7 +955,7 @@ describe("WorkspaceFolderRows", () => {
   it("keeps location menus and existing-worktree submenus under the dialog boundary", () => {
     render(
       <TooltipProvider>
-        <DialogBoundaryRows />
+        <DialogBoundaryRows items={[item({})]} />
       </TooltipProvider>,
     );
 
@@ -926,7 +976,7 @@ describe("WorkspaceFolderRows", () => {
   it("keeps the new-branch popover under the dialog boundary, outside the rows", async () => {
     render(
       <TooltipProvider>
-        <DialogBoundaryRows />
+        <DialogBoundaryRows items={[item({})]} />
       </TooltipProvider>,
     );
 

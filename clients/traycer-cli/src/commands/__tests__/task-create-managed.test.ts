@@ -38,7 +38,7 @@ const keysDir = vi.hoisted(() => ({ current: "" }));
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => keysDir.current || actual.homedir() };
+  return { ...actual, homedir: () => keysDir.current || actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 
 vi.mock("../../store/paths", async (importOriginal) => {

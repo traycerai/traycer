@@ -56,7 +56,6 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => ({
   }),
 }));
 
-// Whether the catalog read failed, and the refetch its Retry asks for.
 const slashLoad = vi.hoisted(() => ({
   error: null as Error | null,
   isLoading: false,
@@ -134,7 +133,6 @@ describe("useSlashItems across a session swap", () => {
     view.rerender();
     expect(store.getState().items).toHaveLength(1);
 
-    // Same query, same scope, same catalog - only the session differs.
     act(() => {
       openSession(store, 2, "", "all");
     });

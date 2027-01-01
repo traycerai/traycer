@@ -15,20 +15,13 @@ import {
   retireLandingDraftForRetract,
 } from "@/lib/drafts/landing-draft-retirement";
 
-function writeOldShapeReceipt(
-  draftId: string,
-  receipt: {
-    readonly hostId: string | null;
-    readonly pendingDelete: boolean;
-    readonly ownerResolved: boolean;
-  },
-): void {
+function writeOldShapeReceipt(draftId: string, hostId: string | null): void {
   window.localStorage.setItem(
     scopedPersistKey(
       STORE_KEYS.landingDraftRetirement,
       encodeURIComponent(draftId),
     ),
-    JSON.stringify(receipt),
+    JSON.stringify({ hostId, pendingDelete: true, ownerResolved: true }),
   );
 }
 
@@ -39,11 +32,7 @@ afterEach(() => {
 describe("landing draft retirement: retract field", () => {
   it("an old-shape receipt with no retract field reads back as a plain delete", () => {
     const draftId = "old-shape-receipt";
-    writeOldShapeReceipt(draftId, {
-      hostId: "host-a",
-      pendingDelete: true,
-      ownerResolved: true,
-    });
+    writeOldShapeReceipt(draftId, "host-a");
 
     expect(pendingLandingDraftDeletesForHost("host-a")).toEqual([
       { draftId, retract: false },
@@ -94,11 +83,7 @@ describe("landing draft retirement: receipts written before they had an account"
         useLandingDraftStore.getState().drafts.some(({ id }) => id === draftId)
       );
     };
-    writeOldShapeReceipt(draftId, {
-      hostId: host,
-      pendingDelete: true,
-      ownerResolved: true,
-    });
+    writeOldShapeReceipt(draftId, host);
 
     bindOwner("retirement-owner-a");
     expect(landingDraftIsRetired(draftId)).toBe(true);

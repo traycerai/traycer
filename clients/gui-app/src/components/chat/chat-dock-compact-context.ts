@@ -10,15 +10,8 @@ import { cn } from "@/lib/utils";
  * section it stands for at exactly the moment someone is scanning for it, and
  * two busy pills side by side then read as the same thing twice.
  *
- * One member per section, and the Background one is deliberately not a
- * per-kind borrow any more. The pill used to take the icon of the one kind its
- * rows shared and a neutral stack when they differed, so the same pill was a
- * bot, a clock, a terminal or a pile of layers depending on what happened to
- * be in the panel - and a reader scanning the strip for "the background pill"
- * had to know the panel's contents to find it. The section's own mark, the
- * chat-with-a-clock the notification indicators use for background work, is
- * the one thing that says "background" wherever it appears. The panel's rows
- * keep their per-kind icons; that is where a kind is worth telling apart.
+ * The background pill keeps the notification indicators' chat-with-clock
+ * glyph regardless of its contents. Only the rows use per-kind icons.
  */
 export type ChatDockCompactChipGlyph = ChatDockPanel;
 
@@ -92,7 +85,14 @@ export interface ChatDockRowLead {
   readonly list: ReactNode;
 }
 
-/** The bots view's part of the dock's line; `null` everywhere else. */
+/** Preserve the line between turns and before the chat kind arrives. */
+export const IDLE_DOCK_LEAD: ChatDockRowLead = {
+  status: null,
+  workerSections: [],
+  list: null,
+};
+
+/** The start of the line, or `null` when the dock need not reserve it. */
 export const ChatDockRowLeadContext = createContext<ChatDockRowLead | null>(
   null,
 );

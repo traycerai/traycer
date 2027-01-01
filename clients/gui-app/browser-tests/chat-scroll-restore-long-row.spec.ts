@@ -4,11 +4,12 @@ import {
   expectPositionKept,
   intentOf,
   settle,
+  transcriptMounted,
 } from "./support/chat-scroll-oracle";
-import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
+import { fixture, wheelsDelivered } from "./support/fixtures";
 
 /**
- * Ported from chat-scroll-diag-long-anchor.spec.ts: the saved reading
+ * The saved reading
  * anchor is not at a turn boundary but deep inside one long row — a reply
  * split across many paragraphs. A remount must put the reader back at that
  * exact row and offset, not just "somewhere in the right turn".
@@ -24,7 +25,8 @@ async function open(page: Page): Promise<void> {
   await page.goto(
     `${fixture("chat-scroll-model")}?short=1&tallAt=${String(TALL_ID_MID)}&tallp=${String(TALL_PARAGRAPHS)}`,
   );
-  await nextFrames(page, 30);
+  await transcriptMounted(page);
+  await settle(page, 12);
   const box = await page
     .locator('[data-testid="chat-messages-scroll"]')
     .boundingBox();

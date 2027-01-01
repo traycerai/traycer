@@ -219,7 +219,12 @@ describe("collaborative tile editor handoff", () => {
     expect(editor.view).toBe(view);
     expect(view.dom).toBe(dom);
     expect(view.state.doc.textContent).toBe("Alpha two");
-    expect(second.awareness.getLocalState()?.cursor).toBeDefined();
+    expect(second.awareness.getLocalState()?.cursor).toBeTruthy();
+    act(() => view.dom.blur());
+    expect(second.awareness.getLocalState()).toMatchObject({
+      cursor: null,
+      cursorText: null,
+    });
     act(() => {
       view.dispatch(view.state.tr.insertText("!", 4));
     });

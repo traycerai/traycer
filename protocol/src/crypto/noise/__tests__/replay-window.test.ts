@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { ReplayWindow } from "../replay-window";
 
 /**
- * Security-gate bar #3 (sliding-window half): monotonic-ish acceptance with
+ * The replay window tracks advancing counters with
  * out-of-order tolerance, and hard rejection of replays and too-old counters.
  * `check` must be a pure predicate; only `commit` advances state.
  */
@@ -35,9 +35,7 @@ describe("ReplayWindow", () => {
     // 7 arrives late but is inside the window and unseen -> accept.
     expect(w.check(7n)).toBe(true);
     w.commit(7n);
-    // its replay is now rejected.
     expect(w.check(7n)).toBe(false);
-    // a different in-window unseen counter still accepts.
     expect(w.check(5n)).toBe(true);
   });
 

@@ -22,10 +22,8 @@ import type {
  * `useHostDirectoryEntry` pulls in `@/lib/host`, which transitively reaches the
  * settings store. The context module is imported by the READ path
  * (`use-attachment-blob-src` and, through it, every image node view), so
- * co-locating this builder there put that whole subtree into the import graph
- * of tests that only ever render a thumbnail - and one of them failed to
- * collect because its `@/lib/artifacts/node-display` mock was suddenly
- * incomplete for a module it never meant to load. The reader must stay
+ * placing this builder there would load the settings store even in
+ * thumbnail tests with partial mocks. The reader must stay
  * dependency-light; only the tile that PROVIDES a scope needs the directory.
  */
 export function useArtifactAttachmentScopeValue(

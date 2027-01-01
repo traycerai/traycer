@@ -9,16 +9,6 @@ import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 // The claims: the Bots heading counts the one chat, and its row says "Not
 // updated yet".
 
-interface TeammateUnlabelledProbe {
-  readonly ready: true;
-}
-
-declare global {
-  interface Window {
-    __teammateUnlabelledProbe?: TeammateUnlabelledProbe;
-  }
-}
-
 test.use(layoutEditorUse());
 
 const getPage = sharedPage({

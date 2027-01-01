@@ -148,7 +148,6 @@ interface SessionProps {
   readonly driverChatId: string | null;
 }
 
-/** Starts annotation on a ready browser tile, and gives its route as pushed. */
 async function startAnnotation(
   initialProps: SessionProps,
   wrapper: ({ children }: { readonly children: ReactNode }) => ReactNode,

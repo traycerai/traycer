@@ -199,7 +199,6 @@ const runner = new ConnectorPageRunner({
     displayName: "Sam's Mac",
     availability: "available",
   },
-  // The person's team is called "Acme Team".
   environments: [
     {
       environmentId: ENVIRONMENT_ID,

@@ -149,7 +149,7 @@ function folderIdentity(
   }
 }
 
-/** Valid journals in name order; damaged or unreadable ones are skipped (status reports them). */
+/** Valid journals by createdAt. Status reports damaged or unreadable ones. */
 function readJournals(bootstrapDir: string): MigrationJournal[] {
   let ids: MigrationId[];
   try {

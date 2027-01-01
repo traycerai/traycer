@@ -1,3 +1,9 @@
+import {
+  afterPlacement,
+  awaitsPlacement,
+  useAwaitsPlacement,
+  holdPlacementQuery,
+} from "@/lib/query/placement-read";
 import type { QueryClient } from "@tanstack/react-query";
 import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -109,16 +115,10 @@ export const CONFIGURATION_READS = [
  * host (`TeamViewingHostBinding`) would otherwise keep the old answer, and
  * send its revision with the next write.
  *
- * The reader's own role moves with them. It comes from `environment.list`, so
- * that read is marked stale here too: without it a page kept the form its old
- * role was given long after its items had been read again, while every page
- * whose content changes shape for the new role appeared to switch at once.
- *
- * The cost is an account-wide read, refetched once per active
- * `environment.list` key — one on a pooled build, one per host scope
- * otherwise — on focus, stale-write recovery, and configuration writes.
- * Revision recovery uses the same matcher in its combined invalidation so
- * overlapping pool reads are refreshed only once.
+ * Refresh `environment.list` too so the form reflects the reader's current
+ * role. This costs an account-wide read per active list key.
+ * Revision recovery combines invalidations with the same matcher to avoid
+ * refreshing overlapping reads twice.
  */
 export function invalidateConfigurationReads(
   queryClient: QueryClient,
@@ -208,24 +208,72 @@ export function refreshComputerPlacementReads(
 ): void {
   // An invalidation joins a first read with no cached data. Its answer
   // could predate execute, so cancel just this computer's old status first.
-  if (hostId !== null) {
-    void queryClient.cancelQueries({
-      queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
-        hostId,
-        "environment.status",
-        {},
-      ),
-      exact: true,
-    });
+  const status =
+    hostId === null
+      ? undefined
+      : queryClient.getQueryCache().find({
+          queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+            hostId,
+            "environment.status",
+            {},
+          ),
+          exact: true,
+        });
+  void afterPlacement(status, () =>
+    queryClient.invalidateQueries({
+      predicate: (query) =>
+        matchesPlacementList(query.queryKey) ||
+        (hostId !== null &&
+          query.queryKey[1] === hostId &&
+          hostQueryKeys.matchesMethodOnAnyHost(
+            query.queryKey,
+            "environment.status",
+          )),
+    }),
+  );
+}
+
+// The list can keep painting other rows. Only a success after cancellation
+// can settle the moved computer, even if structural sharing reuses the data.
+const preMoveLists = new WeakMap<object, Map<string, "leaving" | "arriving">>();
+
+export function useUnsettledHosts(client: QueryClient, hash: string | null) {
+  const query = hash === null ? undefined : client.getQueryCache().get(hash);
+  const waiting = useAwaitsPlacement(query);
+  return query && waiting ? preMoveLists.get(query) : undefined;
+}
+
+export function unsettledHosts(query: object | undefined) {
+  return query && awaitsPlacement(query) ? preMoveLists.get(query) : undefined;
+}
+
+export function refreshMovedHostLists(
+  client: QueryClient,
+  userId: string,
+  move: {
+    readonly hostId: string;
+    readonly sourceEnvironmentId: string | null;
+    readonly targetEnvironmentId: string | null;
+  },
+) {
+  for (const query of client.getQueryCache().getAll()) {
+    const id = hostListEnvironmentId(query.queryKey);
+    if (
+      !id ||
+      query.queryKey[4] !== userId ||
+      (id !== move.sourceEnvironmentId && id !== move.targetEnvironmentId)
+    )
+      continue;
+    const changes = new Map(unsettledHosts(query));
+    changes.set(
+      move.hostId,
+      id === move.targetEnvironmentId ? "arriving" : "leaving",
+    );
+    // Block dispatch immediately. An old request that already resolved can
+    // still write its response while cancellation is settling.
+    preMoveLists.set(query, changes);
+    holdPlacementQuery(client, query, () =>
+      client.invalidateQueries({ queryKey: query.queryKey, exact: true }),
+    );
   }
-  void queryClient.invalidateQueries({
-    predicate: (query) =>
-      matchesPlacementList(query.queryKey) ||
-      (hostId !== null &&
-        query.queryKey[1] === hostId &&
-        hostQueryKeys.matchesMethodOnAnyHost(
-          query.queryKey,
-          "environment.status",
-        )),
-  });
 }

@@ -7,7 +7,6 @@ export const SetSecretsHeaderDetailsHidden = createContext<
   (hidden: boolean) => void
 >(() => undefined);
 
-/** While `hidden`, the page's header has no `Details`. */
 export function useSecretsHeaderDetailsHidden(hidden: boolean): void {
   const setHidden = useContext(SetSecretsHeaderDetailsHidden);
   useLayoutEffect(() => {

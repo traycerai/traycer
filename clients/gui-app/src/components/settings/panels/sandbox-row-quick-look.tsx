@@ -30,7 +30,6 @@ export function SandboxRowQuickLook(props: {
   readonly id: string;
   readonly sandboxId: string;
   readonly hostId: string;
-  /** `sandboxRowNeed`. */
   readonly need: string | null;
   readonly fix: SandboxRowFix | null;
   readonly focusRow: () => void;

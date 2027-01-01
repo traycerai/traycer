@@ -32,10 +32,8 @@ import {
  *
  * ## Why the digests are comparable across connections
  *
- * `row-skeleton.ts` says a `bodyDigest` "is only ever compared against the
- * previous value for the same ordinal on the same connection". A resume claim
- * compares one connection's entries against another's, and the rule is relaxed
- * here deliberately. It holds for two reasons:
+ * Resume deliberately compares entries across connections, an exception
+ * to the same-connection rule in `row-skeleton.ts`, for two reasons:
  *
  * - **Every digest here is content-derived.** A block digest is computed over
  *   every field of every entry (`canonicalEntry` below, with a compile-time
@@ -45,8 +43,7 @@ import {
  * - **Every way the two sides can disagree fails safe.** A digest that differs
  *   from the host's costs the blocks from there on being streamed, which is
  *   exactly what happens without a claim. When the host changes how it derives
- *   `bodyDigest` (it did on 10 September 2026), every block the client
- *   describes stops matching and the resume degrades to a full stream. When
+ *   `bodyDigest`, mismatches can force a full stream. When
  *   this module changes how it derives a BLOCK digest, it bumps
  *   {@link SKELETON_RESUME_DERIVATION} and a host on another derivation ignores
  *   the claim. A published copy disagreeing with the live host does the same.

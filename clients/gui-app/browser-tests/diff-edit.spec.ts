@@ -84,6 +84,12 @@ async function expandTrailingContext(page: Page): Promise<void> {
   ).toBeAttached();
 }
 
+async function reexpandAfterUseDisk(page: Page): Promise<void> {
+  // Detaching the editor leaves the expanded rows until the patch redraws.
+  await expect(lineThirty(page)).toHaveCount(0);
+  await expandTrailingContext(page);
+}
+
 /** The editable line's click point: 120px in, or the middle of a narrower line. */
 async function lineClickPoint(page: Page): Promise<Point> {
   await page.evaluate((selector) => {
@@ -203,6 +209,7 @@ interface EditorSnapshot {
   readonly lineText: string;
   readonly editableText: string;
   readonly caretOffset: number;
+  readonly insertedEnd: number | null;
   readonly caretLeft: number;
   readonly caretVisible: boolean;
   readonly scrollTop: number;
@@ -254,11 +261,36 @@ async function snapshot(
       const lineRect = line.getBoundingClientRect();
       const caretRect = caret.getBoundingClientRect();
       const viewportRect = viewport.getBoundingClientRect();
+      // The insertion can wrap onto a second visual row in a narrow split pane.
+      // Compare the glyph's position to the first glyph to exclude font leading.
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let firstTop: number | undefined;
+      let inserted: DOMRect | undefined;
+      for (
+        let node = walker.nextNode();
+        node !== null;
+        node = walker.nextNode()
+      ) {
+        if (!(node instanceof Text) || node.length === 0) continue;
+        range.selectNodeContents(node);
+        firstTop ??= range.getBoundingClientRect().top;
+        const index = node.data.indexOf("x");
+        if (index === -1) continue;
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        inserted = range.getBoundingClientRect();
+        break;
+      }
+      const wrappedOffset = inserted
+        ? inserted.top - need(firstTop, "the first glyph")
+        : 0;
       return {
         lineText: line.textContent,
         editableText:
           root.querySelector('[contenteditable="true"]')?.textContent ?? "",
-        caretOffset: caretRect.top - lineRect.top,
+        caretOffset: caretRect.top - lineRect.top - wrappedOffset,
+        insertedEnd: inserted?.right ?? null,
         caretLeft: caretRect.left,
         caretVisible:
           caretRect.top >= viewportRect.top - 1 &&
@@ -442,9 +474,11 @@ test("click-to-edit keeps drag, double-click and whole-line selections", async (
   await page.mouse.move(box.x + 24, middle);
   await page.mouse.down();
   await page.mouse.move(box.x + 128, middle);
-  const during = await selectionRanges(page).count();
+  await expect(
+    selectionRanges(page).first(),
+    "mouse drag never created a selection",
+  ).toBeAttached();
   await page.mouse.up();
-  expect(during, "mouse drag never created a selection").toBeGreaterThan(0);
   await expectSelectionToSurvive(page, "mouse-drag", DRAG_SELECTION_HOLD_MS);
 
   await collapseSelection(page, clickPoint);
@@ -587,6 +621,14 @@ test("keystrokes land, and focus and caret survive autosave and a resize", async
       `caret is offset from its line by ${String(afterResize.caretOffset)}px after width resize`,
     )
     .toBeLessThanOrEqual(1);
+  if (afterResize.insertedEnd === null)
+    throw new Error("Missing inserted x after resize");
+  expect
+    .soft(
+      Math.abs(afterResize.caretLeft + 1 - afterResize.insertedEnd),
+      "the caret should follow the inserted x in the resized pane",
+    )
+    .toBeLessThanOrEqual(1);
   expect
     .soft(
       Math.abs(afterSecondKey.scrollTop - afterResize.scrollTop),
@@ -689,13 +731,9 @@ async function lineCaret(page: Page): Promise<LineCaret> {
   }, LINE_30);
 }
 
-// A user who clicks a line and types at once is typing into an editor that
-// attached a frame or two earlier. `openEditor` hands over on the first frame
-// the editor is focused with its caret painted, and the keys follow straight
-// away. The editor used to receive a highlighter without the file's grammar
-// and load it only in its tokenizer's 500ms-debounced warm-up; each key typed
-// before then was written into the document but threw before the caret
-// advanced or the line repainted, so "ab" was stored as "ba".
+// Type as soon as focus and the painted caret appear, without waiting
+// for grammar warm-up. If a missing grammar interrupts the edit before
+// the caret advances, the next key can turn "ab" into "ba".
 test("keys typed the moment the editor attaches land in order, the caret after them", async ({
   page,
 }) => {
@@ -752,6 +790,71 @@ test("a redraw failure in an editable diff preserves the next insertion and auto
   expect(errors).toHaveLength(1);
 });
 
+for (const [layout, rewrite] of [
+  ["split", "shorter"],
+  ["unified", "longer"],
+  ["split", "shifted"],
+  ["split", "restored"],
+]) {
+  test(`clicking a ${layout} diff edits and saves the ${rewrite} file before Git refreshes`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(fixture("diff-edit-focus") + `?${layout}`);
+    const line = diffRoot(page)
+      .locator('[data-content] > [data-line="24"]')
+      .filter({ hasText: "new value" });
+    const clicked = "const editedValue = 'new value';";
+    await expect(line).toHaveText(clicked);
+
+    // The worktree changes while Git still shows the original patch.
+    const state = testState(page);
+    const original = await state.getAttribute("data-saved");
+    if (!original) throw new Error("Missing fixture file");
+    const lines = original.split("\n");
+    if (rewrite === "shorter") lines.length = 24;
+    if (rewrite === "longer") lines.push("const added = true;");
+    if (rewrite === "shifted") {
+      lines.pop();
+      lines.unshift("const added = true;");
+    }
+    if (rewrite === "restored")
+      lines[23] = clicked.replace("new value", "old value");
+    const disk = lines.join("\n");
+    await page
+      .locator("#rewrite")
+      .evaluate((button: HTMLButtonElement, contents) => {
+        button.dataset.contents = contents;
+        button.click();
+      }, disk);
+    await line.click({ position: { x: 84, y: 8 } });
+    const focused = diffRoot(page).locator('[contenteditable="true"]:focus');
+    await expect
+      .poll(async () => errors.at(0) ?? (await focused.count()))
+      .toBe(1);
+    await expect(state).toHaveAttribute("data-model", disk);
+    await page.keyboard.type("#");
+    await expect(state).toHaveAttribute("data-saved", /#/);
+    const saved = await state.getAttribute("data-saved");
+    if (!saved) throw new Error("Missing saved file");
+    expect(saved.replace("#", "")).toBe(disk);
+    const target = rewrite === "restored" ? 23 : lines.indexOf(clicked);
+    expect(saved.split("\n")[target]).toContain("#");
+    if (rewrite === "restored") {
+      // The first save makes this a changed file again.
+      await expect(focused).toHaveCount(1);
+      await page.keyboard.type("!");
+      await expect(state).toHaveAttribute(
+        "data-saved",
+        saved.replace("#", "#!"),
+      );
+      await expect(state).toHaveAttribute("data-attach-count", "1");
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const kind of ["expanded", "untracked"]) {
   test(`Use disk discards a draft in an ${kind} diff before the Git comparison changes`, async ({
     page,
@@ -776,10 +879,8 @@ for (const kind of ["expanded", "untracked"]) {
     await expect(
       diffRoot(page).locator('[contenteditable="true"]'),
     ).toHaveCount(0);
-    if ((await lineThirty(page).count()) === 0)
-      await expandTrailingContext(page);
-    const point = await lineClickPoint(page);
-    await page.mouse.click(point.x, point.y);
+    if (kind === "expanded") await reexpandAfterUseDisk(page);
+    await lineThirty(page).click({ position: { x: 120, y: 8 } });
     await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
     const { character } = await lineCaret(page);
     const text = disk.split("\n")[29];
@@ -878,20 +979,33 @@ test("Use disk from a second tile retires the editor holding the discarded draft
     .locator("#second")
     .getByRole("button", { name: "Conflict" })
     .click();
-  await page
+  const useDisk = page
     .getByRole("dialog")
-    .getByRole("button", { name: "Use disk", exact: true })
-    .click();
+    .getByRole("button", { name: "Use disk", exact: true });
+  await expect(useDisk).toBeVisible();
+  // Start a shared file read without an outside pointer press dismissing the menu.
+  const peer = page.locator("#peer diffs-container");
+  await peer.locator(TRAILING_EXPANDER).first().dispatchEvent("click");
+  await expect(peer.locator(LINE_30)).toHaveText("const outside30 = 30;");
+  await useDisk.click();
+  expect(await state.getAttribute("data-attach-count")).toBe("1");
   await expect(state).toHaveAttribute("data-status", "clean");
   await expect(diffRoot(page).locator('[contenteditable="true"]')).toHaveCount(
     0,
   );
-  if ((await lineThirty(page).count()) === 0) await expandTrailingContext(page);
+  await expect(state).toHaveAttribute("data-model", disk);
+  await page.locator("#rewrite").dispatchEvent("click");
+  const newest = "agent-" + disk.replace("outside30", "newer30");
+  await expect(state).toHaveAttribute("data-saved", newest);
+  await reexpandAfterUseDisk(page);
+  await expect(lineThirty(page)).toHaveText("const newer30 = 30;");
   await lineThirty(page).click({ position: { x: 1, y: 8 } });
   await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await expect(lineThirty(page)).toHaveText("const newer30 = 30;");
+  await expect(state).toHaveAttribute("data-model", newest);
   await page.keyboard.type("h");
-  const expected = disk.replace("const outside30", "hconst outside30");
-  await expect(lineThirty(page)).toHaveText("hconst outside30 = 30;");
+  const expected = newest.replace("const newer30", "hconst newer30");
+  await expect(lineThirty(page)).toHaveText("hconst newer30 = 30;");
   await expect(state).toHaveAttribute("data-model", expected);
   await expect(state).toHaveAttribute("data-saved", expected);
 });

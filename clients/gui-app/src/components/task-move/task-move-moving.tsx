@@ -107,7 +107,6 @@ function WorkingDots(): ReactNode {
   );
 }
 
-/** Task-scoped progress modal shown while a move is running. */
 export function TaskMoveMovingView(props: {
   readonly taskId: string;
   readonly model: TaskMoveMovingModel;

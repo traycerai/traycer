@@ -8,12 +8,8 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 
 /**
- * Mirrors `src/providers/__tests__/host-runtime-provider-context.test.ts`:
- * the pattern for proving a `globalThis`-pinned context survives Fast
- * Refresh module re-imports. `epic-session-registry.ts` pins THREE contexts
- * (`EpicSessionContext`, `EpicSessionPresentationContext`,
- * `EpicSessionHostClientContext`) via one `createStableDevContext` helper, so
- * each global is exercised the same way.
+ * Pin each context on globalThis so Fast Refresh re-imports preserve React
+ * context identity.
  */
 interface EpicSessionDevGlobals {
   __TRAYCER_EPIC_SESSION_CONTEXT__:
@@ -121,9 +117,7 @@ describe("epic-session-registry HMR-stable contexts", () => {
     vi.resetModules();
     const gen2 = await import("@/lib/registries/epic-session-registry");
 
-    // Object identity only matters for the `use()`/`useContext()` lookup;
-    // any object shaped like the handle works here (mirrors the exemplar's
-    // `Object.create(null) as HostRuntimeBinding<...>` binding fake).
+    // Context lookup needs object identity. The handle shape is incidental.
     const fakeHandle = Object.create(null) as OpenEpicStoreHandle;
 
     function Consumer(): ReactNode {

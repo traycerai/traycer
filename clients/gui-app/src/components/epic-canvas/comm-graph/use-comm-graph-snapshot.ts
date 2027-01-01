@@ -145,12 +145,8 @@ export function useCommGraphRelays(
   );
   // The TAB's host relays the feed, then everyone else in ID order as failover.
   //
-  // The choice decides which link the epic's whole cloud feed rides - and the
-  // epic tab is already riding one. Sorting by ID alone handed the feed to whichever host ID sorted first,
-  // which on an account with several hosts is an unrelated machine. Preferring
-  // the LOCAL host was rejected for the same reason in reverse: on mobile there
-  // is no local host at all, and the feed has to work through the remote host
-  // the tab was opened on like any other.
+  // Sorting by ID alone can pick an unrelated machine. Mobile has no local
+  // host, so prefer the remote host the tab already uses.
   //
   // `tabHostId` is the Epic SESSION's host (`useEpicSessionHostId`), not the
   // tile's own `hostId` - this tile is the one kind with no host binding, and

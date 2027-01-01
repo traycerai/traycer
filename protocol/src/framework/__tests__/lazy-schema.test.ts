@@ -618,8 +618,6 @@ describe("lazySchema _zod descriptor", () => {
       z.object({ a: z.number() }),
       "_zod",
     );
-    expect(lazyDesc).toBeDefined();
-    expect(eagerDesc).toBeDefined();
     expect(lazyDesc?.configurable).toBe(false);
     expect(lazyDesc?.writable).toBe(false);
     expect(lazyDesc?.enumerable).toBe(false);

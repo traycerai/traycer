@@ -219,7 +219,6 @@ async function openClaimDialog(user: UserEvent) {
   return screen.findByRole("dialog");
 }
 
-/** A claim pressed, then its dialog closed by Escape while the claim is out. */
 async function closeClaimWhilePending() {
   const pending = Promise.withResolvers<TeamComputerReleaseResult>();
   releaseTeamComputer.mockReturnValue(pending.promise);

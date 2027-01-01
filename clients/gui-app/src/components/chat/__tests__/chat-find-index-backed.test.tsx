@@ -100,9 +100,8 @@ const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
 /** What the mounted view draws. */
 let viewCorpus: ChatFindCorpus = "transcript";
 
-// An older index hit is a CANDIDATE, never counted, until stepping onto it
-// reads the row and the client scan confirms or drops it. Same constants as
-// chat-find-index-confirm.test.tsx (read there for the exact copy).
+// Older index hits stay uncounted until navigation reads the row and
+// the client scan confirms a match.
 const CAVEAT_MAY_MATCH_ONE = `1 older message may match.`;
 const CAVEAT_MAY_MATCH_MANY = (count: number): string =>
   `${count} older messages may match.`;
@@ -778,12 +777,8 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       coverageMessage: CAVEAT_CHECKING,
     });
 
-    // The read hydrates the row: it is now held and rendered, so the client
-    // scan owns it and the candidate is CONFIRMED into a real, counted stop.
-    // Mounted BEFORE `setTranscript` - unlike the old jump flow, a read's
-    // confirmation reveals the match the INSTANT hydration lands, with no
-    // landing signal to delay it until the row is on screen, so the row must
-    // already be there for the reveal to find it.
+    // Mount before setTranscript. Hydration immediately reveals a confirmed
+    // match without waiting for the row to appear.
     const hydrated = oldAndNew(true);
     const unitId = mountRow(scroller, hydrated.messages[0]);
     act(() => {
@@ -1109,13 +1104,8 @@ describe("chat find over a windowed transcript: older rows from the index", () =
   }
 
   it("asks for page 1 per query and a further page only on navigating past the oldest loaded hit", async () => {
-    // Three pages of older hits, newest first: u-249..u-150, u-149..u-50,
-    // u-49..u-0. Under the NEW contract every one of them is an uncounted
-    // CANDIDATE until read - this cell adapts by reading (and failing) each
-    // one in turn, the same mechanism F14-12 in chat-find-index-confirm.test.tsx
-    // proves: a failed read hands the step to the NEXT older candidate
-    // automatically, so walking off the end of a page is still what triggers
-    // the next page fetch, unchanged from the original intent.
+    // Three pages, newest first. Each failed read advances to the next
+    // older candidate. Exhausting a page triggers the next fetch.
     const host = hostFixture(fakeFind(pagedDocs(250)));
     const find = renderFind({
       initial: pagedTranscript(250),
@@ -1141,13 +1131,8 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     // loaded match counts.
     expect(adapter.getSnapshot().total).toBe(1);
 
-    // Step onto the newest older candidate: read, not jumped to.
     act(() => {
       void adapter.previous();
-    });
-    expect(requestIndexRead).toHaveBeenLastCalledWith({
-      messageId: "u-249",
-      target: "u-249",
     });
     expect(requestIndexJump).not.toHaveBeenCalled();
 
@@ -1218,8 +1203,6 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     });
     expect(adapter.getSnapshot().total).toBe(1);
 
-    // Read (and fail) every page-1 candidate, oldest-ward, to walk off the
-    // end of page 1 - same mechanism as the sibling pagination cell above.
     act(() => {
       void adapter.previous();
     });
@@ -1237,8 +1220,6 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     await waitFor(() => {
       expect(findCalls(host.messenger)).toHaveLength(2);
     });
-    // The walk carries straight on into page 2's newest candidate - fail
-    // every one of ITS hits too, oldest-ward, until nothing remains to read.
     await waitFor(() => {
       expect(requestIndexRead).toHaveBeenLastCalledWith({
         messageId: "u-49",
@@ -1268,7 +1249,6 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       CAVEAT_MAY_MATCH_MANY(150),
     );
 
-    // No further page is ever asked for.
     await settle();
     expect(findCalls(host.messenger)).toHaveLength(2);
   });
@@ -1525,8 +1505,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
-    // Reads the nearest unhydrated slice first, by its row id - same target a
-    // jump used to use, now as a `requestIndexRead`.
+    // Read the nearest unhydrated slice first by row id.
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-T",
       target: "assistant:T:part:1",
@@ -1573,7 +1552,6 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     });
     expect(adapter.getSnapshot().total).toBe(0);
 
-    // The nearest unhydrated slice first, by its row id - read, not jumped to.
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-T",
       target: "assistant:T:part:1",
@@ -2533,7 +2511,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
         gappedTurn({ chunks: firstChunk, hydratedParts: new Set([0, 2]) }),
       );
     });
-    // Precondition: parked, as the pressured-turn cell above pins.
+    // The read is parked.
     expect(requestIndexRead).toHaveBeenLastCalledWith(null);
     expect(readCount()).toBe(2);
     return { adapter, find };

@@ -179,9 +179,6 @@ function assertInvariants(cfg: CliConfig, expect: TestContext["expect"]): void {
     const dev = cfg.shell.entries.find((e) => e.path === path)?.args;
     expect(cfg.shell.args).toEqual(dev ?? famDefault(path));
   }
-  // path:null + args:null only in the pure-auto state (there is no other way to
-  // reach null/null); trivially satisfied by the schema, but assert consistency
-  // with synthesised on the resolve side is covered elsewhere.
   // Canonicalisation: no entry args may be deep-equal to the family default.
   for (const e of cfg.shell.entries) {
     if (e.args !== null) {
@@ -246,7 +243,6 @@ describe("adversarial: property-style op-sequence fuzz vs reference model", () =
           signal.throwIfAborted();
           const opRoll = rng();
           if (opRoll < 0.4) {
-            // setShell across all four shapes.
             const shape = rng();
             let path: string | null;
             let args: string[] | null;
@@ -290,7 +286,6 @@ describe("adversarial: property-style op-sequence fuzz vs reference model", () =
           }
 
           const cfg = await readCliConfig();
-          // 1. Implementation state must match the independent reference model.
           expect({
             path: cfg.shell.path,
             args: cfg.shell.args,
@@ -300,7 +295,6 @@ describe("adversarial: property-style op-sequence fuzz vs reference model", () =
             args: ref.args,
             entries: sortEntries(ref.entries),
           });
-          // 2. Contract invariants hold on the persisted config.
           assertInvariants(cfg, expect);
         }
       });

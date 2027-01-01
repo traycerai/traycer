@@ -39,9 +39,6 @@ let mockCreate: {
   mutate: Mock;
 };
 let mockHandle: Record<string, unknown> | null;
-const useTerminalSessionHandleSpy = vi.fn(
-  (args: { readonly enabled: boolean }) => (args.enabled ? mockHandle : null),
-);
 
 vi.mock("@/lib/epic-selectors", () => ({
   useOpenEpicId: () => "epic-1",
@@ -82,7 +79,7 @@ vi.mock(
       typeof import("@/lib/registries/terminal-session-registry")
     >()),
     useTerminalSessionHandle: (args: { readonly enabled: boolean }) =>
-      useTerminalSessionHandleSpy(args),
+      args.enabled ? mockHandle : null,
   }),
 );
 
@@ -154,7 +151,6 @@ describe("useTerminalTileBootstrap adoptOnly grid-timeout arming", () => {
       refetch: () => Promise.resolve({}),
     };
     mockHandle = { sessionId: "term-signin" };
-    useTerminalSessionHandleSpy.mockClear();
   });
 
   afterEach(() => {

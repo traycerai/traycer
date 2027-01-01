@@ -58,12 +58,7 @@ function finiteOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/**
- * Each field read on its own: a corrupt field falls back to its initial
- * value rather than discarding the rest. `optedOut` only reads `true` when it
- * was stored as `true`, so a corrupt record can never opt someone back in
- * without asking them, only re-arm a delay.
- */
+/** Each field falls back independently. Only literal true opts out. */
 export function persistedShareOnXNudgeRecord(
   persistedState: unknown,
 ): ShareOnXNudgeRecord {
@@ -83,7 +78,7 @@ export function persistedShareOnXNudgeRecord(
   };
 }
 
-/** The first impression stays the earliest one any window noted. */
+/** The first write wins even if a later call supplies an earlier time. */
 export function noteShareNudgeSeen(
   record: ShareOnXNudgeRecord,
   at: number,

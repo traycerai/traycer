@@ -173,10 +173,6 @@ export function SessionImportProgress(props: {
   );
 }
 
-/**
- * The onboarding card while the run is in flight: the ring, the counter, and
- * the submitted rows ticking off as the host reports on them.
- */
 function SessionImportRunningCard(props: {
   readonly run: SessionImportRunState;
   readonly done: number;
@@ -236,7 +232,6 @@ function SessionImportRunningCard(props: {
   );
 }
 
-/** What the run left behind: the counts, what did not land, and the way back. */
 function SessionImportSummary(props: {
   readonly counts: SessionImportRunCounts;
   readonly failures: ReadonlyArray<SessionImportFailureGroupView>;
@@ -326,7 +321,6 @@ function SummaryGlyph(props: { readonly imported: boolean }) {
   );
 }
 
-/** Below the headline: the tallies, what did not land, and the way back. */
 function SummaryTail(props: {
   readonly counts: SessionImportRunCounts;
   readonly failures: ReadonlyArray<SessionImportFailureGroupView>;
@@ -384,7 +378,6 @@ function summaryBody(
   return null;
 }
 
-/** The tour's tallies as chips: skips beside misses, each only when nonzero. */
 function SummaryChips(props: {
   readonly skipped: number;
   readonly failed: number;
@@ -405,7 +398,6 @@ function SummaryChips(props: {
   );
 }
 
-/** One count, stated once: a quiet tally chip under the summary's headline. */
 function SummaryChip(props: {
   readonly children: ReactNode;
   readonly testId: string | null;

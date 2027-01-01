@@ -15,16 +15,10 @@ import {
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 
-/*
- * What the Getting started card and the Start page's invitation are asked:
- * has THIS computer got settings it could move? Every answer here comes from
- * the planes and the live move, never from `status.consent` - that consent is
- * the migration marker's, and the host keeps the marker when a person stops
- * sharing, so a computer sharing nothing carries one.
- */
+// Read planes and the live move. Stopping sharing keeps the migration
+// marker's consent, while an active upload can lack consent even though
+// Overview already shows progress and needs no new invitation.
 
-// The account's host list, as the registry answers it: no rows unless a case
-// lists this computer.
 const registry = vi.hoisted((): { hosts: HostListItem[] } => ({ hosts: [] }));
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHosts: () => ({ data: { hosts: registry.hosts } }),
@@ -39,7 +33,6 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
-/** The hook over a real `HostClient`, under the query client it needs. */
 function renderMove(computer: ThisComputer): {
   readonly current: () => string;
 } {
@@ -56,7 +49,6 @@ function renderMove(computer: ThisComputer): {
   return { current: () => result.current };
 }
 
-/** This computer, with a host answering `environment.status` with `status`. */
 function computerAnswering(status: EnvironmentStatusResponseV14): ThisComputer {
   const { client } = buildEnvironmentClient({
     hostId: HOST_ID,
@@ -78,10 +70,6 @@ async function settlesTo(
 
 describe("useThisComputersMove", () => {
   it("still has something to move after the person stopped sharing", async () => {
-    // The marker is KEPT on `Stop sharing from this computer`, so the status
-    // carries its consent while first start waits to be asked again. Keyed on
-    // that consent, the Getting started card read `Complete` over a computer
-    // sharing nothing - and counted the checklist done.
     await settlesTo(
       environmentStatusFixture({
         principal: { kind: "personal" },
@@ -158,9 +146,6 @@ describe("useThisComputersMove", () => {
   });
 
   it("stays quiet while a move is running, which reports no consent at all", async () => {
-    // Past the accept: the Overview is showing the progress, so the card and
-    // the toast have nothing to invite. `consent` is null right through the
-    // upload, so this is also the case a consent key would have got backwards.
     await settlesTo(
       environmentStatusFixture({
         principal: { kind: "personal" },

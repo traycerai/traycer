@@ -7,9 +7,6 @@ import type {
   HostUpdateAttemptPhase,
 } from "@traycer/protocol/config/host-update-attempt";
 
-// Type surface for `HostController` (Host Update Layer Redesign Tech Plan,
-// "Desktop main: HostController" > "State model" / "Canonical status").
-
 export type MutationKind =
   | "ensure"
   | "apply"
@@ -107,12 +104,7 @@ export type LocalAttemptLiveness = "live" | "interrupted" | "unknown";
 
 /**
  * Mirror of `@traycer-clients/shared`'s `LocalAttemptFacts`.
- *
- * This file already re-declares `HostControllerStatus` structurally rather than
- * importing it, and this rides that existing shape. The duplication is
- * pre-existing and out of Ticket 07's scope; noting it so the next reader knows
- * BOTH declarations must move together, and that the compile is what catches a
- * one-sided edit.
+ * Keep both declarations in sync when changing the status shape.
  */
 export interface LocalAttemptFacts {
   readonly attemptId: string;
@@ -132,7 +124,7 @@ export interface LocalAttemptFacts {
   readonly livenessObservedAtMs: number | null;
 }
 
-// Two independent lanes, per the Tech Plan's canonical status shape.
+// Download and mutation are independent lanes.
 export interface HostControllerStatus {
   readonly activationPollGeneration?: number;
   /** Durable attempt facts for the host-down window (Ticket 07 §5.2.7). */
@@ -291,12 +283,7 @@ export const HOST_RUN_UNCONFIRMED_DETAIL =
   "Traycer couldn't tell whether a host you started in a terminal is running. Try again in a moment.";
 export const HOST_RUN_UNCONFIRMED_MESSAGE = `Nothing changed. ${HOST_RUN_UNCONFIRMED_DETAIL}`;
 
-// `host uninstall --all` kept the install because it could not confirm the
-// host stopped: the stop failed, the host is still running, or its pid record
-// or process could not be read. None of these shows the host is not
-// responding, so this says only what happened - including what already had:
-// the CLI turns off the host's automatic start before it asks the host to
-// stop, and that stands.
+// A failed stop after startup was already turned off.
 export const HOST_UNINSTALL_HOST_RUNNING_MESSAGE =
   "Traycer was not fully removed. Its automatic start was turned off, but the host could not be confirmed as stopped, so its files were kept. Try again in a moment.";
 
@@ -308,16 +295,9 @@ export const HOST_UNINSTALL_HOST_RUNNING_MESSAGE =
 export const HOST_RESTART_TARGET_CHANGED_MESSAGE =
   "The host started responding again or was replaced, so it was not restarted.";
 
-// `host uninstall --all` refused to stop a host with work in progress, after
-// it had deregistered the service. No route offers a forced uninstall, so
-// this says what happened and when to try again, not a restart refusal.
 export const HOST_UNINSTALL_HOST_BUSY_MESSAGE =
-  "Traycer was not fully removed. Its automatic start was turned off, but the host has work in progress, so it was not stopped and its files were kept. Try again when it is idle.";
+  "Finish work and close terminals first.";
 
-// Put in front of any other refusal of an uninstall that had already turned
-// off the host's automatic start (the CLI deregisters the service before a
-// busy stop refuses; packaged macOS removes the login item before the CLI
-// runs), so the person is not told nothing changed.
 export const HOST_STARTUP_TURNED_OFF_NOTE =
   "Traycer was not fully removed: its automatic start was turned off.";
 
@@ -349,7 +329,9 @@ export const HOST_STARTUP_TURNED_OFF_NOTE =
 // The IPC layer owns identity policy and supplies it as this closure, so the
 // controller decides only WHEN the question is asked.
 export type LocalHostMutationIntent =
-  | { readonly kind: "background" }
+  // Retry uses the same removal and version policy, but never waits behind
+  // a failed automatic attempt or joins its coalesced result.
+  | { readonly kind: "background"; readonly retry?: true }
   | {
       readonly kind: "user-repair";
       /**
@@ -526,7 +508,8 @@ export function backgroundMutationOutcome<TOk>(
  *     Every implicit converge - the reconciler, launch convergence, the
  *     selection ports, and Doctor's `converge-ready` - is this, which is what
  *     keeps a deliberately downgraded host from being reverted by liveness.
- *     A missing or yanked install still gets the pinned host.
+ *     An absent host can still bootstrap. Background starts need fresh
+ *     automatic update permission to replace a withdrawn version.
  *   - `pinned-minimum` (`host ensure` with no flag, the CLI's default
  *     satisfaction policy): additionally reinstall when the installed version
  *     is BELOW this build's pinned host. Explicit and version-seeking by

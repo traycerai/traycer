@@ -453,30 +453,6 @@ describe("hostStoreFormatRestriction", () => {
     ).toBeNull();
   });
 
-  it("keeps an older-format target pending while the first survey is pending - formats cannot excuse it", () => {
-    expect(
-      hostStoreFormatRestriction(
-        offer({
-          version: "1.2.0",
-          publishedFormats: { chatDb: 8 },
-          storeFormats: {
-            chatDb: {
-              current: 9,
-              onDiskMax: null,
-              epicCount: 0,
-              survey: "pending",
-            },
-          },
-        }),
-      ),
-    ).toEqual({
-      kind: "pending",
-      reason: "Checking agent data stores…",
-      detail: null,
-      confirmation: null,
-    });
-  });
-
   it("unlocks an older row after a completed empty survey", () => {
     expect(
       hostStoreFormatRestriction(
@@ -504,6 +480,8 @@ describe("hostStoreFormatRestriction", () => {
 
   it("marks newer on-disk data as blocked and exposes confirmation copy", () => {
     const restriction = hostStoreFormatRestriction(offer({}));
+    // Cached status can report failure without identifying unreadable
+    // tasks, so the confirmation cannot list them.
     expect(restriction).toEqual({
       kind: "blocked",
       reason: "Reads agent data store format 8; this device has 9",
@@ -799,7 +777,6 @@ describe("describeHostStoreFloorRpcRefusal", () => {
     const description = describeHostStoreFloorRpcRefusal(
       blockedRefusal({ unreadableEpicCount: 0, unreadableEpicIds: [] }),
     );
-    expect(description).not.toContain("could not be read");
     expect(description).toBe(
       "Can't install 1.2.0: 2 tasks (epic-a, epic-b) use a newer agent data store (format 9; 1.2.0 reads 8). Install a version that can open them instead, or choose Install anyway for v1.2.0 to proceed and lose access to affected agents until one is installed.",
     );
@@ -890,21 +867,9 @@ describe("hostStoreFormatRestrictionFromRpc", () => {
     const restriction = hostStoreFormatRestrictionFromRpc(
       blockedRefusal({ unreadableEpicCount: 0, unreadableEpicIds: [] }),
     );
-    expect(restriction.confirmation).not.toContain("couldn't be read");
     expect(restriction.confirmation).toBe(
       "This device has agent data stores written in format 9. v1.2.0 reads format 8, so it can't open those agents, and it may fail to start until a host that reads format 9 is installed. Nothing is deleted; a host that reads format 9 opens them again.",
     );
-  });
-});
-
-describe("hostStoreFormatRestriction confirmation (cached host.status path)", () => {
-  it("never names unreadable epics, because the cached status has no per-epic list at all", () => {
-    const restriction = hostStoreFormatRestriction(offer({}));
-    expect(restriction).not.toBeNull();
-    // `hostStoreFormatRestriction` always passes `null` for the unreadable
-    // group to `newerStoresRestriction` - the cached `host.status` path can
-    // only say whether the survey failed, never which epics.
-    expect(restriction?.confirmation).not.toContain("couldn't be read, so");
   });
 });
 

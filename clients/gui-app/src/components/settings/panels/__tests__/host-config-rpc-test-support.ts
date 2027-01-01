@@ -11,13 +11,8 @@ import type { ConfigLogLevelScope } from "@traycer/protocol/host/config/index";
 import type { DiagnosticsLogTarget } from "@traycer/protocol/host/diagnostics/index";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 
-/**
- * Every method the config-RPC track added, grouped the way the panels gate on
- * them ("has this host handshaked WITH the shell family" / "...the log-level
- * family" / "...the diagnostics-log family"). `recordNegotiatedHostMethods`
- * expects a flat method list per host, so tests compose these per scenario
- * instead of writing the strings out by hand each time.
- */
+// Compose the families each panel gates on into a flat method list for
+// recordNegotiatedHostMethods.
 export const CONFIG_SHELL_METHODS = [
   "config.shell.get",
   "config.shell.set",
@@ -58,7 +53,7 @@ export interface DiagnosticsLogFixtureEntry {
 export interface ConfigHostFixture {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
-  /** Backs the shell/env handlers - same validated behaviour the bridge tests already relied on. */
+  /** Backs the shell and environment handlers. */
   readonly cli: MockTraycerCli;
   readonly setLogLevelCalls: Array<{
     readonly scope: ConfigLogLevelScope;
@@ -78,14 +73,9 @@ export interface ConfigHostFixture {
   readonly hostStatusCalls: () => number;
 }
 
-/**
- * A real `HostClient` wired to an in-memory messenger whose handlers delegate
- * to a `MockTraycerCli` for the shell/env family - mirroring how the host
- * resolver delegates to the same `@traycer/protocol/config/store` functions
- * the CLI uses, so RPC-path tests exercise the same canonicalisation
- * (family-default flags, `synthesised`, entry upserts) the bridge tests always
- * relied on instead of re-deriving it by hand.
- */
+// The in-memory handlers delegate shell and environment calls to
+// MockTraycerCli. Its shared config store applies the host's canonicalisation
+// for family defaults, synthesised flags and entry upserts.
 export function buildConfigHostFixture(options: {
   readonly hostId: string;
   readonly isLocalMachine: boolean;

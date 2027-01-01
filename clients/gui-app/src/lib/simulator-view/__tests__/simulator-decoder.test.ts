@@ -89,7 +89,6 @@ describe("iOS (avcc units)", () => {
     expect(codec.decoders).toHaveLength(1);
     expect(codec.decoders[0].state).toBe("configured");
 
-    // A delta before any keyframe is dropped, not decoded.
     decoder.feed("delta", ANNEX_B_DELTA);
     expect(codec.decoders[0].chunks).toHaveLength(0);
 

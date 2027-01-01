@@ -35,12 +35,8 @@ export interface HostDisplayIdentity {
  * The string an untouched name form opens with, and the baseline its dirtiness
  * is measured against — derived ONCE, for both transports.
  *
- * It existed twice, and the two copies did not agree: the bridge card seeded
- * `customName ?? systemName` while the RPC page seeded `customName ??
- * effectiveName`. That only looks equivalent under the unwritten assumption
- * that `effectiveName === customName ?? systemName`, which is exactly what a
- * PROVISIONED host breaks — its effective name folds a registration label, so
- * the two seeds differ and an untouched form reads as dirty on one path.
+ * Using `systemName` on one path can make an untouched provisioned host's
+ * form read as dirty.
  *
  * `effectiveName` is the correct fallback: it is the name the host actually
  * publishes, so an unnamed provisioned host opens showing its label rather
@@ -264,12 +260,8 @@ export function formatSource(source: HostInstalledRecord["source"]): string {
     : "Local file";
 }
 
-// `formatProgressKind` / `formatTransfer` / `formatBytes` lived here and are
-// DELETED, not moved with a re-export. They were this file's private
-// answer to "what is the host controller doing, and how big is it" - the boot
-// surface had its own, and the two disagreed on both the wording and the unit.
-// The one answer is `@/lib/host/host-progress-copy`, which every surface now
-// reads; a shim here would be exactly the second table that let them drift.
+// Share `@/lib/host/host-progress-copy` across surfaces so wording and units
+// cannot drift.
 
 export function formatPackageManagerSource(
   source: NonNullable<

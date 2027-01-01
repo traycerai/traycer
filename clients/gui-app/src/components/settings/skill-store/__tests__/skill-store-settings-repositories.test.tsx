@@ -56,7 +56,6 @@ afterEach(() => {
 
 const HANDLE = "acme/skills";
 
-/** `skill`, turned off. */
 function off(skill: ListedSkill): ListedSkill {
   if (skill.inUse === null) throw new Error("Not in use.");
   return { ...skill, inUse: { ...skill.inUse, on: false } };

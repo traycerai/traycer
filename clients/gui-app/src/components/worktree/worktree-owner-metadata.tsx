@@ -97,16 +97,9 @@ export function WorktreeOwnerMetadataTooltip(props: {
     <HoverCard
       trigger={props.trigger}
       content={
-        // Sized by the run-settings row, between a floor and a ceiling. The
-        // title and workspace blocks stretch to that resolved width without
-        // voting on it. The settings line is a single unbreakable unit - model,
-        // reasoning, permission mode - and wrapping it onto a second line was
-        // worse than a wider card: it pushed the permission mode, the one value
-        // here with a safety consequence, below the fold of the eye. So the
-        // card grows to fit it instead, from the old fixed 24rem (now the floor,
-        // so a short line still gets a card that reads as a card) up to a
-        // viewport-capped ceiling, past which the header ellipsizes rather than
-        // growing further.
+        // Run settings size the card from 24rem to 36rem, both capped at
+        // 92vw. Title and workspace blocks follow that width. The model and
+        // reasoning labels can truncate to keep permission mode visible.
         <div
           className="block w-fit min-w-[min(92vw,24rem)] max-w-[min(92vw,36rem)]"
           data-testid={`chat-navigator-worktree-hover-${props.ownerId}`}
@@ -188,18 +181,9 @@ export function WorktreeOwnerMetadataTooltip(props: {
 }
 
 /**
- * The last row OF THE FOLDER LIST: how old the folder facts are, and the action
- * that re-derives them. It refreshes the folders and nothing else - not the run
- * settings above - so it carries the folder list's own hairline rather than the
- * `border-border/70` section rule that divides settings from folders. At the
- * section weight it read as a card-wide banner, as if Refresh would re-fetch
- * the model and permission mode too.
- *
- * The rule is INSET by the card's `px-3` (padding on the outer span, border on
- * the inner one) so it matches the folder dividers exactly - those come from a
- * `divide-y` inside the scroll container's own padding, so they stop short of
- * both edges. An edge-to-edge rule at the same weight still read as a section
- * break rather than as one more line in the list.
+ * Refresh updates folders and PRs. Match the folder dividers by placing
+ * the hairline inside the card's px-3 padding. A section divider would
+ * imply that Refresh also updates run settings.
  *
  * Outside the scroll container on purpose: a long folder list scrolls under a
  * pinned Refresh rather than scrolling it out of reach.

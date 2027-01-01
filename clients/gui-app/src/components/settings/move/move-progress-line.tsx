@@ -24,7 +24,6 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
-/** The move as the settings card's state says it: running, or stopped. */
 export type MoveProgress =
   | {
       readonly kind: "moving";
@@ -37,16 +36,7 @@ export type MoveProgress =
       readonly left: number;
     };
 
-/**
- * The move while it runs, where a person is looking: the Overview's settings
- * card and the Local row's note. `Moving this computer's settings to
- * <where it runs> · <n> of <m> items applied · Details` (no count while it has
- * registered no item, and no destination unless the status names it).
- * Once it stalls or fails,
- * `Moving stopped: <reason>. <n> items left. · Retry · Export diagnostics`.
- * Retry starts the move again (`environment.setup.retry`), which applies
- * nothing twice.
- */
+/** Omit unknown destinations. Hide the running count while total is zero. */
 export function MoveProgressLine(
   props: OverviewCardLineProps & { readonly progress: MoveProgress },
 ): ReactNode {
@@ -101,10 +91,7 @@ function MoveStoppedLine(
   );
 }
 
-/**
- * `Retry` on a stopped move: starts it again (`environment.setup.retry`),
- * which applies nothing twice; nothing on a host without that method.
- */
+/** Offer a stopped move another setup attempt if the host supports Retry. */
 export function MoveRetryButton(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
@@ -174,7 +161,7 @@ export function MoveExportDiagnosticsButton(
   );
 }
 
-/** {@link moveDiagnosticsExport}, read at the click and saved as the Details export saves its file. */
+/** Request supported setup attempts when the user clicks Export diagnostics. */
 function MoveDiagnosticsSaveButton(props: OverviewCardLineProps): ReactNode {
   const runner = useRunnerHostOrNull();
   const attemptsServed =

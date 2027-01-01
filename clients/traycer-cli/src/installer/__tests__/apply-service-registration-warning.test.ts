@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import {
   existsSync,
   mkdirSync,
@@ -19,11 +20,6 @@ import type { ServiceController, ServiceLabel } from "../../service";
 // Scheduled Task is another Windows user's (the ownership gate refuses the
 // write). The real service install lifecycle runs; only the controller / OS /
 // contender boundaries are mocked (the harness of `apply-real-lifecycle.test.ts`).
-
-// dropped promise. This suite closes both gaps: the lifecycle constructors
-// are the real ones, only the controller / OS / contender boundaries are
-// mocked, and every barrier is held open on a deferred promise so the
-// actuator behind it must be proven not to have run.
 
 type Environment = "dev" | "production";
 
@@ -47,10 +43,7 @@ const mocks = vi.hoisted(() => ({
   controller: null as ServiceController | null,
   busyCheckCalls: 0,
   verifyCapabilityCalls: 0,
-  // Every `(serviceLabel)` the wrapper's adoption publisher was invoked
-  // with. Non-empty proves the publisher reached a real service start, not
-  // merely that it was handed to the lifecycle (D-15's assertion, upgraded:
-  // the real lifecycle actually calls it).
+  // Recording the label proves the lifecycle invoked the adoption publisher.
   adoptionPublishedFor: [] as string[],
   serviceManagerMayRespawnMock: vi.fn(),
 }));
@@ -70,7 +63,7 @@ vi.mock("../../service/home-binding", async (importOriginal) => {
   const os = await import("node:os");
   return {
     ...actual,
-    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() },
+    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() }, // home-use homedir fixture service account probe
   };
 });
 
@@ -167,11 +160,8 @@ vi.mock("../../service/cli-binary", () => ({
   }),
 }));
 
-// Reads the invoking user's REAL LaunchAgent plist on darwin. Partial mocks
-// (not wholesale replacements) - `service/index.ts` imports
-// `createMacosController` / `createLinuxController` from these same modules,
-// and a wholesale factory here would silently drop them, working only by
-// luck of what a given test happens to touch (CodeRabbit finding).
+// Stub the user's LaunchAgent plist read but keep createMacosController
+// for service/index.ts.
 vi.mock("../../service/platforms/macos", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../service/platforms/macos")>();
@@ -300,6 +290,7 @@ async function writeInstallAndStage(): Promise<void> {
     arch: currentInstallArch(),
     executableSha256: null,
   };
+  writeRuntimeDependencies(stagedDir, staged);
   await writeHostStagedRecordAt(stagedDir, staged);
 }
 
@@ -443,7 +434,7 @@ describe("host apply over a registration that is disabled, or another user's", (
     expect(outcome.postSwapError).toBeNull();
   });
 
-  // T08 ruling 13: a `/Create` refused because the task's owner could not be
+  // A `/Create` refused because the task's owner could not be
   // confirmed is carried as the same warning code as another user's, but the
   // warning never says another Windows user owns it. Reached when the write's
   // own confirm-read stops answering - the task changed under the create, or
@@ -500,16 +491,13 @@ describe("host apply over a registration that is disabled, or another user's", (
   });
 });
 
-// Test 31b (T08 ruling 11): the whole chain with no mock at the seam. An
-// explicit `host apply` runs the real install lifecycle, which re-registers
-// the stopped service through the REAL Windows controller's `install` (on a
-// fake process runner); between the gate's read and the create's confirm-read
+// Explicit `host apply` uses the real lifecycle and Windows controller here
+// (on a fake runner). Between the gate read and the create confirm-read,
 // the task is disabled by its owner. The disable must be carried into the
 // write, no `/Run` made, and the apply must end with the typed kept-disabled
 // warning - the report crossing the controller -> lifecycle seam. `host
 // apply` never registers a service the lifecycle reads as not installed (no
-// bootstrap), so the bootstrap branch, where finding 4 lived, is driven the
-// same way from the lifecycle in
+// bootstrap). The lifecycle covers bootstrap separately in
 // `service/__tests__/install-lifecycle-bootstrap-windows-real.test.ts`.
 describe("31b: host apply over the real Windows controller, a disable injected mid-staging", () => {
   const CALLER_SID = "S-1-5-21-1000-2000-3000-1001";

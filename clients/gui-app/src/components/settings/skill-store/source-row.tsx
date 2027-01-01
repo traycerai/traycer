@@ -50,7 +50,6 @@ export function SourceRow(props: {
   readonly rowIndex: number;
   readonly mark: ValueMark;
   readonly name: string;
-  /** Its `Fact`s. */
   readonly facts: ReactNode;
   /** What becomes of a skill that is added there: a sentence, in which the words one can change are pickers. */
   readonly whenAdded: ReactNode;
@@ -98,7 +97,6 @@ export function SourceRow(props: {
 const FACT =
   "relative flex min-w-0 items-center ps-3 before:absolute before:start-0 before:w-3 before:text-center before:content-['·'] first:before:content-none empty:before:content-none";
 
-/** One thing known of a source. */
 export function Fact(props: { readonly children: ReactNode }): ReactNode {
   return <span className={FACT}>{props.children}</span>;
 }
@@ -118,7 +116,6 @@ export function FactForNow(props: {
   );
 }
 
-/** What is wrong with a source, among its facts. */
 export function SourceMark(props: {
   readonly label: string;
   readonly why: string | null;

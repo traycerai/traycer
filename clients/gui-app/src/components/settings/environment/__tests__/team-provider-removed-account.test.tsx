@@ -61,7 +61,6 @@ function removedRow(profileId: string) {
   };
 }
 
-/** B is the only live row and A is recorded as removed. */
 function aRemoved(): TeamProfileRecordListBody {
   return teamProfileRecordsBodyWithHistory([ACCOUNT_B], {
     removed: [removedRow(ACCOUNT_A.profileId)],
@@ -69,7 +68,6 @@ function aRemoved(): TeamProfileRecordListBody {
   });
 }
 
-/** A is no longer a row: the list folds it into B. */
 function aFoldedIntoB(): TeamProfileRecordListBody {
   return teamProfileRecordsBodyWithHistory([ACCOUNT_B], {
     removed: [],
@@ -455,7 +453,7 @@ describe("a team sign-in result that names an account the list says was removed"
     await advance(POLL_MS);
     expect(await within(dialog).findByText("Was removed")).toBeTruthy();
 
-    // The response is resolved by the boundary after the tombstone is visible.
+    // Let the write finish only after the removal is visible.
     heldWrite.resolve(200);
     await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
 

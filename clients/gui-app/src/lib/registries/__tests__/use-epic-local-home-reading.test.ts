@@ -9,8 +9,7 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
- * `useEpicLocalHomeReading` is the three-state read the `unverified` recency
- * carve-out (`7d521991d`) decides on: `epic-tab-route-components.tsx` must
+ * For unverified recency, `epic-tab-route-components.tsx` must
  * tell "nobody has answered yet" (`unstated`) apart from "the host answered,
  * and it is not a local home" (`no-local-claim`), because only the first one
  * is worth waiting on. This pins `readEpicLocalHomeReading`'s classification

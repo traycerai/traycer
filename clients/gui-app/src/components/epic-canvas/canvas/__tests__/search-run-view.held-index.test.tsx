@@ -110,7 +110,6 @@ function match(relPath: string): WorkspaceSearchTextMatch {
   };
 }
 
-/** An answer naming every asked path `titleOf` it. */
 function answerTitled(
   paths: readonly string[],
   titleOf: (path: string) => string,
@@ -186,7 +185,6 @@ async function quiet(): Promise<void> {
   });
 }
 
-/** Clicks the only row, which must say it cannot be resolved and open nothing. */
 function expectClickRefused(): void {
   spies.toast.mockClear();
   fireEvent.click(screen.getByRole("option"));

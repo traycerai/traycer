@@ -20,10 +20,8 @@ import type { ProviderMcpCapabilities } from "@traycer/protocol/host/provider-na
  * Auth is deliberately left out even though the gate always empties it.
  * Post-gate `authActions: []` is indistinguishable from a contract that never
  * had auth actions - droid and copilot are precisely that - so naming auth here
- * would be a guess dressed as a fact. Providers whose write verbs are
- * patch-routed (cursor) therefore get no notice from this helper; their route
- * back is the CLI-candidates table on the General tab, which is no longer
- * hidden from them.
+ * would be a guess. Patch-routed writes trigger no notice here. The CLI
+ * candidate table under CLI & Args still lets users supply a binary.
  *
  * Its own module rather than a helper inside `provider-mcp-tab.tsx`: it is pure
  * (so it is tested without a DOM) and exporting a non-component from a

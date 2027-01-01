@@ -221,7 +221,7 @@ describe("cross-connection digests fail safe", () => {
   });
 
   it("every field of an entry, and of its usage, moves the block digest", () => {
-    const full: RowSkeletonEntry = {
+    const full = {
       rowId: "row",
       createdAt: 1,
       role: "assistant",
@@ -240,12 +240,8 @@ describe("cross-connection digests fail safe", () => {
         contextBaselineTokens: 8,
         costUsd: 9,
       },
-    };
-    const usage = full.usage ?? {
-      inputTokens: 0,
-      outputTokens: 0,
-      totalTokens: 0,
-    };
+    } satisfies RowSkeletonEntry;
+    const usage = full.usage;
     const base = skeletonResumeBlockDigest([full]);
     // One variant per field, keyed so a field missing from this table fails to
     // compile, and checked against the SCHEMAS at runtime - so a field added to

@@ -49,23 +49,14 @@ export function ChatComposerFallbackBanners({
   readonly topBannerKind: ComposerTopBannerKind;
   readonly fallback: ChatProviderFallbackState;
   /**
-   * The composer's rate-limit advisory, or `null` when there is none to show.
-   *
-   * Built by `composerRateLimitAdvisory` at the mount point, so the advisory
-   * this banner absorbs and the advisory the composer would have RENDERED come
-   * from one predicate rather than two that can disagree. The narrower question
-   * the composer cannot answer - whether the advisory names the account this
-   * chat is running on NOW - is `returnBannerLowUsage`, applied below where the
-   * offer is in hand. Both live in `./fallback-return-low-usage`.
+   * Use the composer's own advisory so the return banner absorbs only a
+   * warning the composer would show. returnBannerLowUsage also checks
+   * that it names the account in the offer's fallback tuple.
    */
   readonly rateLimitAdvisory: ComposerRateLimitAdvisory | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly chatId: string;
-  /**
-   * `null` outside an epic - the home composer, which has no chat and
-   * therefore no traversal. Both slots render nothing rather than the cards
-   * guessing at an epic id.
-   */
+  /** The home composer has no epic or traversal, so neither slot renders. */
   readonly epicId: string | null;
   readonly hostId: string;
   readonly canAct: boolean;
@@ -96,10 +87,8 @@ export function ChatComposerFallbackBanners({
   );
 }
 
-/**
- * The waiting and countdown states share one slot and are chosen by two
- * INDEPENDENT predicates - never by an else-branch. See the note above.
- */
+// Check waiting and countdown independently so a new traversal state
+// cannot fall through to a countdown.
 function FallbackPendingBanner({
   visible,
   pending,
@@ -117,12 +106,8 @@ function FallbackPendingBanner({
   readonly hostId: string;
   readonly canAct: boolean;
 }) {
-  // BY VALUE, never by key presence: on a live `chat.subscribe@1.10` frame the
-  // host sets the key unconditionally and `undefined` is what CLEARS the card,
-  // so a `"pending" in ...` test would pin it open for the life of the chat.
-  //
-  // Nothing else gates it: the card has no hide control (clutter cuts,
-  // 2026-09-27), so it is on screen for exactly as long as the traversal is.
+  // An undefined pending value clears the card even if the key remains
+  // present. There is no separate hide control.
   if (!visible || pending === undefined) return null;
   if (fallbackWaitingCardVisible(pending)) {
     return (
@@ -197,13 +182,9 @@ function FallbackReturnBannerSlot({
 }
 
 /**
- * The composer's banner geometry, shared by both slots.
- *
- * The full-width layer stays pointer- and paint-transparent so it cannot cover
- * the transcript scrollbar or its edge lanes; the centred column restores
- * pointer handling and owns the opaque backplate. Written once here rather than
- * copied per card, which is how the rate-limit banner's copy of it and this one
- * would have drifted.
+ * Keep the full-width layer transparent to paint and pointer events so the
+ * transcript scrollbar and edges stay usable. Both slots restore pointer
+ * handling and the opaque background only in the centered column.
  */
 function FallbackBannerSlot({ children }: { readonly children: ReactNode }) {
   const readingWidth = useReadingWidthStyle();

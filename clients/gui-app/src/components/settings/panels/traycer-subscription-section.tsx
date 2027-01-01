@@ -4,11 +4,8 @@
  * which subscription is rendered. Data comes from `useAuthUser` (TanStack
  * Query) - never the auth store, which keeps only its narrow projections.
  *
- * This card owns its query wiring (`useAuthUser`, `useRefreshCreditsOnTraycerTurn`,
- * and - inside the shared `RateLimitView` - `useHostRateLimitUsageQuery` +
- * `useRefreshRateLimitUsageOnTraycerTurn`) and renders through the shared,
- * host/query-free views in `traycer-subscription-views.tsx`, so it and the
- * header popover's Traycer tab can never disagree.
+ * Share the subscription views with the header popover so both display
+ * the same usage. RateLimitView owns its plan-specific query.
  *
  * On the INSTALLED mobile app the card is "Usage", not "Subscription": App
  * Store review guideline 3.1.1 forbids presenting or linking to a subscription
@@ -54,8 +51,6 @@ import {
 
 export function TraycerSubscriptionSection() {
   const query = useAuthUser();
-  // Keep the balance live: a Traycer turn finishing while this card is open
-  // refetches credits. Only mounted here, so it costs nothing elsewhere.
   useRefreshCreditsOnTraycerTurn();
   const runnerHost = useRunnerHost();
   const openLink = useOpenLink();

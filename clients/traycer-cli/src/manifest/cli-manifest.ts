@@ -21,11 +21,6 @@ import { cliManifestPath, ensureCliInstallHomeDir } from "../store/paths";
 // and staged, but the live binary is still the old one. The next CLI
 // process is expected to detect a pending upgrade, finalise it (swap
 // binaries + update top-level fields), and clear the field.
-//
-// Absence of a manifest file means "no recorded install on this environment
-// yet" - readCliManifest() returns null for that state rather than
-// fabricating a half-populated manifest, since the persisted contract
-// requires every top-level field to be present.
 
 export type CliInstallSource =
   | "desktop"
@@ -138,7 +133,6 @@ interface SystemSourceMarker {
   readonly source: CliInstallSource;
   readonly binaryPath: string;
   readonly version: string;
-  readonly markerPath: string;
 }
 
 // Read /var/lib/traycer/source.{apt,rpm} if present. Best-effort:
@@ -186,7 +180,6 @@ async function readSystemSourceMarker(): Promise<SystemSourceMarker | null> {
         source,
         binaryPath: obj.binaryPath,
         version: obj.version,
-        markerPath: path,
       };
     }
   }
@@ -278,11 +271,7 @@ export async function readCliManifest(
   try {
     manifest = await readStoredCliInstallManifestAtPath(path);
   } catch (err) {
-    // Only a parse failure means "invalid". The reader already turns ENOENT
-    // into null and rethrows every other I/O error, so swallowing those here
-    // reported a permissions or disk fault as a corrupt manifest and told the
-    // user to fix a file that is fine. Same narrowing as the sibling
-    // host-install reader.
+    // Propagate I/O faults. Only parse failures mean a corrupt manifest.
     if (!(err instanceof SyntaxError) && !(err instanceof ZodError)) throw err;
     throw cliError({
       code: CLI_ERROR_CODES.CLI_MANIFEST_INVALID,

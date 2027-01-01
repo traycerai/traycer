@@ -1,36 +1,20 @@
 /**
- * The office floor plan: a pure function of WHO EXISTS, never a stored
- * coordinate.
+ * Recompute desks from the agent set. Stored coordinates would strand desks
+ * after creation, archival or reparenting. Place families left to right
+ * with the creator at the head.
  *
- * Same discipline as the graph mode's dagre pass - an agent that is created,
- * archived or reparented would strand a persisted desk, so the plan is
- * recomputed from the agent set instead. That makes ORDER the whole design:
- * the set is walked as families, so a lineage reads left to right along a row
- * and a creator sits at the head of the people it created.
+ * HOSTS ARE FLOORS. Messaging is host-local, so each storey has its own
+ * entrance, lobby, reception and clock. Storeys share a wall row without
+ * a walkable connection.
  *
- * HOSTS ARE FLOORS. The set is first split by `hostId`, and each group gets its
- * own storey of the same building: its own wall ring, its own cabins, its own
- * lobby, door, reception and clock. Storeys stack downward sharing one wall row
- * between them, and `walkable` never joins two of them - messaging is
- * host-local, so an agent has nowhere to walk to on another floor. A
- * single-host epic therefore renders exactly the building it always did.
+ * NESTING IS WALLS. Each root's cabin encloses its subtree. A wall cap
+ * sits above the sign face, with side walls and one bottom door. Corridors
+ * separate cabins and bands. An aisle runs inside the outer wall and the
+ * lobby sits just inside the centred bottom entrance.
  *
- * NESTING IS WALLS. Every root agent gets its own walled CABIN and its whole
- * subtree sits inside it, so "who is in whose room" is readable at a glance
- * rather than inferred from adjacency. A cabin has a `wall-top` cap, the wall
- * face below it that carries the name sign, side walls, and one walkable door
- * in the bottom wall. Cabins tile left to right into bands on the building
- * floor with a corridor between them, and the building itself is the outer
- * wall ring with an aisle inside it, the entrance centred on the bottom wall
- * and the lobby directly inside that.
- *
- * Desks are laid into a fixed SLOT grid, 5 columns by 3 rows each: a two-tile
- * desk with a chair below its left tile, one tile of plant space that only a
- * manager uses, and a full aisle row underneath so characters can always walk
- * between desk rows and reach any chair from below. Every slot is 5 wide
- * whether or not it holds a plant, because a manager-only widening would make a
- * desk's column depend on how many managers precede it - and then promoting one
- * agent would shuffle the whole floor.
+ * Reserve plant space in every 5×3 slot so adding a manager's plant
+ * cannot shift neighbouring desks. Each two-tile desk has a chair below
+ * its left tile and an aisle row for access from below.
  */
 import type {
   OfficeAgentInput,
@@ -66,7 +50,6 @@ const SLOT_ROWS = 3;
  * A cabin grows toward a square so a big family does not become a corridor,
  * capped at four so no single cabin can outrun the building's band width.
  */
-const CABIN_MIN_SLOTS_PER_ROW = 1;
 const CABIN_MAX_SLOTS_PER_ROW = 4;
 /** One aisle column down the cabin's left edge, one aisle row under its sign. */
 const CABIN_AISLE_COLS = 1;
@@ -74,7 +57,6 @@ const CABIN_AISLE_ROWS = 1;
 /** `wall-top` cap plus the wall face the sign mounts on, matching the building. */
 const CABIN_TOP_WALL_ROWS = 2;
 const CABIN_LEFT_WALL_COLS = 1;
-/** Left and right wall columns. */
 const CABIN_SIDE_WALL_COLS = CABIN_LEFT_WALL_COLS * 2;
 /** The two top wall rows plus the bottom wall the door opens through. */
 const CABIN_WALL_ROWS = CABIN_TOP_WALL_ROWS + 1;
@@ -94,12 +76,7 @@ const POD_STYLES: ReadonlyArray<OfficePodStyle> = [
   "shelves",
 ];
 
-/**
- * Where a band wraps. The floor is looked at as a whole, so the limit grows
- * with the population rather than with whichever cabin happens to be widest -
- * a fixed limit would either wrap a small epic pointlessly or let a large one
- * run off the side.
- */
+/** Scale the band limit with population to avoid early wraps or long rows. */
 const MIN_BAND_WIDTH_TILES = 24;
 const BAND_WIDTH_PER_SLOT = 6;
 
@@ -110,13 +87,8 @@ const BUILDING_FIRST_CONTENT_ROW = 3;
 /** Aisle + wall to the right of the last cabin, as a count past its last index. */
 const BUILDING_RIGHT_MARGIN_TILES = 3;
 /**
- * Corridor + lobby + wall below the lowest band. The corridor is not
- * decoration: a cabin in the last band opens its door onto it.
- *
- * The lobby gets a row of its OWN, below that corridor, because the reception
- * counter stands on it - two tiles of furniture across the only walkable row
- * at the bottom of the building would cut the floor in half, and every walk
- * from a desk to reception would tour the whole storey to get around it.
+ * Allow a corridor for the last cabin doors, a lobby and the bottom wall.
+ * The counter needs its own lobby row or it would block the corridor.
  */
 const BUILDING_BOTTOM_MARGIN_TILES = 4;
 /** The cap and the wall face under it, at the top of every storey. */
@@ -140,21 +112,10 @@ const CLOCK_COL_OFFSET = 2;
 const STAIRS_TILES = 2;
 
 /**
- * AMENITIES. Every one is a walled room standing in the columns RESERVED to the
- * right of the cabin bands: a wall ring with a single door, its name on its own
- * wall face, and fixtures inside that the errand engine has somewhere to send
- * people. Their footprint is reserved out of the floor's width (see
- * `buildFloors`) rather than fitted into whatever gap the cabins happen to
- * leave, because a room that sometimes exists is a room the errand engine
- * cannot rely on.
- *
- * WHICH rooms exist, and how big each one is, follows the floor's AGENT COUNT.
- * A break room sized for two is a queue for twenty, and a gym on a floor of one
- * is a corridor with a treadmill in it - so the amenities grow with the
- * population instead of being fixed art that only reads right at one size.
- *
- * Every kind shares one row layout, so no room can drift into looking like a
- * different sort of place and the scene can paint any of them with one ring:
+ * AMENITIES. Reserve columns to the right of the cabin bands in buildFloors
+ * so errands can rely on rooms even when cabins fill their bands. Size and
+ * select rooms by population to avoid queues and unused space.
+ * The scene uses one wall ring and row scheme for every kind.
  *
  * ```
  *   row + 0   `wall-top` cap (the garden wears a `planter` hedge instead)
@@ -166,9 +127,7 @@ const STAIRS_TILES = 2;
  *   row + 6   the bottom wall, with the door through it
  * ```
  *
- * A kind that needs fewer rows simply ENDS EARLIER rather than being padded to
- * a common height: rooms are stacked into columns, so a row of padding in one
- * of them costs the storey a row of depth for nothing.
+ * End shallow rooms early. Padding would deepen the entire stack.
  */
 const ROOM_FACE_ROW = 1;
 const ROOM_FIXTURE_ROW = 2;
@@ -179,31 +138,22 @@ const ROOM_SEAT_ROW = 5;
 const FURNISHED_ROOM_ROWS = ROOM_SEAT_ROW + 2;
 /** A room whose fixtures all stand on the back wall: the aisle is its last row. */
 const SHALLOW_ROOM_ROWS = ROOM_AISLE_ROW + 2;
-/**
- * Narrower than this a room reads as a cupboard, so every kind takes it as a
- * floor whatever its own fixtures came to. It is also exactly what the break
- * room has always been, which is what keeps a small epic's storey the one it
- * has always had.
- */
+/** Keep even sparse rooms wide enough to read as rooms. */
 const ROOM_MIN_COLS = 10;
 /** The door goes in the bottom wall, two columns short of the right wall. */
 const ROOM_DOOR_RIGHT_OFFSET = 3;
 /** Left tile of a room's own two-tile name sign, clear of the menu board. */
 const AREA_SIGN_COL_OFFSET = 4;
 /**
- * THE ARCHIVE'S PLATE, in tiles: the one civic sign whose room cannot size it.
- *
- * The archive is a door in the outer wall, one tile wide, and a one-tile plate
- * can say nothing. Four holds every view's word for it. Where it hangs is each
- * view's own: its `signTile` says, and why.
+ * The archive door is only one tile wide. Four tiles fit the name in all
+ * views, each of which positions the plate via signTile.
  */
 export const ARCHIVE_SIGN_WIDTH_TILES = 4;
 /** One corridor tile between two rooms, stacked or side by side. */
 const ROOM_GAP_TILES = 1;
 /**
- * Interior columns a storey keeps to the LEFT of its amenity columns, both
- * outer walls included: enough that the lobby, the counter and the way out are
- * never squeezed into the last few tiles of a floor that is all break room.
+ * Leave space for the lobby, counter and exit beside the amenity columns.
+ * This allowance includes both outer walls.
  */
 const AMENITY_MIN_LEFT_COLS = 6;
 /** How many agents a floor needs before each optional room appears. */
@@ -220,11 +170,7 @@ const CAFE_TABLE_WIDTH_TILES = 2;
 const CAFETERIA_TABLE_COL_OFFSET = 1;
 /** Two clear columns between tables, so the seat row can still be walked. */
 const CAFE_TABLE_PITCH_TILES = 4;
-/**
- * The sofas stand against the break room's back wall, past the vending machine,
- * with their seats on the aisle tiles in front. Two tiles wide like the tables,
- * so each seats a pair rather than one lounger.
- */
+/** Past the vending machine, each sofa seats two on the aisle in front. */
 const CAFETERIA_SOFA_COL_OFFSET = 7;
 const SOFA_WIDTH_TILES = 2;
 const SOFA_PITCH_TILES = SOFA_WIDTH_TILES + 1;
@@ -237,13 +183,8 @@ const CAFE_MIN_SOFAS = 1;
 const CAFE_MAX_SOFAS = 3;
 
 /**
- * The game room. The ping-pong table and the arcade cabinet are always there;
- * the rest arrives as the floor fills up, because a foosball table nobody has a
- * second player for is furniture rather than a game.
- *
- * Its table row packs left to right, each piece with a standing column either
- * side of it: those columns ARE the spots, which is what makes two players face
- * each other across the thing they are playing.
+ * Keep ping-pong and the arcade on small floors. Add games as more players
+ * arrive. Reserve a column on each side of each table so players face off.
  */
 const GAME_FOOSBALL_MIN_AGENTS = 4;
 const GAME_CHESS_MIN_AGENTS = 8;
@@ -303,14 +244,8 @@ const GYM_TREADMILL_COL_OFFSET = 1;
 const GYM_TREADMILL_PITCH_TILES = 2;
 
 /**
- * THE CIVIC ROOMS. Two of them stand in the amenity columns and are sized the
- * same way every other room there is - one per so many heads, floored and
- * capped - because a floor of two with eight beds is a ward and a floor of a
- * thousand with two is a queue.
- *
- * The bounds are what the budget rests on rather than the exact rates: the caps
- * below put at most 24 civic seats on any storey whatever its population, which
- * is the ceiling on everything this layer ever sets walking.
+ * THE CIVIC ROOMS. Scale beds and lounge chairs with population, capped at
+ * 24 seats per storey to bound the number of agents sent walking.
  */
 const INFIRMARY_BEDS_PER_AGENT = 25;
 const INFIRMARY_MIN_BEDS = 2;
@@ -319,11 +254,7 @@ const LOUNGE_CHAIRS_PER_AGENT = 12;
 const LOUNGE_MIN_CHAIRS = 4;
 const LOUNGE_MAX_CHAIRS = 16;
 
-/**
- * The infirmary: beds in a grid, laid out exactly as the nap room lays its
- * bags, with a clear row under every row of them. A bed is two tiles wide and
- * is LAIN ON, so the row behind it must never be the only way to reach it.
- */
+/** Agents lie on beds. Keep a clear row below each bed row for access. */
 const BED_WIDTH_TILES = 2;
 const INFIRMARY_BEDS_PER_ROW = 3;
 const INFIRMARY_BED_COL_OFFSET = 1;
@@ -332,10 +263,8 @@ const INFIRMARY_BED_PITCH_TILES = BED_WIDTH_TILES + 1;
 const INFIRMARY_BED_ROW_PITCH = 2;
 
 /**
- * The lounge: two rows of chairs facing each other across a low table, on the
- * break room's own row layout. Chairs stand at ODD column offsets on both rows,
- * which is what the width rule below leans on - a room whose door opened onto a
- * chair would sit somebody in the doorway.
+ * Two rows face each other across low tables. Keep chair offsets odd so
+ * the lounge width rule can keep the doorway clear.
  */
 const LOUNGE_CHAIR_COL_OFFSET = 1;
 const LOUNGE_CHAIR_PITCH_TILES = 2;
@@ -349,10 +278,8 @@ const CORNER_COFFEE_COL_OFFSET = 3;
 const CORNER_COOLER_COL_OFFSET = 5;
 
 /**
- * The waste bin, in the manager desk's own slot: the spare column past the
- * plant, on the desk row. Deliberately NOT the cabin's left aisle column -
- * that column is how a character gets between slot rows, and a bin standing in
- * it would wall a cabin's lower desks off from its door.
+ * Use the spare slot column past the manager's plant. A bin in the left
+ * aisle would block access from the lower desks to the door.
  */
 const BIN_COL_OFFSET = 3;
 /** The bin's throwing line: the cabin aisle two rows under it, looking up. */
@@ -365,12 +292,7 @@ const MAX_WINDOW_SPOTS = 3;
 
 // ---- Amenity sizing --------------------------------------------------- //
 
-/**
- * How many of a thing a floor of this size gets: one per `perAgent` heads,
- * never fewer than `low` and never more than `high`. Every amenity count is
- * drawn through this one function so a floor cannot end up with a room that
- * scales on a rule of its own.
- */
+/** Count partial groups too, then clamp to each amenity's limits. */
 function scaledCount(
   agents: number,
   perAgent: number,
@@ -380,12 +302,7 @@ function scaledCount(
   return Math.min(high, Math.max(low, Math.ceil(agents / perAgent)));
 }
 
-/**
- * The size and contents of one amenity, decided BEFORE anything is placed. The
- * storey's width and depth are reserved from these, and the placement pass
- * reads the same values back - a room that measured itself twice could land
- * outside the wall that was widened for it.
- */
+/** Reserve space and place furniture from one spec so rooms fit the walls. */
 interface RoomSpecBase {
   /** Written on the room's sign and carried on its record. */
   readonly name: string;
@@ -457,21 +374,12 @@ interface LoungeSpec extends RoomSpecBase {
 
 type CivicColumnSpec = InfirmarySpec | LoungeSpec;
 
-/**
- * Anything the column packer stacks. The packer reads only `cols` and `rows`,
- * which is exactly why an amenity and a civic room can share it: where a room
- * GOES is a question about its footprint, and what it is for is a question for
- * the pass that stands its furniture up.
- */
+/** Only the footprint matters for packing. Furnish rooms after placement. */
 type RoomSpec = AmenitySpec | CivicColumnSpec;
 
 /**
- * How many beds and chairs a floor of this size gets.
- *
- * EXPORTED, and the single source for every view: K2 sizes five more offices
- * from these numbers, and the first live sitting moves them in one place. The
- * bounds are the contract - two to eight beds, four to sixteen chairs - and the
- * rates inside them are a proposal.
+ * Shared across views. Rates may change within the fixed bounds of 2–8 beds
+ * and 4–16 lounge chairs per storey.
  */
 export function civicCapacityFor(agents: number): {
   readonly beds: number;
@@ -509,14 +417,11 @@ function infirmarySpecFor(agents: number): InfirmarySpec {
     name: "Infirmary",
     beds,
     cols: colsForLastFixture(lastBed),
-    // The nap room's rule, and for the nap room's reason: a clear row under
-    // every row of beds, the last of them included. It also lands the row
-    // inside the door on a clear one, whatever the bed count.
+    // Leave a clear row below each bed row, including inside the door.
     rows: ROOM_FIXTURE_ROW + bedRows * INFIRMARY_BED_ROW_PITCH + 1,
   };
 }
 
-/** Chairs split evenly between the back row and the front one, tables between. */
 function loungeChairsPerRow(chairs: number): {
   readonly back: number;
   readonly front: number;
@@ -550,10 +455,8 @@ function loungeSpecFor(agents: number): LoungeSpec {
     kind: "waiting-room",
     name: "Lounge",
     chairs,
-    // ODD, always. The door sits `ROOM_DOOR_RIGHT_OFFSET` short of the right
-    // wall and opens onto the front chair row, and the chairs on that row are
-    // at odd offsets - so an even width would put a chair in the doorway. One
-    // extra column is the whole cost of never having to special-case it.
+    // Odd width puts the door at an even offset (width minus three),
+    // clear of the odd front-row chair offsets.
     cols: fitted % 2 === 0 ? fitted + 1 : fitted,
     rows: FURNISHED_ROOM_ROWS,
   };
@@ -600,11 +503,7 @@ function cafeteriaSpecFor(agents: number): CafeteriaSpec {
   };
 }
 
-/**
- * Where each piece on the game room's table row starts, packed left to right
- * with a standing column either side of every piece. Returned as one shape so
- * the sizing pass and the placement pass can never disagree about the packing.
- */
+/** Share table and standing columns between sizing and placement. */
 interface GameTableColumns {
   readonly pingpong: number;
   readonly foosball: number | null;
@@ -649,10 +548,8 @@ function gameSpecFor(agents: number): GameSpec {
     rows: FURNISHED_ROOM_ROWS,
   };
   const tables = gameTableColumnsOf(sized);
-  // The television is the right-most thing on the wall face and its sofa
-  // stands under it, so the room has to be wide enough for both. Everything
-  // mounted on that wall arrives with a table on the row below, so a room that
-  // has only the cabinet in it is measured on the cabinet.
+  // Allow for the sofa below the TV. The dartboard arrives with foosball
+  // and the TV with chess, leaving just the cabinet on smaller floors.
   const lastMounted = sized.chess
     ? GAME_TV_COL_OFFSET + SOFA_WIDTH_TILES - 1
     : GAME_DARTBOARD_COL_OFFSET;
@@ -776,12 +673,8 @@ function gymSpecFor(agents: number): GymSpec {
 }
 
 /**
- * Which rooms this floor gets, in the order they stack down its columns.
- *
- * The cafeteria, the game room and the library are unconditional: a floor with
- * nowhere to eat, nothing to play and nothing to read is the still office all
- * of this exists to replace. The rest are earned, because a room whose whole
- * point is that several agents use it reads as abandoned on a floor of two.
+ * Stack in list order. Always offer food, games and books. Add shared
+ * spaces as the population grows so they do not stand empty.
  */
 function amenitySpecsFor(agents: number): ReadonlyArray<AmenitySpec> {
   const specs: AmenitySpec[] = [cafeteriaSpecFor(agents), gameSpecFor(agents)];
@@ -793,15 +686,9 @@ function amenitySpecsFor(agents: number): ReadonlyArray<AmenitySpec> {
 }
 
 /**
- * Every room the columns hold, in the order they stack.
- *
- * The two civic rooms are UNCONDITIONAL wherever the amenities are, at their
- * minimum on the smallest floor: an infirmary is not a reward for having enough
- * agents, it is where a crashed one goes, and a storey that sometimes had one
- * would be a storey the scene could not rely on. The LOUNGE follows the
- * cafeteria because it is the break room's neighbour on this view; the
- * INFIRMARY comes last, which puts it lowest in its column and so nearest the
- * road its kerb stands on.
+ * Include both civic rooms wherever amenities exist. Put the lounge beside
+ * the cafeteria in packing order and the infirmary last so crashed agents
+ * always have a destination that can move down to the road.
  */
 function roomSpecsFor(agents: number): ReadonlyArray<RoomSpec> {
   const [cafeteria, ...rest] = amenitySpecsFor(agents);
@@ -831,18 +718,9 @@ function stackedHeight(specs: ReadonlyArray<RoomSpec>): number {
 }
 
 /**
- * The shortest column that holds these rooms in at most TWO columns.
- *
- * Two is the cap because past it the building is wider than it is readable, so
- * a storey is DEEPENED to fit its rooms rather than widened again - which costs
- * a small floor some empty corridor along its bottom, and that is the cheaper
- * of the two.
- *
- * Every split of the list into two contiguous runs is tried and the best one
- * wins. Greedy packing at that height can only put MORE rooms in the first
- * column than the winning split did, so whatever is left is a suffix of the
- * split's second run and fits under the same ceiling - which is what makes one
- * measurement here enough for the packer below.
+ * Deepen the floor to keep it readable at most two columns wide. Try every
+ * contiguous split. At the best height, greedy packing takes at least the
+ * winning prefix, so the remaining suffix fits the second column.
  */
 function minColumnHeight(specs: ReadonlyArray<RoomSpec>): number {
   let best = stackedHeight(specs);
@@ -857,16 +735,9 @@ function minColumnHeight(specs: ReadonlyArray<RoomSpec>): number {
 }
 
 /**
- * Stacks the rooms down the reserved columns, opening a NEW column to the left
- * whenever the next one would run past the storey's last usable row. A column
- * is as wide as its widest room, so a narrow gym does not reserve a break
- * room's width for the whole storey.
- *
- * The FIRST column - the one against the right wall - has its own last row,
- * because the stairwell stands in that corner on a multi-storey building and
- * a room packed down to the corridor would have the stairs cut into its
- * bottom wall. Reserving the rows here is what keeps the two apart; the
- * stairwell is placed later and checks nothing.
+ * Stack downward, wrapping left by the widest room plus a gap. Stop the
+ * rightmost column early on multi-storey floors to protect the stairwell.
+ * The later stairs pass assumes the corner is clear.
  */
 function packAmenities(
   specs: ReadonlyArray<RoomSpec>,
@@ -893,51 +764,17 @@ function packAmenities(
 }
 
 /**
- * Drop the infirmary to the foot of its own column, so its door opens straight
- * onto the lobby row - which is the road - instead of onto a corridor
- * mid-storey.
- *
- * THIS IS WHAT MAKES THE KERB MEAN ANYTHING. The placement rule is that the
- * infirmary sits on the road side with its kerb one tile from its door, and an
- * ambulance three hundred rows from the beds it came for is not in the same
- * frame as them. Anchoring the ROOM is how that is bought here: the road stays
- * the straight lobby row, monotone in `+col` with no reversal and no vertical
- * leg, and `kerbOnRoad` lands one tile below the door by construction rather
- * than by arithmetic that happens to agree.
- *
- * It costs nothing. `localRows` is measured from the column's STACKED height,
- * which this does not change - the room moves down inside a column that was
- * already reserved for it, and the slack it leaves above is corridor either
- * way. Measured at 1, 2, 6, 12, 40, 309 and 1000 agents, and on a three-storey
- * building: the grid is identical to the packing without it, and the door sits
- * exactly one row above the road on every storey.
- *
- * It is the LAST spec in the column order, so nothing is packed below it and
- * moving it down can collide with nothing. It never moves UP.
- *
- * IN THE FIRST COLUMN OF A MULTI-STOREY BUILDING IT CLEARS THE WELL SIDEWAYS
- * RATHER THAN GIVING UP THE ROAD. The stairwell holds that column's bottom
- * corner, and this used to leave the infirmary where the packer put it - two
- * rows short of the road, with `kerbOnRoad` still taking its door's column, so
- * the kerb measured 3 on every storey but the last. That was part A's stopgap
- * outliving the contract that replaced it: the kerb PROMISES distance 1, and a
- * ward whose door cannot reach the road cannot keep that promise by arithmetic.
- *
- * So the room steps left by `STAIRS_TILES` and anchors to `lastRow` like every
- * other column. The reserved band stays for every OTHER first-column room -
- * the band exists so a room's bottom wall is not cut by the well, and a room
- * that clears the well's columns needs none of it. Nothing is packed below the
- * infirmary, which is the same argument that lets it move down at all.
- *
- * The column widens by `STAIRS_TILES` only when it has to: the infirmary is
- * usually its column's widest room, so stepping left needs `STAIRS_TILES` more
- * width than the column had. `packing.width` feeds `localCols`, so a storey
- * that needs the room grows by exactly that and no more.
+ * The infirmary door must be one tile above its kerb on the straight lobby
+ * road, which runs left to right without turns or reversals.
+ * Move the room down within the reserved height. It is packed last,
+ * so nothing lies below it. Keep any slack above as corridor.
+ * In the rightmost column, shift left by the stairwell width to reach the
+ * road without blocking the stairs. Other rooms still leave those rows
+ * free. Grow the reserved width only as needed to fit the shifted room.
  */
 function anchorInfirmaryToRoad(
   packing: AmenityPacking,
   lastRow: number,
-  firstColumnLastRow: number,
   stairsRows: number,
 ): AmenityPacking {
   let width = packing.width;
@@ -949,15 +786,11 @@ function anchorInfirmaryToRoad(
       return {
         ...placement,
         rightOffset,
-        // `Math.max` for the same reason the plain branch below compares: this
-        // anchors DOWNWARD only, and a column that already packed it lower
-        // keeps what the packer chose.
+        // Never move a room up from its packed row.
         row: Math.max(placement.row, lastRow - placement.spec.rows + 1),
       };
     }
-    const columnLastRow =
-      placement.rightOffset === 0 ? firstColumnLastRow : lastRow;
-    const row = columnLastRow - placement.spec.rows + 1;
+    const row = lastRow - placement.spec.rows + 1;
     return row > placement.row ? { ...placement, row } : placement;
   });
   return { placements, width };
@@ -973,24 +806,10 @@ interface Forest {
 }
 
 /**
- * One agent's subtree, sized as a rectangle.
- *
- * A leaf is one desk slot. An agent with children is a BLOCK: its own slot at
- * the top-left, its children's blocks packed into rows underneath, and enough
- * room around them that the whole thing can be walked. A block whose agent has
- * children becomes a POD when it is placed - drawn with a tinted floor and an
- * outline, so a sub-team reads as a region without the cabin becoming two rooms.
- *
- * Two pieces of slack are what make the packing routable, and neither is
- * decoration:
- *
- * - a GAP ROW after the lead's slot and after every pack row, so the bottom
- *   edge of any child block always touches free floor;
- * - an AISLE COLUMN down the right of every block's interior, so those gap rows
- *   are joined to each other and to the block's own opening.
- *
- * Without them a pod that filled its parent's width would seal off everything
- * below it, and the desks down there would be drawn but unreachable.
+ * A leaf occupies one slot. A lead sits above its children at top left.
+ * Outline and tint nested teams as pods without adding rooms. Keep a gap
+ * row after the lead and each pack row, joined by a right aisle to the
+ * opening, or a full-width pod would cut off the desks below.
  */
 interface BlockPlan {
   readonly agent: OfficeAgentInput;
@@ -1026,12 +845,7 @@ interface FloorBuild {
   readonly localRows: number;
   /** Row this storey's `wall-top` cap lands on in the finished plan. */
   readonly originRow: number;
-  /**
-   * This storey's column rooms - amenities and the two civic ones - already
-   * packed. Carried rather than recomputed: the width reservation and the
-   * placement read the same answer or a room lands outside the wall that was
-   * widened for it.
-   */
+  /** Place rooms from the same packing that reserved their width. */
   readonly rooms: ReadonlyArray<RoomPlacement>;
   readonly residents: number;
 }
@@ -1067,12 +881,8 @@ function shellOf(before: OfficeLayout | null): FloorShell {
 }
 
 /**
- * The canonical order over agents: creation time, ties broken by id.
- *
- * Exported because the population partition has to agree with the packing
- * about who came first - "the first-created root is HQ" and "a lineage reads
- * left to right" are the same statement read twice, and two copies of this
- * comparison drifting apart would put the HQ occupant in somebody else's room.
+ * Use creation order with ID ties for both population and packing so the
+ * first root gets the HQ cabin.
  */
 export function compareByCreation(
   left: OfficeAgentInput,
@@ -1111,13 +921,8 @@ function buildForest(agents: ReadonlyArray<OfficeAgentInput>): Forest {
 }
 
 /**
- * A stable, dependency-free spread over agent ids, for the choices the PLAN
- * makes - which outline a pod wears, which tint it starts on.
- *
- * The same FNV-1a the scene uses for its own per-agent variety, and
- * deliberately a second copy rather than a shared import: the floor plan must
- * not depend on the simulation, and one of the two changing its mixing is not
- * a reason for the other to move every desk.
+ * Keep this FNV-1a independent of the simulation so changes to scene hashing
+ * cannot reshuffle the plan's pod outlines and tints.
  */
 function hashAgentId(agentId: string): number {
   let hash = 2166136261;
@@ -1179,7 +984,7 @@ function blockPlanFor(
   }
   const perRow = Math.min(
     CABIN_MAX_SLOTS_PER_ROW,
-    Math.max(CABIN_MIN_SLOTS_PER_ROW, Math.ceil(Math.sqrt(children.length))),
+    Math.ceil(Math.sqrt(children.length)),
   );
   let contentCols = 0;
   let contentRows = 0;
@@ -1200,19 +1005,15 @@ function blockPlanFor(
     agent,
     children,
     perRow,
-    cols: Math.max(SLOT_COLS, contentCols) + BLOCK_AISLE_COLS,
+    cols: contentCols + BLOCK_AISLE_COLS,
     rows: SLOT_ROWS + BLOCK_GAP_TILES + contentRows,
     isPod: true,
   };
 }
 
 /**
- * One cabin per root, each holding its whole subtree in depth-first order.
- *
- * Reparenting can leave a cycle in the recorded lineage, which has no root to
- * be reached from. Those agents are claimed afterwards in the same canonical
- * order, each opening its own cabin - an odd floor plan rather than a hang, and
- * still every agent with a desk.
+ * Collect each root's subtree depth first. Then visit unclaimed agents in
+ * creation order so rootless cycles still get desks without looping.
  */
 function cabinPlans(
   forest: Forest,
@@ -1236,10 +1037,8 @@ function cabinPlans(
 }
 
 /**
- * Cabins tile left to right into bands, top-aligned, wrapping when the band
- * would outgrow the floor's width budget. Order is fixed by the plan list, so
- * a later agent joining a family grows that family's cabin without moving any
- * cabin that was already placed before it.
+ * Top-align cabins in plan order, wrapping left to right across bands.
+ * At a fixed width budget, later growth leaves earlier placements intact.
  */
 function placeCabins(
   plans: ReadonlyArray<CabinPlan>,
@@ -1270,12 +1069,8 @@ function placeCabins(
 }
 
 /**
- * Agents split into storeys, one per host, in host-id order with the
- * hostless group last. A storey that was there stays, with nobody on it or not.
- *
- * `null` is its OWN group rather than being folded into some arbitrary host:
- * a record that predates host binding is not evidence that it lived on the
- * alphabetically-first machine.
+ * Keep previous storeys even when empty. Sort by host ID, with hostless
+ * records last because legacy records imply no particular host.
  */
 function groupByHost(
   agents: ReadonlyArray<OfficeAgentInput>,
@@ -1351,14 +1146,9 @@ function buildFloors(
       contentRight = Math.max(contentRight, cabin.col + cabin.cols - 1);
       contentBottom = Math.max(contentBottom, cabin.row + cabin.rows - 1);
     }
-    // The amenities' footprint is reserved here rather than claimed later: they
-    // stand to the RIGHT of every cabin band, and a room fitted into leftover
-    // space would move whenever a family grew.
-    //
-    // They are not a reward for having enough agents either: a one-agent epic
-    // is exactly where an empty floor reads as broken, so the storey is widened
-    // AND deepened to fit its rooms whatever the cabins came to. Only the
-    // EMPTY-epic room opts out - it has no floor to furnish.
+    // Reserve width and depth right of the cabins so growing families cannot
+    // crowd out amenities. Even one resident needs them. Retain rooms when
+    // a previously occupied floor empties.
     const specs = residents === 0 ? [] : roomSpecsFor(residents);
     const localRows =
       residents === 0
@@ -1366,16 +1156,11 @@ function buildFloors(
         : Math.max(
             had?.rows ?? 0,
             contentBottom + BUILDING_BOTTOM_MARGIN_TILES,
-            // The cap, the wall face, the rooms, and the corridor row the
-            // lowest room's door opens onto - plus the stairwell's rows, which
-            // the first column cannot use, so it still holds what the height
-            // was measured for.
+            // Include top walls, lobby and bottom wall. Add stair rows so
+            // the rightmost column still fits the measured stack.
             BUILDING_TOP_WALL_ROWS + minColumnHeight(specs) + 2 + stairsRows,
           );
-    // The lowest room's bottom wall must sit ABOVE the lobby row, or its door
-    // would open onto the storey's outer wall: the last row a room may
-    // occupy is the one over the corridor, which is what the height floor
-    // above was measured for.
+    // Keep room doors above the lobby so they open onto walkable floor.
     const lastRoomRow = originRow + localRows - 3;
     const packing = anchorInfirmaryToRoad(
       packAmenities(
@@ -1385,7 +1170,6 @@ function buildFloors(
         lastRoomRow - stairsRows,
       ),
       lastRoomRow,
-      lastRoomRow - stairsRows,
       stairsRows,
     );
     const localCols =
@@ -1463,15 +1247,8 @@ function blockCabinWalls(walkable: boolean[][], room: PlacedRoom): void {
 }
 
 /**
- * Standing room at the counter, nearest first.
- *
- * The BELL is at the counter's right end, so the queue forms on that side and
- * only spreads left once the right has run out - somebody waiting for
- * attention stands where the attention is.
- *
- * Only tiles that are actually walkable survive, so a floor whose cabins come
- * down close to the lobby simply offers fewer places to wait rather than
- * queueing people into a wall.
+ * Prefer walkable tiles near the right-hand bell, spreading right before
+ * left at each distance. Tight quarters can shorten the queue.
  */
 function receptionQueueTiles(
   walkable: ReadonlyArray<ReadonlyArray<boolean>>,
@@ -1502,11 +1279,6 @@ function receptionQueueTiles(
     if (!walkable[tile.row][tile.col]) continue;
     if (tile.col === doorTile.col && tile.row === doorTile.row) continue;
     if (tile.col === lobbyTile.col && tile.row === lobbyTile.row) continue;
-    if (
-      tiles.some((chosen) => chosen.col === tile.col && chosen.row === tile.row)
-    ) {
-      continue;
-    }
     tiles.push(tile);
   }
   return tiles;
@@ -1538,14 +1310,8 @@ function placeStairwell(args: {
 // ---- What the packing produces --------------------------------------- //
 
 /*
- * The packing makes GEOMETRY. The identities the contract puts on a layout -
- * seat ids, floor and room ownership, spot anchors, corridors, signs - are
- * added afterwards by the decoration at the foot of this file, from exactly
- * the answers the scene derives for itself today.
- *
- * They are separated because the packing is what must not move: the split
- * keeps "where things are" one body of code with one test, and makes the new
- * vocabulary a pass over its output rather than an edit inside it.
+ * Keep packing independent of decoration. Adding identities, ownership,
+ * anchors, corridors and signs must not change the geometry.
  */
 
 /** A desk, as packed. The decoration gives it an identity and an owner. */
@@ -1592,9 +1358,8 @@ interface PlacedFloor {
   readonly amenities: ReadonlyArray<OfficeAmenity>;
   readonly civic: ReadonlyArray<OfficeCivicRoom>;
   /**
-   * The beds and chairs inside this storey's civic rooms. They join
-   * `OfficeLayout.seats` with every other seat, which is the whole reason the
-   * seat book, `locate`, hit-testing and the culling index need no new path.
+   * Merge civic seats into OfficeLayout.seats so claims, locate, hit tests
+   * and culling all use the same registry.
    */
   readonly civicSeats: ReadonlyArray<OfficeSeat>;
   readonly road: OfficeRoad;
@@ -1602,12 +1367,7 @@ interface PlacedFloor {
 
 // ---- Fitting out a storey -------------------------------------------- //
 
-/**
- * The mutable half of the plan, threaded through every fitting-out pass. Props
- * and walkability move together: nearly everything placed on a floor is a thing
- * you cannot walk through, and keeping the two in one value is what stops a
- * prop from being drawn over a tile agents still route across.
- */
+/** Update props and walkability together so routes avoid solid furniture. */
 interface PlanContext {
   readonly cols: number;
   readonly rows: number;
@@ -1647,11 +1407,7 @@ function addBlockingProp(context: PlanContext, prop: OfficeProp): void {
   blockPlanTile(context, prop.tile);
 }
 
-/**
- * Every tile a walker can get to from `start`. One flood per storey answers the
- * question every errand spot has to pass - a spot behind a wall is a spot the
- * scene would send someone to and never see them arrive.
- */
+/** One flood per storey excludes unreachable errand destinations. */
 function reachableFrom(
   context: PlanContext,
   start: OfficeTilePos,
@@ -1684,11 +1440,8 @@ function reachableFrom(
 }
 
 /**
- * One amenity as PLACED: the spec that sized it, its outer bounds, its single
- * door and the tile its name sign hangs on. Every fixture inside it is derived
- * from the spec and these bounds on demand rather than stored, so the pass that
- * stands the furniture up and the pass that lays the errand spots over it can
- * only ever be reading the same arithmetic.
+ * Derive fixtures and their errand spots from the same spec and bounds
+ * so both passes agree on the geometry.
  */
 interface RoomPlan {
   readonly spec: RoomSpec;
@@ -1697,12 +1450,10 @@ interface RoomPlan {
   readonly signTile: OfficeTilePos;
 }
 
-/** A placed room that is an AMENITY: the same plan, narrowed by its spec. */
 interface AmenityPlan extends RoomPlan {
   readonly spec: AmenitySpec;
 }
 
-/** A placed room that is CIVIC: the infirmary or the lounge. */
 interface CivicPlan extends RoomPlan {
   readonly spec: CivicColumnSpec;
 }
@@ -1715,23 +1466,15 @@ function isAmenityPlan(plan: RoomPlan): plan is AmenityPlan {
   return !isCivicPlan(plan);
 }
 
-/**
- * The corner fittings a floor with no amenities keeps instead.
- *
- * Reachable only by the EMPTY-epic room now that every furnished storey is
- * widened to fit its rooms. Kept for exactly that case: a room with no agents
- * still wants something in the corner, and it has no cabins to widen around.
- */
+/** Furnish the empty floor's corner even though it has no amenity rooms. */
 interface CornerFittings {
   readonly coffeeTile: OfficeTilePos;
-  readonly coolerTile: OfficeTilePos | null;
+  readonly coolerTile: OfficeTilePos;
 }
 
 /**
- * Turns a packed placement into real tiles, once the building's final width is
- * known. Rooms hug the RIGHT interior edge, so the offset the packer recorded
- * is measured from there rather than from the storey's own width - a narrow
- * storey in a tall building still lines its rooms up with everyone else's.
+ * Measure from the building's final right interior edge so narrower storeys
+ * align with the rest.
  */
 function planRoom(placement: RoomPlacement, cols: number): RoomPlan {
   const { spec } = placement;
@@ -1880,11 +1623,7 @@ interface CivicSeatTile {
   readonly facing: OfficeFacing;
 }
 
-/**
- * Beds in rows along the back of the infirmary, laid exactly as the nap room
- * lays its bags. Somebody in one lies with their head to the wall, so the
- * facing is `down` - the same way the bed sprite is drawn.
- */
+/** Face down to match the bed sprite, head toward the back wall. */
 function infirmaryBedTiles(
   spec: InfirmarySpec,
   bounds: OfficeTileRect,
@@ -1912,12 +1651,8 @@ function infirmaryBedTiles(
 }
 
 /**
- * Two rows of chairs looking at each other across the low table: the back row
- * on the fixture row facing down, the front row on the seat row facing up.
- *
- * BACK ROW FIRST, and the order is the seat order: a floor that seats its
- * waiting agents in arrival order seats them along one wall before it starts
- * the other, which reads as a room filling up rather than as a room dealt out.
+ * Face the rows across the tables. List the back row first so assigning
+ * seats in arrival order fills one row before the other.
  */
 function loungeChairTiles(
   spec: LoungeSpec,
@@ -1958,10 +1693,8 @@ function loungeTableTiles(
 }
 
 /**
- * A walled room's own ring and its door, shared by every amenity. Mirrors a
- * cabin's - cap, wall face, sides, one walkable door - so the scene can paint
- * any of them with the same two sprites. The garden's hedge is the same ring;
- * only the sprite the scene reaches for differs.
+ * Use the cabin ring and single door so the scene can reuse its wall
+ * sprites. The garden substitutes a hedge with the same footprint.
  */
 function buildRoomShell(
   context: PlanContext,
@@ -2002,19 +1735,13 @@ function addWideProp(
 }
 
 /**
- * Furniture a character stands or lies ON rather than beside: a sleeping bag,
- * an armchair, a treadmill. Its tile stays WALKABLE, because the errand spot is
- * that same tile - a spot the grid calls solid is a spot the flood cannot
- * reach and `addSpot` refuses outright.
- *
- * Two agents never share one, because the scene claims a spot's tile for as
- * long as its errand lasts.
+ * Keep the occupied tile walkable or the flood will exclude it. The scene
+ * reserves it for one agent for the duration of the errand.
  */
 function addOccupiableProp(context: PlanContext, prop: OfficeProp): void {
   context.props.push(prop);
 }
 
-/** The break room's fittings: the machines on the back wall, tables to eat at. */
 function buildCafeteria(
   context: PlanContext,
   spec: CafeteriaSpec,
@@ -2050,11 +1777,6 @@ function buildCafeteria(
   }
 }
 
-/**
- * The game room's fittings. The cabinet and the ping-pong table are always
- * there; the foosball table, the dartboard, the chess table and the television
- * arrive with the floor's population.
- */
 function buildGameRoom(
   context: PlanContext,
   spec: GameSpec,
@@ -2117,7 +1839,6 @@ function buildNapRoom(
   }
 }
 
-/** Bookcases along the back wall, armchairs out in front of them. */
 function buildLibrary(
   context: PlanContext,
   spec: LibrarySpec,
@@ -2131,7 +1852,6 @@ function buildLibrary(
   }
 }
 
-/** Trees along the back of the garden, benches to sit on in front of them. */
 function buildGarden(
   context: PlanContext,
   spec: GardenSpec,
@@ -2157,26 +1877,16 @@ function buildGym(
 }
 
 /**
- * A civic room's ring and the furniture that is NOT a seat.
- *
- * The beds and the lounge chairs are deliberately absent: they are seats, and a
- * seat's own furniture is drawn by the painter from `layout.seats`, the way
- * every reserve desk on every other view already is. Standing them up as props
- * here as well would draw each one twice and would put a seat's art somewhere
- * the per-seat budget cannot see it.
- *
- * Their TILES stay open all the same, which is the half the plan does own: a
- * bed is lain on and a chair is sat in, so the tile a seat's occupant ends up
- * on has to be one the floor can route to. Nobody strolls through a civic room
- * - it owns no errand spots, and `corridorTilesOf` cuts its bounds out of the
- * stroll tiles - so leaving the grid open there costs nothing.
+ * The seat painter draws beds and chairs from layout.seats. Props would
+ * duplicate them and bypass the seat budget. Leave their tiles open for
+ * occupants to reach. Civic rooms have no errands and corridorTilesOf
+ * excludes them from strolls.
  */
 function buildCivicRoom(context: PlanContext, plan: CivicPlan): void {
   buildRoomShell(context, plan.bounds, plan.doorTile);
   const { spec } = plan;
   if (spec.kind === "infirmary") {
-    // The cross over the door tells the room apart from the nap room at a
-    // glance, which is the whole job of a two-tile sign nobody can read yet.
+    // The cross distinguishes the infirmary from the nap room at a glance.
     addBlockingProp(context, {
       sprite: { name: "cross-sign" },
       tile: {
@@ -2186,15 +1896,13 @@ function buildCivicRoom(context: PlanContext, plan: CivicPlan): void {
     });
     return;
   }
-  // The table is furniture you sit AROUND, so it blocks like a cafe table -
-  // and the gaps its pitch leaves are what keep the aisle row joined to the
-  // seat row, and so to the door.
+  // Leave gaps between solid tables to connect the aisle and seat rows
+  // to the door.
   for (const tile of loungeTableTiles(spec, plan.bounds)) {
     addWideProp(context, "low-table", tile, LOW_TABLE_WIDTH_TILES);
   }
 }
 
-/** The ring every amenity wears, and then whatever that kind stands inside it. */
 function buildAmenity(context: PlanContext, plan: AmenityPlan): void {
   buildRoomShell(context, plan.bounds, plan.doorTile);
   const { spec } = plan;
@@ -2206,11 +1914,7 @@ function buildAmenity(context: PlanContext, plan: AmenityPlan): void {
   else buildGym(context, spec, plan.bounds);
 }
 
-/**
- * What a floor with no room for a cafeteria gets: the machine in the corner it
- * always stood in, and the cooler two columns along so the pair still has an
- * aisle tile each to be used from.
- */
+/** Space the machines two columns apart so each has aisle access. */
 function buildCornerFittings(
   context: PlanContext,
   build: FloorBuild,
@@ -2225,7 +1929,6 @@ function buildCornerFittings(
     tile: coffeeTile,
   });
   const coolerCol = context.cols - CORNER_COOLER_COL_OFFSET;
-  if (coolerCol <= 0) return { coffeeTile, coolerTile: null };
   const coolerTile: OfficeTilePos = { col: coolerCol, row };
   addBlockingProp(context, {
     sprite: { name: "water-cooler" },
@@ -2251,11 +1954,7 @@ interface ErrandSpotRequest {
   readonly lobbyTile: OfficeTilePos;
   readonly blocked: ReadonlySet<string>;
   readonly amenities: ReadonlyArray<AmenityPlan>;
-  /**
-   * The storey's civic rooms. Present ONLY so that no errand spot lands inside
-   * one: a civic room is somewhere a status sends you, never somewhere an idle
-   * agent wanders to, so it contributes no spots of its own.
-   */
+  /** Exclude civic rooms from idle errands. Only status sends agents there. */
   readonly civic: ReadonlyArray<CivicPlan>;
   readonly corner: CornerFittings | null;
   readonly rooms: ReadonlyArray<PlacedRoom>;
@@ -2263,9 +1962,8 @@ interface ErrandSpotRequest {
 }
 
 /**
- * Records one spot, or refuses it. Every refusal is a case that would otherwise
- * become a character standing in a wall, on a desk, or in the queue somebody
- * else is waiting in.
+ * The flood covers only walkable tiles and stays valid while placing spots.
+ * Also exclude reserved tiles and earlier spots to prevent collisions.
  */
 function addSpot(
   builder: SpotBuilder,
@@ -2273,10 +1971,6 @@ function addSpot(
   tile: OfficeTilePos,
   facing: OfficeFacing,
 ): boolean {
-  const { context } = builder;
-  if (tile.row < 0 || tile.row >= context.rows) return false;
-  if (tile.col < 0 || tile.col >= context.cols) return false;
-  if (!context.walkable[tile.row][tile.col]) return false;
   const key = tileKey(tile);
   if (builder.used.has(key)) return false;
   if (builder.blocked.has(key)) return false;
@@ -2298,8 +1992,7 @@ function addCafeteriaSpots(
     { col: bounds.col + CAFETERIA_COFFEE_COL_OFFSET, row: aisleRow },
     "up",
   );
-  // TWO cooler spots, side by side and turned toward each other: a water cooler
-  // is where two people talk, and a single spot can only ever hold a monologue.
+  // Face the two cooler spots toward each other for conversation.
   const coolerCol = bounds.col + CAFETERIA_COOLER_COL_OFFSET;
   addSpot(builder, "cooler", { col: coolerCol, row: aisleRow }, "right");
   addSpot(builder, "cooler", { col: coolerCol + 1, row: aisleRow }, "left");
@@ -2319,9 +2012,8 @@ function addCafeteriaSpots(
       );
     }
   }
-  // One seat per sofa tile, on the aisle in front of it. The facing looks AT
-  // the sofa, as every spot's does; the scene turns whoever sits down back
-  // toward the room, which is the way a person on a sofa actually faces.
+  // Use one aisle seat per sofa tile. Face the sofa on approach, then let
+  // the scene turn the seated agent toward the room.
   for (const sofa of cafeteriaSofaTiles(spec, bounds)) {
     for (let offset = 0; offset < SOFA_WIDTH_TILES; offset += 1) {
       addSpot(builder, "sofa", { col: sofa.col + offset, row: aisleRow }, "up");
@@ -2329,12 +2021,7 @@ function addCafeteriaSpots(
   }
 }
 
-/**
- * The two standing columns either side of a piece on the game room's table row,
- * turned toward EACH OTHER rather than toward the table - the same arrangement
- * the cooler pair uses, and for the same reason: these are the errands that are
- * two people rather than one.
- */
+/** Face the two players toward each other across their table. */
 function addFacingPair(
   builder: SpotBuilder,
   kind: OfficeErrandSpot["kind"],
@@ -2373,8 +2060,7 @@ function addGameRoomSpots(
       { col: bounds.col + foosball, row: tableRow },
       FOOSBALL_WIDTH_TILES,
     );
-    // The throwing line, back from the board and looking up at it - the same
-    // shape as a cabin's bin, so one toss reads like the other.
+    // Match the bin throw, two rows back and facing up.
     addSpot(
       builder,
       "darts",
@@ -2404,11 +2090,7 @@ function addGameRoomSpots(
   }
 }
 
-/**
- * A spot ON the fixture itself - the bag you lie on, the chair you read in, the
- * treadmill you walk on. The tile is the furniture, so the facing is where the
- * occupant ends up looking rather than what it is looking at.
- */
+/** On the fixture itself, facing describes the occupant's final direction. */
 function addOccupiedSpots(
   builder: SpotBuilder,
   kind: OfficeErrandSpot["kind"],
@@ -2447,7 +2129,6 @@ function addGardenSpots(
   }
 }
 
-/** Whatever this kind of room gives an idle agent to do, once it is standing. */
 function addAmenitySpots(builder: SpotBuilder, plan: AmenityPlan): void {
   const { spec, bounds } = plan;
   if (spec.kind === "cafeteria") addCafeteriaSpots(builder, spec, bounds);
@@ -2475,7 +2156,6 @@ function addCornerSpots(builder: SpotBuilder, corner: CornerFittings): void {
     "up",
   );
   const cooler = corner.coolerTile;
-  if (cooler === null) return;
   addSpot(builder, "cooler", { col: cooler.col, row: cooler.row + 1 }, "right");
   addSpot(
     builder,
@@ -2510,10 +2190,8 @@ function addWallSpots(builder: SpotBuilder, build: FloorBuild): void {
 }
 
 /**
- * Two spots per cabin plant, stacked under it. The near one is where you stand
- * to WATER it, close enough that a can held at the hand reaches the leaves; the
- * far one is the older errand of simply standing and looking at it, moved a row
- * back so the two can never be the same tile.
+ * Water from one row below so the can reaches the leaves. Stand one row
+ * farther back to look without taking the watering spot.
  */
 function addPlantSpots(builder: SpotBuilder, build: FloorBuild): void {
   const top = build.originRow;
@@ -2536,7 +2214,6 @@ function addPlantSpots(builder: SpotBuilder, build: FloorBuild): void {
   }
 }
 
-/** One throwing line per cabin bin: the aisle two rows under it, looking up. */
 function addBinSpots(builder: SpotBuilder, build: FloorBuild): void {
   const top = build.originRow;
   const bottom = top + build.localRows - 1;
@@ -2553,9 +2230,8 @@ function addBinSpots(builder: SpotBuilder, build: FloorBuild): void {
 }
 
 /**
- * The corridor tile directly outside each cabin's door, looking in. A peek is
- * paid to SOMEBODY ELSE'S room - the scene is what refuses an agent its own
- * doorway, because the plan does not know who is idle.
+ * Look in from outside the door. The scene knows which agent is idle and
+ * excludes that agent's own cabin.
  */
 function addPeekSpots(
   builder: SpotBuilder,
@@ -2572,9 +2248,8 @@ function addPeekSpots(
 }
 
 /**
- * Beside the stairwell, looking at it. Only a stacked building has one, so a
- * single-floor epic simply offers no such spot - which is what makes the errand
- * multi-floor-only without the scene having to count storeys.
+ * Only stacked buildings offer this errand, so the scene need not count
+ * storeys.
  */
 function addStairsSpot(
   builder: SpotBuilder,
@@ -2592,11 +2267,7 @@ function addStairsSpot(
   }
 }
 
-/**
- * A handful of places to simply stand, sampled evenly across the floor's
- * columns. Column-major order is what makes "evenly spaced index" mean "spread
- * left to right" rather than "four tiles of the same corridor".
- */
+/** Sample in column order to spread spots across the floor. */
 function addCorridorSpots(
   builder: SpotBuilder,
   request: ErrandSpotRequest,
@@ -2607,16 +2278,12 @@ function addCorridorSpots(
   const candidates: OfficeTilePos[] = [];
   for (let col = 1; col < context.cols - 1; col += 1) {
     for (let row = firstRow; row < lobbyRow; row += 1) {
-      if (!context.walkable[row][col]) continue;
       const tile: OfficeTilePos = { col, row };
       const key = tileKey(tile);
       if (builder.used.has(key) || builder.blocked.has(key)) continue;
       if (!builder.reachable.has(key)) continue;
       if (request.rooms.some((room) => withinRect(room.bounds, tile))) continue;
-      // Inside an amenity you are AT that amenity; a corridor spot in the nap
-      // room would have somebody standing between the beds doing nothing. A
-      // civic room is worse than pointless: an idle agent loitering in the
-      // infirmary is the one reading the layer exists to prevent.
+      // Keep idle agents out of rooms reserved for errands or status.
       if (request.amenities.some((plan) => withinRect(plan.bounds, tile))) {
         continue;
       }
@@ -2624,7 +2291,6 @@ function addCorridorSpots(
       candidates.push(tile);
     }
   }
-  if (candidates.length === 0) return;
   const wanted = Math.min(MAX_CORRIDOR_SPOTS, candidates.length);
   const span = candidates.length - 1;
   for (let index = 0; index < wanted; index += 1) {
@@ -2660,27 +2326,16 @@ function errandSpotsFor(request: ErrandSpotRequest): ReadonlyArray<PlacedSpot> {
 
 // ---- Assembly --------------------------------------------------------- //
 
-/**
- * Everything one recursive walk produces: a desk per agent and a pod per agent
- * that has children.
- */
+/** Place a desk per agent and outline non-leaf children as pods. */
 interface PlacedBlocks {
   readonly desks: Map<string, PlacedDesk>;
   readonly pods: OfficePod[];
 }
 
 /**
- * Which outline a lead's child pods wear, and which tint they take.
- *
- * STYLE round-robins from a seeded start, so the first three pods under one
- * lead are always three different outlines - with three styles that is the most
- * that can be promised, and promising it for the first two only would be
- * weaker for no gain. It deliberately does NOT exclude the parent's style: with
- * one excluded there would be two left, and three siblings could not all
- * differ.
- *
- * TINT is what keeps nesting legible instead, alternating every level so a pod
- * inside a pod never shares its parent's floor.
+ * Cycle from a seeded style so the first three sibling pods differ.
+ * Excluding the parent's outline would leave only two styles. Alternate
+ * tints by depth to distinguish nested pods from their parents.
  */
 function podStyleAt(
   leadId: string,
@@ -2705,9 +2360,8 @@ interface PlaceBlockRequest {
 }
 
 /**
- * Walks one block into desks and pods. The lead takes the slot at the top-left
- * of its own interior; its children pack into rows underneath, each pod inset by
- * its outline so the ring has a tile of its own to sit on.
+ * Pack children below the top-left lead, insetting each pod by its outline
+ * so the ring has its own tiles.
  */
 function placeBlock(request: PlaceBlockRequest, out: PlacedBlocks): void {
   const { block, tile, depth, rootId } = request;
@@ -2833,14 +2487,9 @@ function addManagerPlants(
 }
 
 /**
- * One bin per cabin, in the manager's own slot: the spare column past the
- * plant, on the desk row. Every slot is five wide whether or not it holds a
- * plant, so that column exists in every cabin - and taking it leaves the
- * slot's LAST column free, which is the one a character uses to get between
- * slot rows when the cabin's left aisle is busy.
- *
- * Skipped where the tile is already spoken for, so a bin can never be the
- * thing that walls a desk off from its door.
+ * Put one bin past the plant in each manager's five-column slot. Keep the
+ * last column open as an alternate aisle. Skip occupied tiles to avoid
+ * blocking access to the door.
  */
 function addCabinBins(
   context: PlanContext,
@@ -2859,13 +2508,8 @@ function addCabinBins(
 }
 
 /**
- * A pod's outline: the ring of tiles around its interior, blocked so the region
- * reads as bounded, with ONE opening in the bottom edge on the interior's own
- * aisle column - which is the column every gap row inside the pod already runs
- * into, and the tile below it is the parent's gap row.
- *
- * The plate's tile is part of the ring and stays blocked; a plate is furniture
- * on the boundary, not a way in.
+ * Open the bottom of the ring on the aisle joining the pod's gap rows to
+ * the parent's gap. The plate stays blocked as part of the boundary.
  */
 function podOpeningOf(pod: OfficePod): OfficeTilePos {
   return {
@@ -2900,19 +2544,10 @@ function blockPodOutlines(
 }
 
 /**
- * Blocks every surviving pod's outline, after dropping any pod the cabin door
- * cannot reach the inside of - such a pod is emitted as plain slots instead, so
- * its desks stay part of the cabin rather than sitting behind a sealed wall.
- *
- * The packing is built not to produce one: every pod's opening sits on the
- * aisle its own gap rows run into, and the tile beyond it is the parent's gap
- * row. So this is the check that SAYS so rather than a case anyone has seen -
- * and it is worth its cost because the alternative failure is invisible on a
- * small epic and silently strands a whole sub-team on a large one.
- *
- * Each round tests on a COPY of the grid: a ring that has to come back off
- * cannot be un-blocked in place without also un-blocking whatever else shares
- * those tiles.
+ * Verify that each opening is reachable from the cabin door so a sealed
+ * pod cannot strand a team. Drop unreachable rings but keep their desks.
+ * Try each round on a copy. Undoing a ring in place could also unblock
+ * other obstacles on those tiles.
  */
 function resolvePods(context: PlanContext, rooms: PlacedRoom[]): void {
   for (;;) {
@@ -2947,7 +2582,6 @@ interface FloorFitRequest {
   readonly doorCol: number;
   readonly multiFloor: boolean;
   readonly rooms: ReadonlyArray<PlacedRoom>;
-  /** This storey's index in the stack; a civic room's id is built from it. */
   readonly floorIndex: number;
 }
 
@@ -2979,13 +2613,8 @@ function addWallFittings(
 }
 
 /**
- * `<host>/civic/<kind>`; `SEAT_ID_NONE` stands in for the host a floor does not
- * have.
- *
- * NO FLOOR ORDINAL. A floor's index is its position in the partition's host-id
- * ordering, so a host arriving lexically earlier would rename every later
- * floor's civic rooms and seats, and the book would drop the claims held in
- * them. A host owns one room of each kind, so the two together name it.
+ * Host and kind identify a civic room. Use SEAT_ID_NONE for a missing host.
+ * A floor index would change when an earlier host joins, losing seat claims.
  */
 function civicRoomIdOf(hostId: string | null, kind: OfficeCivicKind): string {
   return [hostId ?? SEAT_ID_NONE, "civic", kind].join("/");
@@ -3006,13 +2635,8 @@ interface CivicRoomRequest {
 }
 
 /**
- * A packed civic room, as the contract carries it: its record, and one seat per
- * bed or chair.
- *
- * The seat ids are `"<roomId>/<i>"` in the order the furniture was laid, which
- * makes them stable for the same reason a desk's id is - the room is a function
- * of the storey's agent count, and the n-th bed keeps its number whatever else
- * moves.
+ * Number beds and chairs within each room in placement order so the nth
+ * seat keeps its ID when other furniture moves.
  */
 function buildCivicRecord(request: CivicRoomRequest): CivicBuild {
   const { floorIndex, hostId, plan, road } = request;
@@ -3052,17 +2676,10 @@ function buildCivicRecord(request: CivicRoomRequest): CivicBuild {
       name: spec.name,
       seatIds: seats.map((seat) => seat.seatId),
       floorIndex,
-      // WALLED, because `buildCivicRoom` gives every room this builder serves a
-      // shell - `buildRoomShell` on the same bounds, walls and door - before the
-      // record is made. The shell is why the bounds are 10x9 and 17x7 here
-      // rather than the size of the furniture inside them.
+      // Use the full shell built by buildCivicRoom, walls included.
       enclosure: "walled",
-      // Nothing drives to the lounge, so it names no kerb. The infirmary
-      // stops a vehicle at the road tile its door opens ONTO - the row below
-      // its own bottom wall, because `anchorInfirmaryToRoad` put the room at
-      // the foot of its column for exactly this reason. One tile from the
-      // door, as the placement rule asks, rather than one column of the road
-      // that happens to share its col.
+      // Vehicles skip the lounge. anchorInfirmaryToRoad places the
+      // infirmary door one tile above the road in the kerb's column.
       kerbTile:
         spec.kind === "infirmary" ? kerbOnRoad(road, plan.doorTile.col) : null,
     },
@@ -3070,36 +2687,18 @@ function buildCivicRecord(request: CivicRoomRequest): CivicBuild {
   };
 }
 
-/**
- * The road tile a room at this column stops a vehicle on.
- *
- * The road spans the storey, so the tile in the door's own column is always one
- * of its own - and on this floor that tile is straight down the aisle the door
- * opens onto, which is as close as a kerb can be to a door that is in a wall.
- */
+/** The road spans the full floor, so the kerb shares the door's column. */
 function kerbOnRoad(road: OfficeRoad, col: number): OfficeTilePos {
   const found = road.tiles.find((tile) => tile.col === col);
   return found ?? road.entryTile;
 }
 
 /**
- * The lane along the building's front: the lobby row, end to end.
- *
- * It is the one row of a Floor storey that IS outside everything - the way in,
- * the counter, and the doors of every room in the bottom of a column all open
- * onto it - so it is where a vehicle would pull up. Drawn, never searched: the
- * counter standing on it is furniture a vehicle passes, not a wall it routes
- * around.
- *
- * THE STAIRWELL IS THE SECOND SUCH THING, and it is deliberate that the lane
- * runs under it. On a multi-storey building the well's footprint covers the
- * lobby row at its last two columns, so the road's final tiles before the exit
- * are the well's own - measured at every size, always exactly two, always
- * immediately before `exitTile`. The lane stays end to end anyway: those tiles
- * are already unwalkable, the road consults no layer that knows about them,
- * and a vehicle crosses them in a third of a second. Ending the lane one tile
- * early instead would make a van vanish mid-row, which is a glitch where
- * driving under the stairs is a shrug. Do not shorten the road to "fix" this.
+ * Draw the lane along the entire lobby row where vehicles can reach the
+ * entrance, counter and doors at the foot of the columns. Vehicles ignore
+ * walking obstacles such as the counter. In stacked buildings they pass
+ * under the stairs for the two tiles before the exit, about a third of a
+ * second. Ending the lane early would make vehicles disappear mid-row.
  */
 function roadAlongLobby(cols: number, row: number): OfficeRoad {
   const tiles: OfficeTilePos[] = [];
@@ -3120,8 +2719,6 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
   const road = roadAlongLobby(context.cols, lobbyTile.row);
 
   const clockTile = addWallFittings(context, build.originRow + 1);
-  // The rooms were sized and packed with the storey; all that is left here is
-  // to turn each slot into tiles and stand its furniture up.
   const placed = build.rooms.map((placement) =>
     planRoom(placement, context.cols),
   );
@@ -3150,10 +2747,8 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
     lobbyTile,
   );
 
-  // Decorative only: nobody walks between floors, so the stairwell is a
-  // reminder that the building has more than one - never a route. It is FLOOR
-  // rather than furniture, so it carries no prop entry: the scene paints it
-  // with the floor layer, from this top-left tile.
+  // Stairs show a stacked building without connecting floors. The scene
+  // paints them from this top-left tile as floor tiles, never props.
   const stairsTile = request.multiFloor
     ? placeStairwell({
         cols: context.cols,
@@ -3162,14 +2757,12 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
         blockTile: (tile) => blockPlanTile(context, tile),
       })
     : null;
-  // The rug is the one prop a character may stand on - it marks the lobby.
+  // Mark the lobby with a walkable rug.
   context.props.push({ sprite: { name: "rug" }, tile: lobbyTile });
 
-  // The records door, in the outer wall beside the entrance and on the far
-  // side from the counter, so the way out and the way to the archive are never
-  // the same walk. Walkable like the entrance it stands beside: an archived
-  // agent walks INTO it, and the row below is the next storey's wall face, so
-  // punching it through joins nothing.
+  // Keep the archive across the entrance from reception for a separate
+  // approach. Agents walk into its door. The next storey's wall face below
+  // prevents travel between floors.
   const archiveCol = Math.min(
     doorCol + RECEPTION_WIDTH_TILES,
     context.cols - 2,
@@ -3191,11 +2784,8 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
   );
   const civic: ReadonlyArray<OfficeCivicRoom> = [
     ...civicBuilds.map((entry) => entry.room),
-    // THE HELP DESK IS THE RECEPTION. It takes a record of its own so that
-    // its name, its sign and its kerb come from the same place as the other
-    // three rooms' do; the counter, the queue tiles and the queue's facing are
-    // untouched, and it carries no seats because standing at a counter is not
-    // sitting down.
+    // Reception has a civic record for its name, sign and kerb. Keep the
+    // existing counter and queue. People stand here so it needs no seats.
     {
       civicRoomId: civicRoomIdOf(build.hostId, "help-desk"),
       kind: "help-desk",
@@ -3205,31 +2795,17 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
         cols: RECEPTION_WIDTH_TILES,
         rows: 2,
       },
-      // Where somebody steps up to the counter: the tile above the BELL END,
-      // directly over the kerb below it. A civic room's door and its kerb are
-      // a pair - K2's shared adjacency case asserts Manhattan distance 1 - and
-      // the counter's left end measured 3 from the bell the kerb sits on. The
-      // bell end is the one tile of this counter that is not the counter
-      // itself, so the door belongs there and the kerb was always right.
-      //
-      // Both columns are the SAME clamped expression on purpose: clamping one
-      // and not the other puts them back out of step on a floor narrow enough
-      // for the clamp to bite.
-      //
-      // At one and two agents this tile is not walkable - but neither was the
-      // left end it replaces, because at those sizes NO tile above the counter
-      // is walkable and the queue stands beside it on the counter's own row
-      // instead. The move is distance 3 -> 1 at every size and a regression at
-      // none.
+      // Put the door directly above the bell kerb for Manhattan distance
+      // one. Use the same clamped column for both. On one- and two-agent
+      // floors the tiles above the counter can be blocked, so the queue
+      // can form beside it instead.
       doorTile: { col: helpDeskBellCol, row: receptionTile.row - 1 },
       signTile: receptionTile,
       name: "Front desk",
       seatIds: [],
       floorIndex,
-      // OPEN: these bounds are the RECEPTION COUNTER, a piece of furniture
-      // standing in the lobby. Its tiles are blocked because a counter is
-      // solid, and a painter that read that as a wall would box in the one
-      // room in the layer whose whole point is that you can walk up to it.
+      // The counter blocks movement as furniture. Drawing walls around it
+      // would close off access.
       enclosure: "open",
       // One tile past the counter's right end - the bell end, where the queue
       // forms - rather than on the counter itself.
@@ -3240,18 +2816,11 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
       kind: "archive",
       bounds: { col: archiveDoor.col, row: archiveDoor.row, cols: 1, rows: 1 },
       doorTile: archiveDoor,
-      // ONE TILE RIGHT OF THE DOOR, which is a SCREEN-space anchor and not a
-      // tile-space one. Centred over the door - one tile left - the plate landed
-      // 9.8 pixels inside the front desk's at office zoom: its own row is the
-      // last row of the layout at every size, so there is no row below to move
-      // to, and the front desk's plate is one row up and four columns left.
-      //
-      // The overflow that puts them there is the LADDER WORKING, not a fault to
-      // truncate away: the word is a civic plate's floor, so "Front desk"
-      // measures 76 pixels on the three tiles this floor gives it - 33.6 at 0.7
-      // - and is drawn in full regardless. Placement is the half that has to
-      // give, and this is that placement. One column left of here clears by 1.4
-      // pixels, which is one character of that name away from failing again.
+      // Shift the plate one tile right for screen clearance. The full
+      // Front desk name needs 76 px even at 0.7 zoom, beyond the
+      // counter's two tiles. Centring Archive on the door can overlap it by
+      // 9.8 px. Keep the name intact and shift horizontally because the
+      // door is on the storey's last row.
       signTile: { col: archiveDoor.col + 1, row: archiveDoor.row },
       name: "Archive",
       seatIds: [],
@@ -3313,12 +2882,7 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
   };
 }
 
-/**
- * A name plate on each walled amenity's wall face, mounted exactly where a
- * cabin hangs its own sign. Two tiles along from the room's left wall, which is
- * left of both doors and clear of the menu board the break room already hangs
- * over its coffee machine.
- */
+/** Use the planned wall offset to leave the cafeteria menu board clear. */
 function areaSignsFor(
   amenities: ReadonlyArray<AmenityPlan>,
 ): ReadonlyArray<OfficeAreaSign> {
@@ -3340,19 +2904,11 @@ function amenityBoundsOf(
 // ---- Decoration ------------------------------------------------------- //
 
 /*
- * Everything below turns the packing's geometry into the vocabulary every view
- * shares. It adds fields and reads nothing back into the packing, so the floor
- * plan above is the same floor plan it has always been.
- *
- * The values are TODAY'S values, derived where the scene derives them itself:
- * the storey band decides a seat's floor, the cabin or pod it stands in
- * decides its room, a spot's target is the prop above it in its own column,
- * the corridors are the tiles a stroll may stop on, and the signs are the
- * lettering the prop pass emits. Nothing here is new behaviour; it is the same
- * answers, computed once by the plan instead of repeatedly by the scene.
+ * Derive the shared view data from the packed geometry without feeding it
+ * back into placement. Resolve ownership, spot targets, stroll tiles and
+ * lettering once here for the scene.
  */
 
-/** Floor is today's plan, so nothing on it has ever been anything but a desk. */
 const FLOOR_SEAT_KIND: OfficeSeatKind = "desk";
 /** Seats face up: the screen is ahead and the viewer sees the back of a head. */
 const FLOOR_SEAT_FACING: OfficeFacing = "up";
@@ -3381,14 +2937,8 @@ function floorIndexOfRow(
 }
 
 /**
- * The cabin a tile stands in, or `null` where it stands in none.
- *
- * A pod is deliberately NOT a room here, tempting though it is: a pod is a
- * region drawn INSIDE a cabin, and a `roomId` naming one would not resolve in
- * `layout.rooms`. Every consumer of the field - the room a claim prefers, who
- * counts as same-room for a visit, what a hover card says - would then have to
- * know that some room ids are not rooms. Same room means same cabin, which is
- * what it has always meant on this floor.
+ * Claims, visits and hover cards use the enclosing cabin. Pods are regions
+ * inside it and have no entry in layout.rooms for a room ID to resolve to.
  */
 function roomIdOfTile(
   rooms: ReadonlyArray<PlacedRoom>,
@@ -3401,26 +2951,10 @@ function roomIdOfTile(
 }
 
 /**
- * Seat ids, and who owns each seat.
- *
- * The id is `"<host>/<room>/<n>"`, and `n` counts within that room in packing
- * order - which is creation order, so an agent joining a room takes the next
- * number and leaves every number before it alone.
- *
- * NO FLOOR ORDINAL, which is X3 and the same defect the civic room ids had. A
- * floor index is a POSITION in the partition's host-id ordering, so one host
- * arriving lexically earlier renamed every desk on every later storey: the book's
- * claims named seats that no longer existed, and what a held desk is was decided
- * again from the plan's own packing rather than from what the agent was holding.
- * Nothing moved when it happened - measured, `host-b/0/root-b/2@10,11` becoming
- * `host-b/1/root-b/2@10,11` - which is exactly why it survived so long.
- *
- * THE HOST ALREADY NAMES THE STOREY here: this view lays one floor per host, so
- * the ordinal was never telling the ids apart. Measured over four fixtures -
- * two-hosts at 120 and 12, many-roots at 60, triage at 309 - no `(host, room)`
- * group spans two floors, so no two desks share a name without it. The storeyed
- * pair are the opposite case and keep their ordinal: one host owns many storeys
- * there, and `(host, room)` spans five of them at 120 agents.
+ * Number desks within each host and cabin in packing order. Appending a
+ * desk leaves earlier IDs intact. A host identifies one storey here, so
+ * including a floor index would break claims when an earlier host joins.
+ * Views that spread a host and room across storeys still need that index.
  */
 function decorateDesks(
   placed: ReadonlyMap<string, PlacedDesk>,
@@ -3447,8 +2981,6 @@ function decorateDesks(
       floorIndex,
       roomId,
       hostId,
-      // A desk belongs to no civic room; the civic seats are made beside the
-      // rooms that own them, in `buildCivicRecord`.
       civicRoomId: null,
     });
   }
@@ -3456,10 +2988,8 @@ function decorateDesks(
 }
 
 /**
- * What a spot ACTS on: the nearest prop of the right kind standing above it in
- * its own column, which is exactly the lookup the scene does when a paper ball
- * is thrown, a plant is watered or a screen flashes. Spots that act on nothing
- * - a coffee queue, a stroll tile - have no target.
+ * Target the nearest matching prop above the spot in its column for actions
+ * like throws and watering. Coffee and corridor spots have no target.
  */
 function actionSpriteOf(
   kind: OfficeErrandSpot["kind"],
@@ -3469,12 +2999,8 @@ function actionSpriteOf(
   if (kind === "water-plant") return "plant";
   if (kind === "arcade") return "arcade";
   if (kind === "console") return "tv";
-  // The garden is the one kind that is BOTH a seat and a stroll: its bench
-  // seats and its wandering spots are the same errand kind, and the scene
-  // tells them apart by looking for the bench standing over the tile
-  // (`onSeatedErrand`). So a garden spot's anchor is that bench where there is
-  // one, and null where there is not - which is exactly the sitting decision,
-  // carried as a field instead of re-derived.
+  // Garden seats and strolls share a kind. The scene uses a bench above
+  // the spot to distinguish sitting from strolling.
   if (kind === "garden") return "bench";
   return null;
 }
@@ -3496,31 +3022,18 @@ function propTileAbove(
 }
 
 /**
- * Which fixture a spot belongs to.
- *
- * On this floor a storey holds at most one table of each kind, and a table's
- * two sides are laid on the same row - so the storey, the kind and the row name
- * exactly the table, which is exactly the pairing the scene makes today when it
- * looks for the agent on the other side. A view that stands two tables of one
- * kind on one row has to issue finer ids than this.
+ * Opposing players share a row. Floor, kind and row pair them because each
+ * game has at most one table per floor. Multiple tables of one kind on
+ * the same row would need distinct IDs.
  */
 function fixtureIdOf(spot: PlacedSpot, floorIndex: number): string {
   return `${floorIndex}/${spot.kind}/${spot.tile.row}`;
 }
 
 /**
- * Who has business at a spot, written out as today's three rules.
- *
- * A bin and a plant belong to the cabin they stand in, and walking into
- * somebody else's room to throw paper away is not a break, it is trespass. A
- * peek is the exact opposite: the point of it is another team's door, which is
- * the cabin whose door is the tile above. Everything else is open to the
- * storey.
- *
- * A bin or a plant standing in no cabin at all is usable by NOBODY, which is
- * what the scene already concludes today - it looks up the agent's own cabin
- * and asks whether the spot is inside it, and a spot inside no cabin is inside
- * nobody's.
+ * Restrict bin throws and plant watering to cabin members, or nobody if
+ * outside a cabin. Peeking excludes members of the cabin behind the door
+ * above the spot. Other errands are open to the floor.
  */
 function audienceOf(
   spot: PlacedSpot,
@@ -3584,18 +3097,14 @@ interface CorridorRequest {
 }
 
 /**
- * The storey's own corridors: walkable floor between the wall face and the
- * lobby that belongs to nothing in particular. A cabin, an amenity, the door,
- * the lobby, the queue and any tile an errand spot already names are all
- * somewhere to BE, and standing about in one of them is not a stroll.
+ * Stroll only on unclaimed walkable tiles above the lobby and entrance.
+ * Exclude all rooms, queue positions and errand spots.
  */
 function corridorTilesOf(
   request: CorridorRequest,
 ): ReadonlyArray<OfficeTilePos> {
   const { floor } = request;
   const reserved = new Set<string>([
-    tileKey(floor.doorTile),
-    tileKey(floor.lobbyTile),
     ...floor.receptionQueueTiles.map(tileKey),
     ...floor.errandSpots.map((spot) => tileKey(spot.tile)),
   ]);
@@ -3621,10 +3130,8 @@ function corridorTilesOf(
 }
 
 /**
- * Where a visitor from this cabin stands: the aisle tile under the root's
- * chair, which is where the scene has always put one. One tile per room rather
- * than one per desk, because a visit is a call on the room's own people and
- * every view has to be able to name the place it happens.
+ * Visits belong to a cabin, so all its desks share one meeting point in
+ * the aisle below the root's chair.
  */
 function visitTileOf(
   room: PlacedRoom,
@@ -3643,20 +3150,10 @@ function visitTileOf(
 }
 
 /**
- * HOW WIDE A CIVIC SIGN IS: the room's own span, from its sign tile to its
- * right wall.
- *
- * Every other sign on this storey is two tiles and overflows them - an `area`
- * plate says `CAFETERIA` over a lobby with nothing beside it to paint on. A
- * civic sign cannot: it is FITTED to its tiles (`officeCivicSignText`), so two
- * tiles is 22 px at office zoom and 51 at close-up, and `Infirmary` measures
- * 69. The ward's own span holds the word and, at close-up, how many beds are
- * taken; two tiles would hold neither.
- *
- * The archive is the exception, and it is one because it is a DOOR rather than
- * a room: its bounds are the single tile the records door stands in, and a
- * one-tile plate can say nothing at all. {@link ARCHIVE_SIGN_WIDTH_TILES} is
- * what its name needs, running rightwards from the record's own `signTile`.
+ * Use the span to the right wall for civic lettering and close-up counts.
+ * Two tiles give 22 px at office zoom and 51 px close up, too little for
+ * the 69 px Infirmary label. The archive is a one-tile door, so allow
+ * {@link ARCHIVE_SIGN_WIDTH_TILES} to the right from its sign tile.
  */
 function civicSignWidthTiles(room: OfficeCivicRoom): number {
   if (room.kind === "archive") return ARCHIVE_SIGN_WIDTH_TILES;
@@ -3685,9 +3182,9 @@ function floorSigns(
         civicRoomId: null,
       });
     }
-    // A civic sign names its ROOM rather than an agent, so it is always drawn -
-    // and it carries the room's id so that a counter can be read off the room
-    // at the cursor instead of being baked into the text at plan time.
+    // A civic sign belongs to the room and stays visible without an agent.
+    // Use the room ID to read the count at the cursor, since a count stored
+    // in the sign text would go stale.
     for (const room of floor.civic) {
       signs.push({
         kind: "civic",
@@ -3706,9 +3203,7 @@ function floorSigns(
 
 /** Who leads whom among the agents of one storey, as the packing reads it. */
 interface OfficeFamilies {
-  /** Whose cabin each agent belongs in. */
   readonly rootByAgentId: ReadonlyMap<string, string>;
-  /** Everybody with somebody under them. */
   readonly leadIds: ReadonlySet<string>;
 }
 
@@ -3732,13 +3227,9 @@ function officeFamilies(
 }
 
 /**
- * The same floor with its cabins and pods named after whoever leads the people
- * at their desks now. The walls and the outlines are furniture: they stay where
- * the plan put them, also around a team that has gone.
- *
- * A cabin's sign names the family it was built for while any of it is there,
- * and the first one at its desks otherwise. Every other family has its sign at
- * its lead's own pod or desk, and a lead inside a family has the pod's plate.
+ * Update lettering as teams change, leaving walls and outlines in place.
+ * Name the cabin for the first family in desk order. Other families use
+ * their lead's pod or desk. Nested leads use their pod plates.
  */
 export function letterOfficeFloor(
   layout: OfficeLayout,
@@ -3807,11 +3298,9 @@ interface DecorationRequest {
 }
 
 /**
- * The packed floor, given the vocabulary the contract puts on every layout.
- *
- * `shiftFromPrevious` is `null` and `stable` is `false` because it re-packs: a
- * fifth child arriving moves the chairs around it, and the scene has to walk
- * whoever moved. All it carries to the next packing is how big it is.
+ * Repacking can move desks independently. Report no common shift and mark
+ * the layout unstable so the scene moves occupants. Keep the shell for the
+ * next packing.
  */
 function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
   const { cols, rows, props, walkable } = request;
@@ -3822,9 +3311,7 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
   );
   const seats = new Map<string, OfficeSeat>();
   for (const desk of desks.values()) seats.set(desk.seatId, desk);
-  // Beds and lounge chairs are seats like any other: the same registry, the
-  // same ids, the same hit boxes. Nothing downstream learns a second way to
-  // find out where somebody is.
+  // Use one registry for locating and hit-testing desks, beds and chairs.
   for (const floor of request.placedFloors) {
     for (const seat of floor.civicSeats) seats.set(seat.seatId, seat);
   }
@@ -3835,11 +3322,9 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
   }));
   const floors: ReadonlyArray<OfficeFloor> = request.placedFloors.map(
     (placed, floorIndex) => {
-      // `civicSeats` is the packing's own handover to `layout.seats` above and
-      // is not part of a storey's record, so it is dropped here rather than
-      // riding along as a field nothing reads. The corridor pass still gets
-      // the whole `placed` storey: it asks a `PlacedFloor` for its bounds and
-      // its civic rooms, and the narrowed record is not one.
+      // The seat registry above has already collected civicSeats.
+      // Omit it from the public floor but pass the full PlacedFloor to
+      // corridorTilesOf for bounds and civic rooms.
       const { civicSeats: _civicSeats, ...floor } = placed;
       return {
         ...floor,
@@ -3881,15 +3366,8 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
 }
 
 /**
- * The packed floors' bounding grid: widest floor there has been, and the bottom
- * of the last.
- *
- * ONE COPY, called by both readers. This was written out twice - once in
- * `officeFloorGrid` and once inside `layoutOffice` - and the duplication was a
- * silent trap rather than a cosmetic one: the two were equal only by
- * inspection, so a change to either would have made Auto measure a grid the
- * plan does not produce, and nothing would fail until a view was chosen for a
- * size the floor never has.
+ * Keep the widest recorded floor and the last storey's bottom. Share this
+ * calculation so Auto measures the same grid that layoutOffice fills.
  */
 function gridOfBuilds(
   builds: ReadonlyArray<FloorBuild>,
@@ -3905,14 +3383,8 @@ function gridOfBuilds(
 }
 
 /**
- * The grid this agent set would pack into, in TILES, and nothing else.
- *
- * `buildFloors` and `gridOfBuilds` are the whole of the Floor's size
- * arithmetic; everything after them in `layoutOffice` fills that grid in. Auto
- * needs the size to choose a view and never looks at what is inside it, so this
- * is exported for `views/floor/floor-measure.ts` to call - and it now shares
- * the fold with the plan rather than restating it, because a measure that
- * disagreed with the plan would pick a view the plan then contradicts.
+ * Return grid dimensions in tiles for views/floor/floor-measure.ts.
+ * Auto can choose a view without placing the furniture.
  */
 export function officeFloorGrid(
   agents: ReadonlyArray<OfficeAgentInput>,
@@ -3944,9 +3416,8 @@ export function layoutOffice(
   blockDeskTiles(walkable, desks);
 
   const context: PlanContext = { cols, rows, props: [], walkable };
-  // Outlines first, and with only the walls and the desks standing: a pod is
-  // kept or dropped on whether its cabin can reach INSIDE it, which is a
-  // question about the room's structure rather than about its pot plants.
+  // Check pod access against walls and desks before adding plants. Only
+  // structural obstacles should decide whether to keep an outline.
   resolvePods(context, rooms);
   // Before the storeys are fitted out, so a cabin's own furniture is already
   // standing when the errand spots are picked over the finished grid.

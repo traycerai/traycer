@@ -58,7 +58,6 @@ function useSlackName(props: ServiceProps) {
   return { editor, handle, status: editor.pending ?? status };
 }
 
-/** Slack among a bot's channels. */
 export function SlackServiceRow(props: ServiceProps): ReactNode {
   const { state } = props;
   const { editor, handle, status } = useSlackName(props);
@@ -131,7 +130,6 @@ export function SlackServiceRow(props: ServiceProps): ReactNode {
   );
 }
 
-/** What can be done about the row's line, as words. */
 export function SlackRowButtons({
   slack,
   state,
@@ -185,7 +183,6 @@ export function SlackWaysOn(props: {
   );
 }
 
-/** The row's "⋯" and ✕. */
 function SlackRowEnd({
   slack,
   state,

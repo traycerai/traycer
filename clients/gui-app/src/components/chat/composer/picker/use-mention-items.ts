@@ -929,10 +929,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     epicRequestCount: epicRequests.length,
     epicError,
     titleSearchUnanswered: indexedArtifacts.unanswered,
-    // The terminal list feeds root-search entries but lives outside the
-    // aggregated loading/fetching flags above (those cover only the
-    // query-driven workspace/epic requests) - so its state gates the
-    // zero-match verdict separately.
+    // Terminal entries count toward matches, but the combined loading flags
+    // exclude the terminal list. Gate dismissal on its state separately.
     terminalRequested: terminalsRequested,
     terminalLoading: terminalListQuery.isLoading,
     terminalFetching: terminalListQuery.isFetching,
@@ -1222,30 +1220,14 @@ interface MentionStepChromeInput {
   readonly artifactFetching: boolean;
   /** This task's title search failed with no answer for the query. */
   readonly titleSearchFailed: boolean;
-  /** The rows the step shows now. */
   readonly rowCount: number;
-  /**
-   * The bound host, part of the refresh button's target identity beside the
-   * epic. The landing composer's `epicId` is empty on EVERY host, so without
-   * the host in the key an app-wide host swap mid-refresh keeps the same
-   * control mounted - its component-local spinner then holds the NEW host's
-   * Refresh disabled until the DEPARTED host's promise settles or times out.
-   */
   readonly hostId: string | null;
   /** Artifacts are per-epic, so the epic is this refresh button's target. */
   readonly epicId: string;
 }
 
-/**
- * The chrome the CURRENT step publishes.
- *
- * The GitHub sections bring their own; Artifacts contributes only a refresh,
- * and this is where the long-standing no-op is fixed. The button used to call
- * `setStep` with the step it was already on, which the picker store
- * early-returns from - so it spun for its 350ms minimum and refetched nothing.
- * It now calls the real `refetch` of the queries that list the artifacts: the
- * `epic.mention*` queries, and this task's title search where it is asked.
- */
+/** GitHub sections supply their own controls. Artifacts refreshes the
+ *  epic mention queries and any active title search for this task. */
 function useMentionStepChrome(
   input: MentionStepChromeInput,
 ): MentionStepChrome | null {
@@ -1287,10 +1269,6 @@ function useMentionStepChrome(
         refreshing: artifactFetching,
         label: "Refresh artifacts",
         timeoutMs: ARTIFACT_REFRESH_TIMEOUT_MS,
-        // Answered BY the bound host FOR the current epic, so both name the
-        // target - same identity rule as the GitHub sections' key, whose
-        // `scopeKey` already carries the host. See `hostId` above for the
-        // landing-composer swap this remounts across.
         targetKey: artifactsRefreshTargetKey(hostId, epicId),
       },
       freshness: null,
@@ -1450,9 +1428,8 @@ export interface BrowserTabMentionSource {
  * Resolves each open coordinator's directory label once, so the projection
  * below reads it off the source object instead of threading a resolver.
  *
- * A coordinator with no host id yet (its stream has not answered) carries a
- * null label rather than being dropped: its rows are still mentionable, just
- * unattributed.
+ * A null host id skips lookup. The source keeps a null label and the
+ * projection emits no entries for it.
  */
 export function browserTabMentionSourcesFrom(
   coordinators: ReadonlyArray<BrowserSessionsCoordinatorEntry>,
@@ -1469,11 +1446,9 @@ export function browserTabMentionSourcesFrom(
  * Pure projection of every open host's live browser-sessions state into
  * @-mention tab suggestions.
  *
- * The picker used to see exactly ONE coordinator - the canvas host's - and
- * dropped its rows whenever that host was not the chat's. Cross-host mentions
- * invert that: every host with an open browser surface in
- * this epic contributes rows, and the ones that are not the chat's host come
- * back marked `contextOnly`. Those attach a snapshot (url, title, screenshot)
+ * With the picker active and chat host known, every host with open tabs in this
+ * epic contributes rows, and the ones that are not the chat's host come back
+ * marked `contextOnly`. Those attach a snapshot (url, title, screenshot)
  * instead of a `browser-tab:` drive token, because a session is host-local for
  * life and the chat's agent could never attach to it.
  */
@@ -1708,7 +1683,6 @@ export function currentEpicArtifactMentionEntry(
   );
 }
 
-/** What an artifact suggestion is built from. */
 export type MentionedArtifact = Pick<
   ArtifactProjection,
   "id" | "kind" | "title" | "status" | "updatedAt"

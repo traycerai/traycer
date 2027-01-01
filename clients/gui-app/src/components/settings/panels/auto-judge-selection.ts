@@ -3,10 +3,7 @@
  * the judge's picker commits, which providers can run a judge today, and what
  * is wrong with a judge record.
  *
- * Kept apart from the tab because a module that exports a component may
- * export nothing else - fast refresh replaces the whole module, so
- * `react(only-export-components)` fails a build over a helper living beside
- * one. These are also the pieces worth testing without rendering anything.
+ * Keep helpers separate from components for Fast Refresh and direct tests.
  */
 import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
@@ -112,11 +109,10 @@ export type JudgeWarningCause =
  * (asked with `blocked: null`, since the host computes that verdict only for
  * the stored selection).
  *
- * The host's own `blocked` verdict first, since it is the one the host acts
- * on; then a harness this build does not know; then one the host never judges
- * on, which no fix to the provider changes; then the stored provider, whose
- * models and accounts going with it are consequences, not second findings;
- * then the model, then the account.
+ * Report the host’s blocking verdict first because it governs execution.
+ * Then check harness recognition and judge support before the provider.
+ * A blocked provider makes model and account checks moot. Otherwise
+ * check the model first, then the account.
  *
  * Every catalog answers "only when we actually know": a harness catalog, a
  * model catalog or a providers read that has not answered is `undefined`, and

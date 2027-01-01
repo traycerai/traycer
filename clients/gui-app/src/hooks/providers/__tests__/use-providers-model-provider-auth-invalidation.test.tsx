@@ -22,17 +22,8 @@ function openCodeRateLimitKey() {
   );
 }
 
-/**
- * Does a settled credential mutation actually bring the TAB's own list back to
- * truth?
- *
- * Written as a repro for a live report: a disconnected provider kept showing
- * Disconnect until the panel's manual refresh. The two candidate mechanisms
- * were "the list key is never invalidated" and "it is, but the refetch answers
- * from a pre-rotation server". This settles the first one at the layer that
- * owns it, so the second is diagnosed against evidence rather than by
- * elimination.
- */
+// Check that credential changes invalidate the tab host's own cache keys.
+// The host may still return stale data on refetch.
 
 const hostMocks = vi.hoisted(() => ({
   activeHostId: "host-1",

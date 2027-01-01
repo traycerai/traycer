@@ -650,13 +650,9 @@ export function undeclaredBodyContentInDoc(
  * write-back read with `artifactReplaySchema`; a proof reads with
  * `artifactProofSchema`, which has the same nodes and marks.
  *
- * A body holding a node or mark the replay schema does not declare is
- * refused. It is never read without that element. Reading it without the
- * element would let a write-back, a placement or a coverage proof remove the
- * element from the body. So every proof is null, no placement is made, and a
- * takeover holds the body until it can be read. Keeping the host contract
- * complete is what keeps a host-written body readable. See
- * `artifact-replay-schema.ts`.
+ * Refuse undeclared nodes or marks to prevent silent deletion on write-back. A
+ * takeover holds such a body until it can be read. Keep the replay schema
+ * complete so host-written bodies can be placed without dropping content.
  */
 function readReplayBody(
   doc: Y.Doc,

@@ -6,13 +6,9 @@ interface StatusRowChromeBoundaryState {
 }
 
 /**
- * Renders nothing when its child throws. Shared by every optional, host-backed
- * affordance in the Epic status row (originally private to
- * `epic-sweep-action.tsx`) - the honest fallback for decorative chrome is its
- * absence, not a broken-widget placeholder. Host-backed callers mount only
- * where the host runtime and Epic session exist (their hooks throw when either
- * is absent or incomplete). Window-local music controls need neither. The throw is still logged once so a real
- * regression is visible in the log rather than silently swallowed.
+ * Hide failed optional controls to keep the rest of the row usable.
+ * Log the failure once so regressions remain visible. Host-backed controls
+ * require a host runtime and Epic session. Window-local music needs neither.
  */
 export class StatusRowChromeBoundary extends Component<
   { readonly label: string; readonly children: ReactNode },

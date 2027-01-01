@@ -1,3 +1,4 @@
+import type { LandingReturn } from "@traycer-clients/shared/landing-send-operations";
 import type {
   LandingDraftProjectionEdit,
   LandingMirrorSave,
@@ -47,7 +48,7 @@ export type OwnershipReleaseResult = { readonly released: boolean };
 
 /**
  * Which Epics one window currently has a VISIBLE pane of - the cross-window
- * half of renderer parking (plan C, decision C6).
+ * half of renderer parking.
  *
  * Deliberately not `OwnershipEntry`, which answers a different question.
  * Ownership is per TAB and says which window may serve an Epic at all; it
@@ -149,6 +150,10 @@ export interface PerWindowLandingDraft {
    * computer served the app; present only while set.
    */
   readonly ruleHostId?: string;
+  /** This draft's computer, local to the window even across restarts. */
+  readonly heldComputerId?: string;
+  /** A choice in the draft, distinct from the defaults it opened with. */
+  readonly computerChoice?: "folder" | "model";
   /** The computer's folders, kept while the draft is on a sandbox. */
   readonly keptWorkspace?: JsonValue;
   /** Host that owns or is adopting the mirrored row. */
@@ -160,6 +165,7 @@ export interface PerWindowLandingDraft {
     readonly digest: string;
     readonly earlier?: string[];
   };
+  readonly returnedMirror?: LandingReturn;
   readonly mirrorBase?: LandingMirrorSave;
   readonly mirrorOutstanding?: LandingMirrorSave;
   readonly keepSubmittedContent?: true;
@@ -498,7 +504,7 @@ export interface MenuCommandPayload {
   readonly windowId: string;
 }
 
-// `browserTelemetry`/`browserTrace` (plan D3, ticket 03): the always-on
+// `browserTelemetry`/`browserTrace`: the always-on
 // PII-free counter slice and the (env-gated) full self-verification trace,
 // both JSONL, both beside `host.log` in the same `HostFsLayout.rootDir` -
 // see `browserTelemetryFile`/`browserTraceFile` in `host-paths.ts`. Unlike
@@ -600,7 +606,7 @@ export interface SupportRevealLogResult {
 /**
  * Structured private cause, allowlisted onto the wire field by field so an
  * error boundary can never smuggle an arbitrary object past this contract.
- * Field-for-field match with ticket 05's `PrivateErrorCause`
+ * Field-for-field match with `PrivateErrorCause`
  * (`clients/gui-app/src/lib/report-issue-draft-context.ts`).
  */
 export interface SupportPrivateDiagnosticsCause {
@@ -622,7 +628,7 @@ export interface SupportPrivateDiagnosticsCause {
  * One captured field's availability. `known` is fresh; `stale` is a prior
  * value the write side no longer confirms live (e.g. provider state read
  * before the host went unreachable) - never silently reported as current;
- * `unavailable` means never observed this session. Mirrors ticket 05's
+ * `unavailable` means never observed this session. Mirrors
  * `CapturedField<T>` (`clients/gui-app/src/lib/support-context-registry.ts`).
  */
 export type SupportCapturedField<T> =
@@ -631,12 +637,12 @@ export type SupportCapturedField<T> =
   | { readonly status: "unavailable" };
 
 /**
- * Last-known session state (ticket 05's support-context registry). Every
+ * Last-known session state (the support-context registry). Every
  * field is opaque (ids, not full URLs/paths); `hostId` here is the app-wide
  * effective host and `tabHostId` the host the active chat tab is bound to -
  * neither is necessarily the host `submitReport` attaches logs from (see the
- * "local host" labeling in `support.ts` - D10).
- * Field-for-field match with ticket 05's `SupportContextSnapshot`.
+ * "local host" labeling in `support.ts`).
+ * Field-for-field match with `SupportContextSnapshot`.
  */
 export interface SupportContextRegistrySnapshot {
   readonly routeTemplate: SupportCapturedField<string>;
@@ -762,7 +768,7 @@ export interface SupportEnvironmentRotationEvidence {
 }
 
 /**
- * Wire mirror of ticket 05's `SerializedReportIssuePrivateDiagnostics`
+ * Wire mirror of `SerializedReportIssuePrivateDiagnostics`
  * (`serializeReportIssuePrivateDiagnostics` in
  * `report-issue-draft-context.ts`) - same six keys, always all present when
  * this object is sent at all: `registry` is never itself absent (an "empty"
@@ -785,8 +791,8 @@ export interface SupportPrivateDiagnostics {
   readonly environment: SupportCapturedField<SupportEnvironmentSection>;
 }
 
-// Ticket 07 (T4): "bug" routes to bug_report.yml, "idea" to
-// feature_request.yml, "other" (Flow 2's "Something else") to general.yml -
+// "bug" routes to bug_report.yml, "idea" to
+// feature_request.yml, "other" ("Something else") to general.yml -
 // see `SupportBuildPublicDraftResult` and `issue-reporter.ts`.
 export type SupportReportType = "bug" | "idea" | "other";
 
@@ -797,8 +803,7 @@ export type SupportReportFrequency =
   | "not_sure";
 
 /**
- * One attached screenshot, crossing IPC as a raw byte array (never base64 -
- * ticket 08 / T5) so no string-encoding step ever touches image content.
+ * Screenshots cross IPC as raw bytes without base64 or other string encoding.
  * `mimeType` is the browser-reported `File.type` at attach time; Electron
  * main revalidates it against the actual bytes (magic-byte check) rather
  * than trusting it - see `support-ipc.ts`'s `parseSupportImageAttachments`.
@@ -823,8 +828,8 @@ export interface SupportSubmitReportRequest {
   // report-open) that `submitReport` and every retry must reuse.
   readonly draftId: number;
   readonly type: SupportReportType;
-  // The single required question ("What were you trying to do?"). Replaces
-  // the killed title/whatHappened/stepsToReproduce/expected/actual fields.
+  // The prompt varies by report type. Captured errors ask "What were you
+  // trying to do?" Empty answers need a captured error, screenshot or location.
   readonly intent: string;
   // D9: null when left unselected (default) or hidden because the ledger
   // already knows the repeat count - never a synthesized default.
@@ -838,12 +843,10 @@ export interface SupportSubmitReportRequest {
   readonly allowContact: boolean;
   // Consent panel's two log toggles (default on): whether each frozen tail
   // is attached to the private submission / included in the diagnostic
-  // bundle. A toggle that visually turns "off" but keeps shipping the log
-  // regardless would be exactly the dishonest-consent pattern this redesign
-  // exists to remove.
+  // bundle. A disabled toggle must withhold its log from both.
   readonly includeDesktopLog: boolean;
   readonly includeHostLog: boolean;
-  // One toggle covering both browser diagnostic files (plan D3, ticket 03):
+  // One toggle covering both browser diagnostic files:
   // `browser-telemetry.jsonl` (always-on PII-free counters) and
   // `browser-trace.jsonl` (env-gated full trace). Default on, same shape as
   // `includeDesktopLog`/`includeHostLog` - withholds both frozen tails from
@@ -865,7 +868,7 @@ export interface SupportSubmitReportRequest {
   // own identity (reportId, fingerprint, correlationId) is never gated by
   // this - it is not "diagnostics" in the privacy sense.
   readonly includeDiagnostics: boolean;
-  // Up to 3 screenshots (ticket 08 / T5), already gated by the renderer's
+  // Up to 3 screenshots, already gated by the renderer's
   // attach-time checks - always present (empty array when none attached),
   // matching `frequency`/`location`'s "always on the wire" contract so a
   // missing key is a parser violation, not an omitted optional.
@@ -997,7 +1000,7 @@ export interface SupportSaveDiagnosticBundleResult {
 }
 
 /**
- * Per-field values for the GitHub issue form (ticket 01's mapping,
+ * Per-field values for the GitHub issue form (see
  * `.github/ISSUE_TEMPLATE/bug_report.yml`). Keys match the form's field ids
  * verbatim so `issue-reporter.ts` can assemble `URLSearchParams` straight
  * from this object with zero composition of its own.
@@ -1012,7 +1015,7 @@ export interface SupportBugReportDraftFields {
 
 /**
  * Per-field values for `.github/ISSUE_TEMPLATE/feature_request.yml`
- * ("idea" reports, ticket 07's type-chip routing). Field ids verbatim.
+ * ("idea" reports). Field ids verbatim.
  */
 export interface SupportFeatureRequestDraftFields {
   readonly problem: string;
@@ -1023,15 +1026,14 @@ export interface SupportFeatureRequestDraftFields {
 
 /**
  * Per-field values for `.github/ISSUE_TEMPLATE/general.yml` ("something
- * else" reports, ticket 07's type-chip routing). Field id verbatim.
+ * else" reports). Field id verbatim.
  */
 export interface SupportGeneralDraftFields {
   readonly details: string;
 }
 
 /**
- * Response of `support:buildPublicDraft` (ticket 09 / T6, extended by
- * ticket 07's type-to-template routing): the single main-process producer of
+ * `support:buildPublicDraft` is the single main-process producer of
  * all public text, always behind the deep scrubber, callable regardless of
  * delivery outcome (delivered/unconfirmed/unavailable/failed) since it
  * resolves its own frozen evidence rather than depending on a prior

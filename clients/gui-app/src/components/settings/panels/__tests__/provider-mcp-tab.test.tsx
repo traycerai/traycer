@@ -24,9 +24,8 @@ import {
 /**
  * Mirrors what `useProvidersMcpList` really returns — in particular `data` is
  * genuinely `undefined` before the first response, and returns there whenever a
- * scope/workspace switch swaps the query key. Inferring the shape from a loaded
- * literal instead made that window unrepresentable, which is how a bug living
- * entirely inside it stayed invisible to this suite.
+ * scope or workspace switch selects an uncached key. A loaded literal
+ * alone cannot represent that window.
  *
  * Declared as a return type rather than an `as` on the literal so `lint --fix`
  * cannot quietly narrow it back.
@@ -148,10 +147,8 @@ vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   }),
 }));
 
-// The picker can now ADD a workspace, which is what makes an empty list
-// recoverable. The real hook reaches a runner host and two host mutations; only
-// the pick-and-prepare seam matters here, so the rest stays mocked like every
-// other host call in this file. `preparedWorkspaceFolderToWorkspaceFolderInfo`
+// Mock the runner and host mutations to isolate folder selection and
+// preparation. `preparedWorkspaceFolderToWorkspaceFolderInfo`
 // is re-implemented rather than re-exported so the mock cannot drift into
 // depending on the module it replaces.
 vi.mock("@/hooks/workspace/use-workspace-folder-actions", () => ({
@@ -173,10 +170,8 @@ vi.mock("@/hooks/workspace/use-workspace-folder-actions", () => ({
   }),
 }));
 
-// The scope picker lists a repo's worktrees as first-class destinations, so
-// this suite has to be able to say what the host reports for them. Mocked (like
-// every other host read here) rather than wrapped in a QueryClientProvider,
-// which is the convention the rest of this file already follows.
+// Worktrees are destinations too. Mock the host read to avoid needing a
+// QueryClientProvider.
 vi.mock("@/hooks/worktree/use-worktree-list-by-workspace-paths-query", () => ({
   useWorktreeListByWorkspacePathsForClient: () => ({
     data: worktreeMocks.loaded
@@ -390,12 +385,6 @@ function renderTab(
 }
 
 /**
- * The scope control is ONE picker over Global plus every workspace/worktree,
- * not a chip pair beside a separate folder select - so a test drives it by
- * naming the destination it wants, exactly as a user does.
- */
-
-/**
  * Matched by PREFIX, not exact string: the trigger's accessible name carries
  * the current destination after the static label ("MCP config location:
  * Global"), so a screen-reader user hears which config the control points at.
@@ -497,8 +486,6 @@ describe("<ProviderMcpTab />", () => {
         c.workspaceRoot === "/Users/dev/app",
     );
     expect(projectCall).toBeDefined();
-    // The trigger NAMES the destination once chosen - the whole point of
-    // folding the scope chips and the folder select into one control.
     expect(scopeTriggerText()).toContain("app");
 
     // And it still opens. Only the project trigger is wrapped in a
@@ -666,9 +653,6 @@ describe("<ProviderMcpTab />", () => {
     });
     renderTab(FULL_CAPS, "codex");
 
-    // The state the old control had no answer for: no folders opened on this
-    // host, so Global was the only reachable destination and a project config
-    // could not be managed from here at all.
     openScopePicker();
     fireEvent.click(screen.getByRole("option", { name: /Add a folder/ }));
     expect(folderActionMocks.pickAndPrepareFolders).toHaveBeenCalledWith(false);
@@ -693,9 +677,7 @@ describe("<ProviderMcpTab />", () => {
   it("keeps the picker reachable for a PROJECT-ONLY provider with no workspaces", () => {
     // The dead end this guards: project-only provider, no folders opened on
     // this host. There is no Global to fall back to, and the only way out -
-    // "Add a folder…" - lives INSIDE the popover. Disabling the
-    // trigger in that state sealed the user in with no route to a usable
-    // config, which is the exact hole the add action was introduced to close.
+    // "Add a folder…" - lives inside the popover, so keep the trigger enabled.
     useWorkspaceFoldersStore.setState({
       byHost: {
         "host-1": { folders: [], folderInfoByPath: {}, primaryPath: null },
@@ -791,7 +773,6 @@ describe("<ProviderMcpTab />", () => {
     await vi.waitFor(() => {
       expect(toastMocks.errors).toContain("Couldn't open the folder picker.");
     });
-    // And the selection is untouched - a failed add is not a choice.
     expect(scopeTriggerText()).toContain("Global");
   });
 
@@ -846,7 +827,6 @@ describe("<ProviderMcpTab />", () => {
     await vi.waitFor(() => {
       expect(folderActionMocks.pickAndPrepareFolders).toHaveBeenCalledTimes(1);
     });
-    // A dismissed OS picker must not switch scope: cancelling is not choosing.
     expect(scopeTriggerText()).toContain("Global");
   });
 
@@ -926,8 +906,6 @@ describe("<ProviderMcpTab />", () => {
     });
     renderTab(FULL_CAPS, "codex");
 
-    // Zero host-local workspaces → nothing offered under Project, and the
-    // foreign path is never stamped onto a call.
     openScopePicker();
     expect(screen.queryByRole("option", { name: /scratch/ })).toBeNull();
     expect(
@@ -1011,18 +989,13 @@ describe("<ProviderMcpTab />", () => {
   });
 
   // Every production contract sets updateServer: "none" and update: [].
-  // The pencil/edit path was maintained dead code; it is removed rather than
-  // wired. When a provider implements update, restore the affordance and this
-  // assertion (see provider-mcp-tab canUpdate comment).
+  // When a provider supports updates, restore Edit and revise this test.
   it("does not render Edit even when a test double advertises update scopes", () => {
     mcpMocks.listResult.data = { servers: [connectedServer({})] };
     renderTab(FULL_CAPS, "codex");
     expect(screen.queryByRole("button", { name: /Edit context7/ })).toBeNull();
   });
 
-  // Realistic multi-row list — Edit must stay gone on every server name,
-  // not only the single-server double above. Delete/Add remain the live
-  // affordances.
   it("does not render Edit on any realistic server row while Add and Delete stay", () => {
     mcpMocks.listResult.data = {
       servers: [
@@ -1131,7 +1104,6 @@ describe("<ProviderMcpTab />", () => {
     // Project list is now the primary list (mock returns projectListResult
     // for project-scope reads). Header Add still scope-gated off.
     expect(screen.queryByRole("button", { name: /Add MCP server/ })).toBeNull();
-    // Row-level controls on real project servers must be absent.
     expect(
       screen.queryByRole("button", { name: /Delete project-oauth/ }),
     ).toBeNull();

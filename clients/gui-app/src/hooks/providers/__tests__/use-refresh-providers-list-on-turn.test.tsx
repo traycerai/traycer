@@ -6,11 +6,13 @@ import type { ReactNode } from "react";
 
 // Capture the turn-completion subscriber so tests can fire synthetic completions.
 const sub = vi.hoisted(() => ({
-  handler: null as null | ((completion: { harnessId: GuiHarnessId }) => void),
+  handler: null as
+    | null
+    | ((completion: { harnessId: GuiHarnessId; hostId: string }) => void),
 }));
 vi.mock("@/lib/chats/chat-turn-completions", () => ({
   subscribeChatTurnCompletions: (
-    cb: (completion: { harnessId: GuiHarnessId }) => void,
+    cb: (completion: { harnessId: GuiHarnessId; hostId: string }) => void,
   ) => {
     sub.handler = cb;
     return () => {
@@ -21,9 +23,9 @@ vi.mock("@/lib/chats/chat-turn-completions", () => ({
 
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
 
-function fireTurn(harnessId: GuiHarnessId): void {
+function fireTurn(harnessId: GuiHarnessId, hostId: string): void {
   act(() => {
-    sub.handler?.({ harnessId });
+    sub.handler?.({ harnessId, hostId });
   });
 }
 
@@ -51,7 +53,7 @@ describe("useRefreshProvidersListOnTurn", () => {
 
   it("invalidates the tab-scoped classic providers.list query when a matching turn completes", () => {
     const { invalidateSpy } = setup("claude", "host-a");
-    fireTurn("claude");
+    fireTurn("claude", "host-a");
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
     // The exact CLASSIC key, not the `providers.list` method scope: the same
     // method also carries the native (MCP/plugins/skills) queries, and a turn
@@ -67,15 +69,24 @@ describe("useRefreshProvidersListOnTurn", () => {
 
   it("ignores completions from a different harness", () => {
     const { invalidateSpy } = setup("claude", "host-a");
-    fireTurn("codex");
+    fireTurn("codex", "host-a");
     expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it("spends the cooldown only on completions from the scoped host", () => {
+    const { invalidateSpy } = setup("claude", "host-a");
+    fireTurn("claude", "host-b");
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    fireTurn("claude", "host-a");
+
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
   });
 
   it("throttles bursts of matching completions to the outer cooldown", () => {
     const { invalidateSpy } = setup("claude", "host-a");
-    fireTurn("claude");
-    fireTurn("claude");
-    fireTurn("claude");
+    fireTurn("claude", "host-a");
+    fireTurn("claude", "host-a");
+    fireTurn("claude", "host-a");
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
   });
 

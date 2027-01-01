@@ -8,14 +8,14 @@
  * a P-256 key that never leaves the Secure Enclave / Android Keystore, one
  * monotonic sequence for the binding and the switch edits, the current login
  * incarnation, and each account's muted set. authn orders every write by
- * those revisions (traycerai/traycer-internal#10895), so a register that
+ * those revisions, so a register that
  * stalls on the network can never undo a sign-out or put back an older set.
  *
  * Native also delivers what must survive the WebView being frozen or the
  * process dying: the switch set at the background edge, and the sign-out
  * remove, which it journals atomically with closing the incarnation and
  * retries with bounded backoff (an iOS force quit or Android force-stop can
- * still cancel a handed-off send, owner ruling D1). The sign-out remove of a
+ * still cancel a handed-off send). The sign-out remove of a
  * login native bound is native's alone: the web layer sends no copy of it.
  *
  * A stamp is signed bytes that can only be replayed as themselves. Login

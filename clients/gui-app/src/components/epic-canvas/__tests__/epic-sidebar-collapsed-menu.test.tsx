@@ -1,11 +1,3 @@
-/**
- * The task's "…" menu (`TaskPanelMoreMenu`) mounted by the real
- * `EpicSidebarColumn` while the desktop side column is collapsed to its
- * vertical strip: placement above the rail icons, session-ready gating,
- * single-instance invariant across collapse/expand transitions, status dot
- * on warning/danger, and live-region announcement while collapsed and after
- * an expanded → collapsed → expanded round trip.
- */
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -347,13 +339,21 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
     await screen.findByTestId("sweep-flow");
 
     await user.click(screen.getByTestId("task-panel-more"));
-    await user.click(
-      screen.getByRole("button", {
-        name: "Show Office next to the title",
-      }),
-    );
+    expect(
+      screen.queryByRole("button", { name: "Show Office next to the title" }),
+    ).toBeNull();
+    await user.click(screen.getByTestId("task-title-pin-dashboard"));
     await user.keyboard("{Escape}");
-    expect(within(foot).getByRole("button", { name: "Office" })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByTestId("task-title-action-dashboard")).toBeNull(),
+    );
+    expect(
+      within(foot).getByRole("button", { name: "Clean up worktrees" }),
+    ).toBeTruthy();
+    expect(
+      within(foot).queryByRole("button", { name: "Dashboard" }),
+    ).toBeNull();
+    expect(within(foot).queryByRole("button", { name: "Office" })).toBeNull();
     handle.dispose();
   });
 

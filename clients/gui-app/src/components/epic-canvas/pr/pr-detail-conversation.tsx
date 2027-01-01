@@ -451,12 +451,7 @@ function PrReviewThreadCard(props: {
 /**
  * The lines a finding points at, through the app's own diff renderer.
  *
- * This used to be a `<pre>` of the raw hunk: no gutter, one flat colour for
- * added, removed, and context alike, so the reader had to decode `+`/`-`
- * prefixes by eye to see what the comment was even about. It is a diff, and
- * every other diff in the app is rendered by the same pipeline - reusing it
- * costs one adapter and buys tones, syntax highlighting, and line numbers that
- * agree with the file.
+ * Use the file diff renderer. Show line numbers only with a hunk header.
  */
 function PrReviewThreadHunk(props: {
   readonly thread: PrReviewThread;
@@ -689,11 +684,7 @@ export function PrOlderOnGitHub(props: {
 /**
  * A timestamp carries its own type treatment.
  *
- * It used to inherit, which meant every call site had to remember to size and
- * mute it - and the one that forgot rendered a comment's date at body size in
- * body colour, so the same "9 Jul" appeared twice in one card at two sizes.
- * A date is metadata wherever it appears here, so it looks like metadata
- * wherever it appears.
+ * Keep dates muted and consistently sized regardless of surrounding text.
  */
 export function PrRelativeTime(props: {
   readonly timestamp: number;

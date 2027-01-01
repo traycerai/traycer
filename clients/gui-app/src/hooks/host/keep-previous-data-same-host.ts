@@ -27,8 +27,6 @@ export function keepPreviousDataForSameHost(
     if (previousData === undefined) return undefined;
     if (previousQuery === undefined) return previousData;
     const previousKey = previousQuery.queryKey;
-    // Host-scoped keys only: non-host queries (or a key that has not yet
-    // settled a hostId) keep the retain-while-refetching behaviour.
     if (previousKey[0] === "host" && previousKey[1] !== currentHostId) {
       return undefined;
     }

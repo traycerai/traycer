@@ -6,16 +6,8 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /**
- * The three paths that write `providers.list` DIRECTLY - the login-completion
- * echo and the two force-refreshes - bypass `useHostScopedMutation`'s
- * `invalidateMethods`, so for a while each of them hand-rolled its own harness
- * catalog invalidation on top of `commitAuthoritativeProvidersList`.
- *
- * That was redundant, and these tests are what pin the reason down:
- * `PROVIDER_INVALIDATIONS` already names the catalog, and the commit helper
- * already invalidates every entry in it except the list it just wrote. The
- * extra call only re-stalled queries the helper had just refetched, costing a
- * second RPC on every sign-in and every refresh.
+ * The commit helper invalidates the catalog but skips the list it just
+ * wrote. Invalidating the catalog again would cost an extra RPC.
  */
 describe("providers cache invalidation", () => {
   const guiKey = hostQueryKeys.method<

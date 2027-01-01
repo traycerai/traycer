@@ -37,6 +37,8 @@ import {
   MoveProgressLine,
   type MoveProgress,
 } from "@/components/settings/move/move-progress-line";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
+import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { useLocalUpgradeCardShown } from "@/components/settings/move/one-plan/local-upgrade-card";
 import type { OverviewCardLineProps } from "@/components/settings/environment/overview-card-line-props";
 import {
@@ -527,7 +529,10 @@ function railFollowOwner(
   railFollowRef: RefObject<RailFollowOwner | null>,
   hostId: string,
   isLocalMachine: boolean,
-): RailFollowOwner {
+): RailFollowOwner | null {
+  // A list refresh can mount even a different Overview behind Done. That
+  // passive opening must not take the act that will follow on dismissal.
+  if (useOnePlanMoveStore.getState().coveredBy !== null) return null;
   const held = railFollowRef.current;
   if (held !== null && held.hostId === hostId) return held;
   if (held !== null && held.isLocalMachine && isLocalMachine) {
@@ -538,9 +543,10 @@ function railFollowOwner(
   // Restoring the Overview after reload is not a new choice over a
   // pending move. Let the move's own status reader decide its destination.
   const picks = useSettingsEnvironmentPickStore.getState();
-  const waiting = picks.pendingMoves.some(
-    ({ move, act }) => move.hostId === hostId && act === picks.acts,
-  );
+  // The source can also select a sibling automatically while its own
+  // computer restarts. Only an explicit choice can supersede the move.
+  const waiting = picks.pendingMoves.find(({ act }) => act === picks.acts);
+  if (waiting && waiting.move.hostId !== hostId) return null;
   const opened = {
     hostId,
     isLocalMachine,
@@ -584,7 +590,7 @@ function useMatchEnvironmentRail(input: {
     // Personal owns the rail until the person explicitly opens Local.
     if (preview) return;
     const owner = railFollowOwner(railFollowRef, hostId, isLocalMachine);
-    if (pick === null || nextKey === null) return;
+    if (owner === null || pick === null || nextKey === null) return;
     if (
       useSettingsEnvironmentPickStore
         .getState()
@@ -698,6 +704,7 @@ function useConfirmedRailBinding(
   placement: EnvironmentHostRead,
 ): (() => boolean) | undefined {
   const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
+  const arrivingHostId = useHostOverviewPageContext()?.arrivingHostId;
   const { subject, generation } = confirmedRailBindingSubject(
     confirmed,
     hostId,
@@ -710,6 +717,10 @@ function useConfirmedRailBinding(
     hostId,
     userId,
   );
+  // The matching binding can arrive before the destination list. Retiring
+  // the confirmed move then removes the only row the page can show.
+  if (arrivingHostId === hostId && generation === confirmed?.commitGeneration)
+    return undefined;
   if (answer === null || answer.data.hostId !== hostId) return undefined;
   const binding = answer.data;
   if (
@@ -771,21 +782,26 @@ export function HostOverviewSettingsCardSlot(props: {
     if (hostId !== null && !shownFromRow && !preview)
       railFollowOwner(railFollowRef, hostId, isLocalMachine);
   }, [hostId, shownFromRow, preview, isLocalMachine, railFollowRef]);
-  if (hidden) return null;
   return (
-    <HostOverviewSettingsCard
-      key={JSON.stringify([props.hostId, userId])}
-      client={props.client}
-      hostId={props.hostId}
-      hostName={props.hostName}
-      status={status.data}
-      binding={binding.kind === "binding" ? (binding.query.data ?? null) : null}
-      owner={props.owner}
-      isLocalMachine={props.isLocalMachine}
-      receipt={props.receipt}
-      railFollowRef={railFollowRef}
-      bindingCurrent={bindingCurrent}
-    />
+    <MoveBackdrop>
+      {hidden ? null : (
+        <HostOverviewSettingsCard
+          key={JSON.stringify([props.hostId, userId])}
+          client={props.client}
+          hostId={props.hostId}
+          hostName={props.hostName}
+          status={status.data}
+          binding={
+            binding.kind === "binding" ? (binding.query.data ?? null) : null
+          }
+          owner={props.owner}
+          isLocalMachine={props.isLocalMachine}
+          receipt={props.receipt}
+          railFollowRef={railFollowRef}
+          bindingCurrent={bindingCurrent}
+        />
+      )}
+    </MoveBackdrop>
   );
 }
 

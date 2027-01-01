@@ -60,11 +60,8 @@ const SILENT_PROJECTION: RuntimeProjectionHandlers<never> = {
 /**
  * One construction site for the spawner's options.
  *
- * `SpawnEpicRuntimeWorkerOptions` MIRRORS what the worker needs from the main
- * thread, so it grows every time a channel is added - this file had SIX
- * literals when the worker->main direction landed, which was six compile errors
- * for one ruling and six more when that ruling was withdrawn. One site makes
- * the next such change one failure.
+ * Every option the worker needs from the main thread is filled in here, so a
+ * new channel changes one fixture.
  */
 function spawnOptions<TProjection>(
   required: Pick<
@@ -173,13 +170,8 @@ describe("spawnEpicRuntimeWorker", () => {
     );
 
     await expect(handle.ready).resolves.toBeUndefined();
-    // The preamble is the handshake plus the negotiated MANIFEST, and the
-    // second one arrived with a ruling: this event was declared by the protocol
-    // and consumed by the worker host from the start, and no emitter was ever
-    // written - which pinned every worker-hosted runtime to the fail-closed
-    // legacy arm for its whole life. Nothing this spawner sends is a credential
-    // or an address (the socket never left this thread), so a THIRD event here
-    // would still mean a channel came back without one.
+    // Without a manifest the worker sees unknown method support.
+    // Keep credentials and addresses on main with the socket.
     //
     // ORDER is asserted, not just membership: the manifest follows the
     // bootstrap, because the bootstrap is the protocol handshake and a worker
@@ -261,16 +253,10 @@ describe("spawnEpicRuntimeWorker", () => {
   });
 
   it("survives a fault delivered while the handle is still constructing", async () => {
-    // THE TEMPORAL DEAD ZONE THE FATAL TEARDOWN OPENED. `surfaceFatal` now
-    // calls `disposeHandle()`, which reads `disposed` and three unsubscribes
-    // declared far BELOW the `onWorkerFault` subscription - subscribed early
-    // on purpose, because a module that fails to evaluate can have faulted
-    // before this handle finishes constructing. An implementation that
-    // answers that by replaying the fault synchronously on subscribe would
-    // hit those bindings in their TDZ, and the `ReferenceError` would come
-    // out of the CONSTRUCTOR - replacing the failed presentation and the
-    // rejected `ready` with a crash, which is strictly worse than the leak
-    // the teardown was added to fix.
+    // Subscribe early to catch module load failures. Synchronous fault replay
+    // during subscription must defer disposal until the disposed flag and
+    // unsubscribes exist. Otherwise construction throws instead of rejecting
+    // ready.
     //
     // Nothing in `RuntimeWorkerLike` forbids that implementation; the DOM
     // adapter merely happens not to be one, since `error` arrives as a task.
@@ -287,7 +273,6 @@ describe("spawnEpicRuntimeWorker", () => {
     };
     const relay = { log: vi.fn(), fatal: vi.fn() };
 
-    // Construction itself is the first assertion: under the bug this throws.
     const handle = spawnEpicRuntimeWorker(
       spawnOptions(
         { createWorker: () => worker, projection: SILENT_PROJECTION },
@@ -327,7 +312,6 @@ describe("spawnEpicRuntimeWorker", () => {
     );
   });
 
-  /** Opens `count` streams through the handle's bridge and returns the events. */
   function openStreams(fixture: SpawnFixture, count: number): void {
     for (let streamId = 1; streamId <= count; streamId += 1) {
       fixture.pair.worker.post(
@@ -371,10 +355,8 @@ describe("spawnEpicRuntimeWorker", () => {
     handle.detach();
 
     expect(recording.closedCount()).toBe(3);
-    // Through the HANDLE and over the real bridge - the ordering bug this pin
-    // exists for was invisible to a pin that drove the proxy host directly.
+    // Driving the proxy directly misses close reporting through the handle.
     expect(closeReportsTo(fixture)).toHaveLength(3);
-    // The worker is untouched: no shutdown, no terminate.
     expect(fixture.terminate).not.toHaveBeenCalled();
     expect(
       mainEvents(fixture.pair).some((event) => event.kind === "shutdown"),
@@ -382,20 +364,8 @@ describe("spawnEpicRuntimeWorker", () => {
     handle.dispose();
   });
 
-  // RETIRED WITH ITS SUBJECT: "attach re-binds to a NEW host, leaving none open
-  // on the old". `EpicRuntimeWorkerHandle.attach` is deleted - it had no callers
-  // and could not have done what it promised: it re-detached (emitting a second
-  // detach-transport) and installed a main-side proxy the worker never reopens
-  // through, so the worker stayed detached with no sessions. Production
-  // rebinding is a RESPAWN, where the retained handle merges into a new session.
-  //
-  // Worth naming rather than just deleting: this test was GREEN throughout, and
-  // it was green because `openStreams(fixture, 2)` after the attach FABRICATED
-  // the step production has no path to - the worker asking the new proxy to open
-  // streams. The pin supplied the missing half of the mechanism itself, so it
-  // could only ever confirm the half that worked. A green test is not evidence a
-  // member is wired; this one is why the member survived twelve unwired
-  // instances' worth of sweeps.
+  // Rebinding requires a respawn. Calling openStreams on a detached handle
+  // would simulate requests the worker cannot make.
 
   it("dispose reports every close BEFORE it tears the bridge down", () => {
     const fixture = createFixture(false);
@@ -412,8 +382,7 @@ describe("spawnEpicRuntimeWorker", () => {
 
     expect(recording.closedCount()).toBe(2);
     // Both reports landed, and the shutdown came AFTER them. Tearing down
-    // first posts them into a disposed bridge, where they are dropped - which
-    // is what shipped, and what a proxy-level pin could not see.
+    // first would drop them, which a proxy-only test cannot detect.
     const kinds = mainEvents(fixture.pair).map((event) => event.kind);
     expect(kinds.filter((kind) => kind === "stream/status")).toHaveLength(2);
     expect(kinds.lastIndexOf("stream/status")).toBeLessThan(
@@ -422,14 +391,8 @@ describe("spawnEpicRuntimeWorker", () => {
   });
 
   it("releases the transport when the worker fatals, without waiting for a retry", () => {
-    // THE LEAK THE FATAL PATH USED TO LEAVE BEHIND. `surfaceFatal` freed the
-    // accounting books and presented Retry, and stopped there - so `proxy`
-    // kept every real `IStreamSession` the worker had opened. Nothing else
-    // collected them: the provider MARKS the handle dead rather than
-    // disposing it (registry mutation belongs to the acquire effect), and
-    // that pass only runs if the user retries or reopens the epic. A user who
-    // does neither leaves host subscriptions live indefinitely, forwarding
-    // frames toward a bridge nothing reads.
+    // The session factory marks the handle dead. A mounted task may never
+    // retry or reopen, so fatal teardown must close subscriptions itself.
     //
     // Cap-eviction cannot stand in for it either: the registry's prune walk
     // only ever tears down UNMOUNTED, over-cap entries - a fatal can land on
@@ -455,8 +418,6 @@ describe("spawnEpicRuntimeWorker", () => {
       [],
     );
 
-    // Every real session closed, and the thread stopped - no second gesture
-    // from the user required.
     expect(recording.closedCount()).toBe(3);
     expect(fixture.terminate).toHaveBeenCalledTimes(1);
     // The relay still ran, and FIRST: the teardown must not cost the user the
@@ -503,7 +464,6 @@ describe("spawnEpicRuntimeWorker", () => {
 
     handle.dispose();
 
-    // N opened, N closed, none leaked.
     expect(recording.closedCount()).toBe(3);
   });
 });

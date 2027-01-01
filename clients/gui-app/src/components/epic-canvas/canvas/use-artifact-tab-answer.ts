@@ -16,8 +16,13 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   projectionDisplaysArtifactRecords,
   projectionHasArtifactRecords,
+  taskIsReadable,
 } from "@/lib/registries/artifact-index-seam";
-import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import {
+  isEpicArtifactKind,
+  isMarkdownArtifactKind,
+} from "@/lib/artifacts/node-display";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   useArtifactIndexDisplaySession,
@@ -73,8 +78,15 @@ export function useArtifactTabAnswer(
     projectionDisplaysArtifactRecords,
     projectionDisplaysArtifactRecords(null),
   );
+  const staysDrawn = useObjectTabStaysDrawn(tab, pin, {
+    shown: projected,
+    artifact: protection.projectedArtifact ?? null,
+  });
   const whileLoading =
-    protection.isPendingCreate || protection.bodyHeld || handoff !== null
+    protection.isPendingCreate ||
+    protection.bodyHeld ||
+    handoff !== null ||
+    staysDrawn
       ? "present"
       : "pending";
   if (pin !== null) return answeredArtifactTab(pin, protection);
@@ -176,6 +188,59 @@ function holdsHandoff(
     (destination.authorityEpoch === mode.authorityEpoch &&
       destination.replicaGeneration === mode.replicaGeneration)
   );
+}
+
+/**
+ * Whether a page, canvas or file drawn from the task's `records` or confirmed
+ * by its index stays drawn until the index answers. A task opens on
+ * the records it saved, and one that moves to another computer gets a new
+ * index: that index has yet to say anything about the tab, so its tile keeps
+ * what it shows and waits by itself. Records on show without the artifact
+ * end it. A document's body is held by its own record instead.
+ */
+function useObjectTabStaysDrawn(
+  tab: TabIdentity,
+  pin: AnsweredPinState | null,
+  records: {
+    readonly shown: boolean;
+    readonly artifact: ArtifactTabProtection["projectedArtifact"] | null;
+  },
+): boolean {
+  const userId = useAuthStore(accountUserId);
+  const readable = useMaybeEpicStore(taskIsReadable, false);
+  const [drawn, setDrawn] = useState<DrawnObjectTab | null>(null);
+  const recorded = records.artifact !== null;
+  const holds =
+    readable &&
+    isEpicArtifactKind(tab.type) &&
+    !isMarkdownArtifactKind(tab.type) &&
+    (pin === null ? recorded || !records.shown : pin === "live");
+  const own =
+    holds &&
+    drawn !== null &&
+    drawn.userId === userId &&
+    drawn.instanceId === tab.instanceId &&
+    drawn.artifactId === tab.id &&
+    drawn.kind === tab.type;
+  if (own) return true;
+  if (holds && (recorded || pin === "live")) {
+    setDrawn({
+      userId,
+      instanceId: tab.instanceId,
+      artifactId: tab.id,
+      kind: tab.type,
+    });
+  } else if (drawn !== null) {
+    setDrawn(null);
+  }
+  return false;
+}
+
+interface DrawnObjectTab {
+  readonly userId: string | null;
+  readonly instanceId: string;
+  readonly artifactId: string;
+  readonly kind: EpicCanvasTileRef["type"];
 }
 
 function pinAnswerForTab(

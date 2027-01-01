@@ -5,6 +5,7 @@ import type {
 } from "@traycer-clients/shared/platform/host-page-view";
 import {
   LOOPBACK_NOT_ADMITTED_CODE,
+  LOOPBACK_TARGET_REFUSED_CODE,
   type LoopbackTunnelOpenForSessionRequest,
 } from "@traycer/protocol/host/loopback-tunnel";
 import type { IStreamSession } from "@traycer/protocol/host-transport/stream-session";
@@ -40,16 +41,37 @@ interface HostPageConnectorDeps {
 export class HostPageConnection {
   private released = false;
   private refused = false;
+  private attempted = 0;
+  private targetRefusals = 0;
+  private receivedData = false;
+  private firstTarget: HostPageConnectionTarget | null = null;
   private readonly activeTunnels = new Set<() => void>();
   private finishDraining: (() => void) | null = null;
 
   /**
    * Whether the host's verdict (this session may not use the computer) asked
    * for this view to close. It ended the view only if the view then closed
-   * as `"closed"`; another cause may have won.
+   * as `"host-closed"`; another cause may have won.
    */
   get refusedByHost(): boolean {
     return this.refused;
+  }
+
+  // Native can retry a connection. Only unanimous refusals of the opening
+  // origin, without even a partial response, identify an unreachable port.
+  refusedOpeningPort(url: string): number | null {
+    if (
+      this.firstTarget === null ||
+      this.receivedData ||
+      this.targetRefusals !== this.attempted
+    )
+      return null;
+    const page = new URL(url);
+    const port = page.port === "" ? 80 : Number(page.port);
+    return this.firstTarget.host.toLowerCase() === page.hostname &&
+      this.firstTarget.port === port
+      ? port
+      : null;
   }
 
   constructor(private readonly deps: HostPageConnectorDeps) {}
@@ -57,6 +79,8 @@ export class HostPageConnection {
   /** A refusal is a rejection, never a throw, as the shell expects. */
   readonly connect: HostPageConnector = (target, handlers, view) =>
     Promise.resolve().then(() => {
+      this.attempted += 1;
+      this.firstTarget ??= target;
       const address = loopbackAddressOf(target.host);
       if (address === null) {
         throw new Error("Only a loopback address can be reached");
@@ -110,11 +134,23 @@ export class HostPageConnection {
     try {
       tunnel = openHostTunnel(stream, {
         ...handlers,
+        onData: (bytes) => {
+          this.receivedData = true;
+          handlers.onData(bytes);
+        },
         onFinished: () => {
           unregister();
           handlers.onFinished();
         },
         onReset: (reason) => {
+          if (
+            reason.kind === "fatal" &&
+            reason.details.code === LOOPBACK_TARGET_REFUSED_CODE &&
+            target.host === this.firstTarget?.host &&
+            target.port === this.firstTarget.port
+          ) {
+            this.targetRefusals += 1;
+          }
           unregister();
           this.onReset(reason, view);
           handlers.onReset(reason);

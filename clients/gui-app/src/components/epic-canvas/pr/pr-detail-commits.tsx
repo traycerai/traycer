@@ -160,10 +160,7 @@ function PrCommitRow(props: {
 /**
  * Copies the commit's FULL sha, while displaying the short one.
  *
- * The short form is what a reader recognizes; the full form is what `git show`
- * and every other tool actually wants, and abbreviating it on the clipboard
- * would make the button quietly useless for the thing it is for. The chip
- * previously opened GitHub - a second route to where the row already goes.
+ * A short SHA is easy to recognize but may be ambiguous in `git show`.
  */
 function PrCommitShaCopyButton(props: {
   readonly oid: string;

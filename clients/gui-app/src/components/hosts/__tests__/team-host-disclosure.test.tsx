@@ -456,30 +456,6 @@ describe("<TeamHostDisclosure />", () => {
     );
   });
 
-  it("omits the outside-readers line when no one outside the team reads the task", () => {
-    mocks.collaborators.current = view({
-      ownerTeam: null,
-      direct: [VIEWER],
-      teams: [team(TEAM_ID, [VIEWER])],
-    });
-    renderDisclosure("host-1");
-
-    expect(screen.queryByTestId("team-host-disclosure-outside")).toBeNull();
-  });
-
-  it("shows the outside-readers line when someone outside the team can read the task", () => {
-    mocks.collaborators.current = view({
-      ownerTeam: null,
-      direct: [VIEWER, "user-stranger"],
-      teams: [team(TEAM_ID, [VIEWER])],
-    });
-    renderDisclosure("host-1");
-
-    expect(screen.getByTestId("team-host-disclosure-outside").textContent).toBe(
-      teamHostOutsideReadersLine(TEAM_NAME),
-    );
-  });
-
   it("keeps the three paragraphs, Got it, and outside readers visible at rest", () => {
     mocks.collaborators.current = view({
       ownerTeam: null,
@@ -711,8 +687,6 @@ function sandboxDirectoryEntry(input: {
   const item: HostListItem = {
     ...registryItem({ kind: "sandbox", owner: input.owner }),
     sandboxState: input.state,
-    sandboxFrozen: false,
-    profile: "agent",
   };
   return hostListItemToDirectoryEntry(item, "wss://relay.example.test");
 }

@@ -15,13 +15,7 @@ export const cn = createCn(tables);
 
 export type { ClassValue };
 
-/**
- * Re-exported, not defined here. The implementation moved to
- * `lib/text/format-single-line.ts` so that a caller needing only the string
- * helper does not pull in the merger through this module - see that file for
- * why the chat find projection made that matter. Callers may import from
- * either place; there is one implementation.
- */
+// Import from @/lib/text/format-single-line directly to avoid the cn tables.
 export {
   formatSingleLine,
   type FormatSingleLineOptions,

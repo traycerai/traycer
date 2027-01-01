@@ -83,10 +83,7 @@ export function RegionDisplayControl(props: {
   // switcher's More menu rather than disappearing, so the off state says so.
   const rail = RAIL_REGION_IDS.find((id) => id === regionId) ?? null;
   const inMore = narrow && rail !== null;
-  // Bots, and the last panel the rail draws (T3), cannot leave Shown, not
-  // even for Auto, which counts as not shown and would let every panel be
-  // hidden next. Its row says why, and the rail's own menu refuses the same
-  // press by the same rule.
+  // Bots must stay shown. Apply the same lock as the rail menu.
   const locked =
     rail !== null &&
     railPanelLockReason(rail, (candidate) =>
@@ -139,12 +136,7 @@ export function RegionDisplayControl(props: {
   );
 }
 
-/**
- * A region's Shown options as a rail panel's row offers them: on a phone,
- * where the switcher has no rail, `hidden` means "In More"; on the last panel
- * shown, every option but `shown` is off. Every other region's options pass
- * through.
- */
+/** On phones label hidden rail panels In More. Locks allow only Shown. */
 function railOptions(
   options: ReadonlyArray<SegmentOption>,
   inMore: boolean,

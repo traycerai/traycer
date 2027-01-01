@@ -3,19 +3,13 @@ import { fetchServer } from "#server-fetch";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
- * The raw calls to traycer-server's voice session routes with the user
- * bearer: `POST /api/voice/sessions` (the SDP exchange that opens a voice
- * session, billed to the person's own account),
- * `POST /api/voice/sessions/:id/answer` (which answer a person's words give
- * to a card, billed the same way) and `POST /api/voice/sessions/:id/end`.
- * Transport-only, a sibling of `sandbox-control.ts`, and it runs where that
- * runs: desktop calls it from Electron main (traycer-server's CORS allow-list
- * is the web dashboard origin, not the app renderer), mobile through the
- * native HTTP layer, browser/dev shells directly.
+ * Voice calls use the person's bearer. Desktop routes them through Electron
+ * main so they don't depend on the server allowing the renderer origin.
+ * Mobile and browser runners call this helper directly. The person's account
+ * pays for voice usage and card answers.
  *
- * Never throws: transport failures, non-2xx answers and malformed bodies
- * collapse into discriminated, structured-clone-safe results so they cross
- * the Electron IPC boundary unchanged.
+ * Return structured-clone-safe failures instead of throwing on transport
+ * errors, rejected requests and malformed replies so they cross Electron IPC.
  */
 
 /**
@@ -174,20 +168,11 @@ export type VoiceAvailabilityFetchResult =
 const errorBodySchema = z.object({ error: z.string() });
 
 /**
- * The outcome of a mint:
- *  - `ok`                — the session is open; connect the peer with the answer.
- *  - `dormant`           — the server has no voice key: an empty 200. The
- *                          feature is off for this deployment and Talk hides.
- *  - `credits-exhausted` — 402: the person's account cannot pay for a
- *                          session; said once, never retried.
- *  - `unavailable`       — 502: the vendor refused or failed. Transient; Talk
- *                          stays and the person may try again.
- *  - `voice-unavailable` — 409: an `exact` request named a voice the server
- *                          no longer offers. No session was made.
- *  - `unauthorized`      — the bearer was rejected (401/403).
- *  - `network-error`     — transport/timeout, an unexpected status, or a body
- *                          this build cannot parse. `detail` is a stable
- *                          classification, never a raw server body.
+ * Connect the peer with the minted answer. An empty 200 means no voice
+ * key is configured, so hide Talk. Report exhausted credits (402) once
+ * without retry. Vendor failure (502) leaves Talk available for retry.
+ * An unavailable exact voice (409) creates no session. Network errors
+ * expose a stable classification, never the raw body.
  */
 export type VoiceSessionMintFetchResult =
   | { readonly kind: "ok"; readonly session: VoiceSessionMinted }
@@ -370,15 +355,8 @@ const voiceAnswerOutcomeSchema = z.discriminatedUnion("outcome", [
 ]);
 
 /**
- * The outcome of matching words to a card:
- *  - `ok`                - what the words meant.
- *  - `credits-exhausted` - 402: the person's account cannot pay for it.
- *  - `session-closed`    - 409, or a 404 for an id the server does not know:
- *                          the session is over there.
- *  - `unavailable`       - 502: no answer in time, and nothing was charged.
- *  - `unauthorized`      - the bearer was rejected (401/403).
- *  - `network-error`     - transport/timeout, an unexpected status, or a body
- *                          this build cannot parse.
+ * Treat closed (409) and unknown (404) sessions alike. Exhausted credits
+ * (402) prevent an answer. An unavailable answer (502) costs nothing.
  */
 export type VoiceAnswerFetchResult =
   | { readonly kind: "ok"; readonly answer: VoiceAnswerOutcome }

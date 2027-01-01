@@ -95,11 +95,7 @@ describe("remoteSafe is a major-9 login capability", () => {
   });
 
   it("the frozen v7.0 capability strips it", () => {
-    // The concrete case the v7.0 pin has been holding open since it was
-    // written: "once a real fifth capability field lands live (the way
-    // `terminalLogin` did on v7.0 itself), this frozen copy must keep stripping
-    // it." `remoteSafe` is that field, and `selfOpensBrowser` is the sixth -
-    // the key-set assertion is what makes this fail for the NEXT one too.
+    // Check the full key set to catch extra fields retained from this input.
     const parsed = providerLoginCapabilitySchemaV70.parse(
       REMOTE_SAFE_CAPABILITY,
     );
@@ -178,12 +174,8 @@ describe("providers.list 9.1->9.2 fills remoteSafe for a pre-marker host", () =>
   }
 
   it("the frozen 9.1 decode leaves the key genuinely ABSENT, not null", () => {
-    // The control for the test below, and the reason that test is written
-    // against a frozen decode at all. The live schema's `.catch(null)` never
-    // runs on this path: the client parses with the NEGOTIATED schema, and
-    // v8.0 does not model the key, so nothing defaults it. If this ever reads
-    // `null`, the two shapes have been collapsed and the bridge assertion below
-    // has stopped proving anything.
+    // The negotiated 9.1 decoder omits the marker. The live schema's
+    // null fallback cannot run before the bridge on this path.
     const capability =
       decodePreMarkerHostThroughFrozenV91().providers[0].loginCapability;
     expect(capability).not.toBeNull();
@@ -218,7 +210,6 @@ describe("providers.list 9.1->9.2 fills remoteSafe for a pre-marker host", () =>
     // browser open and strand the user at a waiting step with nothing opened.
     expect(capability?.remoteSafe).toBeNull();
     expect(capability?.selfOpensBrowser).toBeNull();
-    // The fill leaves the rest of the capability alone.
     expect(capability?.oauthArgs).toEqual(["auth", "login"]);
     expect(capability?.terminalLogin).toBeNull();
   });

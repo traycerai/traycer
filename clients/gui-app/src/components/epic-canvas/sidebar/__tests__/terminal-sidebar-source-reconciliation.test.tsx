@@ -1,3 +1,5 @@
+import { moveComputer } from "../../__tests__/computer-move-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -404,6 +406,50 @@ describe("terminal sidebar source reconciliation", () => {
     expect(getByTestId("epic-terminal-sidebar-item-legacy-a")).not.toBeNull();
     expect(getByTestId("epic-terminal-sidebar-item-legacy-b")).not.toBeNull();
     expect(queryByTestId("epic-terminal-sidebar-item-remote")).toBeNull();
+  });
+
+  it("keeps the last terminal list read-only across both inventory gaps of a computer move", () => {
+    const previous = useAuthStore.getState().contextMetadata;
+    useAuthStore.setState({
+      contextMetadata: { userId: "owner-1", username: "Owner" },
+    });
+    const panel = () =>
+      wrapper(<TerminalsPanelBody epicId={EPIC_ID} tabId={TAB_ID} />);
+    try {
+      durableCollection.value = completeFleet([
+        durableTerminal(HOST_A, "local"),
+      ]);
+      const view = render(panel());
+      const row = view.getByTestId("epic-terminal-sidebar-item-local");
+      const finish = moveComputer(HOST_A, "owner-1", "team");
+      for (const capability of ["unknown", "capable", "unknown"]) {
+        authority.capability = capability;
+        durableCollection.value =
+          capability === "unknown"
+            ? null
+            : completeFleet([durableTerminal(HOST_A, "local")]);
+        view.rerender(panel());
+        expect(view.queryByText("Loading terminals…")).toBeNull();
+        expect(view.getByTestId("epic-terminal-sidebar-item-local")).toBe(row);
+        expect(row.closest("[inert]")).not.toBeNull();
+      }
+      finish();
+      expect(view.getByText("Loading terminals…")).toBeTruthy();
+      authority.capability = "capable";
+      durableCollection.value = completeFleet([
+        durableTerminal(HOST_B, "remote"),
+      ]);
+      view.rerender(panel());
+      expect(view.queryByTestId("epic-terminal-sidebar-item-local")).toBeNull();
+      expect(
+        view
+          .getByTestId("epic-terminal-sidebar-item-remote")
+          .closest("[inert]"),
+      ).toBeNull();
+    } finally {
+      cleanup();
+      useAuthStore.setState({ contextMetadata: previous });
+    }
   });
 
   it("replaces a complete fleet with serving-host rows during partial coverage, then recovers", async () => {

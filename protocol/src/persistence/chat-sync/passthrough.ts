@@ -126,9 +126,8 @@ export function definePreservedVariant<KnownSchema extends z.ZodType>(options: {
 /**
  * Writer-side constructor: pairs an interpreted value with its canonical
  * persisted encoding. `encoded` must be what the value serializes to on
- * disk - `core.ts` derives it through `z.encode(...)` so codec-backed
- * members (the `autonomous_resume` block) are written in their persisted
- * form rather than their domain form.
+ * disk. `entries.ts` uses `z.encode(...)` to preserve the persisted form of
+ * codec-backed values such as `autonomous_resume`.
  */
 export function preserveKnownVariant<Value>(
   discriminant: string,

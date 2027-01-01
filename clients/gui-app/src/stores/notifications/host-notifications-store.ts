@@ -58,16 +58,10 @@ export const HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT = 50;
 export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
 
 /**
- * The feed parses against the NEWEST frame union (`@1.10`), not a released
- * one. Stream versions negotiate to `min(client, host)` per method, so a GUI
- * built from this protocol tree lands on `@1.10` against a host built from it
- * too - and parsing those frames with an older schema would reject any row of
- * a kind that union added (hook removals at `@1.7`, environments at `@1.6`,
- * secrets at `@1.4`), which this store treats as connection corruption and
- * answers with a reconnect into a snapshot carrying the same row, and would
- * strip the summary's per-kind counts (`@1.10`). Against an older host the
- * negotiated version drops back, and every older minor's frames are strict
- * subsets of this union and still parse.
+ * Use the newest feed union for negotiated versions, including frames
+ * from older hosts. Older schemas can strip counts by severity.
+ * Rejecting a new row kind can trigger repeated reconnects to the
+ * same snapshot.
  */
 export type HostNotificationFeedEntry = HostNotificationCloudEntryV217;
 
@@ -82,7 +76,6 @@ export type HostNotificationsFeedFrame = Extract<
   | { readonly kind: "copyDelta" }
 >;
 
-/** The `copyDelta` frame at the head, whose rows know every kind. */
 type HostNotificationsCopyDeltaFrame = Extract<
   HostNotificationsFeedFrame,
   { readonly kind: "copyDelta" }
@@ -108,7 +101,6 @@ export interface HostNotificationsCopyDelta {
   readonly copyVersion: number;
 }
 
-/** A wire copy delta's hides and patches as the store holds them. */
 function copyDeltaOfWire(
   wire: Pick<
     HostNotificationsCopyDeltaFrame,
@@ -498,7 +490,6 @@ function initialState(): Pick<
   };
 }
 
-/** The summary of exactly `entries`: what a delta's rows count. */
 function summaryOfEntries(
   entries: ReadonlyArray<HostNotificationFeedEntry>,
 ): HostNotificationsSummaryV110 {
@@ -515,7 +506,6 @@ function summaryOfEntries(
   return { unreadCount, attentionCount };
 }
 
-/** `slices` with `hostId`'s slice replaced by `update(current)`. */
 function withOriginSlice(
   slices: Readonly<Record<string, HostOriginSlice>>,
   hostId: string,
@@ -821,17 +811,9 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
       );
     },
 
-    // `snapshotEpoch`/`liveLifecycleRevision` are ADVANCED here, never
-    // restored to zero AND never merely preserved: an in-flight request
-    // captures one of these tokens before this fires, and preserving them
-    // unchanged would leave the exact captured pair still matching for the
-    // whole cleared pre-snapshot interval - until a replacement snapshot
-    // finally bumps the epoch - letting that stale, prior-identity response
-    // merge into the now-empty replica. Bumping both immediately, right here,
-    // closes that window entirely: no captured token can match again from the
-    // instant reset runs. Both counters only ever increase for the store's
-    // entire lifetime, across every reset, so a captured token can never
-    // match again once superseded.
+    // Advance both counters immediately on reset. Preserving them admits
+    // prior-identity replies before the next snapshot, and zeroing them
+    // can reuse old tokens later. Both must increase across resets.
     reset: () =>
       set((state) => ({
         ...initialState(),
@@ -858,12 +840,8 @@ export interface HostNotificationsCloudLane {
 
 export function openHostNotificationsStream(
   /**
-   * THE reconnect policy for this stream's host (redesign P4.1),
-   * acquired from the connection registry by the one
-   * place that opens these streams. This store no longer constructs its own
-   * scheduler: the constants, the terminal-close classification and the
-   * backoff shape live once, in the engine, and each stream still gets its
-   * own independent lane so a sibling stream's refusal cannot pace it.
+   * Give each stream its own retry lane on the host connection's
+   * reconnect engine so another stream's refusal cannot delay it.
    */
   reconnectEngine: HostReconnectEngine,
   wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>,
@@ -915,9 +893,7 @@ export function openHostNotificationsStream(
   let lastNotifiedPresenceKey: string | null = null;
   let lastSentCloudLaneKey: string | null = null;
   let currentSessionClosed = false;
-  // Another origin's report as its current session was opened with it,
-  // whether the report is withdrawn, and whether its host closed the stream
-  // as one it does not serve (`followOriginReport`, `subscribeFeed`).
+  // Distinguish a withdrawn report from a host refusing this stream.
   let openedOriginReport: HostNotificationsCloudLanePresenceV19 | null = null;
   let originWithdrawn = false;
   let originNotServed = false;
@@ -944,14 +920,10 @@ export function openHostNotificationsStream(
       : (reason) => isReopenableHostStreamClose(reason) && !isNotServed(reason),
   );
 
-  // The heartbeat refreshes the host's TTL'd presence record even when
-  // nothing changed locally; it never re-notifies the local consumer. The
-  // host acts only on a fresh FOCUSED record naming an entity - a lapsed
-  // record, an unfocused one and one with no entity match no notification -
-  // and only a stream that is open can carry the frame, so it runs only while
-  // all of those hold. `emitPresence`, which the stream opening, every
-  // presence change and every tick reach, arms and disarms it, and every edge
-  // that leaves the stream not open disarms it.
+  // For delivery suppression, keep the heartbeat armed only on an open
+  // stream with a focused entity. Recheck on open, presence changes and
+  // ticks, and disarm on disconnect. Refresh the host TTL without repeating
+  // an unchanged local notification.
   let stopPresenceHeartbeat: (() => void) | null = null;
   const armPresenceHeartbeat = (): void => {
     if (origin !== null || disposed || stopPresenceHeartbeat !== null) return;
@@ -1086,7 +1058,6 @@ export function openHostNotificationsStream(
     });
     return parsed.success ? parsed.data : null;
   };
-  // The `@1.9` report: `serving` with the shown copy's version.
   const copyDeltaPresenceFrame = (
     lane: HostNotificationsCloudLane,
   ): HostNotificationsSubscribeClientFrameV19 | null => {
@@ -1130,15 +1101,11 @@ export function openHostNotificationsStream(
     cloudLanePresence:
       options.cloudLane === null ? null : lanePresenceV19(options.cloudLane),
   });
-  // Tells the host whether the cloud lane it does not run is delivering, so
-  // its local view serves the empty partition exactly while that lane
-  // carries the cloud rows - and otherwise, at `@1.9`, only what may differ
-  // from the copy at `copyVersion` (`copyDelta`), or the complete projection
-  // without one. A lane the host runs itself reports `serving: null` (decide
-  // by your relay) with the copy version, at `@1.9` only. Sent on open and
-  // whenever either changes; a host below `@1.9` hears `serving` alone, and
-  // one below `@1.5` cannot parse the frame and keeps deciding on its own
-  // relay.
+  // Report on open and on changes from 1.5. Versions 1.5–1.8 accept
+  // only a boolean. From 1.9 the host can send a delta for copyVersion
+  // when the cloud lane is down, or a full snapshot without a copy.
+  // A serving lane gets an empty partition from 1.3. If serving is null
+  // or absent, the host considers other reports and its relay.
   const emitCloudLanePresence = (force: boolean): void => {
     const lane = options.cloudLane;
     const session = currentSession;
@@ -1161,18 +1128,12 @@ export function openHostNotificationsStream(
     streamOpen = false;
     session?.close();
   };
-  // Another origin's pinned subscribe carries the report its session was
-  // opened with into every attach, a reconnect's included, so the session
-  // follows the report itself rather than waiting for its caller to
-  // unmount it:
-  // - a withdrawn report (no copy shown, or the lane serving again) ends
-  //   the session and its slice at once, and a due reopen with it;
-  // - a report that returns while this stream stands, or the first report
-  //   of a stream that started without one, opens a session;
-  // - a changed report re-opens a session that is attaching or attached.
-  // A closed session is left to its reopen, which reads the report as it
-  // stands, and a host that does not serve the stream is not asked again.
-  // `true` when the report is handled here and no frame follows.
+  // Another origin's pinned session reuses its report on reconnect.
+  // Losing the copy withdraws the report, ends the session, drops the
+  // slice and blocks reopens.
+  // Open on a first or returning report. Replace an attaching or open
+  // session on change. Closed sessions await reopen, and unserved
+  // streams stay closed. Return true to skip sending a separate frame.
   const followOriginReport = (): boolean => {
     const lane = options.cloudLane;
     if (origin === null || lane === null) return false;
@@ -1275,13 +1236,8 @@ export function openHostNotificationsStream(
         reconnect();
         return;
       }
-      // The `@1.11` union, deliberately: zod STRIPS unknown keys and rejects
-      // unknown discriminants, so parsing through `@1.9` would drop the
-      // summary's `bySeverity`, through `@1.8` would reject the
-      // `copyDelta` frame, through `@1.4` the environments rows this client
-      // negotiates for, through `@1.3` the secrets rows, and through `@1.2`
-      // the `partitionSnapshot` frame too. The superset parses every minor
-      // the client can be served.
+      // Parse the superset to preserve bySeverity and accept copyDelta,
+      // partitionSnapshot and newer row kinds across negotiated versions.
       const parsed =
         hostNotificationsSubscribeServerFrameSchemaV112.safeParse(envelope);
       if (!parsed.success) {

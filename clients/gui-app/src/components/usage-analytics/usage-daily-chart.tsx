@@ -40,15 +40,8 @@ export type UsageChartSeries =
   | { readonly caption: string };
 
 /**
- * Per-day stacked AREA chart, one point per calendar day, one band per
- * harness, drawn by ECharts (2026-08-11 feedback round: the hand-rolled
- * bars truncated every x-axis label past ~10 days, and the team asked for
- * the area-chart look). Data flow is unchanged from the bar era:
- * `columns`/`scale` in, the legend-chip filter zeroes hidden series via
- * `applyUsageSeriesVisibility`, and `buildUsageChartOption` maps the result
- * onto an ECharts option. Exact values stay reachable without a pointer
- * through the breakdown tables beneath the chart - that has been their
- * documented relief-channel role since the bar version.
+ * Stack the supplied series by calendar day. Legend chips zero hidden
+ * series. The data table exposes formatted values without a pointer.
  */
 export function UsageDailyChart(props: UsageDailyChartProps): ReactNode {
   const { columns, scale, metric, groupBy } = props;

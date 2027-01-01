@@ -87,15 +87,8 @@ vi.mock("@/hooks/assets/use-file-asset", () => ({
   },
 }));
 
-// `workspace-file-tile.tsx` itself no longer imports
-// `useHostMethodSchemaVersion` - the document *route* has no host-version
-// gate left. But `WorkspaceDocumentFileTile` still calls
-// `useDocumentOpenExternallyTarget` (`use-document-open-target.ts`) for its
-// Open Externally target, and THAT hook still reads `editor.openPaths`'s
-// negotiated version - an unrelated, still-live gate this suite does not
-// assert on, so a fixed version keeps it out of the way.
-// `useHostSupportsMethod` remains a live seam too (the writeFile-support
-// check in `WorkspaceFileTileLive`, which a document tile never mounts).
+// Pin editor.openPaths at 1.1 for Open Externally. The document route does
+// not depend on that version or mount the text editor’s writeFile check.
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => false,
   useHostMethodSchemaVersion: () => ({ major: 1, minor: 1 }),
@@ -350,10 +343,7 @@ describe("workspace file tile PDF routing", () => {
     vi.clearAllMocks();
   });
 
-  // No host-version gate remains on this route: every `.pdf` streams
-  // through the viewer regardless of handshake state, so this single test
-  // now covers what used to be split across a known-1.1, an unknown-
-  // handshake, and a known-1.0 case.
+  // PDF routing is independent of handshake state.
   it("routes every .pdf to the viewer, streaming instead of reading text", () => {
     renderTile(nodeFor("docs/report.pdf"));
 

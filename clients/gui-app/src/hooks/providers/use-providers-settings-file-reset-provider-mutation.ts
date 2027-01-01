@@ -15,7 +15,6 @@ type ResetProviderResponse = ResponseOfMethod<
   "providers.settingsFile.resetProvider"
 >;
 
-/** "The old file was kept as a, b." for every backup the call wrote, or "". */
 function backupsSentence(backupFileNames: readonly string[]): string {
   if (backupFileNames.length === 0) return "";
   return ` A copy of the old file was kept as ${backupFileNames.join(", ")}.`;

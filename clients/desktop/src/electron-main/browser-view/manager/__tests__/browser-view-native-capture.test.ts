@@ -1356,15 +1356,9 @@ describe("DesktopVideoHelperHost", () => {
     const createdViews: FakeHelperView[] = [];
     const intervalCallbacks = new Set<{ fn: () => void; intervalMs: number }>();
     const heldDraws: Array<{
-      readonly entry: BrowserViewEntry;
       releaseCount: number;
     }> = [];
     const closedNotifications: Array<{ helperId: string; reason: string }> = [];
-    const cdpEvents: Array<{
-      helperId: string;
-      method: string;
-      params: unknown;
-    }> = [];
     let cpuShort = false;
     let throwOnCreateView: Error | null = null;
     let throwOnCreateHiddenWindow: Error | null = null;
@@ -1401,8 +1395,8 @@ describe("DesktopVideoHelperHost", () => {
     };
 
     const host = new DesktopVideoHelperHost({
-      holdDrawn: (entry): BrowserViewGuestDrawing => {
-        const record = { entry, releaseCount: 0 };
+      holdDrawn: (): BrowserViewGuestDrawing => {
+        const record = { releaseCount: 0 };
         heldDraws.push(record);
         return {
           ready: Promise.resolve(),
@@ -1416,13 +1410,7 @@ describe("DesktopVideoHelperHost", () => {
     });
 
     const callbacks = {
-      onCdpEvent: (
-        helperId: string,
-        method: "Runtime.bindingCalled",
-        params: { readonly name: string; readonly payload: string },
-      ) => {
-        cdpEvents.push({ helperId, method, params });
-      },
+      onCdpEvent: () => undefined,
       onClosed: (helperId: string, reason: string) => {
         closedNotifications.push({ helperId, reason });
       },
@@ -1438,7 +1426,6 @@ describe("DesktopVideoHelperHost", () => {
       intervalCallbacks,
       heldDraws,
       closedNotifications,
-      cdpEvents,
       callbacks,
       setCpuShort: (next: boolean) => {
         cpuShort = next;

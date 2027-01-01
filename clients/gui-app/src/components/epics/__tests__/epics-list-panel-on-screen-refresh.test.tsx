@@ -13,6 +13,7 @@ import {
   computerHistoryServer,
   heldReply,
   historyServer,
+  historyServerWithFacetOmission,
   historyServerWithAppRetries,
   onePage,
   row,
@@ -47,9 +48,7 @@ import {
   EpicsListPanel,
   PickerEpicsListPanel,
 } from "@/components/epics/epics-list-panel";
-import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-history";
 import { useTrayEpicsSource } from "@/hooks/tray/use-tray-epics-source";
-import { observeOwnHistoryRecordChange } from "@/hooks/home/use-optimistic-activity-history-items";
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import {
   completeLocalHistoryRead,
@@ -72,31 +71,21 @@ import {
   hasInFlightCloudEpicTasksNextPage,
   useCloudEpicTasksPagesStore,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
-
-/** Past the activity layer's debounce. */
-const AFTER_ACTIVITY_DEBOUNCE_MS = 1_000;
-
-function twoPages(params: ListTasksRequest): Promise<ListTasksResponse> {
-  return Promise.resolve(
-    params.cursor === undefined
-      ? settledPoolHistoryPage([row("listed")], true, "page-two")
-      : settledPoolTailPageAt16([row("older")], {
-          hasMore: false,
-          nextCursor: undefined,
-        }),
-  );
-}
-
-function shortFirstPage(params: ListTasksRequest): Promise<ListTasksResponse> {
-  return Promise.resolve(
-    params.cursor === undefined
-      ? settledPoolHistoryPage([row("top"), row("bottom")], true, "page-two")
-      : settledPoolTailPageAt16([row("older")], {
-          hasMore: false,
-          nextCursor: undefined,
-        }),
-  );
-}
+import {
+  AFTER_ACTIVITY_DEBOUNCE_MS,
+  twoPages,
+  shortFirstPage,
+  unavailable,
+  type MountedPanel,
+  mountPanel,
+  ownActivity,
+  openMoreMenu,
+  press,
+  startSelecting,
+  showMore,
+  phoneSidebar,
+  SidebarShown,
+} from "@/lib/history-composition/test-support/history-refresh-fixtures";
 
 /** As {@link shortFirstPage}, once a new task has pushed "bottom" off it. */
 function newTaskOnTop(params: ListTasksRequest): Promise<ListTasksResponse> {
@@ -133,8 +122,6 @@ function localFirst(revalidated: Reply): Reply {
       : Promise.resolve(computerPage([], "pending"));
 }
 
-const unavailable: Reply = () => Promise.reject(new Error("list unavailable"));
-
 /** What the panel says instead of, or beside, its rows. */
 function statements(): ReadonlyArray<string> {
   return [
@@ -147,30 +134,6 @@ function statements(): ReadonlyArray<string> {
   ].filter((id) => screen.queryByTestId(id) !== null);
 }
 
-interface MountedPanel {
-  readonly showPane: (visible: boolean) => void;
-  readonly unmount: () => void;
-}
-
-async function mountPanel(
-  server: HistoryServer,
-  search: object,
-): Promise<MountedPanel> {
-  const panel = historyPanelElement(
-    server.queryClient,
-    server.binding,
-    parseHistorySearch({ ...search }),
-  );
-  const inPane = (visible: boolean): ReactElement =>
-    createElement(PaneVisibilityContext.Provider, { value: visible }, panel);
-  const view = render(inPane(true));
-  await server.settle();
-  return {
-    showPane: (visible) => view.rerender(inPane(visible)),
-    unmount: view.unmount,
-  };
-}
-
 /** Ticks to times counted from now: waiting for a read moves the clock. */
 function clockFromNow(): (ms: number) => Promise<void> {
   const start = Date.now();
@@ -179,55 +142,14 @@ function clockFromNow(): (ms: number) => Promise<void> {
 
 /** A promise the test resolves when it calls `open`. */
 function gate(): { readonly opened: Promise<void>; readonly open: () => void } {
-  let open: () => void = () => undefined;
-  const opened = new Promise<void>((resolve) => {
-    open = resolve;
-  });
+  const { promise: opened, resolve: open } = Promise.withResolvers<void>();
   return { opened, open };
-}
-
-function ownActivity(taskId: string): void {
-  act(() => {
-    observeOwnHistoryRecordChange(USER_ID, taskId, Date.now());
-  });
-}
-
-function openMoreMenu(): void {
-  fireEvent.keyDown(screen.getByRole("button", { name: "More" }), {
-    key: "Enter",
-  });
-}
-
-async function press(name: string): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name }));
-  await tick(0);
-}
-
-async function startSelecting(): Promise<void> {
-  openMoreMenu();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Select tasks" }));
-  await tick(0);
 }
 
 async function refreshByHand(server: HistoryServer): Promise<void> {
   if (screen.queryByTestId("epics-list-refresh") === null) openMoreMenu();
   fireEvent.click(screen.getByTestId("epics-list-refresh"));
   await server.settle();
-}
-
-async function showMore(): Promise<void> {
-  fireEvent.click(screen.getByTestId("epics-list-show-more"));
-  await tick(0);
-}
-
-function phoneSidebar(server: HistoryServer, shown: boolean): ReactElement {
-  return routedHistoryElement(server.queryClient, server.binding, () =>
-    createElement(SidebarTaskHistory, {
-      onNavigate: () => undefined,
-      shown,
-      surface: "menu",
-    }),
-  );
 }
 
 /** The History panel in a pane, reporting each of its commits. */
@@ -295,8 +217,12 @@ describe("History reads its page while it is on screen", () => {
 
     await tick(15_000);
     expect(server.reads()).toHaveLength(before + 1);
+    // This shared fixture negotiates epic.listTasks@1.11, so the tick keeps
+    // the full legacy response shape on this host.
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     await tick(15_000);
     expect(server.reads()).toHaveLength(before + 2);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
 
     act(() => panel.showPane(false));
     await tick(45_000);
@@ -372,7 +298,7 @@ describe("History reads its page while it is on screen", () => {
   );
 
   it("states a failed read only when the person asked for it", async () => {
-    const server = await historyServer(onePage);
+    const server = await historyServerWithFacetOmission(onePage);
     await mountPanel(server, {});
     const error = () => screen.queryByTestId("epics-list-error");
 
@@ -384,6 +310,7 @@ describe("History reads its page while it is on screen", () => {
     expect(error()).toBeNull();
 
     await refreshByHand(server);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     expect(error()).not.toBeNull();
 
     await tick(15_000);
@@ -471,7 +398,7 @@ describe("History reads its page while it is on screen", () => {
           { value: visible },
           panel,
         );
-      const sidebar = phoneSidebar(server, true);
+      const sidebar = phoneSidebar(server);
       if (first === "the sidebar") render(sidebar);
       const history = render(inPane(true));
       if (first === "History") render(sidebar);
@@ -519,7 +446,7 @@ describe("History reads its page while it is on screen", () => {
   it("keeps saying nothing matches while an empty filtered list is re-read", async () => {
     const nothing: Reply = () =>
       Promise.resolve(settledPoolHistoryPage([], false, undefined));
-    const server = await historyServer(nothing);
+    const server = await historyServerWithFacetOmission(nothing);
     await mountPanel(server, { historyQuery: "absent" });
     expect(screen.getByTestId("epics-list-filtered-empty")).toBeTruthy();
     const held = heldReply(nothing);
@@ -529,6 +456,7 @@ describe("History reads its page while it is on screen", () => {
     await tick(15_000);
 
     expect(server.reads()).toHaveLength(before + 1);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     expect(server.queryClient.isFetching()).toBe(1);
     expect(screen.getByTestId("epics-list-filtered-empty")).toBeTruthy();
     expect(screen.queryByTestId("epics-list-filter-loading")).toBeNull();
@@ -549,7 +477,7 @@ describe("History reads its page while it is on screen", () => {
         : cursorRead.reply(params),
     );
     const before = server.reads().length;
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await tick(0);
     await press("Select all");
     expect(
@@ -981,7 +909,7 @@ describe("History reads its page while it is on screen", () => {
     server.serve(twoPages);
     const before = server.reads().length;
 
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await tick(2_900);
 
     expect(server.reads()).toHaveLength(before);
@@ -1083,7 +1011,7 @@ describe("History reads its page while it is on screen", () => {
   });
 
   it("reads once as the split destination picker opens, and not again", async () => {
-    const server = await historyServer(onePage);
+    const server = await historyServerWithFacetOmission(onePage);
     const picker = (): ReactElement =>
       routedHistoryElement(server.queryClient, server.binding, () =>
         createElement(PickerEpicsListPanel, {
@@ -1103,6 +1031,7 @@ describe("History reads its page while it is on screen", () => {
     render(picker());
     await server.settle();
     expect(server.reads()).toHaveLength(before + 1);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
 
     await tick(30_000);
     expect(server.reads()).toHaveLength(before + 1);
@@ -1114,7 +1043,7 @@ describe("History reads its page while it is on screen", () => {
     await mountPanel(server, {});
     server.serve(unavailable);
     await tickUntil(5_000);
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     await tickUntil(15_000);
     const afterFirstTick = server.reads().length;
@@ -1140,7 +1069,7 @@ describe("History reads its page while it is on screen", () => {
     // Exactly half an interval apart, where neither list's own timer would find
     // the other's read fresh.
     await tickUntil(7_500);
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     server.serve(unavailable);
     await tickUntil(15_000);
@@ -1155,7 +1084,7 @@ describe("History reads its page while it is on screen", () => {
     const server = await historyServer(onePage);
     const first = await mountPanel(server, {});
     await tick(5_000);
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     first.unmount();
     const before = server.reads().length;
@@ -1201,7 +1130,7 @@ describe("History reads its page while it is on screen", () => {
         },
         { wrapper: makeWrapper(server.queryClient, server.binding) },
       );
-      render(phoneSidebar(server, true));
+      render(phoneSidebar(server));
       await server.settle();
       // The first re-read may still settle what mounting left owing.
       await tick(15_000);
@@ -1228,7 +1157,7 @@ describe("History reads its page while it is on screen", () => {
     await server.settle();
     await refreshByHand(server);
     view.rerender(panel(false));
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     await tick(15_000);
     await server.settle();
@@ -1244,14 +1173,18 @@ describe("History reads its page while it is on screen", () => {
 
   it("reads nothing for the phone sidebar until it is shown", async () => {
     const server = await historyServer(onePage);
-    const view = render(phoneSidebar(server, false));
+    // Showing the sidebar changes its visibility inside the mounted route.
+    const sidebar = phoneSidebar(server);
+    const visible = (shown: boolean) =>
+      createElement(SidebarShown.Provider, { value: shown }, sidebar);
+    const view = render(visible(false));
     await server.settle();
     const before = server.reads().length;
 
     await tick(30_000);
     expect(server.reads()).toHaveLength(before);
 
-    view.rerender(phoneSidebar(server, true));
+    view.rerender(visible(true));
     await server.settle();
     expect(server.reads()).toHaveLength(before + 1);
     await tick(15_000);
@@ -1260,7 +1193,7 @@ describe("History reads its page while it is on screen", () => {
 
   it("reads a list the person turns back to, without waiting for a tick", async () => {
     const server = await historyServer(onePage);
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     const search = async (query: string): Promise<void> => {
       fireEvent.change(screen.getByRole("searchbox"), {

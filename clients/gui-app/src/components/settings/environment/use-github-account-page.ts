@@ -15,7 +15,6 @@ export type OpenGithubPage = (account: GithubPageAccount, url: string) => void;
 
 type PageConnection = Pick<GithubConnection, "row" | "scope" | "waiting">;
 
-/** Opens an account's page on GitHub. */
 export function useOpenGithubPage({
   row,
   scope,

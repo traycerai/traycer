@@ -121,7 +121,7 @@ vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return {
     ...actual,
-    homedir: () => hoisted.state.home.path ?? actual.homedir(),
+    homedir: () => hoisted.state.home.path ?? actual.homedir(), // home-use homedir read fallback before the mock home is set
   };
 });
 
@@ -383,10 +383,8 @@ afterEach(async () => {
   if (home !== null) await disposeAndRemoveCredentialsDirectory(home, []);
 });
 
-// The readonly-surface refusal moved out of this command: `worktree delete` is
-// now one entry in `READONLY_REFUSED_COMMANDS`, enforced for every gated
-// command in `withRunner` before the body runs. Its coverage lives with that
-// gate, in `__tests__/readonly-surface-gate.test.ts`.
+// Commander requires --path. Exercise the command directly to check
+// that a supplied but blank path fails before contacting the host.
 
 describe("buildWorktreeDeleteCommand input validation", () => {
   it("rejects an empty --path before any network call", async () => {

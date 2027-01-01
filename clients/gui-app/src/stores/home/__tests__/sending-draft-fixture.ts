@@ -1,3 +1,4 @@
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { NEW_TASK_PRESTART_TARGET } from "@/lib/epics/new-chat-prestart";
@@ -92,3 +93,24 @@ export function sendingAttempt(
     createStarted: false,
   };
 }
+
+export const CREATE_REQUEST: SendableEpicCreate = {
+  epic: {
+    id: "epic-lost",
+    title: "Epic",
+    initialUserPrompt: "hello",
+    ticketCount: 0,
+    specCount: 0,
+    storyCount: 0,
+    reviewCount: 0,
+    status: "active",
+    createdAt: 1,
+    updatedAt: 1,
+    createdBy: "user-1",
+    version: "1",
+  },
+  repoIdentifiers: [],
+  workspaces: [],
+  owner: null,
+  chat: null,
+};

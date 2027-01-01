@@ -213,7 +213,6 @@ vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
     ),
 }));
 
-/** `count` pinned tasks, then one that is not. */
 function pinnedThenPlain(count: number): HistoryItem[] {
   return [
     ...Array.from({ length: count }, (_, index) => task(index, true)),

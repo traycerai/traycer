@@ -17,9 +17,7 @@ import { describe, expect, it } from "vitest";
  * so no pin on the PROJECTOR can see either one — the mistake is made at the
  * call site, and only a mounted mirror at that call site catches it.
  *
- * This seam has needed a new mirror twice running. So the
- * count is pinned: a THIRD call site is fine, but it arrives with its own two
- * mounted mirrors, and updating this list is where that gets noticed.
+ * Each new call site needs mounted tests for both clock inputs.
  *
  * Today's two, and where their mirrors live:
  *
@@ -32,15 +30,9 @@ import { describe, expect, it } from "vitest";
  * site constructs the clock as an object literal and need never name the type,
  * so a type-name scan would miss exactly the addition this guards against.
  *
- * KNOWN HOLE, noted rather than fixed: the guard is TEXTUAL, so a call site
- * that passes a clock it did not build inline — `clock: someClock`, or one
- * assembled by a helper — names no field here and is not seen. That is a
- * narrower hole than the one this closes (today both call sites build the
- * literal in place, which is also the shape that makes the two-instant mistake
- * easy to make and easy to miss), and closing it properly means type-aware
- * analysis rather than a scan. If a helper ever does assemble one, add the
- * helper to {@link DEFINITION_MODULES} and its callers to
- * {@link EXPECTED_CALL_SITES} — the mirrors are owed per CALL SITE either way.
+ * This text scan misses callers that pass a prebuilt clock. If a helper builds
+ * one, exclude its definition via {@link DEFINITION_MODULES} and extend the
+ * scan and {@link EXPECTED_CALL_SITES} to cover its callers.
  */
 const SRC_DIR = path.join(
   path.dirname(fileURLToPath(import.meta.url)),

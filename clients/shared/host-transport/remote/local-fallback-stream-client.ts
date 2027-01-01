@@ -943,15 +943,9 @@ export class LocalDiscoveryStreamClient<
       localDiscoveryByInstance.get(instance) === slot &&
       this.isCurrentInstance(instance) &&
       this.currentVersion() === slot.version;
-    // Whether this slot - the instance+version pairing, not this ticket's own
-    // bookkeeping - is still the live one. An ACK answers for the SLOT: the
-    // admission gate's own early `end()` (below, via `socketStarted`) can have
-    // already cleared `slot.discoverer` while this ticket's dial was still
-    // only queued, and a late ACK arriving after that is still the first real
-    // answer this instance+version has ever gotten. Discarding it on
-    // `slot.discoverer` alone - as `current()` does - would make every future
-    // stream on this slot rediscover from scratch, and a window that keeps
-    // losing that race never reaches mux.
+    // Admission can call end() while a dial is queued, clearing its ticket.
+    // A late ACK still answers for the current instance and version. Checking
+    // the ticket too could force every stream to repeat discovery.
     const slotCurrent = (): boolean =>
       localDiscoveryByInstance.get(instance) === slot &&
       this.isCurrentInstance(instance) &&
@@ -981,10 +975,7 @@ export class LocalDiscoveryStreamClient<
           end();
           return;
         }
-        // Latches for every future `subscribeUsing` on this slot, whichever
-        // verdict this is: a negative one ends rediscovery exactly as a
-        // positive one does, and both must survive `end()` having already
-        // released this ticket's own waiters.
+        // Cache either verdict even if end() already released the waiters.
         const verdict = capabilities.includes(STREAM_CAPABILITY_MUX_V1)
           ? "mux"
           : "legacy";

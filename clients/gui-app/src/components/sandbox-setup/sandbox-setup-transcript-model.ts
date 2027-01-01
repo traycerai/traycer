@@ -66,12 +66,9 @@ export interface SetupTranscriptLayout {
 /**
  * `lastWorktreeKey` is the row the cards last followed. While that row is a
  * placeholder after every hydrated worktree row, the cards stay with it,
- * unpainted, instead of moving to the header or to an older worktree row. The
- * placeholder reserves the row's last measured height, which holds the cards
- * only if they were drawn at that measure; otherwise the row grows by the
- * cards' height once when it hydrates, and the list holds the reader's
- * position. Once that placeholder is gone, or is hydrated again, the cards go
- * to the newest hydrated worktree row.
+ * unpainted. The placeholder reserves the last measured height, which
+ * includes the cards only if they were drawn then. After hydration or
+ * removal, use the newest hydrated worktree row or fall back to the header.
  */
 export function setupTranscriptLayout(
   rows: readonly TranscriptListRow[],

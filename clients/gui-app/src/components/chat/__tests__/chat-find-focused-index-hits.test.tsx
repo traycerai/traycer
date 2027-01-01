@@ -62,7 +62,6 @@ afterEach(() => {
 });
 
 const HIT_ID = "message-old";
-/** The id `bubbleRow` gives the newest row of the tail. */
 const NEWEST_ROW = bubbleRow(23, "", 0, false).id;
 const TURN_ROW = `assistant:turn-${HIT_ID}`;
 const STEER_ROW = "message-steer";
@@ -161,7 +160,6 @@ function chat(old: readonly ChatMessage[]): {
   };
 }
 
-/** Where the newest row is drawn on the screen. */
 function screenTopOfNewest(): number {
   const row = rowOf(NEWEST_ROW);
   if (row === null) throw new Error("expected the newest row");
@@ -208,7 +206,6 @@ async function stepOntoOldHit(old: readonly ChatMessage[]) {
   return { adapter, newestTop };
 }
 
-/** The row the active match is painted in. */
 function activeRowId(adapterActiveUnitId: string | null): string | null {
   const unit = Array.from(
     document.querySelectorAll<HTMLElement>("[data-chat-find-unit]"),

@@ -7,17 +7,8 @@ import {
 } from "@/lib/epic-sort";
 
 /**
- * Orders a flat record slice by `sort`, resolving timestamps through the tree
- * index. `useEpicArtifactRecords()` yields records grouped by source (all
- * chats, then all artifacts); the switcher lists want a
- * single interleaved list, so they sort through the shared `epic-sort`
- * comparator rather than inventing a parallel ordering.
- *
- * The comparator is built unconditionally, including for the default mode. The
- * sidebar's own `sortNodeIds` calls pass `null` there because their input
- * already arrives in the projector's canonical order and needs no re-sort; a
- * grouped slice is not in that order, so skipping the default would leave every
- * artifact below every chat no matter when either last moved.
+ * Resolve timestamps through the tree index. Flat slices can arrive out of
+ * order, so apply the shared comparator even in the default mode.
  */
 export function useOrderedSwitcherRecords(
   records: ReadonlyArray<EpicTreeRecord>,

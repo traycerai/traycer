@@ -8,36 +8,18 @@ import {
  * Runs `onRestored` on the strictly-once false -> true edge of
  * {@link authorizesCloudCapability}.
  *
- * The failure this exists for: a same-user demotion (`signed-in` ->
- * `unverified`) force-closes held remote sessions. Bindings that are still
- * mounted rebuild immediately, mint under a withdrawn capability, close the
- * same way, and walk their rebuild pacer up to its 30s ceiling. The promotion
- * back rotates the SAME request context - same user, same host, same endpoint -
- * so the transport key does not move, the directory refresh ignores an
- * equivalent entry, and `notifyBearerRotated()` is a no-op on a session that is
- * already closed. Nothing re-acquires, and nothing resets the backoff, so a
- * remote tab or a relay-only notification stream can sit dark for up to 30
- * seconds AFTER verification succeeded.
+ * Same-user demotion closes remote sessions and retries can back off to
+ * 30s. Restoring access may leave the transport key unchanged. Rotating
+ * the bearer cannot wake closed sessions, so reset backoff on restoration.
  *
  * ## Why the auth store rather than `onSessionVerified`
  *
- * `RequestContextProvider.onSessionVerified` is the post-commit signal for
- * "this session is confirmed", and it is the right subscription for a listener
- * that wants to act on every confirmation. This is not that listener, for two
- * reasons:
+ * Observe the authorization transition in the store for two reasons.
  *
- * 1. **It is an event, not an edge.** It fires whenever a session is verified,
- *    including on paths where cloud authorization never lapsed. Clearing a
- *    pacer streak on a repeating signal is precisely the misuse
- *    `StreamRebuildPacer.clearStreak` warns about - it would disable the
- *    backoff and restore the hot rebuild loop. `subscribe`'s `previousState`
- *    gives the transition itself, which is strictly-once by construction: a
- *    store write that leaves the predicate true is filtered by the same guard
- *    that filters a write leaving it false.
- * 2. **It is not announced on every restoring path.** `applyExternalSession`
- *    commits the verdict and the signed-in store and returns without calling
- *    `announceSessionVerified()`. Keying the wake on the store means it does
- *    not silently depend on that being fixed first.
+ * 1. Compare previous and current authorization so repeated store writes
+ *    cannot keep clearing backoff and cause a hot rebuild loop.
+ * 2. This observes the store commit directly. applyExternalSession
+ *    announces verification after committing a promotion.
  *
  * The ordering the signal exists to protect still holds here: the auth store's
  * verdict is committed AFTER the context call that carries the new bearer (see

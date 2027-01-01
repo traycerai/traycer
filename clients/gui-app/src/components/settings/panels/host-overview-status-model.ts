@@ -10,12 +10,6 @@ import type {
 } from "@/lib/host/fleet-update/fleet-update-view";
 
 /**
- * The Updates tab's and the notices strip's decisions that are not about
- * rendering: whether an update is in flight, and what the offline notice
- * says.
- */
-
-/**
  * Whether each view kind is an update in flight: running, waiting or
  * restarting. A finished or failed update, and every state that is not an
  * update at all, is not, and the answer card and Check now come back.

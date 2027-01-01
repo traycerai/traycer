@@ -42,7 +42,6 @@ const harness = vi.hoisted(() => ({
   /** Called as each authn request is sent. */
   onSend: null as ((index: number) => void) | null,
   table: new Map() as HostTokenTable,
-  refreshes: 0,
 }));
 
 const credentialsFile = vi.hoisted(() => ({ path: "" }));
@@ -67,7 +66,6 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
   return {
     ...actual,
     refreshOnceAbortable: async (): Promise<AuthTokenRefreshResult> => {
-      harness.refreshes += 1;
       return {
         kind: "rejected",
         rejection: { kind: "credential", revocation: null },
@@ -143,7 +141,6 @@ beforeEach(async () => {
   harness.mints.splice(0);
   harness.held.splice(0);
   harness.onSend = null;
-  harness.refreshes = 0;
   harness.table = new Map();
   hostCount += 1;
   hostId = `77777777-7777-4777-8777-${String(hostCount).padStart(12, "0")}`;

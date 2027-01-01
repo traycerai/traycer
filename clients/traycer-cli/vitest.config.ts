@@ -9,6 +9,7 @@ import { memoryTempRoot, vitestRunTemp } from "../../scripts/vitest-run-temp";
 // mirroring the desktop/gui-app configs. `utils/*` lives outside protocol's
 // `src/`, so its alias must come before the general protocol alias.
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp(memoryTempRoot())],
   resolve: {
     alias: [

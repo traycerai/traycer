@@ -198,9 +198,6 @@ describe("useHistoryOpenItem while a task's deletion is in flight", () => {
     expect(onOpenItem).not.toHaveBeenCalled();
   });
 
-  // The gate is asked when the open is attempted, not when the list rendered:
-  // the SAME function, kept from before the delete began, refuses after it has
-  // begun and opens again once it has ended.
   it("answers for the moment of the open, not the render the function came from", async () => {
     const onOpenItem = vi.fn<(item: HistoryItem) => void>();
     const { result } = renderOpenItem({ onSelectEpic: null, onOpenItem });

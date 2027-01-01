@@ -82,10 +82,6 @@ export function createHoverChip(): HoverChipController {
   };
 }
 
-/**
- * jsdom has no `CSS` object at all, which is the same answer as a browser
- * without anchor positioning: measure instead.
- */
 function supportsAnchorPositioning(): boolean {
   return (
     typeof CSS !== "undefined" &&

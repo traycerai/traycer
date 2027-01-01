@@ -1,3 +1,6 @@
+import { useMoveActivityBridge } from "@/stores/settings/move-activity";
+import { useRefreshMovedHostOwnership } from "@/hooks/auth/use-host-ownership";
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 /**
  * The landing submit's team-owner checks, decided before any frame.
  *
@@ -781,6 +784,67 @@ describe("useLandingComposerActions team owner", () => {
     queryClient.clear();
   });
 
+  it.each(["placement", "silence"])(
+    "holds a captured Send through %s and ignores a cached team edit before the new owner answers",
+    async (edge) => {
+      useAuthStore.setState({
+        shareableTeams: [{ teamId: "t1", slug: "acme", avatarUrl: null }],
+      });
+      const ownership = createPendingLocalOwnership();
+      landingMocks.getHostBinding.mockReturnValue({
+        auth: ownership.auth,
+        directory: ownership.directory,
+      });
+      installOwnerDirectoryEntry(localOwnerDirectoryEntry());
+      const queryClient = newQueryClient();
+      const { result } = renderHook(
+        () => {
+          useRefreshMovedHostOwnership("user-landing");
+          useMoveActivityBridge("user-landing");
+          return useActionsWithResolvedOwner();
+        },
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+      const queryKey = authQueryKeys.hostOwnership(
+        ownership.auth,
+        "user-landing",
+        TEST_HOST_ID,
+      );
+      ownership.resolve({ kind: "team", id: "t1", name: "Acme" });
+      await waitFor(() => expect(result.current.owner).toEqual(ACME_OWNER));
+      const resolve = result.current.actions.resolveOwnerForCreate;
+      const old = queryClient.getQueryData(queryKey);
+      if (edge === "silence") vi.useFakeTimers();
+      const finish = moveComputer(TEST_HOST_ID, "user-landing", "personal");
+      void queryClient.invalidateQueries({ queryKey });
+      if (edge === "silence") {
+        try {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(60_000);
+          });
+          expect(result.current.actions.ownerReadPending).toBe(true);
+        } finally {
+          vi.useRealTimers();
+        }
+      } else finish();
+      const captured = resolve(ACME_OWNER);
+      expect(captured).toBeInstanceOf(Promise);
+      await waitFor(() => expect(ownership.reads).toHaveLength(3));
+      act(() => {
+        queryClient.setQueryData(queryKey, old);
+      });
+      const afterPatch = resolve(ACME_OWNER);
+      expect(afterPatch).toBeInstanceOf(Promise);
+      ownership.refresh({ kind: "user", id: "user-landing" });
+      await expect(captured).resolves.toBeNull();
+      await expect(afterPatch).resolves.toBeNull();
+      await waitFor(() =>
+        expect(result.current.actions.ownerReadPending).toBe(false),
+      );
+      queryClient.clear();
+    },
+  );
+
   it("keeps team ownership after a background refresh fails for normal and staged creates", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 3 },
@@ -1393,6 +1457,7 @@ function editorHandleForPrompt(prompt: string): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     dismissActiveSuggestion: () => false,

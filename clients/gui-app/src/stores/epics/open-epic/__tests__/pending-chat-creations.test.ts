@@ -151,7 +151,6 @@ describe("unionPendingChatCreations", () => {
     expect(result).not.toBe(records);
     expect(result.allIds.slice().sort()).toEqual(["existing", "pending-1"]);
     expect(result.byId["pending-1"].title).toBe("Draft");
-    // The input slice's own entries and identity are untouched.
     expect(result.byId.existing).toBe(records.byId.existing);
   });
 

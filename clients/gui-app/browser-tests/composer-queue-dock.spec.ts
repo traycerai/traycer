@@ -175,7 +175,7 @@ async function openDock(page: Page, preset: Preset): Promise<void> {
   await page.evaluate(
     `window.__probePreset(${JSON.stringify(preset)}); window.__probeTheme("light")`,
   );
-  // Compact folds Todo into a pill, Default draws it as a row of the dock.
+  // Compact folds Todo into a pill. Detailed draws a dock row.
   await expect(
     page.getByTestId("chat-dock-compact-strip"),
     `${preset}: the fixture's Todo is ${preset === "compact" ? "a pill" : "a dock row"}`,

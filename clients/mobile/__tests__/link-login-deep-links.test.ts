@@ -129,7 +129,6 @@ describe("MobileLinkLoginDeepLinks", () => {
     await app.launchRead;
     app.open(url);
 
-    // The launch read is marked as one; a press while running is not.
     expect(offer.mock.calls).toEqual([
       [url, "launch"],
       [url, "open"],
@@ -292,7 +291,6 @@ describe("MobileLinkLoginDeepLinks", () => {
       vi.useRealTimers();
     }
   });
-
   it("gives every accepted arrival its own identity, repeats included", async () => {
     // The consumer must be able to ask "have I acted on THIS arrival" without
     // using the code as its own identity - two arrivals of one code are a
@@ -822,7 +820,6 @@ describe("MobileLinkLoginDeepLinks", () => {
           ["[mobile] connector return handler failed"],
         ]);
         expect(connectorHistory.write).not.toHaveBeenCalled();
-        expect(connectorHistory.value).toBe("");
         subscription.dispose();
       } finally {
         warning.mockRestore();

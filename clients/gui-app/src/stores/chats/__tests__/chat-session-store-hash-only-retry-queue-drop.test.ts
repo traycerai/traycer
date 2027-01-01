@@ -153,7 +153,6 @@ function hashOnlyContent(hash: string): JsonContent {
   };
 }
 
-/** The remote session's outbound scheduler, with what it wrote. */
 interface RemoteTransport {
   readonly scheduler: PriorityScheduler;
   /** Frames in send order; frame `i` rides stream `i + 1`. */
@@ -220,7 +219,6 @@ function createTransport(): RemoteTransport {
   };
 }
 
-/** Resume the scheduler until it has pulled everything queued, then hold it. */
 async function pull(transport: RemoteTransport): Promise<void> {
   transport.scheduler.resume();
   await transport.scheduler.writeSettled();
@@ -515,7 +513,6 @@ it("does not keep a retry pending as sent when the transport drops it at its fir
 
   await clearThenPull(opened);
 
-  // The scheduler dropped it unsent.
   expect(wasWritten(opened.transport, retry)).toBe(false);
   expect(opened.transport.scheduler.queuedCount()).toBe(0);
   // The host was never sent it and no answer will come: no pending action and
@@ -696,7 +693,6 @@ it("keeps the remote connection when a store subscriber throws while the dropped
     surfaced.push(error);
   };
   process.on("uncaughtException", onUncaught);
-  // It throws once, at the settle, and not again at the store's teardown.
   const unsubscribe = opened.handle.store.subscribe((state) => {
     if (!retrySettled(state, retry)) return;
     unsubscribe();
@@ -712,6 +708,5 @@ it("keeps the remote connection when a store subscriber throws while the dropped
 
   expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
   expect(opened.transport.connectionErrors).toEqual([]);
-  // The fault still surfaces, once, outside the scheduler.
   expect(surfaced).toEqual([fault]);
 });

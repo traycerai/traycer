@@ -36,15 +36,8 @@ export const providersChangedClientFrameSchema = lazySchema(() =>
 );
 
 /**
- * Frozen server-frame shape as `cli-v1.3.0` / `host-v1.3.0` shipped @1.0: the
- * `changed` arm's provider id is pinned to the twenty ids those peers strict-
- * decode.
- *
- * Streams carry no downgrade bridge, so a host cannot project an Antigravity
- * notification down to this minor - it must simply not send one. That is
- * lossless here in a way it would not be for a catalog method: the frame is a
- * pure invalidation signal, and a peer that cannot name Antigravity has no
- * Antigravity state to invalidate.
+ * The 1.0 wire only supports the 20 provider IDs in V80. Streams have no
+ * downgrade bridge. Omit invalidations that a 1.0 peer cannot decode.
  */
 export const providersChangedServerFrameSchemaPreAntigravity = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -69,11 +62,8 @@ export const providersChangedV10 = defineStreamRpcContract({
 });
 
 /**
- * Frozen server-frame shape as the 1.5.0 tags shipped @1.1: the `changed`
- * arm's provider id pinned to the twenty-one ids those peers strict-decode
- * (`providerIdSchemaV91`, through Antigravity). Same reasoning as the @1.0
- * freeze above: the host does not send a later id below @1.2, and a peer that
- * cannot name a provider has no state of it to invalidate.
+ * Version 1.1 strictly decodes the 21 IDs in V91 and is the first minor
+ * that accepts Antigravity. Omit later IDs until 1.2.
  */
 export const providersChangedServerFrameSchemaV11 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -89,10 +79,6 @@ export const providersChangedServerFrameSchemaV11 = lazySchema(() =>
   ]),
 );
 
-/**
- * @1.1 is the first minor whose `changed` frames may name Antigravity, and is
- * frozen there.
- */
 export const providersChangedV11 = defineStreamRpcContract({
   method: "providers.changed",
   schemaVersion: { major: 1, minor: 1 } as const,

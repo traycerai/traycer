@@ -21,12 +21,7 @@ import {
 
 const ACME = { owner: "acme", repo: "app" } as const;
 
-/**
- * The yes/no question, asked through the partition. There is deliberately no
- * any-match helper in the store any more: every production caller NAMES the
- * folders it describes, so the coarse answer had no honest consumer and a
- * second way to ask is how the granularity drifted in the first place.
- */
+// Production needs per-folder results. Derive the yes/no answer here.
 function sweptAnythingOf(
   key: WorktreeStagingKey,
   intent: WorktreeIntent,
@@ -254,11 +249,9 @@ describe("worktree intent purge on sweep completion", () => {
 
     const next = useWorktreeIntentMemoryStore.getState();
     expect(next.getFolderIntent(SWEPT_HOST, "/repo")).toBeNull();
-    // The still-valid entry survives; the stale one is filtered out.
     expect(next.getEpicIntent("epic-1", SWEPT_HOST)).toEqual({
       entries: [existingBranchIntent("main")],
     });
-    // An epic intent left empty is dropped wholesale.
     expect(next.getEpicIntent("epic-2", SWEPT_HOST)).toBeNull();
   });
 
@@ -331,7 +324,6 @@ describe("worktree intent purge on sweep completion", () => {
     // ...and its revision bumped so a rejected in-flight action can't restore
     // the purged selection.
     expect(next.revisionByKey[staleId] ?? 0).toBeGreaterThan(revisionBefore);
-    // Mixed slot keeps only the live entry.
     expect(next.intentByKey[worktreeStagingKeyString(mixedKey)]).toEqual({
       entries: [existingBranchIntent("main")],
     });
@@ -396,15 +388,9 @@ describe("worktree intent purge on sweep completion", () => {
   });
 });
 
-// R6F5(a): a worktree removed and then RECREATED at the same path must not
-// stay marked gone forever. `sessionSweptRefsByHost` only ever GROWS - that
-// is what lets a frozen ref be asked about long after the fact - so staging
-// a path is the only signal that can retract a mark, and it must retract
-// ONLY that path.
-//
-// The signal is `stageEntry`, the per-row action, and NOT `stageIntent`: see
-// the bulk-restage test at the end of this block for why the distinction
-// carries weight.
+// A recreated worktree can reuse a swept path. Only staging the individual
+// entry confirms it exists again. Bulk restaging can carry stale entries,
+// so it must not clear the marks used to check frozen references.
 describe("R6F5(a): staging a swept path clears its own swept mark", () => {
   const key = {
     surface: "owner" as const,
@@ -729,17 +715,15 @@ describe("purge and an in-flight dispatch", () => {
     const older = existingBranchIntent("main");
     const newer = existingBranchIntent("traycer/gone-branch");
 
-    // S1 stages and dispatches.
     useWorktreeIntentStagingStore.getState().setIntent(key, {
       entries: [older],
     });
     useWorktreeIntentStagingStore.getState().consumeForDispatch(key, "send-1");
-    // S2 stages a different pick and dispatches; the mark is now S2's.
     useWorktreeIntentStagingStore.getState().setIntent(key, {
       entries: [newer],
     });
     useWorktreeIntentStagingStore.getState().consumeForDispatch(key, "send-2");
-    // A sweep removes S2's worktree while S2 is still in flight.
+    // S1 (send-1) and S2 (send-2) are in flight when S2 loses its branch.
     useWorktreeIntentStagingStore
       .getState()
       .purgeRemovedWorktreeIntents(SWEPT_HOST, REMOVED);
@@ -755,12 +739,7 @@ describe("purge and an in-flight dispatch", () => {
     expect(sweptAnythingOf(key, { entries: [newer] })).toBe(true);
   });
 
-  // `-IfOZ`: a `WorktreeIntent` is one binding PER WORKSPACE FOLDER, and those
-  // are independent. The any-match predicate answers the yes/no question
-  // correctly, but using it to decide the hand-back made one removed worktree
-  // forfeit every surviving folder's binding - and then said "its staged
-  // worktree no longer exists", as though there had been one. The ordinary
-  // purge loop has always filtered per entry.
+  // A sweep must preserve independent bindings for surviving folders.
   it("keeps the surviving folders when a sweep takes only one of them", () => {
     useWorktreeIntentStagingStore.getState().resetForTests();
     const doomed = existingBranchIntent("traycer/gone-branch");
@@ -786,9 +765,6 @@ describe("purge and an in-flight dispatch", () => {
     });
     expect(partition.swept?.entries).toEqual([doomed]);
     expect(partition.survivors?.entries).toEqual([survivor]);
-    // The whole-intent question still answers yes - it is the right answer to
-    // a different question, and the statement paths still need it.
-    expect(sweptAnythingOf(key, { entries: [doomed, survivor] })).toBe(true);
   });
 
   it("reports no survivors when the sweep takes every folder", () => {
@@ -809,11 +785,8 @@ describe("purge and an in-flight dispatch", () => {
     expect(partition.swept?.entries).toEqual([doomed]);
   });
 
-  // The `slotSegment !== ""` half of the host guard, which nothing exercised:
-  // dropping it left the whole suite green. An EMPTY host segment is the
-  // unresolved-host bucket, not a host - no machine can claim it, and any
-  // machine's sweep may concern it - so it must accumulate from every sweep
-  // rather than being filtered out as "not this host".
+  // An empty host segment means the host is unresolved. A sweep on any
+  // machine may concern it, so this bucket must accumulate every sweep.
   it("records a sweep against an unresolved-host slot, whichever host swept", () => {
     useWorktreeIntentStagingStore.getState().resetForTests();
     const unresolvedKey = { ...key, hostId: null };

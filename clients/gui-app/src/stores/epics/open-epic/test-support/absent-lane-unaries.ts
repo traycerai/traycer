@@ -8,9 +8,8 @@
  * folders and a permission role. A rejection is what the refresh policy already
  * handles (log, retry on the next trigger) and it establishes nothing.
  *
- * A suite that IS about these reads supplies its own; there is deliberately no
- * "resolve with this" parameter here, because a helper that could be made to
- * answer is a helper that gets used instead of the real seam.
+ * Keep this helper rejection-only so tests of these reads must supply
+ * their own implementations through the real seam.
  */
 import type { EpicLaneUnaries } from "../runtime/epic-replica-runtime";
 

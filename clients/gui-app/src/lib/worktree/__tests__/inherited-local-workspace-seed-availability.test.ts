@@ -87,7 +87,7 @@ describe("inherited local workspace seed availability", () => {
       disabledHint: UNRESOLVED_WORKSPACE_FOLDER_HINT,
     });
 
-    // B6: a producer that does not know the source host must not mint a
+    // A producer that does not know the source host must not mint a
     // local-only row. Null is "unstamped", never "this host".
     const unstampedSeed = buildForkWorkspaceSeed({
       binding,

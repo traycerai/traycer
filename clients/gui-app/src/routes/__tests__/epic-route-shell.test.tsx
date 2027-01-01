@@ -1,3 +1,4 @@
+import { waitForRouterIdle } from "@/__tests__/wait-for-router-idle";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -102,7 +103,7 @@ it("draws nothing for a tab that was open here and has closed, and a shell for a
   ]) {
     await act(async () => {
       router.history.push(epicPathname({ epicId, tabId }));
-      await router.latestLoadPromise;
+      await waitForRouterIdle(router);
     });
     expect(screen.getByTestId("shell")).toBeDefined();
   }

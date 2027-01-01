@@ -171,9 +171,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 
 // A Personal page in a window bound to one host reads
 // THAT host, and a pick made under the Host group moves only the Host group.
-// Every panel suite mocks the scope hook, so none of them can see this; here
-// the REAL `useHostScope` and `usePersonalHostScope` run over the REAL
-// settings pick store, and only the host list and the clients are stood in.
+// Exercise the real hooks and settings pick store together.
 
 const WINDOW_HOST_ID = "host-window";
 const PICKED_HOST_ID = "host-picked";
@@ -722,6 +720,7 @@ describe("Settings page across a real relay return", () => {
     const bridge = mountSelectionAuthorityBridge({
       client,
       kernel,
+      hostVersionOf: () => null,
     });
     const relay = new FakeRelayHost();
     let nextId = 0;
@@ -777,7 +776,6 @@ describe("Settings page across a real relay return", () => {
         [c]: makeClient(c),
       };
       harness.ambientClient = harness.clients[b];
-      harness.overrideClient = harness.clients[b];
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });

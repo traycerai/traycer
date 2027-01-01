@@ -19,7 +19,6 @@ import {
 // answered. In a low window Apply stays in view, and so does the row the keyboard
 // is on.
 
-/** What the picker that the "Who gets it" button opens is called. */
 const PICKER_NAME = "Who gets it";
 
 async function openNeedsApproval(page: Page): Promise<Locator> {

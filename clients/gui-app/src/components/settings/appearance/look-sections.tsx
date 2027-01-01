@@ -43,22 +43,14 @@ import {
 } from "@/stores/settings/settings-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
-/**
- * How Traycer looks: the rows for contrast, zoom and fonts, motion and the
- * pointer, and icon colors. Rows only, so the page decides which of them share
- * a card.
- */
+// The page decides which appearance rows share a card.
 
 /** Until the desktop has listed this machine's fonts. */
 const NO_FONTS: readonly InstalledFont[] = [];
 
-/**
- * The slider follows the pointer and the arrow keys at once; the theme takes
- * a contrast only once it is saved. The row shows the last value moved to
- * until its save settles, then the saved value, which is the previous one if
- * the save failed. The arrow is one more move, so it outlasts a drag that is
- * still saving.
- */
+// Show the latest slider move or reset until its save settles. Earlier
+// completions must leave that preview alone. The theme and the settled
+// slider use the saved contrast even when the latest write fails.
 export function ContrastRow(): ReactNode {
   const contrast = useThemeLibraryStore((state) => state.contrast);
   const setAppearancePreference = useThemeLibraryStore(
@@ -102,12 +94,8 @@ export function ContrastRow(): ReactNode {
   );
 }
 
-/**
- * The gate, and only the gate. Every hook the row needs reaches
- * `useRunnerHost()`, which throws without a provider — so a host-less shell
- * must decide "no row" BEFORE any of them run, which means they live in a
- * child mounted only once the predicate has passed.
- */
+// Gate the zoom row before useDesktopZoomBridge calls useRunnerHost(),
+// which throws without a provider.
 export function ZoomRow() {
   const availability = useSettingsAvailabilityContext();
   if (!APPEARANCE.definitions.zoom.availableWhen(availability)) return null;
@@ -185,7 +173,6 @@ function AvailableZoomRow() {
   );
 }
 
-/** The interface, code and prompt fonts, and whether they join ligatures. */
 export function FontRows(): ReactNode {
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const setUiFontSize = useSettingsStore((state) => state.setUiFontSize);
@@ -389,7 +376,6 @@ export function PointerCursorsRow(): ReactNode {
   );
 }
 
-/** Whether panels animate, and for how long while they do. */
 export function PanelAnimationRows(): ReactNode {
   const preferences = useThemeLibraryStore(
     useShallow((state) => ({

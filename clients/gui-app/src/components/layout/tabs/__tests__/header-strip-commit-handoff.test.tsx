@@ -48,7 +48,6 @@ const WIDTHS: Record<string, number> = { a: 180.8, b: 400.4, c: 180.8 };
 
 /** Slot of each item, keyed by id. jsdom performs no layout, so this IS layout. */
 let slots: Record<string, number> = {};
-/** Layout reads the strip's items have taken, through the `offsetLeft` below. */
 let layoutReads = 0;
 let report: HeaderStripHandoffReport = {
   rebased: [],
@@ -104,16 +103,12 @@ interface ItemState {
   /** Carried only to prove it is NOT an input to the correction. */
   readonly opacity: number;
   /**
-   * `false` renders a strip item that never registers - the shape
-   * `SplitTabItem` had, which made the widest item in the strip exempt from
-   * every commit while reading as present.
+   * An unregistered item can appear in the strip but miss every re-base.
    */
   readonly registered: boolean;
   /**
-   * Swapping this replaces the item's DOM node while KEEPING the component
-   * instance - the only way to reproduce same-instance node churn. Changing the
-   * React key instead remounts, which builds a fresh registry entry and so
-   * cannot exercise a stale one.
+   * Change the tag to replace the node in place. Changing the React key
+   * remounts the component and hides stale registry entries.
    */
   readonly tag: "div" | "span";
 }
@@ -151,7 +146,6 @@ function StripItem(props: { readonly item: ItemState }) {
   );
 }
 
-/** A strip item that renders its own frame and never registers. */
 function UnregisteredStripItem(props: { readonly item: ItemState }) {
   return (
     <div
@@ -202,11 +196,8 @@ afterEach(() => {
 });
 
 /**
- * Drive a commit from `order` to `nextOrder`.
- *
- * Pre-commit each item is displaced so it ALREADY renders at its final slot -
- * the settled state the probe captured. A correct commit therefore moves
- * nothing at all, which is a sharper assertion than "moves a little".
+ * Items already render at their final positions before commit, so even a small
+ * jump is a failure.
  */
 function driveCommit(input: {
   readonly order: readonly string[];
@@ -223,7 +214,6 @@ function driveCommit(input: {
 
   const displaced = input.order.map((id) => ({
     id,
-    // Where it must end up, expressed against where it currently sits.
     offsetX: (endSlots[id] ?? 0) - (startSlots[id] ?? 0),
     opacity: id === input.hiddenId ? 0 : 1,
     registered: !input.unregisteredIds.includes(id),
@@ -260,8 +250,7 @@ function driveCommit(input: {
 
 describe("header strip commit handoff", () => {
   it("direction A - every moved item keeps its rendered position", () => {
-    // The direction the partial fix failed 3/3. `a` is the dragged tab and is
-    // hidden; the re-base used to land on it and leave the visible tabs stale.
+    // A re-base that reaches only hidden tab a leaves visible tabs stale.
     const { before, after } = driveCommit({
       order: ["a", "b", "c"],
       nextOrder: ["b", "c", "a"],
@@ -274,7 +263,6 @@ describe("header strip commit handoff", () => {
         2,
       );
     }
-    // Every slot moved in this reorder, so every item must have been corrected.
     expect([...report.rebased].sort()).toEqual(["a", "b", "c"]);
   });
 
@@ -397,10 +385,8 @@ describe("header strip commit handoff", () => {
   });
 
   it("reports a strip item that is on screen but never registers", () => {
-    // The split-group class of bug, reproduced. `b` is the widest item and
-    // renders its own frame without registering, so it CANNOT be re-based. The
-    // requirement is not that it be corrected - it is that it never passes
-    // unnoticed, because silence is what let this ship.
+    // The widest item cannot be re-based without registering. The strip must
+    // still report it.
     const { before, after } = driveCommit({
       order: ["a", "b", "c"],
       nextOrder: ["b", "c", "a"],
@@ -417,7 +403,6 @@ describe("header strip commit handoff", () => {
   });
 
   describe("an item that mounts in the commit", () => {
-    /** `a` and `b` at rest, then a commit that mounts `c` after them. */
     function commitMounting(offsetX: number): void {
       const at = (id: string, offset: number): ItemState => ({
         id,
@@ -456,11 +441,8 @@ describe("header strip commit handoff", () => {
   });
 
   it("keeps correcting an item whose DOM node is replaced in place", () => {
-    // Registry identity has to survive node churn WITHOUT a remount. Keyed by
-    // the node captured at mount, a replaced element leaves a detached key
-    // whose `offsetLeft` reads 0 forever - the item stays registered and is
-    // exempt from every later commit. Swapping the element TYPE replaces the
-    // node while keeping the component instance, which a key change cannot do.
+    // Swap the element type to replace the DOM node without remounting
+    // the component. The registry must follow the new node.
     const mk = (
       order: readonly string[],
       offsets: Record<string, number>,
@@ -486,7 +468,6 @@ describe("header strip commit handoff", () => {
         <Strip items={mk(["a", "b", "c"], {}, "span")} nodeEpoch={0} />,
       );
     });
-    // Displace to the settled pre-commit state.
     const offsets: Record<string, number> = {};
     for (const id of ["a", "b", "c"]) {
       offsets[id] = (endSlots[id] ?? 0) - (start[id] ?? 0);
@@ -516,9 +497,8 @@ describe("header strip commit handoff", () => {
 
   it("handoffTransformFor preserves rendered position for any baseline move", () => {
     const cases = [
-      // The probe's own pre-fix trace: slot 613.75 with transform -400.45
-      // renders at 213.30, so the continuous correction onto the new slot
-      // 213.30 is zero.
+      // The measured transform already lands at 213.30px, so the correction
+      // should be zero.
       { previous: 613.75, next: 213.3, applied: -400.45 },
       { previous: 100, next: 460.52, applied: 360.52 },
       { previous: 0, next: 0, applied: -12.5 },

@@ -1,7 +1,10 @@
 import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import type { FallbackPolicy } from "@traycer/protocol/host/fallback-policy";
+import type {
+  FallbackPolicy,
+  ProvidersFallbackPolicyGetResponse,
+} from "@traycer/protocol/host/fallback-policy";
 import {
   HostRequestAbortedError,
   HostRpcError,
@@ -20,7 +23,10 @@ import { useConfigurationItemWrites } from "@/hooks/environment/team/use-configu
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useFallbackPolicyQuery } from "@/hooks/providers/use-fallback-policy-query";
-import { useFallbackPolicySetMutation } from "@/hooks/providers/use-fallback-policy-set-mutation";
+import {
+  UnconfirmedRoutingSave,
+  useFallbackPolicySetMutation,
+} from "@/hooks/providers/use-fallback-policy-set-mutation";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
@@ -35,7 +41,11 @@ import type {
 
 export type RoutingStoreRead =
   | { readonly kind: "loading" }
-  | { readonly kind: "failed"; readonly retry: () => void }
+  | {
+      readonly kind: "failed";
+      readonly keepDraft: boolean;
+      readonly retry: () => void;
+    }
   | {
       readonly kind: "ready";
       readonly saved: RoutingSaved;
@@ -179,12 +189,17 @@ export function useEnvironmentRoutingPolicy(): RoutingStore {
 /** The scoped computer's own policy, which it seeds with the default tiers itself. */
 export function useComputerRoutingPolicy(): RoutingStore {
   const key = useStoreKey();
+  const queries = useQueryClient();
   const query = useFallbackPolicyQuery();
-  const setPolicy = useFallbackPolicySetMutation().mutateAsync;
+  const setPolicy = useFallbackPolicySetMutation(query.entryHash).mutateAsync;
   const data = query.data;
+  const unreadable = data?.source === "own" && data.storedPolicyUnreadable;
   const saved = useMemo<RoutingSaved | null>(
-    () => (data === undefined ? null : { policy: data.policy, revision: null }),
-    [data],
+    () =>
+      data === undefined || unreadable
+        ? null
+        : { policy: data.policy, revision: null },
+    [data, unreadable],
   );
   const prepareWrite = useCallback(
     (policy: FallbackPolicy): RoutingWrite =>
@@ -204,19 +219,49 @@ export function useComputerRoutingPolicy(): RoutingStore {
       },
     [setPolicy],
   );
-  const refetch = query.refetch;
+  const { refetch, entryHash } = query;
   const reread = useCallback(async (): Promise<RoutingSaved | null> => {
-    const result = await refetch();
-    return result.isSuccess
-      ? { policy: result.data.policy, revision: null }
-      : null;
-  }, [refetch]);
+    // A forwarded save may already have returned a warning before the
+    // observer renders it. Wait for Retry instead of issuing another GET.
+    const entry = queries
+      .getQueryCache()
+      .get<ProvidersFallbackPolicyGetResponse>(entryHash);
+    if (
+      entry === undefined ||
+      entry.state.data?.source !== "own" ||
+      entry.state.data.storedPolicyUnreadable
+    )
+      return null;
+    const before = entry.state.dataUpdateCount;
+    const result = await refetch({ throwOnError: true }).catch(() => null);
+    // A cancelled refetch can resolve with the cached pre-write values.
+    if (
+      entry.state.dataUpdateCount === before ||
+      queries.getQueryCache().get(entryHash) !== entry
+    )
+      return null;
+    if (
+      !result?.isSuccess ||
+      result.data.source !== "own" ||
+      result.data.storedPolicyUnreadable
+    )
+      return null;
+    return { policy: result.data.policy, revision: null };
+  }, [entryHash, queries, refetch]);
   return {
-    key,
-    read: storeRead(saved, query.dataUpdatedAt, query.isError, () => {
-      void refetch();
-    }),
-    canEdit: data?.source !== "team",
+    key: data?.source === "team" ? `team:${key}` : key,
+    read: unreadable
+      ? {
+          kind: "failed",
+          keepDraft: true,
+          retry: () => {
+            void refetch({ cancelRefetch: false });
+          },
+        }
+      : storeRead(saved, query.dataUpdatedAt, query.isError, () => {
+          void refetch();
+        }),
+    canEdit: data?.source === "own" && !unreadable,
     prepareWrite,
     reread,
   };
@@ -229,7 +274,9 @@ function storeRead(
   retry: () => void,
 ): RoutingStoreRead {
   if (saved !== null) return { kind: "ready", saved, readAt };
-  return failed ? { kind: "failed", retry } : { kind: "loading" };
+  return failed
+    ? { kind: "failed", keepDraft: false, retry }
+    : { kind: "loading" };
 }
 
 /** A refusal the service gave is an answer; any other failure may have saved. */
@@ -245,6 +292,7 @@ function computerSaveFailure(
 ): RoutingWriteResult {
   if (!(error instanceof HostRpcError))
     return { kind: "failed", message: SAVE_FAILED };
+  if (error instanceof UnconfirmedRoutingSave) return { kind: "accepted" };
   if (error instanceof HostRequestAbortedError || mayHaveReachedHost(error))
     return {
       kind: "unknown",

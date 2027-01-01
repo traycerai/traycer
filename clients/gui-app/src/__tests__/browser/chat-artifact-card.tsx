@@ -71,6 +71,7 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { setInstanceLive } from "./chat-scroll-model-support";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -98,10 +99,7 @@ const CHAT_ID = "chat-card-chat";
 const VIEW_TAB_ID = "chat-card-view";
 const HOST_ID = "chat-card-host";
 const ENTRY_PATH = "index.html";
-const TURNS = 40;
-const CARD_A_MESSAGE = 3;
 const CARD_B_MESSAGE = 7;
-const LAST_MESSAGE = TURNS * 2 - 1;
 
 interface CardSpec {
   readonly id: string;
@@ -111,12 +109,17 @@ interface CardSpec {
 }
 
 const PARAMS = new URLSearchParams(window.location.search);
+const TURNS = 40;
+const LAST_MESSAGE = TURNS * 2 - 1;
 const TALL_PAGES = PARAMS.has("tall");
 const PAGE_CONTROLS = PARAMS.has("controls");
 const NESTED_CARD = PARAMS.has("nested");
 const CARD_A_LAST = PARAMS.has("last");
 const LATE_PAGES = PARAMS.has("late");
 const CAPTURES_GONE = PARAMS.has("gone");
+const CRASH_ONCE = PARAMS.has("crash-once");
+const SAMPLE = PARAMS.has("sample");
+const CARD_A_MESSAGE = SAMPLE ? LAST_MESSAGE - 2 : 3;
 
 const CARDS: readonly CardSpec[] = [
   {
@@ -137,8 +140,8 @@ const CAPTURED_AT = 1_000;
 /** A digest the fixture holds no bytes for. */
 const GONE_SHA = "d".repeat(64);
 
-/** Draws a screenful 300 ms after the page's load. */
-const LATE_SCRIPT = `<script>addEventListener("load",()=>setTimeout(()=>document.body.insertAdjacentHTML("beforeend",'<div style="height:900px">Drawn later</div>'),300))</script>`;
+/** Draws a screenful after the page's preview has had time to settle. */
+const LATE_SCRIPT = `<script>addEventListener("load",()=>setTimeout(()=>document.body.insertAdjacentHTML("beforeend",'<div style="height:900px">Drawn later</div>'),650))</script>`;
 
 /** A link that records being followed, and a disclosure that opens in place. */
 const CONTROLS_HTML = `<a id="link" href="#plain" onclick="document.body.dataset.followed='yes'">Read the paragraph</a><details id="more"><summary>More</summary>Detail</details>`;
@@ -154,6 +157,8 @@ ${TALL_PAGES ? "body{min-height:1800px}" : ""}
 }
 
 const bytesBySha = new Map<string, Uint8Array>();
+let appendNextReply: (() => void) | null = null;
+let crashReadServed = false;
 function storeBytes(sha: string, html: string): Uint8Array {
   const bytes = new TextEncoder().encode(html);
   bytesBySha.set(sha, bytes);
@@ -264,6 +269,9 @@ epicHandle.store.setState({
   durabilityStatus: "local",
   recordsTransportStatus: "open",
   hostTransportStatus: "open",
+  artifactRecordMode: WHOLE_LIST_MODE,
+  artifactRecordDisplayMode: WHOLE_LIST_MODE,
+  statusAuthorityEpoch: WHOLE_LIST_MODE.authorityEpoch,
   artifacts: {
     byId: { ...projections },
     allIds: CARDS.map((card) => card.id),
@@ -345,6 +353,7 @@ interface ChatCardProbe {
    * elsewhere in the app does.
    */
   readonly revealThread: (artifactId: string) => void;
+  readonly appendNextReply: () => void;
   /** The ids of the artifacts that have a tile on a task's canvas. */
   readonly openedArtifacts: () => readonly string[];
 }
@@ -477,6 +486,11 @@ window.__chatCardProbe = {
       threadId,
     );
   },
+  appendNextReply: () => {
+    if (appendNextReply === null)
+      throw new Error("chat transcript is not mounted");
+    appendNextReply();
+  },
   openedArtifacts: () =>
     Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
       (canvas) =>
@@ -496,8 +510,20 @@ function readObject(
     !document.body.hasAttribute("data-arrived")
   )
     return { kind: "unavailable", reason: "not-downloaded" };
-  const bytes = bytesBySha.get(request.sha256);
-  if (bytes === undefined) return { kind: "unavailable", reason: "missing" };
+  const stored = bytesBySha.get(request.sha256);
+  if (stored === undefined) return { kind: "unavailable", reason: "missing" };
+  let bytes = stored;
+  if (CRASH_ONCE && request.sha256 === CARDS[0].sha && !crashReadServed) {
+    crashReadServed = true;
+    bytes = new Uint8Array(stored.byteLength);
+    bytes.fill(32);
+    bytes.set(
+      new TextEncoder().encode(
+        '<!doctype html><html><head><script>throw new Error("fixture crash")</script></head><body></body></html>',
+      ),
+    );
+  }
+
   if (request.want.kind === "text") {
     return {
       kind: "text",
@@ -831,7 +857,8 @@ function underSubagents(message: ChatMessage): ChatMessage {
 }
 
 function initialMessages(): ChatMessage[] {
-  return Array.from({ length: TURNS * 2 }, (_unused, index) => {
+  const count = SAMPLE ? LAST_MESSAGE : TURNS * 2;
+  return Array.from({ length: count }, (_unused, index) => {
     const card = CARDS.findIndex(
       (candidate) => candidate.messageIndex === index,
     );
@@ -845,10 +872,15 @@ function initialMessages(): ChatMessage[] {
 const INSTANCE_ID = "chat-card-tile";
 
 function Transcript(): ReactNode {
-  const [messages] = useState<ChatMessage[]>(initialMessages);
+  const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
+    appendNextReply = () =>
+      setMessages((previous) => [...previous, fillerMessage(previous.length)]);
+    return () => {
+      appendNextReply = null;
+    };
   }, []);
   return (
     <div
@@ -913,7 +945,10 @@ export function ChatArtifactCardFixture(): ReactNode {
                 <TabHostContext.Provider value={HOST_ID}>
                   <ChatAttachmentScopeContext.Provider value={scope}>
                     <TooltipProvider>
-                      <div className="flex h-full w-full flex-col">
+                      <div
+                        data-chat-pane
+                        className="flex h-full w-full flex-col [container-type:size]"
+                      >
                         <TileFindContext value={CHAT_TILE}>
                           <Transcript />
                         </TileFindContext>

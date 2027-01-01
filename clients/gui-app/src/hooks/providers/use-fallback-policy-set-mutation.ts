@@ -1,25 +1,43 @@
-import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type Query,
+  type UseMutationResult,
+} from "@tanstack/react-query";
 import type {
   ProvidersFallbackPolicyGetResponse,
   ProvidersFallbackPolicySetRequest,
   ProvidersFallbackPolicySetResponse,
 } from "@traycer/protocol/host/fallback-policy";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   fallbackPolicyWriteScope,
-  hostQueryKeys,
   providersMutationKeys,
 } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useSettingsSave } from "@/hooks/environment/use-settings-save";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { samePolicy } from "@/components/settings/model-routing/routing-draft";
+
+/** Only a warning or change of owner belongs in the cache while we wait. */
+export class UnconfirmedRoutingSave extends HostRpcError {
+  constructor(readonly read: ProvidersFallbackPolicyGetResponse | null) {
+    super({
+      code: "RPC_ERROR",
+      method: "providers.fallbackPolicy.set",
+      requestId: "",
+      message: "Couldn't confirm your changes were saved.",
+      fatalDetails: null,
+    });
+  }
+}
 
 const SAVED_KINDS = ["fallback_policy"] as const;
 
 interface FallbackPolicySaveContext {
-  readonly hostId: string | null;
+  readonly entry: Query<ProvidersFallbackPolicyGetResponse> | undefined;
 }
 
 /**
@@ -34,9 +52,11 @@ interface FallbackPolicySaveContext {
  *
  * The read query is updated in place rather than invalidated: a refetch would
  * race the user's next keystroke, and the response already carries the
- * authoritative policy.
+ * authoritative policy. A forwarded save needs a separate read to confirm it.
  */
-export function useFallbackPolicySetMutation(): UseMutationResult<
+export function useFallbackPolicySetMutation(
+  entryHash: string,
+): UseMutationResult<
   ProvidersFallbackPolicySetResponse,
   HostRpcError,
   ProvidersFallbackPolicySetRequest,
@@ -63,50 +83,63 @@ export function useFallbackPolicySetMutation(): UseMutationResult<
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      // The policy as this computer holds it once it has the service's.
+      // The service already took the write. A failure here is about
+      // the confirmation, even if the GET never left this window.
       answerSaved: async ({ client: savedOn }) => {
-        const { policy } = await savedOn.request(
-          "providers.fallbackPolicy.get",
-          {},
-        );
-        return { policy };
+        let read: ProvidersFallbackPolicyGetResponse;
+        try {
+          read = await savedOn.request("providers.fallbackPolicy.get", {});
+        } catch (error) {
+          if (error instanceof SettingsSaveSignInEndedError) throw error;
+          throw new UnconfirmedRoutingSave(null);
+        }
+        if (read.storedPolicyUnreadable || read.source === "team")
+          throw new UnconfirmedRoutingSave(read);
+        return { policy: read.policy };
       },
+    },
+    // Both paths must confirm the sent policy before the cache or the
+    // queue sees a success. The computer can still be catching up.
+    onResponse: (answer, sent) => {
+      if (!samePolicy(answer.policy, sent.policy))
+        throw new UnconfirmedRoutingSave(null);
     },
     options: {
       mutationKey: providersMutationKeys.setFallbackPolicy(),
       // Shared with the restore and reset hooks beside this one - see
       // `fallbackPolicyWriteScope`. Without it two rapid saves race and the
-      // `setQueriesData` below writes whichever response LANDED last.
+      // cache update below writes whichever response LANDED last.
       scope: fallbackPolicyWriteScope(requesterHostId),
       // Captured before dispatch: the host can change under a slow save, and
       // writing the result into the new host's cache slot would show one
       // machine's policy under another's name.
-      onMutate: () => ({ hostId: client.getActiveHostId() ?? null }),
-      onSuccess: (data, _variables, ctx) => {
-        if (ctx.hostId === null) return;
-        queryClient.setQueriesData<ProvidersFallbackPolicyGetResponse>(
-          {
-            queryKey: hostQueryKeys.methodScope(
-              ctx.hostId,
-              "providers.fallbackPolicy.get",
-            ),
+      onMutate: () => ({
+        entry: queryClient
+          .getQueryCache()
+          .get<ProvidersFallbackPolicyGetResponse>(entryHash),
+      }),
+      onSettled: async (data, error, _variables, ctx) => {
+        const entry = ctx?.entry;
+        const read =
+          error instanceof UnconfirmedRoutingSave ? error.read : null;
+        if (entry === undefined || (data === undefined && read === null))
+          return;
+        // A Retry or reconnect begun before this answer must not put an
+        // older policy back. Leave the independently polled count alone.
+        await entry.cancel({ revert: true });
+        if (queryClient.getQueryCache().get(entry.queryHash) !== entry) return;
+        queryClient.setQueryData<ProvidersFallbackPolicyGetResponse>(
+          entry.queryKey,
+          (previous) => {
+            if (previous === undefined || previous.source === "team")
+              return undefined;
+            if (read !== null) return read;
+            // An edit already queued when the warning arrived may finish.
+            // Only a readable GET can reopen the editor.
+            if (data === undefined || previous.storedPolicyUnreadable)
+              return undefined;
+            return { ...previous, policy: data.policy };
           },
-          (previous) =>
-            previous === undefined
-              ? undefined
-              : {
-                  ...previous,
-                  policy: data.policy,
-                  // A save that succeeded wrote this user's row, so whatever
-                  // was unreadable before is not unreadable now - `set` is the
-                  // repair path the host keeps strict precisely so this holds.
-                  storedPolicyUnreadable: false,
-                  // `source` is deliberately left as it was. A save only ever
-                  // succeeds where the policy is already the caller's own -
-                  // the host refuses one on a team computer, whose routing is
-                  // the team's - so there is no team-to-own transition for a
-                  // reply to record.
-                },
         );
       },
     },

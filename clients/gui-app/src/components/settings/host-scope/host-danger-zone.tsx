@@ -12,16 +12,10 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useRunnerHost } from "@/providers/use-runner-host";
 
 /**
- * The empty-account recovery variant: no host ROW exists, but installed
- * components can — an install that completed while sign-in did not leaves
- * exactly that state, and this page is the only uninstall surface (General's
- * was deliberately removed). "No host row" therefore must not be read as
- * "nothing to remove": enrollment and installation are different facts, and
- * removal runs over the local CLI bridge, which needs no row. Renders the
- * local row alone — with no host there is no RPC row to gate — and returns
- * nothing without the bridge so the danger group never renders empty. The
- * caller decides whether anything is actually installed; this component
- * cannot know.
+ * Installation can outlive failed sign-in without creating a host row.
+ * This page is the only uninstall surface for an empty account.
+ * The caller checks installation. Offer local removal via the CLI bridge
+ * without requiring enrollment, and hide the group if no bridge exists.
  */
 export function LocalRecoveryDangerZone(): ReactNode {
   const { hostManagement } = useRunnerHost();

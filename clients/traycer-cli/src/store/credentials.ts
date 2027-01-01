@@ -6,10 +6,6 @@ import { config } from "../config";
 import { createCliLogger } from "../logger";
 import { cliCredentialsPath } from "./paths";
 
-// The on-disk shape now lives in `@traycer/protocol/config` (shared by the CLI,
-// the desktop app, and the host). Re-exported so existing CLI importers keep
-// resolving `StoredCredentials` from `../store/credentials`.
-//
 // The file carries only the session (token pair + cached identity). The authn
 // endpoint every auth call targets is `config.authnBaseUrl` - baked at build
 // time, with the dev-slot env override applied at module init (config.ts). It
@@ -32,10 +28,6 @@ export async function readCredentials(): Promise<StoredCredentials | null> {
   return stored;
 }
 
-// NB: token *writes* and *deletes* no longer live here. Every mutation now goes
-// through the locked mutation store (`createCliCredentialsStore`, §2/§7) - the
-// floor-0 `writeCredentials` and best-effort `deleteCredentials` were removed so
-// no CLI writer can bypass the WAL/lock and stomp the store's floor. `login`,
-// `whoami`, and `logout` call `store.signIn`/`rotate`/`updateProfile`/`signOut`;
-// host-rpc and stream commands refresh via `store.rotate`. This module keeps only the plain,
-// non-spending `readCredentials` (a fresh-process snapshot needs no lock).
+// A fresh process can read a snapshot without a lock. Route writes and
+// deletes through createCliCredentialsStore so they respect the lock,
+// write-ahead log and store floor.

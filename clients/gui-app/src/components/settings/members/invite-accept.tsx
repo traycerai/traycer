@@ -8,10 +8,6 @@ import type { TeamRole } from "@/components/settings/members/types";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
-/**
- * Grant plus the acceptance seat sentences and Accept, as the Environment
- * dropdown's `Review` on an invited team shows it (`InviteAcceptDialog`).
- */
 export function InviteAcceptGrant(props: {
   readonly role: TeamRole;
   readonly noticeText: string;

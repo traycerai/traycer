@@ -45,6 +45,36 @@ describe("CommentDecorationsExtension", () => {
     expect(resolved?.dataset.flash).toBeUndefined();
   });
 
+  it.each(["orphaned", "resolved"])(
+    "paints an active anchor overlapping a thread that is %s",
+    (state) => {
+      const editor = makeEditor();
+      const { schema, tr } = editor.state;
+      editor.view.dispatch(
+        tr.addMark(
+          1,
+          6,
+          schema.marks.threadAnchor.create({ threadId: "thread-b" }),
+        ),
+      );
+
+      applyCommentDecorationSnapshot(editor, {
+        activeThreadId: "thread-b",
+        hoverThreadId: null,
+        flashThreadId: null,
+        resolvedThreadIds: new Set(state === "resolved" ? ["thread-a"] : []),
+        liveThreadIds: state === "resolved" ? null : new Set(["thread-b"]),
+        draftRange: null,
+      });
+
+      expect(
+        editor.view.dom.querySelector("[data-comment-anchor][data-active]")
+          ?.textContent,
+      ).toBe("hello");
+      expect(editor.view.dom.querySelector("[data-resolved]")).toBeNull();
+    },
+  );
+
   it("paints unresolved anchors from the decoration layer", () => {
     const editor = makeEditor();
 

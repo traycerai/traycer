@@ -101,8 +101,7 @@ export function epicNestedFocusNavigationModule(): {
  * video plane through the real `webrtc-media-registry`: jsdom has no
  * `RTCPeerConnection`, so only the peer connection is stood in, through the
  * registry's own `createPeer` seam. Gathering finishes before the answer
- * settles - the A12 batching mechanics are `webrtc-media-registry.test.ts`'s
- * to pin, not this fake's.
+ * settles. `webrtc-media-registry.test.ts` covers batching.
  */
 export function createFakeMediaPeer(
   peers: Array<{ readonly handlers: MediaPeerHandlers; closed: boolean }>,

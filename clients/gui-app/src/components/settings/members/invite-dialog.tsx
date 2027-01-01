@@ -105,15 +105,6 @@ export function InviteDialog(props: {
     role: "editor",
   });
 
-  const reset = (): void => {
-    setPhase({ kind: "form", email: "", role: "editor" });
-  };
-
-  const close = (open: boolean): void => {
-    if (!open) reset();
-    props.onOpenChange(open);
-  };
-
   const submit = (): void => {
     if (phase.kind !== "form") return;
     const email = phase.email.trim();
@@ -132,7 +123,7 @@ export function InviteDialog(props: {
   };
 
   return (
-    <Dialog open={props.open} onOpenChange={close}>
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent
         className="sm:max-w-lg"
         data-testid="members-invite-dialog"
@@ -205,7 +196,7 @@ export function InviteDialog(props: {
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => close(false)}
+                onClick={() => props.onOpenChange(false)}
               >
                 {CANCEL_LABEL}
               </Button>
@@ -229,7 +220,7 @@ export function InviteDialog(props: {
           ) : (
             <Button
               type="button"
-              onClick={() => close(false)}
+              onClick={() => props.onOpenChange(false)}
               data-testid="members-invite-done"
             >
               {DONE_LABEL}

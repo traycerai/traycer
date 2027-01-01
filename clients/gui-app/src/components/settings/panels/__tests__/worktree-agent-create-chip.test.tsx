@@ -23,12 +23,8 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 /**
- * The agent-worktrees CHIP: its gate ladder, what it states, and its one write.
- *
- * It is modelled on `worktree-auto-cleanup-chip.test.tsx` (same gate, same
- * inert chip) and on the browser access row's test (two methods that negotiate
- * independently). The RPCs run for real against a `MockHostMessenger`, so the
- * read, the write and the re-read go through the actual query/mutation path.
+ * Exercise read, write and re-read through MockHostMessenger. The two
+ * methods negotiate independently.
  * Only the two per-host FACTS the chip cannot synthesize - reachability and
  * whether this host advertised each method - are mocked. The dropdown is the
  * REAL Radix one: a passthrough stand-in cannot say which radio is checked.
@@ -105,7 +101,6 @@ interface HarnessOptions {
   /** While non-null, `config.worktrees.set` does not answer until it settles. */
   readonly holdSet: Deferred | null;
   readonly failReads: boolean;
-  /** The host the returned client is pinned to. */
   readonly host: typeof mockLocalHostEntry;
 }
 
@@ -263,7 +258,6 @@ describe("WorktreeAgentCreateChip gate", () => {
     );
     expect(tooltip.textContent).toContain("Update the host");
 
-    // Inert: pressing it opens no menu, and nothing is asked of the host.
     fireEvent.pointerDown(chip(), {
       button: 0,
       ctrlKey: false,

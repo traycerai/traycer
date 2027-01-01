@@ -968,8 +968,7 @@ describe("useHostQuery auth readiness", () => {
 // The `HostRpcError` error generic on these hooks is an unchecked assertion:
 // TypeScript cannot type a promise's rejection channel, so a bare throw
 // anywhere inside the queryFn/mutationFn would reach `.code`-reading
-// consumers as a foreign shape (the git diff white-screen). These tests pin
-// the boundary that makes the declared type true by construction.
+// consumers with an unexpected shape.
 describe("host query/mutation HostRpcError boundary", () => {
   afterEach(() => {
     cleanup();
@@ -1189,7 +1188,6 @@ describe("host query/mutation HostRpcError boundary", () => {
       const selected = rendered.result.current.data;
       const rendersBefore = renders;
 
-      // Other fields move; the part the caller selected repeats.
       answer = { ...STATUS_RESPONSE, busySessionCount: 9 };
       await refetch();
 
@@ -1199,7 +1197,6 @@ describe("host query/mutation HostRpcError boundary", () => {
       expect(rendered.result.current.data).toBe(selected);
       expect(renders).toBe(rendersBefore);
 
-      // The selected part moves: a new value, one render.
       answer = { ...STATUS_RESPONSE, hostVersion: "1.2.4" };
       await refetch();
 
@@ -1324,7 +1321,7 @@ describe("useHostQuery condition cadence wiring", () => {
     ).refetchIntervalFor("speech.getModelStatus");
     expect(query.options.retry).toBe(false);
     expect(refetchIntervalFor(query)).toBe(branded);
-    // downloading lane starts at 1.5s.
+    // The downloading lane starts at 1.5s.
     expect(appliedDelay(query)).toBe(1_500);
   });
 
@@ -2032,18 +2029,9 @@ function createKeyedDispatchFixture(): {
 }
 
 /**
- * Wraps a real `HostRequester` in a plain object that records EVERY call per
- * member before delegating, and returns both.
- *
- * `createRequester` hands back a `Proxy` whose `get` trap re-derives a fresh
- * bound function for `request` / `requestWithOptions` / … on every property
- * access (`host-client.ts`'s `createPinnedRequester`), so `vi.spyOn(client,
- * "request")` silently replaces a property the trap never consults - the spy
- * is installed but the dispatch never reaches it, and every call still routes
- * through the ORIGINAL implementation the trap returns. A negative assertion
- * ("not called") stays vacuously true either way, which is exactly the trap
- * for a positive one. Recording in a plain wrapper the mutation code calls
- * directly sidesteps the proxy entirely.
+ * Record calls in a plain wrapper before delegating. The requester's
+ * proxy returns fresh bound functions on property access, bypassing
+ * vi.spyOn and making negative call assertions pass without evidence.
  */
 function recordingRequester(real: HostRequester<HostRpcRegistry>): {
   readonly requester: HostRequester<HostRpcRegistry>;
@@ -2142,8 +2130,6 @@ describe("useHostMutation - idempotency-keyed dispatch and resolveResponse", () 
     expect(calls.requestWithSignalRequiringHostMethodVersion).toHaveLength(0);
     expect(calls.requestWithOptions).toHaveLength(1);
     const [method, params, options] = calls.requestWithOptions[0];
-    // The positive control: the request actually reached the client with the
-    // right method and params, not just "some option bag was built".
     expect(method).toBe("host.status");
     expect(params).toEqual({});
     expect(options).toMatchObject({
@@ -2489,8 +2475,7 @@ describe("useHostQueryEntryHash", () => {
       </QueryClientProvider>
     );
 
-    // Both halves read at the same instant, every render: what the hash names
-    // and what the read returned.
+    // Compare the hash and returned data from the same render.
     const seen: { readonly named: unknown; readonly read: unknown }[] = [];
     const rendered = renderHook(
       (props: { readonly client: HostRequester<HostRpcRegistry> }) => {
@@ -2542,10 +2527,8 @@ describe("useHostQueryEntryHash", () => {
       queryClient.getQueryCache().get(rendered.result.current.hash)?.state.data,
     ).toBe(rendered.result.current.query.data);
 
-    // No render paired one entry's identity with another's data — the empty
-    // reads of a cold entry included, since `undefined` from the entry the
-    // caller is moving TO and data from the one it is leaving is the mismatch
-    // that authorizes a decision on evidence about another read.
+    // Include cold reads. Pairing the destination's empty entry with the
+    // previous data could authorize a decision using the wrong response.
     expect(seen.length).toBeGreaterThan(1);
     for (const render of seen) expect(render.named).toBe(render.read);
   });

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { access, mkdtemp, rm } from "node:fs/promises";
@@ -75,7 +76,11 @@ describe("a staged team install cancelled by a signal", () => {
     async () => {
       const home = await mkdtemp(join(tmpdir(), "cancelled-staged-home-"));
       onTestFinished(() => rm(home, { recursive: true, force: true }));
-      const env = { ...process.env, HOME: home, USERPROFILE: home };
+      const env = {
+        ...process.env,
+        HOME: home, // home-use HOME child signal cancellation worker
+        USERPROFILE: home, // home-use USERPROFILE child signal cancellation worker
+      };
       const child = spawn(process.execPath, [workerBundle], {
         env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -98,18 +103,12 @@ describe("a staged team install cancelled by a signal", () => {
       await staged.promise;
       expect(stderr).toContain("staged\n");
 
-      const savedHome = process.env.HOME;
-      const savedUserProfile = process.env.USERPROFILE;
-      process.env.HOME = home;
-      process.env.USERPROFILE = home;
+      const restoreHome = useHome(home);
       let tokenPath: string;
       try {
         tokenPath = hostTeamInstallTokenPath("production");
       } finally {
-        if (savedHome === undefined) delete process.env.HOME;
-        else process.env.HOME = savedHome;
-        if (savedUserProfile === undefined) delete process.env.USERPROFILE;
-        else process.env.USERPROFILE = savedUserProfile;
+        restoreHome();
       }
       expect(tokenPath.startsWith(home)).toBe(true);
       expect(await exists(tokenPath)).toBe(true);

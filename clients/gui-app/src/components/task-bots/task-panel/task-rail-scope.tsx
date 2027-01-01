@@ -4,6 +4,7 @@ import type { TeammateTaskBot } from "./teammate-task-chats";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDraftTaskBots } from "./use-draft-task-bots";
+import { useEpicShown } from "@/lib/epic-selectors";
 import { useBotListStatus } from "./use-bot-list-status";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
@@ -127,7 +128,9 @@ function TaskRailBotsScope(props: {
   const ownCount = drawn.length + drafts.length;
   const rowCount = ownCount + teammates.bots.length;
   const alone = useOwnBotsAreAll();
+  const shown = useEpicShown();
   const listStatus = useBotListStatus({
+    shown,
     aheadCount: ahead ? rowCount : undefined,
     teammates: teammates.status,
   });
@@ -149,8 +152,8 @@ function TaskRailBotsScope(props: {
     frontBotId,
   });
   const railBots = useMemo<TaskRailBots>(
-    () => ({ bots, frontBotId, sessionHostId, rowCount, lastCount }),
-    [bots, frontBotId, sessionHostId, rowCount, lastCount],
+    () => ({ bots, frontBotId, sessionHostId, rowCount, lastCount, shown }),
+    [bots, frontBotId, sessionHostId, rowCount, lastCount, shown],
   );
   const [botsSearching, setBotsSearching] = useState(false);
   const searching = useMemo<TaskBotsSearching>(

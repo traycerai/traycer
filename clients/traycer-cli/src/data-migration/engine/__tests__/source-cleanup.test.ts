@@ -999,6 +999,45 @@ describe.skipIf(process.platform === "win32")(
         ).toContain("content-inventory.jsonl");
       });
 
+      it.each(["evidence", "owned-temps"])(
+        "refuses a linked %s directory before removing records or copies",
+        async (linkedPart) => {
+          const { harness, journal } = await rolledBackFromCopying();
+          const evidenceDir = migrationEvidenceDir(
+            harness.destinationRoot,
+            journal.id,
+          );
+          const copied = await copiedPaths(harness);
+          const [nonce] = await ownedTempNonces(evidenceDir);
+          if (nonce === undefined || copied.length === 0)
+            throw new Error("expected a recorded nonce and a copied file");
+
+          const linkedPath =
+            linkedPart === "evidence"
+              ? evidenceDir
+              : join(evidenceDir, "owned-temps");
+          const moved = join(harness.externalDir, linkedPart);
+          await rename(linkedPath, moved);
+          await symlink(moved, linkedPath, "dir");
+
+          const result = await discard(harness, journal);
+
+          expect(result.reason).toBe("conflict");
+          expect(blockerCodes(result)).toEqual(["destination-modified"]);
+          const movedNonce =
+            linkedPart === "evidence"
+              ? join(moved, "owned-temps", nonce)
+              : join(moved, nonce);
+          expect(await pathExists(movedNonce)).toBe(true);
+          expect(
+            await pathExists(
+              contentInventoryPath(harness.destinationRoot, journal.id),
+            ),
+          ).toBe(true);
+          expect(await copiedPaths(harness)).toEqual(copied);
+        },
+      );
+
       it("extra ownership records are removed last, with the evidence", async () => {
         const { harness, journal } = await rolledBackFromCopying();
         const evidenceDir = migrationEvidenceDir(

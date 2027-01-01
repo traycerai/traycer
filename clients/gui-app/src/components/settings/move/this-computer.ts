@@ -9,16 +9,9 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import type { HostRpcRegistry } from "@/lib/host";
 import { UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 
-/**
- * The computer this app runs on, as the retrospective sheet's show-once, the
- * Start note and the Getting started card address it: its host id, its name,
- * and a client that names it. All `null` on a shell with no local host.
- *
- * The name is the host picker's (`resolveHostName`): the registry's name, which
- * follows a rename, then the directory label, which is the machine's own
- * hostname. Every surface that opens the move sheet names the computer the
- * same way.
- */
+// Use the picker's name order across move surfaces. Prefer the renamed
+// registry entry, then the directory hostname, then `this computer`. Without a
+// local host, both hostId and client are null.
 export interface ThisComputer {
   readonly hostId: string | null;
   readonly hostName: string;

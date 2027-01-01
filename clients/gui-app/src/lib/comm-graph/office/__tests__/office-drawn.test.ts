@@ -93,7 +93,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view: all that is drawn", (viewId) => {
     return faults;
   }
 
-  /** There and back again, looked at on both. */
   function faultsOnTheRoundTrip(from: Stop, to: Stop): ReadonlyArray<string> {
     return faultsOn([from, to, from], [1, 2]);
   }

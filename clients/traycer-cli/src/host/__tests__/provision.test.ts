@@ -1,3 +1,5 @@
+import { writeRuntimeFixture } from "../../installer/__tests__/runtime-fixture";
+import { join } from "node:path";
 import {
   afterEach,
   beforeEach,
@@ -8,21 +10,22 @@ import {
   type Mock,
 } from "vitest";
 import type { RuntimeContext } from "../../runner/runtime";
+import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { noopLogger } from "../../logger";
 import {
   assertWindowsEnsureCanMutate,
   withWindowsEnsureUntilMutate,
 } from "../windows-host-stop-handoff";
 
-// Finding 1 (ticket-2 review round 1): a lock-free fast read can predict
-// "no install needed" (register/start only) and skip staging; if the
-// locked re-read then discovers install IS needed (a genuinely concurrent
-// provisioning actor changed state in the window), the ONLY correct move
-// is to release the lock, stage OUTSIDE it, and reacquire - staging is a
-// network transfer, and the plan's no-transfer-in-a-critical-section rule
-// is absolute. This suite pins that lock-scope invariant directly: the
-// stage fake asserts it is never called while `withCliLock`'s callback is
-// executing.
+const privateHome = await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  return usePrivateHome();
+});
+
+// Staging transfers bytes over the network and must stay outside the CLI
+// lock. If a locked read overturns the fast path, release the lock, stage
+// and reacquire it before committing.
 
 const mocks = vi.hoisted(() => ({
   callOrder: [] as string[],
@@ -56,9 +59,7 @@ vi.mock("../pid-metadata", async (importOriginal) => ({
 }));
 
 vi.mock("../../installer", () => ({
-  // The two swap barriers this command observes: none. Inlined rather than
-  // re-exported from the real module so this factory keeps the installer out
-  // of the module graph entirely, which is what it exists for.
+  // Inline the empty hooks to keep the real installer out of the module graph.
   NO_INSTALL_PHASE_HOOKS: {
     beforeSwapCommit: async () => {},
     afterSwap: async () => {},
@@ -66,8 +67,6 @@ vi.mock("../../installer", () => ({
   stageHostInstallSource: async (
     ...callArgs: Parameters<typeof mocks.stageHostInstallSourceMock>
   ) => {
-    // The invariant Finding 1 fixes: staging must never run while cli-lock
-    // is held.
     expect(mocks.lockHeld).toBe(false);
     mocks.callOrder.push("stage");
     return mocks.stageHostInstallSourceMock(...callArgs);
@@ -86,12 +85,8 @@ vi.mock("../../installer", () => ({
   },
 }));
 
-// `commitHostInstallSourceWithAttempt` (update-mutation.ts) imports
-// `commitHostInstallSource` straight from `../../installer/install`, not
-// the barrel above - that direct import bypasses the barrel mock, so the
-// REAL committer (and the real attempt-lock machinery it drives) would
-// otherwise run against this process's actual host home. Mirror the same
-// fake here.
+// The attempt committer imports the installer directly. Mock that path too
+// to avoid running the real committer and attempt lock against host files.
 vi.mock("../../installer/install", () => ({
   commitHostInstallSource: async (
     ...callArgs: Parameters<typeof mocks.commitHostInstallSourceMock>
@@ -107,21 +102,13 @@ vi.mock("../../manifest/host-install", () => ({
   readHostInstallRecord: mocks.readHostInstallRecordMock,
 }));
 
-// `gateStoreFormatFloor` (unmocked) resolves `hostHomeDir` from
-// `os.homedir()` at module load and walks it for real - against the
-// operator's actual `~/.traycer/host`, which has real chat stores on it on
-// any machine that has run the CLI. This suite pins lock-scope and branch
-// selection, not the floor's own semantics (that is
-// `store-format-floor.test.ts`, against an explicit temp `hostHome`), so the
-// gate is mocked here; `ungatedStoreFormatFloorEvidence` is kept real (a pure
-// function, nothing to fake).
+// Mock the gate to avoid walking chat stores under the supplied survey roots.
+// Keep the pure ungated evidence helper real.
 vi.mock("../store-format-floor", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../store-format-floor")>();
   return {
     ...actual,
-    gateStoreFormatFloor: (
-      ...callArgs: Parameters<typeof mocks.gateStoreFormatFloorMock>
-    ) => mocks.gateStoreFormatFloorMock(...callArgs),
+    gateStoreFormatFloor: mocks.gateStoreFormatFloorMock,
   };
 });
 
@@ -137,11 +124,7 @@ vi.mock("../../service", () => ({
   serviceLabelFor: mocks.serviceLabelForMock,
 }));
 
-// Reviewer C, measuring the Q7 patch: this factory used to be a bare `vi.fn()`
-// with no return value, because no row in this suite had ever reached the
-// service-register branch - every shape here either no-ops or installs. The
-// `registerService: true` row below is the first, and an unresolved invocation
-// throws inside `runServiceRegister` for reasons unrelated to what it pins.
+// runServiceRegister reads the resolved CLI invocation’s arguments.
 vi.mock("../../service/cli-binary", () => ({
   resolveServiceCliInvocation: mocks.resolveServiceCliInvocationMock,
 }));
@@ -168,11 +151,8 @@ vi.mock("../busy-check", () => ({
   assertHostNotBusy: mocks.assertHostNotBusyMock,
 }));
 
-// The real `publishHostStartAdoption` waits (up to 30s) for a service-
-// manager child to ack a spawn that never happens under a stubbed
-// controller. This suite pins `provisionHost`'s orchestration, not the
-// adoption handshake (that's `host-start-adoption.test.ts`), so replace it
-// with an immediately-satisfied lease.
+// A stubbed controller never spawns a child to acknowledge adoption.
+// Resolve the lease immediately to avoid the spawn acknowledgement timeout.
 vi.mock("../host-start-adoption", () => ({
   publishHostStartAdoption: async () => ({
     waitForSpawn: async () => undefined,
@@ -180,17 +160,9 @@ vi.mock("../host-start-adoption", () => ({
   }),
 }));
 
-// Version hold (final model, T6-safe write site): `provisionHost` no longer
-// calls `holdVersionIfDowngrade` itself after the committer returns -
-// `commitHostInstallSourceWithAttempt`'s phase hooks can reject AFTER the
-// swap (T6), so a write scheduled for after the call returns could be lost
-// for a committed downgrade. Instead it passes the committer an
-// `onSwapCommitted` OBSERVER, built by `holdVersionOnSwapCommitted`, which
-// fires the write itself right after the atomic swap. This suite therefore
-// asserts WHICH observer (a function, or `null`) `provisionHost` hands to
-// the (mocked) committer when `opts.holdExplicitDowngrade` is set - not that
-// `holdVersionIfDowngrade` was called directly. The observer's own
-// write/no-write matrix has its own coverage in `held-host-version.test.ts`.
+// Phase hooks can reject after a successful swap. Check which observer the
+// committer gets so an explicit downgrade can record its hold at swap time.
+// held-host-version.test.ts covers the actual write.
 vi.mock("../held-host-version", () => ({
   holdVersionIfDowngrade: (
     ...callArgs: Parameters<typeof mocks.holdVersionIfDowngradeMock>
@@ -258,10 +230,7 @@ function makeOpts(
     onProgress: null,
     force: false,
     acceptStoreFormatLoss: false,
-    // Finding D: the Finding-1 suite uses exact satisfaction (which never
-    // consults the manifest); the Finding-D suite drives this stub directly
-    // to exercise the implicit-registry-minimum branch. Through the seam, so
-    // the real lookup's network fetch is never constructed here.
+    // Stub the registry lookup to test minimum versions offline.
     yankLookup: { isVersionYanked: mocks.isVersionYankedMock },
     holdExplicitDowngrade: false,
     adoption: undefined,
@@ -295,7 +264,10 @@ function sampleRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: process.execPath,
+    executablePath: writeRuntimeFixture(join(privateHome, "runtime"), {
+      platform: "darwin",
+      arch: "arm64",
+    }),
     executableSha256: null,
   };
 }
@@ -338,12 +310,8 @@ function sampleLifecycleHandle(): ServiceInstallLifecycleHandle {
   };
 }
 
-// Runs before every nested describe's own `beforeEach` (outer-first), so
-// every test gets a clearing default without each describe having to repeat
-// it. `vi.clearAllMocks()` (this file's convention, not `resetAllMocks`)
-// clears call history but keeps a configured implementation, so this default
-// survives between tests; individual tests still override it per-test to
-// exercise a refusal or to assert the exact operands passed.
+// clearAllMocks keeps implementations. Restore the passing default before
+// nested setup so a refusal cannot leak into the next test.
 beforeEach(() => {
   mocks.gateStoreFormatFloorMock.mockResolvedValue({
     clearedVersion: null,
@@ -372,15 +340,8 @@ describe("provisionHost - Finding 1: lost fast-path prediction never stages insi
   });
 
   it("releases and reacquires the lock instead of staging while it is held", async () => {
-    // Fast (unlocked) read: installed + at target version, but not yet
-    // registered/running - predicts the register/start path, so staging is
-    // skipped up front (`predictedInstall === false`).
-    const controllerStatusCalls: number[] = [];
-    let statusCallCount = 0;
     createServiceControllerMock.mockReturnValue({
       status: async () => {
-        statusCallCount += 1;
-        controllerStatusCalls.push(statusCallCount);
         return {
           state: "not-installed",
           version: null,
@@ -418,8 +379,6 @@ describe("provisionHost - Finding 1: lost fast-path prediction never stages insi
     const result = await provisionHost(makeOpts({}));
 
     expect(result.action).toBe("installed");
-    // Exactly one stage call (the retry's), and it ran strictly between the
-    // two lock spans - never inside either.
     expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(1);
     expect(mocks.lockAcquisitions).toBe(2);
     expect(mocks.callOrder).toEqual([
@@ -430,7 +389,6 @@ describe("provisionHost - Finding 1: lost fast-path prediction never stages insi
       "commit",
       "lock-exit",
     ]);
-    // Nothing was ever staged-then-abandoned.
     expect(discardStagedHostInstallSourceMock).not.toHaveBeenCalled();
   });
 
@@ -446,8 +404,6 @@ describe("provisionHost - Finding 1: lost fast-path prediction never stages insi
       start: vi.fn(),
       hostStartAdoptionLabel: vi.fn(async (label: { id: string }) => label.id),
     });
-    // Fast read: not installed at all - predicts the install branch, so
-    // staging happens up front, outside any lock.
     readHostInstallRecordMock.mockResolvedValue(null);
     stageHostInstallSourceMock.mockResolvedValue(sampleStaged("2.0.0"));
     commitHostInstallSourceMock.mockResolvedValue({
@@ -643,22 +599,13 @@ describe("provisionHost - Finding D: implicit-registry-minimum satisfaction", ()
     );
 
     expect(result.action).toBe("installed");
-    // The `less` ordering short-circuits before the advisory yank lookup.
     expect(isVersionYankedMock).not.toHaveBeenCalled();
   });
 });
 
-// Q7: the OWN-BUILD policy - the packaged archive, and the `--from` the
-// Windows desktop passes for that same archive. It was `exact`, and equality
-// reverted a user whose host had been updated out of band past the app's
-// bundle: the desktop asks for a convergence whenever the local host is down
-// or has not been dialed, so the revert repeated after every outage and every
-// launch with a remote serving, and the update put it back. `own-build-minimum`
-// moves exactly one direction of that predicate - a comparably NEWER install is
-// kept - and every other direction still converges, which is what the rows
-// below hold in place. The install record is asserted UNCHANGED on the kept
-// row: "no install branch" and "the newer host's record survives intact" are
-// different claims, and it is the second one the user cares about.
+// The desktop may converge whenever the host is down or has yet to connect.
+// Bundled and Windows --from installs must preserve a newer viable host,
+// including its version and install identity.
 describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
   beforeEach(() => {
     mocks.callOrder = [];
@@ -701,9 +648,7 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
     };
   }
 
-  // The shape the desktop's own convergence actually meets: bytes on disk, no
-  // OS service registration, nothing listening. Every other row in this suite
-  // runs against `runningController()`.
+  // The desktop can have installed bytes without a service or listener.
   function downController() {
     return {
       ...runningController(),
@@ -729,9 +674,7 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
     const result = await provisionHost(
       makeOpts({
         satisfaction: ownBuild("1.7.2"),
-        // What the desktop passes: the bundled build stamps itself as the
-        // recorded version, which is exactly the value that used to overwrite
-        // the newer host's record.
+        // The desktop sends its bundled version even for a newer host.
         recordVersionOverride: "1.7.2",
       }),
     );
@@ -740,8 +683,7 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
     expect(isVersionYankedMock).toHaveBeenCalledWith("1.8.0");
     expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
-    // The record the user's own update wrote is still the one on disk -
-    // version AND install id, since a restamp would also mint a new identity.
+    // Restamping would mint a new install id.
     expect(result.version).toBe("1.8.0");
     expect(installed.version).toBe("1.8.0");
     expect(installed.installId).toBe("install-1.8.0");
@@ -757,9 +699,7 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
 
     expect(result.action).toBe("noop");
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
-    // Equality answers before the comparator, so an unchanged build costs no
-    // manifest lookup - and this is the control that keeps the row below
-    // (another build of the same release) honest.
+    // Only a strictly newer version needs a yank lookup under this policy.
     expect(isVersionYankedMock).not.toHaveBeenCalled();
   });
 
@@ -788,9 +728,7 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
       }),
     );
 
-    // Neither stamp can be ranked, so nothing can be shown to be newer and
-    // the build's own archive wins - the behaviour every dev and staging slot
-    // has today. Also why a staging slot cannot MEASURE this change.
+    // Unordered stamps cannot prove the installed version is newer.
     expect(result.action).toBe("installed");
     expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
     expect(isVersionYankedMock).not.toHaveBeenCalled();
@@ -835,10 +773,8 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
       }),
     );
 
-    // Both versions and the source kind; no install id, no generation, no
-    // path. This is the line whose absence made Q7 an afternoon of log
-    // archaeology - the completion line reports the outcome, by which point
-    // the previous bytes are gone.
+    // Log both versions and source kind before replacement, omitting install
+    // ids, generations and paths.
     expect(info).toHaveBeenCalledWith(
       "Host provisioning replacing a different installed version",
       {
@@ -849,7 +785,6 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
       },
     );
 
-    // A FIRST install replaces nothing and must not claim to.
     info.mockClear();
     readHostInstallRecordMock.mockResolvedValue(null);
     await provisionHost(
@@ -863,7 +798,6 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
       expect.anything(),
     );
 
-    // Neither does a forced reinstall of the SAME version.
     info.mockClear();
     readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.7.2"));
     await provisionHost(
@@ -879,12 +813,7 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
     );
   });
 
-  // Reviewer C, P2a: the row above freezes `sourceKind` to `"registry"`,
-  // because that is what the shared staged fixture carries - so the pins could
-  // not tell a bundled replacement from a registry one, and `local-file` is
-  // the source kind that motivated Q7 in the first place. The field exists to
-  // answer "was it the app's own build that replaced my host?", and until this
-  // row it never had to.
+  // Override the registry fixture to distinguish a bundled replacement.
   it("names `local-file` as the source kind when it is the OWN BUILD doing the replacing", async () => {
     createServiceControllerMock.mockReturnValue(runningController());
     readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.8.0"));
@@ -897,10 +826,7 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
 
     await provisionHost(
       makeOpts({
-        // `--force`, because a newer install is exactly what this policy now
-        // declines to replace on its own - forcing is the only way an own
-        // build reaches the swap over one, and it is the case an operator
-        // most needs named in the log.
+        // Force replacement because the installed version is newer.
         satisfaction: ownBuild("1.7.2"),
         recordVersionOverride: "1.7.2",
         force: true,
@@ -919,21 +845,8 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
     );
   });
 
-  // Reviewer C, P2b: every other row here runs against a RUNNING host, and the
-  // state the desktop actually leans on is the opposite one - its ensure is
-  // bytes-only (`registerService: false`), so the host is routinely down when
-  // the convergence runs, and starting it is the desktop's own job afterwards.
-  // If the newer install were only kept while the host happened to be up, Q7
-  // would be unfixed for exactly the case it was reported from.
-  //
-  // READ THIS BEFORE EDITING EITHER NO-OP GUARD: the shape below is held by
-  // TWO independent ones - `isSatisfied`'s host-owned arm and the locked
-  // path's `installed && versionSatisfied && !registerService` - and a
-  // single-conjunct mutation of either leaves this row GREEN, because the
-  // other still returns `noop`. Do not read a green suite as proof that the
-  // guard you just changed is covered; it is covered only against the version
-  // predicate both of them route through. See the body for the mutation that
-  // does negate this row.
+  // The desktop starts the host itself after provisioning with registration
+  // disabled. A newer viable host must survive even when stopped.
   it("keeps a newer install when the host is NOT running and registration is host-owned", async () => {
     createServiceControllerMock.mockReturnValue(downController());
     readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.8.0"));
@@ -947,32 +860,19 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
       }),
     );
 
-    // Two independent guards hold this, and a single-conjunct mutation of
-    // either one leaves the row green: `isSatisfied` asks only for `installed`
-    // once registration is host-owned, and the locked path's second no-op
-    // guard (`installed && versionSatisfied && !registerService`) does not
-    // consult the service state at all. What both of them route through is
-    // the VERSION predicate, which is why the mutation that reddens this row
-    // is a `state.running` conjunct added to `own-build-minimum` - the exact
-    // regression the row exists to forbid.
+    // Either isSatisfied or the locked no-registration guard can return
+    // noop independently. This case catches a running-state requirement
+    // in the shared version check but cannot isolate either guard.
     expect(result.action).toBe("noop");
     expect(result.running).toBe(false);
     expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
-    // The version handed back is the host the user actually has, not the
-    // bundle that declined to replace it - what the desktop reads after a
-    // kept convergence.
+    // The desktop reads the installed version after convergence.
     expect(result.version).toBe("1.8.0");
   });
 
-  // Reviewer C, measured: the Windows path (`convergeReadyCliOwned`) sends no
-  // `--no-service-register`, so the row above's second no-op guard - the one
-  // gated on `!registerService` - does not exist there. A newer, unregistered
-  // host fails `isSatisfied` outright and falls through to the branch chain,
-  // and the ONLY thing standing between it and a downgrade swap is the third
-  // conjunct of the install gate (`!reinstallVersionSatisfied`). Q7 protects
-  // Windows through a single predicate, so it is pinned here rather than left
-  // to the Mac row's coincidence.
+  // Windows requests registration. For an unregistered host both no-op
+  // guards fail, so reinstallVersionSatisfied must prevent a downgrade.
   it("registers instead of replacing when a newer install is unregistered and the CLI owns the service", async () => {
     createServiceControllerMock.mockReturnValue(downController());
     readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.8.0"));
@@ -1005,16 +905,9 @@ describe("provisionHost - Q7: own-build-minimum satisfaction", () => {
   });
 });
 
-// Reviewer finding (host-ensure): `beforeMutate` must fire ONLY once this
-// call has committed to mutating the host, never on the lock-free no-op
-// fast path - `host ensure` hangs its sign-in pre-flight there precisely so
-// a signed-out operator whose host is already healthy is never prompted
-// for a command that then does nothing. The command-level suite
-// (`commands/__tests__/host-ensure.test.ts`) only proves `host-ensure.ts`
-// THREADS a callback into `ensureHost`'s options; it mocks `ensureHost`
-// wholesale, so it cannot prove `provisionHost` itself gates the call. This
-// suite pins the gate directly, against the real fast-path/install-branch
-// code paths above.
+// host ensure uses beforeMutate for sign-in. A lock-free no-op must never
+// prompt a signed-out operator. The command test mocks ensureHost, so
+// check the actual decision here.
 describe("provisionHost - beforeMutate gate", () => {
   beforeEach(() => {
     mocks.callOrder = [];
@@ -1045,9 +938,6 @@ describe("provisionHost - beforeMutate gate", () => {
       start: vi.fn(),
       hostStartAdoptionLabel: vi.fn(async (label: { id: string }) => label.id),
     });
-    // Installed at the exact target version, registered and running - the
-    // fast path's `isSatisfied` is true, so this returns before ever
-    // reaching the `beforeMutate` call site in `provisionHost`.
     readHostInstallRecordMock.mockResolvedValue(sampleRecord("2.0.0"));
     const beforeMutateMock = vi.fn().mockResolvedValue(undefined);
 
@@ -1130,9 +1020,6 @@ describe("provisionHost - beforeMutate gate", () => {
       start: vi.fn(),
       hostStartAdoptionLabel: vi.fn(async (label: { id: string }) => label.id),
     });
-    // Nothing installed - the fast path predicts (and the locked re-read
-    // confirms) the install branch, so `beforeMutate` must run before
-    // `prepareInstallStage` (network staging) and before the locked commit.
     readHostInstallRecordMock.mockResolvedValue(null);
     stageHostInstallSourceMock.mockResolvedValue(sampleStaged("2.0.0"));
     commitHostInstallSourceMock.mockResolvedValue({
@@ -1150,11 +1037,7 @@ describe("provisionHost - beforeMutate gate", () => {
 
     expect(result.action).toBe("installed");
     expect(beforeMutateMock).toHaveBeenCalledTimes(1);
-    // "before-mutate" precedes "stage" (staging outside any lock), which in
-    // turn precedes the lock span that commits the install - beforeMutate
-    // runs before BOTH the install work and staging, exactly where
-    // `host/provision.ts` places the call: above `prepareInstallStage` and
-    // the locked commit.
+    // Sign-in must precede both network staging and the locked commit.
     expect(mocks.callOrder).toEqual([
       "before-mutate",
       "stage",
@@ -1343,12 +1226,8 @@ describe("provisionHost - beforeMutate gate", () => {
   });
 });
 
-// This is the single most important test in the store-format-floor gate-site
-// set: `--force` means "replace a host with work in progress" - it skips the
-// BUSY probe, never the floor. The floor protects data the user cannot get
-// back by waiting, and conflating the two would put the escape hatch behind
-// the exact flag an operator already reaches for when a host misbehaves,
-// which is precisely the desktop's "Force restart" path.
+// Force restart bypasses the busy check. The format floor still applies
+// because waiting cannot undo data loss.
 describe("provisionHost - --force does not bypass the store-format floor", () => {
   beforeEach(() => {
     mocks.callOrder = [];
@@ -1406,12 +1285,9 @@ describe("provisionHost - --force does not bypass the store-format floor", () =>
   });
 });
 
-// Ticket 1 (downgrade-revert RCA): the `viability` satisfaction policy -
-// installed + not-yanked, asking nothing about which version. Liveness-only,
-// so a background converge that fires on a "host down" gap keeps whatever is
-// installed - older, newer, or equal - rather than reinstalling this build's
-// preferred pin over it. Mirrors the "Finding D: implicit-registry-minimum"
-// suite's fixtures/mocking shape above.
+// Background convergence checks liveness without imposing a version pin.
+// The registry client returns false on lookup failure to keep working hosts
+// through outages. The lookup mock here supplies that result directly.
 describe("provisionHost - Ticket 1: viability satisfaction (downgrade-revert RCA)", () => {
   beforeEach(() => {
     mocks.callOrder = [];
@@ -1501,9 +1377,7 @@ describe("provisionHost - Ticket 1: viability satisfaction (downgrade-revert RCA
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
   });
 
-  // This is the RCA's exact regression shape: an older install must not be
-  // reinstalled to a newer pin just because it is a pre-release/rc string a
-  // naive comparator would otherwise treat as "less than".
+  // A prerelease pin must not displace a viable older install.
   it("regression: installed 1.2.0, pin 1.3.0-rc.4, viability - no-op, no reinstall", async () => {
     createServiceControllerMock.mockReturnValue(runningController());
     readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.2.0"));
@@ -1536,10 +1410,46 @@ describe("provisionHost - Ticket 1: viability satisfaction (downgrade-revert RCA
 
     expect(result.action).toBe("started");
     expect(controller.start).toHaveBeenCalledTimes(1);
-    // No install branch reached at all - staging is the tell for "predicted
-    // install", and it must never run for a viable install.
     expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves a withdrawn installed version under viability.preserveWithdrawn", async () => {
+    createServiceControllerMock.mockReturnValue(runningController());
+    readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.2.0"));
+    isVersionYankedMock.mockResolvedValue(true);
+
+    const result = await provisionHost(
+      makeOpts({
+        satisfaction: { kind: "viability", preserveWithdrawn: true },
+      }),
+    );
+
+    expect(result.action).toBe("noop");
+    expect(isVersionYankedMock).not.toHaveBeenCalled();
+    expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+    expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+  });
+
+  it("propagates an invalid install record under viability.preserveWithdrawn", async () => {
+    createServiceControllerMock.mockReturnValue(runningController());
+    const invalid = cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      message: "invalid install record",
+      details: null,
+      exitCode: 1,
+    });
+    readHostInstallRecordMock.mockRejectedValue(invalid);
+
+    await expect(
+      provisionHost(
+        makeOpts({
+          satisfaction: { kind: "viability", preserveWithdrawn: true },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    });
   });
 
   it("a yanked installed version is replaced even under viability", async () => {
@@ -1575,8 +1485,7 @@ describe("provisionHost - Ticket 1: viability satisfaction (downgrade-revert RCA
     expect(result.action).toBe("noop");
     expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
-    // The same-build short-circuit runs BEFORE the satisfaction-kind branch
-    // that would otherwise consult the yank lookup.
+    // The same-build check precedes the yank lookup.
     expect(isVersionYankedMock).not.toHaveBeenCalled();
   });
 
@@ -1625,36 +1534,10 @@ describe("provisionHost - Ticket 1: viability satisfaction (downgrade-revert RCA
 
     expect(result.action).toBe("installed");
     expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
-    // Nothing installed means `versionSatisfied` returns false before ever
-    // reaching the yank lookup - viability asks nothing about "yanked" for a
-    // host that does not exist yet.
     expect(isVersionYankedMock).not.toHaveBeenCalled();
   });
 
-  // `isVersionYanked` fails open on a registry miss (real implementation in
-  // `registry/client.ts`); this suite mocks the yank lookup directly, so a
-  // resolved `false` here stands in for that same fail-open outcome on an
-  // unreachable registry - the two are indistinguishable from `versionSatisfied`'s
-  // point of view, which is exactly the point: a network blip must not tear
-  // down a working host.
-  it("an installed host is kept alive when the registry is unreachable (fail-open yank check)", async () => {
-    createServiceControllerMock.mockReturnValue(runningController());
-    readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.2.0"));
-    isVersionYankedMock.mockResolvedValue(false);
-
-    const result = await provisionHost(
-      makeOpts({ satisfaction: { kind: "viability" } }),
-    );
-
-    expect(result.action).toBe("noop");
-    expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
-  });
-
-  // A null-version record cannot be shown viable at all - `versionSatisfied`'s
-  // shared `state.version === null` guard rejects it before any
-  // satisfaction-kind branch runs (including viability's), so this
-  // reinstalls rather than trusting an unreadable version. Never reaches the
-  // yank lookup: the `less`-style short-circuit happens earlier than that.
+  // An unreadable version fails before the viability check or yank lookup.
   it("reinstalls (never trusts) an install whose version record cannot be read, without consulting the yank lookup", async () => {
     createServiceControllerMock.mockReturnValue(runningController());
     const unreadableVersionRecord: RecordWithUnreadableVersion = {

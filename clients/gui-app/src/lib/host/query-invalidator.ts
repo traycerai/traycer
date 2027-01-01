@@ -16,35 +16,17 @@ import { isWorktreeChangedStreamCovered } from "@/lib/worktree/worktree-changed-
  * Model catalogs are deliberately cache-only (`staleTime: Infinity`) and
  * command catalogs nearly so (finite 15-min staleTime) - see the header of
  * `hooks/harnesses/use-gui-harness-catalog.ts` for the refresh-point
- * doctrine - but `invalidateQueries` with an active refetch beats any
- * staleTime, so a host-scope invalidation was an undocumented refresh point
- * that bypassed the doctrine. On availability recovery that meant every
- * always-mounted catalog observer re-probed at once - each a provider
- * CLI/SDK spawn on the host - feeding the stall -> stream-flap ->
- * recovery-sweep loop a slow machine cannot exit (traycer#912). A recovered
- * stream - or a same-host transport rebind, which a storm also produces -
- * is not evidence the catalog changed, so a recovery sweep leaves these
- * entries ENTIRELY UNTOUCHED - not refetched, and not marked stale either.
+ * rules. Active invalidation overrides staleTime. Recovery and transport
+ * rebinds say nothing about catalog changes. Refetching every provider
+ * can spawn enough CLI or SDK work to stall the host and trigger another
+ * recovery.
  *
- * Marking them would defer the storm rather than prevent it: TanStack
- * treats an invalidated query as stale regardless of `staleTime`, so
- * `refetchType: "none"` still sets `isInvalidated` and the next mount
- * refetches. The picker mounts `useGuiHarnessCatalog` with
- * `enabled: catalogActive` and one enabled `listModels` observer per
- * harness, so the first picker/palette open after any recovery sweep would
- * re-probe EVERY harness at once - the same CLI/SDK spawn burst, moved from
- * the sweep to the next user interaction, and worse for being attributed to
- * the click. Leaving the entries alone keeps recovery out of the refresh
- * doctrine entirely and lets the existing per-entry intent guard decide:
- * an errored or aged entry is ALWAYS due at an intent edge
- * (`harnessCatalogEntryNeedsRefresh`), so a catalog stranded by an outage
- * still recovers on the next picker open or harness selection - selectively,
- * one entry at a time, instead of all of them. The manual refresh button and
- * the app-load prefetch remain as before. Provider-config changes
- * deliberately do not invalidate these keys either
- * (`hooks/providers/invalidations.ts`) - the catalogs have no automatic
- * refresh path by design, and this carve-out closes the one that slipped
- * through.
+ * Even marking entries stale without refetching can trigger work on
+ * a later mount. The picker reads cached models for the full list and
+ * checks individual entries on selection or open. Skip a fetch already
+ * in progress and retry failed or stale entries when needed. Manual
+ * refresh and app-load prefetch remain separate. Provider selection
+ * changes can invalidate both models and commands.
  */
 const ACTIVE_REFETCH_EXEMPT_METHODS: ReadonlySet<string> = new Set([
   "agent.gui.listModels",
@@ -59,22 +41,9 @@ const ACTIVE_REFETCH_EXEMPT_METHODS: ReadonlySet<string> = new Set([
  * manual-refresh-only (`staleTime: Infinity`) and holds optimistically
  * inserted local-first epics that a cloud `listTasks` response does not carry
  * yet, so force-refetching it DROPS epics the user just created
- * (`cloud-query-keys.ts`). The invariant was once enforced at exactly one call
- * site (`use-workspace-folder-actions`), while the broadest sweep of all -
- * `HostClient.bind()`, which force-refetched the entire new host scope on
- * every host switch - ignored it. That sweep is gone: P4.2 deleted the slot.
- * TWO broad `refetchActive` sweeps reach this port now - availability
- * recovery, and the R-1 key-rotation sweep that replaced `bind()`'s
- * rebuilt-host guarantee - and enforcing the invariant here covers both,
- * which is more than the sweep it replaced ever did.
- *
- * A host becoming EFFECTIVE still sweeps nothing through this port, and the
- * exception is worth naming so a reader does not go looking for it: the
- * re-point re-probe (`useHostStatusReprobeOnRepoint`) invalidates ONE exact
- * key straight against the query client. It never enters this port, so it
- * cannot reach the carve-outs - and has no need to, being a single entry
- * rather than a scope. The list still refreshes through its own lifecycle and
- * its own manual refresh.
+ * (`cloud-query-keys.ts`). Exempt it from both active sweeps, availability
+ * recovery and key rotation. Repointing targets one exact status key
+ * directly through `useHostStatusReprobeOnRepoint` and bypasses this port.
  */
 export function isActiveRefetchExempt(query: Query): boolean {
   if (isCloudEpicTasksQueryKey(query.queryKey)) return true;
@@ -145,9 +114,8 @@ export function attemptInFlightHasNotFailed(query: Query): boolean {
  * Whether a recovery sweep of `kind` cancels and re-issues `query`.
  *
  * Never a read whose current attempt is still in flight and has not failed.
- * Cancelling one threw its work away, and the same sweep re-issued it at once
- * into a host that was already behind: during the incident behind this rule
- * the renderer logged a sweep with `refetching: 140` every 10 s. Left alone,
+ * Reissuing healthy requests wastes work and adds load to a host that
+ * may already be behind. Left alone,
  * such a read either answers or fails - at its own timeout, or when its
  * transport drops, since both unary transports reject an in-flight request at
  * the drop - and once it has failed, a sweep reaches it. A read parked in
@@ -184,8 +152,7 @@ function recoverySweepReaches(
  * privileged one.
  *
  * `HostClient` calls this on an auth identity transition, on availability
- * recovery, and on an unannounced host-scope sweep. Bind/unbind is not in
- * that list any more - it went with the active slot (P4.2). An identity
+ * recovery and on an unannounced host-scope sweep. An identity
  * transition marks stale WITHOUT refetching, because the request context may
  * already be gone. Availability recovery skips successful replay-covered
  * worktree reads; a public-key rotation cannot trust the former host's replay
@@ -223,12 +190,8 @@ export function createHostQueryInvalidator(
               : recoverySweepReaches(query, options.recovery),
           ),
         );
-        // The one line that counts SWEEPS. The per-stream-client recovery
-        // wiring logs at debug, once per client, which over-reported the
-        // sweep count by the number of live stream clients in the window -
-        // that reading is what turned two sweeps a minute into a reported
-        // "1056 refetch storms a day" in the 2026-09-03 field investigation.
-        // A sweep is worth an info line; a wiring reporting one is not.
+        // Count active sweeps here. Several clients can report the same
+        // recovery before HostClient combines their reports.
         // `recovery` and `inFlight` say which edge fired and how many reads
         // the sweep left to answer on their own: without them the line
         // cannot tell a reconnect's sweep from a stall's.

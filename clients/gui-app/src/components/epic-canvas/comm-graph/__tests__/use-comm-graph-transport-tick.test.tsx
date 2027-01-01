@@ -1,12 +1,8 @@
 /**
  * THE PLAYBACK TICK, on a clock this suite owns.
  *
- * The tick had no coverage of its own at all - the timeline suite pins the
- * play/pause BUTTON and the scrubber's geometry, and nothing drove the timer
- * that actually walks the cursor. That was survivable while a tick was one
- * `setTimeout` and one row; it is not now that the fast half of the speed
- * ladder advances several rows on one tick, because the rule that decides how
- * many lives in a loop whose only observable output is where the cursor landed.
+ * At fast speeds one tick can advance several rows. Drive the timer and read
+ * the cursor to check how many rows the loop actually advances.
  */
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { useMemo } from "react";
@@ -130,8 +126,7 @@ describe("the comm-graph playback tick", () => {
     // UNMOUNTED, not merely forgotten. The hook's own doc says the store
     // outlives it and playback resumes on the next mount - so a hook left
     // mounted by an earlier case goes on ticking this same epic, and the next
-    // case measures two transports advancing one cursor. That is exactly how
-    // this suite first read 4 rows a tick out of a 2-row pace.
+    // case measures two transports advancing one cursor.
     cleanup();
     vi.useRealTimers();
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
@@ -262,10 +257,7 @@ describe("the comm-graph playback tick", () => {
     for (let i = 1; i < perRow.length; i += 1) {
       expect(perRow[i]).toBeLessThan(perRow[i - 1]);
     }
-    // And the fastest rung is fast enough to be worth pressing: a busy epic's
-    // couple of thousand rows in well under a minute, against the six the old
-    // 4x ceiling took. This is the "even at 4x, the graph is filling super
-    // slow" complaint, as a number.
+    // At top speed a busy epic of 2,000 rows should replay in under a minute.
     const fastest = perRow[perRow.length - 1];
     expect(fastest * 2_000).toBeLessThan(60_000);
     // Stated against what it replaced, so the rung cannot quietly come back
@@ -302,13 +294,11 @@ describe("the comm-graph jump count", () => {
     const { result } = mountTransport(HELD);
     expect(jumps()).toBe(0);
 
-    // A seek, then a step each way.
     expect(jumpsRaisedBy(() => result.current.moveTo(at(5)))).toBe(1);
     expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(1);
     expect(jumpsRaisedBy(() => result.current.stepBackward())).toBe(1);
     expect(cursorId()).toBe(5);
 
-    // Live, back to the replay, and live again.
     expect(jumpsRaisedBy(() => result.current.followLive())).toBe(1);
     expect(jumpsRaisedBy(() => result.current.returnToReplay())).toBe(1);
     expect(cursorId()).toBe(5);

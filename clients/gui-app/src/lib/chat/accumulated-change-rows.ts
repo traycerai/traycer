@@ -26,9 +26,7 @@ import {
  * # What the accumulated-changes panel renders, on either line
  *
  * The pinned panel above the composer lists every file the chat has touched.
- * It used to take the host's `ChatAccumulatedFileChange` directly - a row
- * carrying the file's whole before AND after contents - and derive the `+`/`-`
- * from them.
+ * Inline changes can carry before and after contents for line counts.
  *
  * On the windowed line those contents do not arrive: the snapshot carries
  * SUMMARIES, and contents come from `chat.readAccumulatedFileChange` when a
@@ -520,15 +518,13 @@ function activeTurnMessage(
 }
 
 /**
- * The client's own row for a file no host version names yet.
+ * The client's row for an active edit. The panel checks for an existing
+ * host row when combining the two lists.
  *
  * Its counts are the per-edit magnitudes summed across the turn, which is what
  * lets the panel move on every edit rather than sit at nothing until the turn
  * ends. `null` when the active edit is a net no-op (equal content-addressed
  * endpoints).
- *
- * Only reached for a path the host has no row for; where it has one, that row
- * wins wholesale and this is never consulted.
  */
 function activeTurnRow(merged: FileChangeSegment): AccumulatedChangeRow | null {
   if (merged.beforeHash === merged.afterHash) return null;

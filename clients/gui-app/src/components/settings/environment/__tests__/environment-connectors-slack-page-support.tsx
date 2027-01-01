@@ -159,7 +159,7 @@ export class SlackServer implements BotConnectorSettingsClient {
   replaced = new Set<string>();
   removed: string[] = [];
   refuseWrites = false;
-  /** Bots whose write is refused at once, ahead of any held one. */
+  /** chat-services.update refuses these bots before waiting on held. */
   refusedAtOnce: readonly string[] = [];
   writes: Write[] = [];
   held: Promise<void> | null = null;

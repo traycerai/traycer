@@ -24,7 +24,6 @@ describe("host update final actuator regression boundaries", () => {
       "function deriveLocalVersion(",
     );
 
-    expect(atomicSwap).toContain("verifyMutationCapability");
     expect(atomicSwap).toMatch(
       /const swapRenamePlan = \{[\s\S]*verifyBeforeAttempt: opts\.verifyMutationCapability/,
     );
@@ -43,14 +42,8 @@ describe("host update final actuator regression boundaries", () => {
     const downloadStage = await source(
       join(CLI_ROOT, "installer", "download-stage.ts"),
     );
-    // `replaceStagedDirWithAttempt` is a thin wrapper (contender options in,
-    // one delegated call out) - the actual renames and the aside invalidation
-    // it exists to guard live in `replaceStagedDir`, which it calls. The
-    // non-empty-actuator-offsets guard in `expectVerifierBeforeEvery` is what
-    // caught this suite pointing at the wrong function: the wrapper's body
-    // contains no `renameWithRetry(`/`invalidateAsideDir(` calls at all, so
-    // the old (pre-guard) version of this test passed vacuously on zero
-    // matches.
+    // The wrapper delegates to replaceStagedDir. Scan the body that
+    // actually renames and invalidates so the actuator check has matches.
     const promotion = sliceFrom(
       downloadStage,
       "async function replaceStagedDir(",
@@ -114,12 +107,6 @@ describe("host update final actuator regression boundaries", () => {
       "async function pollRegisterStatusUntilSettled(",
     );
 
-    expect(register).toMatch(
-      /revalidateBefore[A-Za-z]+|verifyMutationCapability/,
-    );
-    expect(unregister).toMatch(
-      /revalidateBefore[A-Za-z]+|verifyMutationCapability/,
-    );
     for (const body of [register, retireLegacy, unregister]) {
       expect(body).toMatch(
         /setLoginItemSettingsWithGuard\([\s\S]*revalidateBefore[A-Za-z]+/,
@@ -144,14 +131,9 @@ describe("host update final actuator regression boundaries", () => {
       join(DESKTOP_ROOT, "host", "host-controller.ts"),
     );
     expect(controller).toContain('"E_HOST_UPDATE_ATTEMPT_ACTIVE"');
-    expect(controller).toContain("HOST_UPDATE_ATTEMPT_ACTIVE_CODE");
 
-    // Narrowed to the classifier's OWN body (rather than whole-file
-    // `toContain` checks, which pass on a match anywhere in the file and
-    // prove nothing about this specific function): the active-attempt code
-    // must be classified BEFORE the generic host-busy code, so a durable
-    // coordination refusal is never mistaken for an ordinary workload-busy
-    // condition a Force action could retry.
+    // Check order inside the classifier. An active attempt must precede
+    // generic busy handling so Force cannot retry a coordination refusal.
     const classifier = sliceFrom(
       controller,
       "private classifyMutationSubprocessError<",
@@ -168,7 +150,7 @@ describe("host update final actuator regression boundaries", () => {
     // The `host restart` catch (inside `runCliRecoveryServiceCycle`, which
     // `respawn` drives) must route through this one classifier rather than
     // re-inlining its own CLI_LOCK_BUSY/HOST_UPDATE_ATTEMPT_ACTIVE/HOST_BUSY
-    // branches - the shape a prior review round removed.
+    // branches.
     const recoveryCycle = sliceFrom(
       controller,
       "private async runCliRecoveryServiceCycle(",

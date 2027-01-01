@@ -187,9 +187,6 @@ type ProvidersListResponse = ResponseOfMethod<
 type ProvidersListQuery = UseQueryResult<ProvidersListResponse, HostRpcError>;
 type ProviderListState = ProvidersListResponse["providers"][number];
 
-// The provider to select on mount: the deep-link focus target (mapped from its
-// GUI harness id) when one was requested and is present,
-// otherwise the first provider in the list.
 function initialActiveProviderId(
   providers: readonly ProviderCliState[],
   focusHarnessId: GuiHarnessId | null,
@@ -203,12 +200,7 @@ function initialActiveProviderId(
   return providers[0].providerId;
 }
 
-/**
- * The tabs `state` shows.
- *
- * The key has one place: Account, whenever this provider takes a key.
- * Profiles & Limits stays the profiles and usage tab and does not take the key.
- */
+/** Keep provider API keys on Account and usage on Profiles & Limits. */
 function providerTabs(
   state: ProviderCliState,
   permissionsTab: boolean,
@@ -216,10 +208,6 @@ function providerTabs(
   return resolveSupportedTabs(providerTabInputs(state, permissionsTab));
 }
 
-/**
- * Providers on a Local row: the old page whole, about that one computer, so
- * its subtitle names it.
- */
 function localProvidersDescription(hostName: string): string {
   return `Sign-ins, keys and tools for each coding agent on ${hostName}.`;
 }
@@ -247,8 +235,6 @@ function initialActiveTab(
   return tabs[0] ?? "general";
 }
 
-// When switching providers, keep the current tab if the new provider supports
-// it; otherwise fall back to that provider's first tab.
 function resolveTabForProvider(
   state: ProviderCliState,
   preferred: ProviderTabKey,
@@ -304,12 +290,6 @@ function HostProvidersSettingsPanel() {
   // host this page is showing by re-providing the runtime client for this
   // subtree; the provider hooks all read `useHostClient()`, so none need a
   // client prop.
-  //
-  // Through the shared hook, not a copy of it. This panel used to inline the
-  // rule — the same two guards, byte for byte — and that copy is why the
-  // post-P4.2 `following` fix had to be made in two places to be true, which
-  // is exactly how a rule ends up wrong in one of them. The hook states which
-  // statuses re-provide and why.
   const scopedBinding = useScopedHostBinding(scope);
 
   const inner = (
@@ -358,12 +338,8 @@ function ProvidersSettingsPanelInner({
     <ProvidersShell
       title={PROVIDERS_COPY.title}
       description={description}
-      // No host readout here — the sidebar states the scoped host one row
-      // above and repeating it was the same fact printed twice.
-      //
-      // The global status DOES belong here: it reports a max over every
-      // provider and refreshes all of them, and inside the card it sat beside
-      // the selected provider's Enabled toggle and read as that provider's own.
+      // The sidebar names the scoped host. Keep status in the header because
+      // the latest check time and Refresh span all providers on that host.
       //
       // It renders only on a USABLE scope, which is the whole safety argument.
       // `headerAction` is a sibling of the gate, so it is not gated - and the
@@ -834,23 +810,10 @@ function ProvidersRailLayout({
   // tab appears when the rows land; the active tab is re-resolved against the
   // live list on every render.
   //
-  // **Derived from the negotiated catalog LINE, not from `autoJudge.get` and
-  // not from the rows.** Two corrections, in order.
-  //
-  // It first gated on `autoJudge.get`, which is a different question one method
-  // over: that method names the HOST-WIDE judge (which agent runs Traycer's
-  // judge on this machine), while the tab's own content is the PER-PROVIDER
-  // classifier choice behind `providers.setAutoJudge`. RPC support is
-  // negotiated per method, so a host answering the setter and a
-  // `nativeAutoJudge` row while not advertising the host-wide getter had the
-  // tab removed above the section that handles exactly that case.
-  //
-  // It then gated on `auto` appearing in the catalog's UNION of
-  // `supportedPermissionModes`, which is wrong for a reason the empty-array
-  // work made visible: an unconstrained row (`[]`) is one the host accepts
-  // every mode on, and it contributes nothing to a union - so a catalog of
-  // unconstrained rows names no modes and the union test hides the tab on
-  // precisely the host that would run Auto.
+  // Use the negotiated catalog line. autoJudge.get is a separate
+  // host-wide method and says nothing about providers.setAutoJudge.
+  // A union of supportedPermissionModes also misses unconstrained
+  // rows, whose empty arrays allow every mode.
   //
   // The line is the fact that survives both. `auto` became expressible in
   // `supportedPermissionModes` at `agent.gui.listHarnesses@9.1`, so the
@@ -1383,18 +1346,8 @@ function ProviderDetail({
   // refuses to turn a provider on while none of its profiles is on, so with
   // every profile off, turning one on is the step this pane's own switch is
   // waiting for. An inert tab would leave that provider off for good.
-  //
-  // Keyed on the effective `enabled` flag, which is now the only thing it could
-  // be keyed on. Not because `false` has a single cause - boot seeding leaves
-  // plenty of providers off that nobody ever touched - but because every cause
-  // is now a STICKY row: seeded once, or set by the user's toggle, and never
-  // re-derived. So the pane is inert precisely when the provider is off, and
-  // turning it on is the one gesture that revives it.
-  //
-  // Under the retired tri-state that did not hold: an auto-undetected provider
-  // read disabled from a verdict that could flip under the user without anyone
-  // choosing anything, which is why this gate used to read the sticky mode
-  // instead of the effective flag.
+  // Use effective enablement. Both boot defaults and user choices persist
+  // until changed, so the provider switch can restore the pane.
   const detailPaneInert = !state.enabled;
   const canCreateKiroProfile = useHostSupportsMethod(
     hostId,
@@ -1416,9 +1369,6 @@ function ProviderDetail({
     canAddProfile,
   });
   const tabs = providerTabs(state, permissionsTab);
-  // Bundled once here (rather than threaded as eight separate props) since
-  // only the "usage" ("Profiles & Limits") tab body needs the profile-
-  // management surface - the other tabs never see it.
   const openAddProfile = (): void => setAddProfileOpen(true);
   const profileTab: ProviderProfileTabProps = {
     profileRecordsEnvironmentId,
@@ -1522,13 +1472,8 @@ function ProviderDetail({
 // Profile-management surface handed to the "usage" ("Profiles & Limits") tab
 // body - the only tab that renders `ProviderProfileScopedSection` (add/rename/
 // remove/recolor, switch active profile). Profiles and limits stay on ONE tab
-// because the section already owns the SELECTED PROFILE's limits; splitting
-// those two meant a provider's limits were reported in two places at once. The
-// API key is a different question (how the provider authenticates at all) and
-// moved to its own `account` tab. Bundled into one object rather than eight
-// individual props on `ProviderTabBody`, since the other tabs
-// (general/account/env/mcp/plugins) are provider-level and never touch
-// it.
+// because the section owns the selected profile's limits. Keep the
+// provider-wide API key on Account.
 interface ProviderProfileTabProps {
   readonly profileRecordsEnvironmentId: string | undefined;
   readonly removedProfiles: readonly RemovedProviderProfile[];

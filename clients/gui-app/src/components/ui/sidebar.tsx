@@ -381,9 +381,7 @@ function SidebarGroup({ className, ...props }: React.ComponentProps<"div">) {
       data-sidebar="group"
       // `px-2 py-1`, not `p-2`: a group holds ROWS that carry their own vertical
       // padding, so the band only needs to keep them off the panel's edges.
-      // Every one of the app's four real panels wrote this out; their four
-      // skeletons did not, which is why a panel used to shift 4px when it
-      // finished loading.
+      // Match skeleton padding to avoid a layout shift on load.
       className={cn(
         "relative flex w-full min-w-0 flex-col px-2 py-1",
         className,

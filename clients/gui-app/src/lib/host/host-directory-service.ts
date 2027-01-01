@@ -1,5 +1,5 @@
-import { listActivity } from "@/lib/list-reads";
 import type { ListRead } from "@traycer/protocol/common/list-read";
+import { listActivity } from "@/lib/list-reads";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { clearHostDoorStateOfKind } from "@/stores/host/host-door-state-store";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
@@ -25,6 +25,7 @@ import {
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
   type RemoteHostFetchOutcome,
+  type DirectoryRead,
   type RemoteHostFetcher,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -43,26 +44,18 @@ import {
 } from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
+import {
+  beginListingRead,
+  installRemoteDialMarks,
+} from "@/lib/perf/remote-connect-marks";
 
 /**
- * The app's ONE background cadence for `GET /api/v3/hosts`.
- *
- * This service is mounted globally, so its interval — not the Settings query's
- * — is what sets the app's steady-state load against that endpoint. It ran at
- * 15s, which meant the Settings poll's move to 60s changed nothing about the
- * real shape: an open GUI still issued ~5.8k liveness reads a day from here.
- *
- * 60s matches the Settings observer deliberately. Liveness is relay attachment
- * now: a clean detach is pushed to the cloud in seconds and a dirty one is
- * bounded by the lease TTL regardless of how often anyone asks, so polling
- * faster than the lease buys a fresher answer to nothing. What actually keeps
- * the directory current is the event set around this interval — a picker
- * opening, the request context changing, the local host publishing, a
- * deregister — all of which refresh immediately.
- *
- * Keep this in step with `REGISTERED_HOSTS_POLL_MS`. Two independent 60s
- * timers against one endpoint is not the goal either; they are separate only
- * because this one predates TanStack and lives outside its cache.
+ * Keep the background GET /api/v3/hosts interval in step with desktop's
+ * `REGISTERED_HOSTS_POLL_MS`. Settings shares the tick. A clean relay
+ * detach is pushed within seconds and a dirty one expires with the lease,
+ * so faster polling adds load without shortening the lease. Picker opens,
+ * auth changes and deregistrations can trigger a registry refresh. Local
+ * snapshots update the directory directly.
  */
 const HOST_DIRECTORY_REFRESH_POLL_MS = 60_000;
 /**
@@ -78,59 +71,32 @@ type FleetStep = "none" | "request" | "hold-conclusion" | "held";
 
 export interface HostDirectoryServiceOptions {
   readonly runnerHost: IRunnerHost;
-  /**
-   * Fetcher for remote hosts. Defaults to the shared stubbed
-   * `fetchRemoteHosts` (returns an empty hosts result) so the composition is
-   * the same in production and tests; tests can pass a custom fetcher to
-   * assert merged directory behavior.
-   */
+  /** `null` uses the shared empty listing stub. Tests can inject rows. */
   readonly remoteFetcher: RemoteHostFetcher | null;
   /**
-   * Fired on each poll tick so the app's other registry readers can refresh
-   * off this ONE timer (redesign P4.1 / F22). `null` for shells and tests
-   * with no query cache to invalidate.
-   *
-   * Required rather than optional for the same reason `connectionRegistry`
-   * is on `HostRuntimeOptions`: a construction site that forgets it produces
-   * a window whose Settings liveness silently stops refreshing, which is not
-   * a failure anything reports. A required field makes forgetting a compile
-   * error.
+   * Share the registry timer with Settings. An omitted callback silently
+   * stops its liveness updates, so require explicit `null` from shells and
+   * tests without a query cache.
    */
   readonly onRegistryPollTick:
     | ((reason: "timer" | "ring" | "focus") => void)
     | null;
   /**
-   * Identity of the auth context a refresh is being made ON BEHALF OF, read at
-   * the moment it is needed. `null` disables identity scoping — correct only
-   * for tests with a single implicit account.
-   *
-   * Injected rather than read off `AuthService` inside the service for the same
-   * reason `remoteFetcher` is: this class is constructed outside React and the
-   * composition root stays the one place that decides how a shell request is
-   * made. It must NOT be the bearer — that deliberately never leaves
-   * `AuthService`; a user id is enough to tell two accounts apart.
+   * Read the current user ID on demand. The bearer must stay in `AuthService`.
+   * Only single-account tests may disable identity scoping with `null`.
+   * The composition root supplies request context outside React.
    */
   readonly authContextId: (() => string | null) | null;
   /**
    * Monotonic counter that advances on every credential change, INCLUDING a
    * same-user rotation. `null` disables the credential fence — tests only.
-   *
-   * Separate from `authContextId` on purpose: a rotation is invisible to a
-   * user-id fence, and only DESTRUCTIVE commits need to see it.
-   *
-   * Must be a real credential counter. Wiring an identity-transition counter
-   * here type-checks and reads plausibly, and leaves the fence permanently
-   * open on exactly the case it was built for — a same-user rotation, the only
-   * way a still-matching user id can produce a stale 401.
+   * An identity counter type-checks but misses stale 401s from same-user
+   * rotations. A sign-out clear must still match the issuing credential.
    */
   readonly credentialGeneration: (() => number) | null;
   /**
-   * Resolves this machine's durable local host id (see
-   * `lastKnownLocalHostId`). Injected like `remoteFetcher` rather than read off
-   * `runnerHost` inside the service: this class is constructed outside React
-   * and cannot use hooks, so the composition root stays the one place that
-   * decides HOW a shell request is made. `null` uses the runner-host bridge,
-   * which is what every production shell wants; tests pass their own.
+   * The composition root supplies the durable local host ID because this
+   * service cannot use hooks. `null` uses the runner-host bridge.
    */
   readonly localHostIdSeeder: (() => Promise<string | null>) | null;
 }
@@ -141,36 +107,20 @@ export type HostDirectoryListener = (
 ) => void;
 
 /**
- * GUI-owned host directory implementing the shared
- * `IHostDirectoryService` port consumed by `HostRuntime`.
- *
- * Composes the event-only `IRunnerHost.onLocalHostChange(...)` stream with
- * the shared stubbed `fetchRemoteHosts` so the merged directory has a
- * stable shape regardless of remote discovery progress.
- *
  * The selection authority chooses the serving peer from fleet and lease
  * evidence. This directory resolves a host ID to its current entry, including
  * pinned destinations that differ from the serving peer.
  *
- * `refresh()` only ever replaces `remoteEntries` on a genuine `hosts` or
- * `signed-out` fetcher outcome; a `failed` outcome retains the last-known
- * entries instead of unbinding an active remote selection (T20 / audit P4).
+ * A failed fetch retains the same account's rows to keep its selection bound.
  *
- * The service never calls any `getLocalHost()` accessor; the current
- * snapshot is the most recent value delivered through the subscription.
  * Subscribing to `onLocalHostChange` fires synchronously with the current
  * snapshot, so `start()` does not need a separate seeding fetch.
  */
 export class HostDirectoryService implements IHostDirectoryService {
   private readonly runnerHost: IRunnerHost;
   /**
-   * The server pool's entry, built once from this build's own configuration,
-   * or `null` when it has none. RESOLVED by id like any host (`findById`) and
-   * never ENUMERATED: it is not part of `snapshot()`, so `list()`, the
-   * cardinality, the default entry and every surface that walks the directory
-   * stay hosts only. That is what keeps the exclusion central - the pool is
-   * addressable at the requester seam and absent from every list a person
-   * picks from or a sweep walks.
+   * Resolve the configured server pool by ID only. Excluding it from the
+   * snapshot keeps it out of pickers, sweeps, counts and default selection.
    */
   private readonly poolEntry: PoolHostDirectoryEntry | null;
   private readonly remoteFetcher: RemoteHostFetcher;
@@ -182,41 +132,25 @@ export class HostDirectoryService implements IHostDirectoryService {
   private readonly localHostIdSeeder: () => Promise<string | null>;
   private localEntry: LocalHostDirectoryEntry | null = null;
   /**
-   * The hostId this MACHINE's local host last published.
+   * During a restart only the registry may list this machine. Its presence
+   * lease can still look live. Never dial our own host through the relay,
+   * which would disable local provisioning and Retry. Project the twin as a
+   * non-dialable local row so selection can still resolve and bind the ID.
    *
-   * The registry also lists this machine, so during a local restart
-   * (reinstall, update, crash recovery) the merged directory's only entry for
-   * that id is the registry's remote-kind twin: "available" by presence lease,
-   * dialable on paper, but reached through the relay - the one transport that
-   * must never carry this machine's own host. Binding it also flips
-   * `localTarget` off, which DISABLES the local provisioning lifecycle exactly
-   * when it is needed, leaving the dead-end "unavailable" card with no Retry.
+   * Start with the persisted ID, then prefer the shell's durable ID and
+   * live snapshots. Keep the ID across outages to avoid dialing a registry
+   * twin through the relay.
    *
-   * `snapshot()` therefore rewrites that twin into a NON-DIALABLE LOCAL entry
-   * rather than dropping it. Dropping it looked simpler but silently broke
-   * selection: the id then resolved to nothing, so the authority's verdict
-   * for this machine bound nothing while the local host was booting - the
-   * window sat unbound with a row for it sitting right there. Keeping the id
-   * resolvable preserves the binding while still refusing the relay.
-   *
-   * Seeded widest-first: the persisted value, the shell's durable pid metadata
-   * (which still answers while the host is DOWN - the case the persisted value
-   * cannot cover on the first launch after the upgrade that introduced it),
-   * and every live local snapshot. Never cleared, only replaced: the id is a
-   * durable machine fact, and a stale value can only neutralise the twin of a
-   * host this machine no longer runs - which nothing should relay-dial anyway.
-   *
-   * A shell with NO local host (`IRunnerHost.hasLocalHost === false`: the
-   * phone, and a desktop launched in the `none` lifecycle mode) never holds
-   * one. There is no host of this machine's to protect, and a remembered id
-   * would rewrite this machine's OLD registry row - still listed, and now
-   * possibly served by a host the person moved elsewhere - into a
-   * non-dialable local entry. That row stays what the registry says it is.
+   * Shells without a local host (including mobile and desktop `none` mode)
+   * must ignore remembered IDs. An old row may now belong to a host moved
+   * elsewhere and must remain reachable as a remote.
    */
   private lastKnownLocalHostId: string | null;
   /** `IRunnerHost.hasLocalHost`, fixed for the life of the shell. */
   private readonly hasLocalHost: boolean;
   private remoteEntries: readonly HostDirectoryEntry[] = [];
+  /** The computers the last listing showed dialable, for its timing mark. */
+  private listedDialable = new Set<string>();
   private stopPqSignals: (() => void) | null = null;
   private snapshotCache: {
     readonly local: LocalHostDirectoryEntry | null;
@@ -232,49 +166,21 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private lastEmittedSnapshot: readonly HostDirectoryEntry[] | null = null;
   /**
-   * True once a fetch has actually DELIVERED a registry listing (`hosts`),
-   * empty or not. It is what separates "the registry says you own no hosts"
-   * from "nobody has managed to ask the registry yet", which an empty
-   * `remoteEntries` alone cannot say - see `getCardinality()`.
-   *
-   * `signed-out` CLEARS it: that outcome is the fetcher reporting it had no
-   * bearer to ask WITH, which on a shell whose auth is still settling is a
-   * race, not an answer - the registry was never reached, so its contents are
-   * unknown again, including after an earlier listing, since the entries that
-   * listing delivered are cleared by the same outcome.
+   * An empty directory means zero hosts only after an actual listing.
+   * `signed-out` clears both rows and this flag. A missing bearer while auth
+   * settles says nothing about registry contents.
    */
   private hasObservedRemoteListing = false;
   /**
-   * True once an ATTEMPT to read the registry has finished under the current
-   * identity - whatever it said. The strictly weaker sibling of
-   * `hasObservedRemoteListing`, and the difference is the `failed` outcome:
-   * that arm commits nothing and leaves the listing flag false, correctly,
-   * because the registry's contents really are still unknown.
-   *
-   * The two answer different questions, and a caller that wants "has anyone
-   * finished asking" must not use the listing flag for it. A registry that
-   * cannot be reached at all never delivers, so `hasSettledFleet()` stays false
-   * for as long as the outage lasts, and a surface that WAITS on it waits just
-   * as long. This ends the wait at the first conclusion, which is what lets the
-   * failure be narrated at all.
-   *
-   * `signed-out` clears it with the listing flag, for that flag's own reason:
-   * the fetcher is reporting it had no bearer to ask WITH, so nothing was
-   * asked and no attempt concluded. A `failed` fetch is the opposite - the
-   * question was put and did not come back - which is why it sets this.
+   * Failure concludes an attempt even without a listing so callers can
+   * show an outage. Sign-out clears both flags. On relay-only shells,
+   * discovery can also wait for the fleet refresh.
    */
   private hasConcludedRemoteAttempt = false;
   /**
-   * The identity {@link hasConcludedRemoteAttempt} was set under, or null when
-   * nothing has concluded.
-   *
-   * Read WITH the flag by {@link hasConcludedDiscovery}, never separately,
-   * because the flag alone cannot survive an account switch honestly. This
-   * service outlives the identity and nothing clears state on the switch
-   * itself, so a `true` set under account A would otherwise stand until account
-   * B's first outcome commits - telling B an attempt had concluded when nothing
-   * had asked on its behalf, in exactly the window where the authority has
-   * wiped its fleet.
+   * Read with the attempt flag in {@link hasConcludedDiscovery}.
+   * The service outlives account changes. The previous account's conclusion
+   * must stop counting as soon as the authority clears its fleet.
    *
    * Scoped to this flag only. {@link hasObservedRemoteListing} keeps its own
    * identity lifecycle because `getCardinality()` reads it.
@@ -301,10 +207,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   private staleFleet: { readonly identity: string | null } | null = null;
   private readonly listeners = new Set<HostDirectoryListener>();
   /**
-   * Refresh-liveness subscribers, kept OFF the main `listeners` fan-out on
-   * purpose: a refresh starting and finishing changes no entry, and the
-   * directory snapshot feeds ~17 query call sites that would re-render twice
-   * per poll tick for a signal only the manual-refresh affordance reads.
+   * Keep manual refresh state separate so snapshot subscribers avoid two
+   * renders per poll when no entry changes.
    */
   private readonly refreshStateListeners = new Set<
     (refreshing: boolean) => void
@@ -319,34 +223,20 @@ export class HostDirectoryService implements IHostDirectoryService {
   /** The rows are {@link seedRememberedRows}'s, not a listing's. */
   private rowsAreRemembered = false;
   private stopPushVisibility: (() => void) | null = null;
-  /**
-   * The shell's own registry cadence, when it has one (desktop's main process
-   * — redesign P4.1/F22). Non-null means this window arms NO interval of its
-   * own: the push IS the tick.
-   */
+  /** Shell pushes replace this window's regular registry poll timer. */
   private registrySubscription: Disposable | null = null;
   /**
-   * Coalesces concurrent `refresh()` callers onto a single in-flight fetch -
-   * a foundation for the interval and open-time triggers, which would
-   * otherwise stack requests.
-   *
-   * The in-flight refresh, WITH the credential era it was started for. Joining
-   * is only legal for a caller in that same era — see `refreshForEra`.
+   * Coalesce overlapping poll and picker reads only within one credential
+   * era. See `refreshForEra`.
    */
   private refreshInFlight: {
     readonly era: AuthEra;
     readonly request: Promise<readonly HostDirectoryEntry[]>;
   } | null = null;
   /**
-   * The credential generation of the most recent COMMITTED outcome - the
-   * ordering half of the commit guard. The era fences answer "may this
-   * credential's observation be believed at all"; this watermark answers "has
-   * a NEWER credential's observation already landed". Without it, commits are
-   * last-write-wins across generations: a `hosts` read issued before a
-   * same-user rotation, resolving after the post-rotation refresh has already
-   * committed, would overwrite the newer list with the older one (the
-   * generation counter only ever grows, which is what makes this a total
-   * order worth fencing on).
+   * Credential generations increase monotonically. A read from before a
+   * same-user rotation can still describe the right hosts, but must never
+   * overwrite a newer generation's commit.
    */
   private lastCommitCredentialGeneration: number | null = null;
   /**
@@ -359,13 +249,9 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private fleetRequestSequence = 0;
   /**
-   * The identity the committed `remoteEntries` belong to - the OWNERSHIP half
-   * of the retention rule. The `failed` branch keeps the last-known list on
-   * the grounds that a network blip should not blank a directory, but that
-   * grounds only holds when the list describes the SAME account: after a
-   * direct A -> B account switch whose first read under B fails, retaining
-   * would keep A's machines visible - and A's selection bindable - under B's
-   * signed-in session until a later read succeeds.
+   * Retain rows on failure only for their owning account. Otherwise a failed
+   * first read after a switch leaves the previous account's machines visible
+   * and selectable.
    */
   private lastCommitIdentity: string | null = null;
   /**
@@ -438,6 +324,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   private readEventWaiters: Array<() => void> = [];
 
   constructor(options: HostDirectoryServiceOptions) {
+    // Installed with the directory: no computer is dialled before it is listed.
+    installRemoteDialMarks();
     this.runnerHost = options.runnerHost;
     this.poolEntry = poolHostDirectoryEntry(options.runnerHost.poolBaseUrl);
     this.hasLocalHost = options.runnerHost.hasLocalHost;
@@ -464,14 +352,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Initializes the service and RESOLVES ONCE THE REGISTRY HAS ANSWERED.
-   *
-   * Prefer {@link startSeeded} on any path that paints: this one additionally
-   * waits out a `GET /api/v3/hosts` round trip, which is unbounded on a slow
-   * network. The two share one implementation and one request - the awaited
-   * `refresh()` below JOINS the background one `startSeeded` already issued
-   * (`refreshForEra` single-flights by era), so this costs a wait, not a
-   * second fetch.
+   * Prefer {@link startSeeded} for first paint. Waiting for the registry can
+   * delay startup. `refresh()` joins the initial request if it is
+   * still running in the same era.
    *
    * Safe to call multiple times - subsequent calls are no-ops.
    */
@@ -489,35 +372,13 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Initializes the service and resolves as soon as it can ANSWER - which is
-   * before the registry has said anything.
+   * Start once without blocking first paint on the registry read.
+   * `onLocalHostChange` synchronously replays the cached local snapshot, so
+   * launch can bind a local host before the remote listing arrives.
    *
-   * Subscribes to local host changes via `IRunnerHost.onLocalHostChange` and
-   * issues the initial remote fetch WITHOUT waiting for it. Safe to call
-   * multiple times - subsequent calls are no-ops.
-   *
-   * This is what the renderer boot calls, and the reason is measured: the app
-   * shell renders `HostRuntimeBootFallback` until `auth.start()` and
-   * `directory.start()` both resolve, and those two accounted for 616 ms of
-   * the 968 ms to first paint on the production bundle - the cloud round trip
-   * being the unbounded half.
-   *
-   * Nothing that paints needs the listing. The row a launch binds to is the
-   * LOCAL host, and it is already present: `onLocalHostChange` replays its
-   * cached snapshot synchronously on subscribe, so `localEntry` is populated
-   * with no I/O at all. What the listing adds is the REMOTE rows, and this
-   * service already models their absence as a first-class state rather than
-   * as "zero" - `hasObservedRemoteListing` stays false, `getCardinality()`
-   * answers `"unknown"`, `hasSettledFleet()` answers false. That is the exact
-   * window a FAILED first fetch has always produced, so every consumer of it
-   * already exists and is already correct; this only makes the window happen
-   * on the success path too.
-   *
-   * What makes it safe rather than merely quick is the notification.
-   * `performRefresh` emits UNCONDITIONALLY when the observed flag flips,
-   * precisely because an empty directory is byte-identical either side of
-   * that crossing and the compared emit would swallow it - so consumers hear
-   * the listing land whether or not any row moved.
+   * As with a failed first fetch, an empty directory has unknown cardinality
+   * until a listing arrives. `performRefresh` emits when that flag changes
+   * even if the first listing leaves the snapshot empty.
    */
   async startSeeded(): Promise<void> {
     if (this.started) {
@@ -531,23 +392,15 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.hasConcludedRemoteAttempt = false;
     this.concludedUnderIdentity = null;
     this.concludedAsFailure = false;
-    // BEFORE the first refresh: the very first launch after the upgrade that
-    // introduced the persisted key has nothing stored, and that launch is
-    // exactly the reinstall this guard exists for - the host is down, so no
-    // snapshot will seed it either. The shell's pid metadata is the one source
-    // that still answers in that window. A shell without a local host (web,
-    // mobile, a `none` desktop launch) is not asked at all: nothing of its own
-    // exists to neutralise.
+    // Seed before the first refresh. During a reinstall there may be no
+    // persisted ID or live snapshot. The shell can still identify the twin
+    // from enrollment or, for legacy installs, PID metadata.
     if (this.hasLocalHost) {
       await this.seedLocalHostIdFromShell();
     }
-    // The seed introduced an await BEFORE the subscription exists, so a
-    // provider that unmounts or swaps its runner mid-flight can call
-    // `dispose()` while nothing is registered yet. Without this recheck
-    // `start()` would resume onto a disposed service and install a local-host
-    // listener that no `dispose()` will ever remove - an orphan dispatching
-    // stale callbacks for the life of the page. The later stopped-state guard
-    // sits after the remote refresh, too far in to prevent that.
+    // Unmount or runner replacement can dispose the service while seeding.
+    // Recheck before subscribing or the listener can outlive the service.
+    // The later check comes too late to prevent that leak.
     if (!this.isStarted()) {
       return;
     }
@@ -565,6 +418,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       )
         useHostCredentialStatusStore.getState().clear(local.hostId, null);
       if (snapshot !== null) {
+        this.localAvailability = snapshot.availability;
         const previous = processReleasedHosts.currentInstance(snapshot.hostId);
         processReleasedHosts.observeInstance(
           snapshot.hostId,
@@ -574,10 +428,12 @@ export class HostDirectoryService implements IHostDirectoryService {
           clearHostDoorStateOfKind(snapshot.hostId, "local-record-stalled");
           useHostCredentialStatusStore.getState().clear(snapshot.hostId, null);
         }
+      } else {
+        this.localAvailability = "missing";
       }
       // A shell with no local host has no local ENTRY either, whatever a
       // snapshot says: the directory answers for this launch's capability.
-      this.localEntry = this.hasLocalHost ? toLocalEntry(snapshot) : null;
+      this.recordLocalEntry(snapshot);
       if (
         this.hasLocalHost &&
         snapshot !== null &&
@@ -593,27 +449,14 @@ export class HostDirectoryService implements IHostDirectoryService {
       });
       this.emit();
     });
-    // Issued, not awaited. See this method's doc for why nothing that paints
-    // needs it.
-    //
-    // The `.catch` is DEFENCE, not a live path: `fetchRemoteOutcome` already
-    // collapses every fetcher rejection into `{ kind: "failed" }`, so nothing
-    // reaches it today. It is here for a future edit that lets one through -
-    // on the awaited path such a rejection propagates into the runtime
-    // provider's startup `try`, which logs `startup failed` and disposes auth,
-    // the runtime and this service, so a directory fetch that threw took the
-    // whole host runtime down with it. No test pins this, and the attempt is
-    // recorded in `host-directory-service-seeded-start.test.ts`: the property
-    // holds by construction (the `void`), which is a different claim from the
-    // one this `catch` makes, and no ablation of the catch itself can go red.
+    // Awaiting a rejection here would send startup through the provider's
+    // failure path and dispose auth and the whole runtime. `fetchRemoteOutcome`
+    // already handles fetcher rejections. Catch unexpected failures too,
+    // since the seeded startup test cannot exercise that fallback.
     void this.refresh("registry-directory:cold-start")
       .then(() => {
-        // Replaces a diagnostic this change would otherwise have deleted.
-        // `[host-runtime] startup complete` logs `hostCardinality` at info,
-        // and now reports `"unknown"` every time - truthfully, since the
-        // listing is still in flight when boot completes, but uselessly. The
-        // real answer arrives here instead, at the same level, so a field
-        // report still says how many hosts the account had.
+        // Boot can report unknown cardinality while the listing is in flight.
+        // Keep the settled counts at info level for field reports.
         appLogger.info("[host-directory] initial listing settled", {
           cardinality: this.getCardinality(),
           remoteCount: this.remoteEntries.length,
@@ -675,55 +518,62 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * This machine's own local host id as the directory knows it: seeded from
-   * the shell's durable pid metadata, then adopted from every local snapshot.
-   * `null` only on a machine whose local host has never announced itself.
-   *
-   * In-memory ON PURPOSE. `persistLocalHostId` swallows write failures by
-   * design (a blocked quota must never break selection), so a consumer that
-   * re-read storage would see `null` on a machine that is very much running a
-   * host - and the local-boot gate that reads this would then decide the
-   * wrong thing about provisioning it.
+   * Read the ID from memory. Storage quota errors must never break selection,
+   * so writes are best effort and a storage read can mislead the local boot
+   * gate about whether to provision this host.
    */
   getLocalHostId(): string | null {
     return this.lastKnownLocalHostId;
   }
 
   /**
-   * Refresh the merged directory, coalescing concurrent callers.
-   *
-   * ERA-SCOPED, at every point that needs it — and needing it at more than one
-   * point is the lesson. `AuthService.fetchRegisteredHosts` is bearer-keyed,
-   * but this memo sits ABOVE it and returned before that key was ever
-   * consulted: an account switch while A's poll was pending joined B's
-   * mandatory refresh to A's promise, and A's hosts were committed into B's
-   * long-lived directory.
-   *
-   * Keying this memo alone does not close it either. A refresh that STARTED
-   * legally under A can still resolve after the switch, and `performRefresh`
-   * writes `remoteEntries` and reconciles the selection unconditionally — so
-   * the commit is guarded separately, inside `performRefresh`.
-   *
-   * The invariant, stated once because it keeps being rediscovered one layer
-   * at a time: **an identity guard belongs at every layer that MEMOIZES,
-   * FETCHES or COMMITS — and all of them must be guarding on the SAME value.**
-   * Guarding each layer against its own ambient read is what produced four
-   * consecutive fixes that were individually correct and jointly useless: the
-   * memo asked one source, the commit asked another, and the fetch asked a
-   * third. They now all take the era from one place, `refreshForEra`.
+   * Use one credential era for coalescing, fetching and committing. A
+   * bearer-keyed fetch cannot prevent the directory from joining a previous
+   * account's pending poll. Guard the commit separately because an account
+   * switch can also happen after a valid request starts.
    */
-  refresh(trigger: ListRead | void): Promise<readonly HostDirectoryEntry[]> {
+  refresh(
+    trigger: ListRead | void | { readonly missing: () => boolean },
+  ): Promise<readonly HostDirectoryEntry[]> {
     // An AMBIENT caller — the poll, a focus refetch, picker-open, a local-host
     // transition. Nothing is mid-transition, so reading both halves of the era
     // here reads one settled state. A caller reacting to a TRANSITION must not
     // come through here; see `refreshForEra`.
-    return this.refreshForEra(
-      {
-        identity: this.authContextId(),
-        credentialGeneration: this.credentialGeneration(),
+    const era = {
+      identity: this.authContextId(),
+      credentialGeneration: this.credentialGeneration(),
+    };
+    if (typeof trigger === "object")
+      return this.refreshForArrival(era, trigger.missing);
+    return this.refreshForEra(era, trigger ?? "registry-directory:user-action");
+  }
+
+  /** Charge the shared opportunity only to a read dispatched for this arrival.
+   * The renderer, auth service and main may each have joined an older read. */
+  private async refreshForArrival(
+    era: AuthEra,
+    missing: () => boolean,
+  ): Promise<readonly HostDirectoryEntry[]> {
+    const receipt = {
+      stale: false,
+      joined() {
+        this.stale = true;
       },
-      trigger ?? "registry-directory:user-action",
-    );
+    };
+    const first = this.refreshForEra(era, receipt);
+    const order = this.order;
+    const result = await first;
+    if (
+      receipt.stale &&
+      this.started &&
+      this.isCurrentEra(era) &&
+      this.order === order &&
+      !this.refreshInFlight &&
+      missing()
+    ) {
+      return this.refreshForEra(era, receipt);
+    }
+    return result;
   }
 
   /**
@@ -748,25 +598,15 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Refresh on behalf of an EXPLICITLY NAMED credential era.
-   *
-   * The context-change path must use this, not `refresh()`. An era assembled
-   * from the ambient accessors during an auth emission is not one era: the
-   * emission is synchronous, and the fields it names are updated by different
-   * objects, so a refresh built that way gets some of its answer from after
-   * the transition and some from before it. Every round of this bug has been
-   * one more field caught on the wrong side of that line.
-   *
-   * The era passed here is captured once, at the emission, from committed
-   * state — and it is then used for ALL FOUR decisions this refresh makes:
-   * whether to join an in-flight request, which credential the fetch may run
-   * under, whether the result may be committed, and whether a clearing result
-   * may be believed. One value for four decisions is the property; they were
-   * previously four reads that could disagree.
+   * Auth change handlers must pass the era captured from committed state at
+   * emission. Synchronous callbacks can see different objects on opposite
+   * sides of the transition through the ambient accessors in `refresh()`.
+   * Use that same era for joining, choosing credentials, committing rows and
+   * authorizing a clear.
    */
   refreshForEra(
     era: AuthEra,
-    trigger: ListRead | void,
+    trigger: DirectoryRead | void,
   ): Promise<readonly HostDirectoryEntry[]> {
     this.noteEra();
     // Remembered rows were never listed for anyone but their own account, so
@@ -786,7 +626,14 @@ export class HostDirectoryService implements IHostDirectoryService {
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
-      listActivity.count(trigger ?? "registry-directory:mutation", "join", 1);
+      if (typeof trigger === "object") trigger.joined();
+      listActivity.count(
+        typeof trigger === "object"
+          ? "registry-directory:ring"
+          : (trigger ?? "registry-directory:mutation"),
+        "join",
+        1,
+      );
       return inFlight.request;
     }
     this.order += 1;
@@ -822,22 +669,14 @@ export class HostDirectoryService implements IHostDirectoryService {
   /**
    * Drop any in-flight refresh so the next caller starts a fresh one.
    *
-   * Called on credential rotation: the pending request carries the OLD bearer,
-   * so joining it hands a caller an answer the new credential never asked for
-   * — and if that answer is a 401, a clear. Losing the coalescing here costs
-   * one request.
-   *
-   * Emits the refresh state for the same reason the request's own `finally`
-   * does: this is the other way `isRefreshing()` goes false, and the manual
-   * Refresh affordance is driven by that subscription alone - without the
-   * emit it stays locked in its pending state until the orphaned request
-   * happens to settle.
+   * On rotation, spend one extra request to avoid inheriting the previous
+   * bearer's 401. Emit immediately so manual Refresh unlocks without waiting
+   * for the retired request to settle.
    */
   invalidateInFlightRefresh(): void {
     this.noteEra();
     this.refreshInFlight = null;
     this.emitRefreshState();
-    // A waiter on the retired read moves to the current one.
     this.wakeReadEventWaiters();
   }
 
@@ -897,11 +736,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * An era change is a mark, taken before the directory does anything else in
-   * the new era: every entry that reads the era (a read's start, its settle,
-   * a retirement, a confirmation's check) notes it first. So no read started
-   * before a rotation or an identity change satisfies a check made after it,
-   * whatever order a settle, a retirement and a wake run in.
+   * Mark era changes before starting, settling, retiring or checking reads.
+   * No ordering of those events may let a pre-rotation or previous-account
+   * read satisfy a later check.
    */
   private noteEra(): void {
     this.noteVisibility();
@@ -945,10 +782,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Whether a registry fetch is in flight right now - a manual one or the
-   * background poll, since `refresh()` coalesces both onto one request. Drives
-   * the manual-refresh affordance's pending state on the readiness surfaces
-   * that offer it.
+   * Manual Refresh stays pending for background polls too, since both
+   * callers share the same in-flight request within an era.
    */
   isRefreshing(): boolean {
     return this.refreshInFlight !== null;
@@ -970,6 +805,65 @@ export class HostDirectoryService implements IHostDirectoryService {
     return this.currentSnapshot().byId.get(hostId) ?? null;
   }
 
+  private observedPid: number | null = null;
+  private endpointSeq = 0;
+  private endpointToken: symbol | undefined;
+
+  // Sequence numbers restart with each directory. An opaque token also
+  // distinguishes directory replacements and survives wall clock changes.
+  get localEndpointToken(): symbol | undefined {
+    return this.endpointToken;
+  }
+
+  private endpointAt: number | undefined;
+
+  private localAvailability:
+    | LocalHostSnapshot["availability"]
+    | "missing"
+    | "unknown" = "unknown";
+
+  private recordLocalEntry(snapshot: LocalHostSnapshot | null) {
+    const local = this.localEntry;
+    const next = this.hasLocalHost ? toLocalEntry(snapshot) : null;
+    const pid = next ? (snapshot?.pid ?? null) : null;
+    // Count observations before row equality can hide a PID-only change.
+    if (
+      this.endpointAt === undefined ||
+      local?.hostId !== next?.hostId ||
+      local?.websocketUrl !== next?.websocketUrl ||
+      this.observedPid !== pid
+    ) {
+      this.endpointSeq++;
+      this.endpointToken = next ? Symbol() : undefined;
+      this.endpointAt = Date.now();
+      this.observedPid = pid;
+    }
+    this.localEntry = next;
+  }
+
+  localChatFacts(hostId: string, now: number) {
+    const row = this.findById(hostId);
+    const twin = this.remoteEntries.find((entry) => entry.hostId === hostId);
+    return {
+      endpointSeq: this.endpointSeq || "unknown",
+      endpointAgeMs:
+        this.endpointAt === undefined
+          ? "unknown"
+          : Math.max(0, now - this.endpointAt),
+      row: !!row,
+      urlPresent: row?.kind === "local" && !!row.websocketUrl,
+      verdict: row?.transportDialability ?? "missing",
+      process: this.localAvailability,
+      booting: row?.kind === "local" && !row.websocketUrl,
+      twin:
+        twin && isRemoteHostDirectoryEntry(twin)
+          ? twin.remoteStatus.connectivity
+          : "missing",
+      discovered: this.hasConcludedDiscovery(),
+      discoveryFailed: this.hasFailedDiscovery(),
+    };
+  }
+
   getLocalEntry(): LocalHostDirectoryEntry | null {
     const local = this.localEntry;
     if (local === null) return null;
@@ -981,25 +875,10 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Resolves the host that should auto-bind when no explicit selection has
-   * been made yet.
-   *
-   * Rules:
-   *   - If a local-kind entry exists (desktop path), prefer it. A live local
-   *     snapshot always publishes a websocket URL and `available` status, so
-   *     this is already the "dialable local first" answer.
-   *   - Else, if the merged directory has exactly one entry, return it.
-   *   - Else, return `null` - the zero/many mobile paths require an
-   *     explicit user gesture before binding.
-   *
-   * The `null` for a many-entry directory is a RULE, not a gap: falling
-   * through to the first remote silently bound a host the user never picked.
-   *
-   * NOTHING in this class consumes this any more (redesign P1.2): "which
-   * host should this app be on" is the authority's derivation, and "where
-   * does an already-bound window go when its host dies" is the failover
-   * engine's (P1.3). It survives as a directory READ - the shape of the
-   * merged directory, answered in one place - for the surfaces that ask it.
+   * Describe the default without selecting or failing over. Those decisions
+   * belong to the selection authority and failover engine. Prefer the live
+   * local entry, then a sole row. Without either, mobile needs an explicit
+   * choice so no arbitrary remote binds.
    */
   getDefaultEntry(): HostDirectoryEntry | null {
     const local = this.getLocalEntry();
@@ -1014,21 +893,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Returns the cardinality of the merged directory.
-   *
-   * The host-readiness controller consumes this as `hasMobileNoHost`, which
-   * resolves to the `mobile-no-host` readiness kind and its no-host guidance
-   * surface. Consumers can alternatively compute the counts from `list()`;
-   * this helper centralises the mapping - and the `unknown` distinction,
-   * which `list()` cannot express at all.
-   *
-   * `unknown` is NOT "zero, provisionally". An empty merged directory means
-   * "you have no hosts" only once a registry listing has actually been seen
-   * (`hasObservedRemoteListing`); before that it means nobody has managed to
-   * ask. On a relay-only shell the difference is the whole surface: reporting
-   * `zero` while the first fetch had failed (or ran without a bearer) told a
-   * user with a live, registered Mac to go connect a host, until the next 15s
-   * poll quietly replaced the screen.
+   * `list()` cannot distinguish an empty listing from no listing. Returning
+   * `zero` before the registry answers would send relay-only users to the
+   * no-host guidance even when a missing bearer or failed read hid live hosts.
    */
   getCardinality(): "unknown" | "zero" | "one" | "many" {
     const total = this.snapshot().length;
@@ -1042,21 +909,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Whether the fleet this directory reports is one the REGISTRY has actually
-   * answered for - so a caller can tell "not in the list" apart from "nobody
-   * has managed to ask".
-   *
-   * The rows alone cannot say. A snapshot is `localEntry` + `remoteEntries`, so
-   * on any machine running a local host it is non-empty from the first local
-   * snapshot onward, long before - or entirely without - a registry listing. A
-   * `failed` first fetch therefore yields a perfectly ordinary-looking
-   * LOCAL-ONLY snapshot, and absence from THAT means the registry was never
-   * reached. Emptiness is no substitute: on desktop it is nearly unreachable,
-   * so a caller guarding on it would read every remote host as departed.
-   *
-   * `signed-out` clears this with the entries (see `hasObservedRemoteListing`),
-   * because it is the fetcher reporting it had no bearer to ask WITH - a race
-   * on a shell whose auth is still settling, not an answer.
+   * Only a listing establishes membership. Local and remembered rows can
+   * make a snapshot nonempty after the first fetch fails. A null response
+   * clears this flag when the auth era has no identity.
    *
    * A caller pairs this with the rows it already renders from. Those can be a
    * beat behind the flag, so this is for decisions a stale pairing merely
@@ -1069,11 +924,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Every host the account is known to have, or `null` while
-   * {@link hasSettledFleet} is false: before the registry has answered, the
-   * rows are a local-only snapshot that cannot say which other machines exist.
-   * The flag and the rows are read together here, so a caller asking "is every
-   * machine accounted for" never pairs one listing with another's flag.
+   * Read the listing flag and IDs together. Before the registry answers,
+   * local or remembered rows cannot establish which machines exist.
    */
   knownHostIds(): readonly string[] | null {
     if (!this.hasObservedRemoteListing) return null;
@@ -1095,26 +947,10 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Whether an attempt to read the registry has FINISHED under the current
-   * identity, whatever it said - see {@link hasConcludedRemoteAttempt}.
-   *
-   * The identity half is enforced here rather than assumed: the flag and the
-   * identity it was set under are read together (see
-   * {@link concludedUnderIdentity}), so an account switch re-arms the answer
-   * immediately instead of letting the previous account's conclusion stand
-   * until the new one's first outcome lands.
-   *
-   * The question a surface asks before it stands aside for a start in
-   * progress, and deliberately NOT {@link hasSettledFleet}. That one is about
-   * the fleet's CONTENTS, so it stays false for the whole of an outage the
-   * registry is never reached in, and a wait gated on it lasts as long as the
-   * outage. This ends the wait at the first conclusion; what happens after is
-   * the caller's own verdict to narrate.
-   *
-   * Like its sibling, this is for decisions a stale answer merely DELAYS. It
-   * is a weaker claim than `hasSettledFleet()` in every state (a delivered
-   * listing is also a concluded attempt), never a stronger one, so no caller
-   * can read membership out of it.
+   * Use this to end a wait even on failure. {@link hasSettledFleet} can stay
+   * false throughout an outage. A switch invalidates the previous account's
+   * conclusion immediately. Use only where stale answers merely delay action,
+   * never to infer membership.
    */
   hasConcludedDiscovery(): boolean {
     return (
@@ -1190,17 +1026,9 @@ export class HostDirectoryService implements IHostDirectoryService {
     }
     // WHO OWNS THE CADENCE (redesign P4.1/F22).
     //
-    // When the shell polls the registry for the whole app - desktop's main
-    // process does, so N windows make ONE `GET /api/v3/hosts` instead of N -
-    // this window arms no timer at all and rides the push instead. When it
-    // does not (browser/dev, the single-window topology D16 names, and every
-    // test shell), the interval below is still THE app's one liveness timer,
-    // exactly as before.
-    //
-    // Deliberately not "both": arming the interval as a safety net alongside
-    // the push would recreate the twin timer F22 exists to collapse, and it
-    // would do it invisibly, because two sources of the same refresh look
-    // identical from every consumer downstream.
+    // Desktop main polls once for all windows. A fallback timer alongside
+    // pushes would duplicate reads invisibly to consumers. Only shells
+    // without pushes need the window timer.
     if (this.subscribeToShellRegistryPushes()) {
       return;
     }
@@ -1213,24 +1041,13 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Rides the shell's registry cadence when it has one. Returns whether it
-   * took ownership, so the caller knows not to arm a second source.
+   * Use shell pushes instead of a window timer. Visible windows refresh on
+   * matching pushes. Hidden ones catch up on return. Invalidate the query
+   * so active readers check their own credentials rather than reusing rows
+   * fetched with another process's bearer.
    *
-   * A push drives the SAME two things the interval drives, through the same
-   * paths: `refresh()`, whose projection and emit gate are untouched by this
-   * change, and `onRegistryPollTick()`, which INVALIDATES the registry query
-   * rather than seeding it. Seeding is what the pushed rows might seem to
-   * enable, and it stays wrong for a reason this move strengthens rather than
-   * weakens: that query reaches the registry through
-   * `AuthService.fetchRegisteredHosts(era)`, whose issue-time credential fence
-   * exists to refuse a fetch whose bearer belongs to a different era - and
-   * these rows were fetched with the SHELL's bearer, one process over.
-   * Invalidating lets it refetch through its own fence, and costs nothing when
-   * nothing is observing.
-   *
-   * The account fence: a push carries the identity it was FETCHED under, and a
-   * window showing another account drops it. Same key on both sides - a user
-   * id - because a main-process generation counter means nothing here.
+   * Compare the fetch-time user ID across processes because their credential
+   * generation counters are independent.
    */
   private subscribeToShellRegistryPushes(): boolean {
     const subscription = this.runnerHost.onRegisteredHostsChange((push) => {
@@ -1276,13 +1093,8 @@ export class HostDirectoryService implements IHostDirectoryService {
         generation !== this.credentialGeneration()
       )
         return;
-      // HIDDEN WINDOWS DO NOT REFETCH ON A PUSH, the same rule the timer path
-      // applies to its own tick. Riding pushes returned from `start()` before
-      // `visibilityDocument` was ever assigned, so `isDocumentHidden()` was
-      // permanently false on desktop and every background window issued its
-      // own `GET /api/v3/hosts` on each of main's 60 s ticks - the very fetch
-      // the removed per-window timer used to skip. The push is remembered and
-      // acted on when the window next becomes visible.
+      // As with timer ticks, avoid a refetch per hidden window on each push.
+      // Remember skipped pushes for one refresh on return.
       if (!isDocumentVisible()) {
         this.markMissedWhileHidden();
         this.pushSkippedThrough = this.latestMark;
@@ -1313,11 +1125,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * (Re)arms the poll timer from now. Called on initial setup and again on
-   * every visibility resume, so a tab that was hidden gets a fresh
-   * `HOST_DIRECTORY_REFRESH_POLL_MS` window from the moment it resumes
-   * instead of also firing whatever tick was already scheduled seconds
-   * later.
+   * The visible interval starts fresh on resume so the focus refresh cannot
+   * be followed seconds later by an old scheduled tick.
    */
   private armPollInterval(): void {
     if (typeof window === "undefined") {
@@ -1393,25 +1202,24 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * On `failed`, retains the last-known `remoteEntries` and does not
-   * re-resolve the bound row - a transient blip must never unbind an active
-   * remote selection (T20 / audit P4). `signed-out` clears remotes exactly
-   * as a successful empty `hosts` result would.
+   * Keep the same account's remote selection bound through transient errors.
+   * `signed-out` clears remote rows without establishing an empty listing.
    */
   private async performRefresh(
     era: AuthEra,
     startedAt: number,
-    read: ListRead,
+    read: DirectoryRead,
   ): Promise<readonly HostDirectoryEntry[]> {
-    // The era goes DOWN to the fetcher, not just into the guards below. A
-    // guard can only decide whether to keep an answer; the fetcher is the
-    // only layer that can decide which credential the question is asked with,
-    // and asking with the wrong one is the failure the guards kept failing to
-    // catch — the answer that comes back is perfectly valid, just for someone
-    // else.
+    // Pass the era down to the fetcher. Commit checks cannot detect a valid
+    // answer fetched with the wrong account's credential.
+    const listingRead = beginListingRead(read);
     const outcome = await this.fetchRemoteOutcome(era, read);
     if (this.discardsOutcome(era, outcome)) {
-      listActivity.count(read, "discard", 1);
+      listActivity.count(
+        typeof read === "object" ? "registry-directory:ring" : read,
+        "discard",
+        1,
+      );
       return this.snapshot();
     }
     // After the ordering fence, so a FAILED read from an older credential
@@ -1437,12 +1245,13 @@ export class HostDirectoryService implements IHostDirectoryService {
       era.identity,
       startedAt,
     );
-    // Tracks BOTH directions. `signed-out` un-observes the listing it once
-    // saw: it clears `remoteEntries` without the registry having said a word,
-    // so a bearer that rotates out from under a directory holding host A left
-    // the historical flag standing and turned the clear into the claim "you
-    // own no hosts" - the same lie the unknown state exists to prevent, just
-    // reached from the other side.
+    this.listedDialable = listingRead.finish(
+      this.listedDialable,
+      this.remoteEntries,
+      this.lastKnownLocalHostId,
+    );
+    // Track both directions. `signed-out` clears rows without a listing, so
+    // keeping the flag would report zero hosts when the count is unknown.
     const observedBefore = this.hasObservedRemoteListing;
     // Captured THROUGH the scoping, like the failed arm's: an identity switch
     // re-arms the answer without any outcome committing, so the raw flag can
@@ -1456,10 +1265,8 @@ export class HostDirectoryService implements IHostDirectoryService {
       concludedBefore,
       failedBefore,
     );
-    // Tracked with the listing flag and cleared by the same outcome: a
-    // `signed-out` is the fetcher saying it had no bearer to ask WITH, so
-    // nothing was asked and nothing concluded. Only the `failed` arm below
-    // makes the two disagree.
+    // Clear the conclusion on sign-out. A rejected bearer alone does not
+    // establish sign-out. A listing can wait for the fleet before concluding.
     this.hasConcludedRemoteAttempt = listed && fleetStep !== "hold-conclusion";
     this.concludedUnderIdentity = this.hasConcludedRemoteAttempt
       ? era.identity
@@ -1474,19 +1281,11 @@ export class HostDirectoryService implements IHostDirectoryService {
     // removal, including a sandbox whose destruction finished asynchronously.
     // The authority needs both changes to keep its fleet current.
     await this.takeFleetStep(era, fleetStep);
-    // The conclusion flag crosses on its own schedule, and the snapshot compare
-    // cannot see it. Two empty listings either side of an account switch are
-    // byte-identical rows with an identical observed flag, while the SCOPED
-    // answer goes false -> true because the new identity's own attempt has now
-    // concluded - so the compared emit would swallow the one notification its
-    // subscribers exist to receive. Same rule and same reason as the failed
-    // arm's emit: a flag nobody is told about is a flag no subscriber can act
-    // on.
+    // Two accounts can have identical empty listings and observed flags.
+    // Compare the scoped conclusion too so the new account gets notified.
     const concludedChanged = concludedBefore !== this.hasConcludedDiscovery();
-    // The failure flag crosses at commit too when a held listing ends it, and
-    // over unchanged rows the snapshot compare would swallow that as well:
-    // the card reads the flag on emit, so it would stay up over a list that
-    // loaded.
+    // A held listing can end failure without changing rows. The card needs
+    // an emit to dismiss it.
     const failedChanged = failedBefore !== this.hasFailedDiscovery();
     await this.reseedLocalHostIdIfUnknown();
     if (observedChanged || concludedChanged || failedChanged) {
@@ -1496,10 +1295,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       // redraws the readiness gate.
       this.emit();
     } else {
-      // Emit only when the merged snapshot actually changed. The 60s registry
-      // poll lands here on every tick; an unconditional emit made every
-      // `onChange` consumer (17 query call sites) re-render/refetch app-wide
-      // each tick even when nothing changed.
+      // Avoid app-wide rerenders and refetches on unchanged 60 s polls.
       this.emitIfSnapshotChanged();
     }
     appLogger.debug("[host-directory] refresh complete", {
@@ -1512,10 +1308,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Whether `performRefresh` must drop this outcome without committing it:
-   * nothing was asked, or the answer belongs to a superseded identity,
-   * credential or commit. Split out of `performRefresh` for the complexity
-   * budget; every arm is a fence, and the caller returns the snapshot.
+   * Keep the commit checks together to bound `performRefresh` complexity.
+   * Return the snapshot without committing unasked or superseded results.
    */
   private discardsOutcome(
     era: AuthEra,
@@ -1534,27 +1328,13 @@ export class HostDirectoryService implements IHostDirectoryService {
         this.emit();
       return true;
     }
-    // THE COMMIT GUARD. Everything below mutates a long-lived, app-wide object:
-    // `remoteEntries`, the selection, the emit every consumer refetches on. A
-    // read issued for account A must not write any of it after the user has
-    // become account B — that is how A's machines appeared in B's directory,
-    // and how a 401 earned by A's expired bearer cleared the list B had just
-    // legitimately loaded.
+    // THE COMMIT GUARD. A switch triggers its own refresh. Discard the old
+    // account's result so it cannot expose its machines or clear the new
+    // account's rows with a stale 401.
     //
-    // Discarding is the whole action: the switch itself triggers a fresh
-    // refresh under the new identity, so there is nothing to salvage here and
-    // nothing waiting on this write.
-    // A CLEARING outcome is destructive, and a user-id fence cannot see the
-    // case that produces it: a same-user bearer rotation. The old credential's
-    // poll 401s, comes back `signed-out`, and the user id still matches — so
-    // an expired token empties a directory the new token had just filled.
-    //
-    // Constructive commits stay fenced by user (a rotation mid-flight still
-    // describes the right account's hosts); destructive ones additionally
-    // require the credential that OBSERVED the failure to still be current.
-    // Constructive commits are additionally ORDERED by the generation
-    // watermark further down - believable is not the same as allowed to
-    // overwrite something newer.
+    // A same-user rotation keeps the identity but can invalidate a bearer.
+    // A sign-out clear must match the current credential. Listings can
+    // still describe the right hosts, subject to the ordering check below.
     if (
       outcome.kind === "signed-out" &&
       this.credentialGeneration() !== era.credentialGeneration
@@ -1572,15 +1352,9 @@ export class HostDirectoryService implements IHostDirectoryService {
       );
       return true;
     }
-    // The ORDERING fence, completing the era fences above. A constructive
-    // read issued under a superseded credential is still ALLOWED to commit -
-    // it describes the right account's hosts, and discarding it outright
-    // would trade a valid answer for a stale directory until the next poll.
-    // What it must not do is land ON TOP of a commit a newer credential
-    // already made: the reorder (old read resolving after the post-rotation
-    // refresh committed) would silently replace the newer list with the
-    // older one - resurrecting stale connectivity, or dropping a host
-    // registered between the two reads - until the next poll happened by.
+    // Accept valid pre-rotation listings until a newer generation commits.
+    // Discarding them sooner can leave the directory stale until another read.
+    // Accepting them later could roll back connectivity or lose a new host.
     if (
       this.lastCommitCredentialGeneration !== null &&
       era.credentialGeneration < this.lastCommitCredentialGeneration
@@ -1608,23 +1382,14 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * What this commit asks of the selection authority's fleet.
+   * On a shell without a local host, wait for the fleet if this listing
+   * would conclude discovery. Otherwise the UI may show "No host is
+   * available" over an empty fleet. Unchanged membership cannot prove
+   * the authority has the listing. A newer request supersedes any pending
+   * one, and another identity's response cannot conclude discovery here.
    *
-   * On a shell with no local host the window narrator reads the discovery
-   * conclusion against that fleet, and reads it on any render, not only on an
-   * emit. So a listing that would conclude discovery there concludes it only
-   * once a fleet refresh it triggered has settled; until then the narrator
-   * would read "concluded" over an empty fleet as "No host is available".
-   * That holds whether or not the listing moves membership: a newer era
-   * listing the same hosts is no evidence the authority has the fleet, and an
-   * older era's held refresh does not conclude for it (see
-   * {@link concludeAfterFleetRefresh}).
-   *
-   * A `hosts-in-fleet` listing is `held`: the runner host acknowledged that
-   * the fleet already stands on this very listing, which is the answer a
-   * refresh would bring, so none is asked for and the listing concludes on
-   * its own (see {@link settleFleetOnListing}). The acknowledgement is this
-   * commit's alone; the next listing brings its own or none.
+   * `hosts-in-fleet` acknowledges this listing alone. The authority already
+   * has it, so discovery can conclude without another refresh.
    *
    * Otherwise a listing requests a refresh when it moves membership, when the
    * last fleet refresh for this identity was `unavailable`, or when discovery
@@ -1653,11 +1418,6 @@ export class HostDirectoryService implements IHostDirectoryService {
       : "none";
   }
 
-  /**
-   * Carries out {@link fleetStepFor}'s answer: a held conclusion awaits its
-   * refresh, a plain request runs behind the commit, and a `held` listing
-   * settles the fleet marks on itself.
-   */
   private async takeFleetStep(era: AuthEra, step: FleetStep): Promise<void> {
     if (step === "held") {
       this.settleFleetOnListing();
@@ -1669,11 +1429,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * What a `held` listing does to the fleet marks, in place of the refresh it
-   * did not need: the fleet is not stale, and any refresh still in flight is
-   * retired, because whatever it brings back - an `unavailable` from a read
-   * that failed included - describes the fleet no better than this listing
-   * already proved it. The conclusion and failure flags are the caller's.
+   * Retire pending reads so a late `unavailable` cannot mark a confirmed
+   * fleet stale. The caller updates conclusion and failure flags.
    */
   private settleFleetOnListing(): void {
     this.fleetRequestSequence += 1;
@@ -1681,17 +1438,11 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Every fleet refresh this directory requests, held or not, and what its
-   * outcome does - one rule in one place, so no path can ignore an
-   * `unavailable` and leave the fleet stale with nothing re-asking.
-   *
-   * The outcome applies only while this is still the newest fleet request,
-   * nothing has withdrawn the listing, and the identity is unchanged (see
-   * {@link fleetRequestSequence}). A newer request - a newer era's own hold,
-   * or a later membership change - owns the answer instead; a later commit
-   * that requests nothing does not, so its read's `unavailable` still marks
-   * the fleet stale. `superseded` applies nothing: nothing current came of
-   * the read, and whichever era is current holds or requests its own.
+   * Apply the latest request for this identity unless the listing was
+   * withdrawn or confirmed in the fleet. A newer request takes precedence,
+   * but an unchanged listing requesting nothing must still let `unavailable`
+   * mark the fleet stale for retry. Ignore `superseded` because the current
+   * era handles its own refresh.
    *
    * `holdsConclusion`: this request is what discovery waits on (a phone's
    * first listing for the identity), so the outcome concludes it - `published`
@@ -1728,12 +1479,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Drops what a previous account left in this directory - its rows and its
-   * observed-listing flag (see the failed arm's note on why both) - when they
-   * were committed under an identity other than `era`'s, which the caller has
-   * proven current. Touches no conclusion flag: dropping is not an outcome,
-   * it clears the foreign list without claiming the registry said "empty".
-   * Returns whether anything was dropped; the caller decides the emit.
+   * The caller verifies the current identity and decides whether to emit.
+   * Clear foreign rows and their listing flag without concluding discovery.
+   * Even a previous account's empty listing would falsely report zero hosts.
    */
   private dropForeignResidue(era: AuthEra): boolean {
     const foreignIdentity = this.lastCommitIdentity !== era.identity;
@@ -1751,6 +1499,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       },
     );
     this.remoteEntries = [];
+    this.listedDialable.clear();
     this.rowsAreRemembered = false;
     this.lastCommitIdentity = null;
     this.hasObservedRemoteListing = false;
@@ -1758,43 +1507,16 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * The `failed` arm of `performRefresh`, split out for the complexity
-   * budget: retention is only safe for the same identity, so a foreign
-   * residue (rows OR a foreign observed-listing flag) is dropped rather than
-   * retained, with the emit choice mirroring the commit path's
-   * flag-flip rule.
+   * Keep failure handling separate to bound `performRefresh` complexity.
+   * Retain only the current account's rows and notify on flag changes.
    */
   private retainOrDropAfterFailedRefresh(
     era: AuthEra,
   ): readonly HostDirectoryEntry[] {
-    // Retention is only safe for the SAME identity. The era fence above has
-    // already proven `era.identity` is the CURRENT identity, so a mismatch
-    // here means the retained list was committed by a previous account:
-    // keeping it would show (and keep bindable) A's machines under B's
-    // session until some later read succeeds. Dropping is not a genuine
-    // outcome - it clears the foreign list without claiming the registry
-    // said "empty".
-    //
-    // A previous account leaves behind TWO pieces of state, and the rows are
-    // only one of them: it also leaves the record that the registry has been
-    // read (`hasObservedRemoteListing`), which is what makes an empty merged
-    // directory mean "you own no hosts" rather than "nobody has managed to
-    // ask" (see `getCardinality`). Keying this branch on the rows alone
-    // misses the account that legitimately owned NO hosts - it committed an
-    // empty listing, so there is nothing to drop and the branch never ran,
-    // and its observation went on answering `zero` for the next account. The
-    // condition is therefore identity plus EITHER residue.
-    // A FAILED FETCH IS STILL A CONCLUSION, and this is the one place the two
-    // flags part company. The era fence above has already proven `era.identity`
-    // is the current identity, so the attempt that just failed was made under
-    // it: the question was put and did not come back. The registry's CONTENTS
-    // stay unknown (`hasObservedRemoteListing` is untouched below, in both
-    // branches), but "has anyone finished asking" is now yes - which is what
-    // lets a surface stop waiting and narrate the failure instead of holding a
-    // start-in-progress over an outage that may never end.
-    // Compared THROUGH the scoping, not against the raw flag: a `true` left
-    // standing by a previous account is not a conclusion this identity has
-    // seen, so the crossing it would otherwise swallow is a real one.
+    // The era check confirmed the current account. A failed attempt supplies
+    // no new listing but lets callers stop waiting and show the outage.
+    // Compare scoped flags so a previous account's conclusion cannot hide
+    // this account's first failure.
     const concludedBefore = this.hasConcludedDiscovery();
     const failedBefore = this.hasFailedDiscovery();
     this.hasConcludedRemoteAttempt = true;
@@ -1803,27 +1525,10 @@ export class HostDirectoryService implements IHostDirectoryService {
     const foreignObservedListing =
       this.lastCommitIdentity !== era.identity && this.hasObservedRemoteListing;
     if (this.dropForeignResidue(era)) {
-      // Un-observing moves `getCardinality()` between its unknown and zero
-      // answers over a directory that is empty EITHER WAY, so the snapshot
-      // compare would swallow the one emit that redraws the readiness gate -
-      // the same reason the commit path emits unconditionally when the flag
-      // flips.
-      //
-      // `concludedBefore` is DOCUMENTARY here, not load-bearing, and a mutation
-      // probe proved it: removing it leaves the suite green. `remoteEntries` is
-      // written in exactly two places and the committing one sets
-      // `hasObservedRemoteListing` from the same outcome, so non-empty rows
-      // imply an observed listing - and the outer condition's other disjunct IS
-      // `foreignObservedListing`, which makes the unconditional arm the only
-      // reachable one. This branch therefore always announces the conclusion
-      // crossing it makes, today, by implication.
-      //
-      // It stays because an implication drawn from two distant assignments is
-      // not a rule a future edit can see. The rule this surface's subscribers
-      // depend on is the one the arm below states: a flag nobody is told about
-      // is a flag no subscriber can act on. Same convention as the `hosts`
-      // check further up - stated so an edit has to keep it, with no test
-      // pinning it, because no mutation of it can go red.
+      // In an empty directory, dropping a foreign listing changes zero to
+      // unknown. Announce the first conclusion explicitly too. Remembered
+      // rows can exist without a listing and snapshot comparison sees neither
+      // flag.
       if (foreignObservedListing || !concludedBefore) {
         this.emit();
       } else {
@@ -1837,13 +1542,9 @@ export class HostDirectoryService implements IHostDirectoryService {
       "[host-directory] refresh failed, retaining last-known remote entries",
       { remoteCount: this.remoteEntries.length },
     );
-    // The retain path changes no row by construction, so the compared emit
-    // would swallow the one crossing that matters: a first attempt concluding
-    // in failure. Same reasoning as the commit path's unconditional emit on the
-    // observed flip - and gated on the FLIP, never on the outcome, because
-    // every later poll tick lands here too and an unconditional emit would fan
-    // a failed 60s poll out to every consumer of the snapshot. The failure flag
-    // crossing (a good listing, then a failed poll) is the same kind of flip.
+    // Retained rows hide both a failed first attempt and a later transition
+    // to failure. Notify on those changes without waking every subscriber
+    // on each failed 60 s poll.
     if (!concludedBefore || !failedBefore) {
       this.emit();
     }
@@ -1851,23 +1552,18 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Runs the fetcher, collapsing a REJECTED fetcher promise into the same
-   * `failed` outcome a well-behaved fetcher returns. Without this a throwing
-   * fetcher (a rejected IPC bridge call) would reject `refresh()` - and,
-   * through `start()`'s await, tear down the whole host runtime with no
-   * retry - instead of taking the designed retain-last-known path
-   * (T20 / audit P4).
+   * Treat rejected fetches, including IPC errors, as failures so startup
+   * can retain the same account's rows and retry without tearing down the
+   * runtime.
    *
-   * A fetcher that REFUSES the era — the credential it holds belongs to a
-   * different one — answers `not-asked` (the auth-bound fetcher catches its
-   * own refusal). A refusal to ask is not an answer about the account's
-   * hosts, so it must not clear them, nor conclude discovery as a failure;
-   * the era that superseded this one issues its own refresh regardless. A
-   * refusal that still escapes as a throw lands here as `failed`.
+   * The auth-bound fetcher returns `not-asked` on an era mismatch. That
+   * must neither clear that account's hosts nor conclude discovery in
+   * failure. The new era refreshes separately. A refusal thrown instead of
+   * returned still counts as a failure.
    */
   private async fetchRemoteOutcome(
     era: AuthEra,
-    read: ListRead,
+    read: DirectoryRead,
   ): Promise<RemoteHostFetchOutcome> {
     try {
       return await this.remoteFetcher(era, read);
@@ -1880,28 +1576,14 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Re-attempt the shell seed while this machine's id is still UNKNOWN.
+   * Retry after a listing or sign-out if the local ID is still unknown.
+   * The initial IPC query has no retries, can cache null for a minute and
+   * may have no persisted fallback on a fresh profile.
    *
-   * `start()` asks exactly once, and the ask can come back `null` for reasons
-   * that are all transient: the query is `retry: false` over an IPC boundary,
-   * its result is cacheable for a minute, and on a fresh profile there is no
-   * persisted value to fall back to. A single `null` used to be permanent for
-   * the session - and a null id is not a harmless gap.
-   *
-   * It decides whether `snapshot()` recognises the registry's twin of THIS
-   * machine. Unrecognised, the twin is published as-is: `kind: "remote"` with
-   * the relay URL and whatever its presence lease says. Right after the host
-   * was down - which is exactly when this matters - that lease reads expired,
-   * so this machine's own row appears as a remote host marked `unavailable`,
-   * which `useHostReachability` reports as `unreachable` and every chat owned
-   * by it locks to a published copy. Both protections miss it: the
-   * empty-directory arm because the directory is not empty, and the
-   * booting-local arm because the row is not `kind: "local"`. Worse, that row
-   * is relay-DIALABLE, so selection can bind our own machine through the relay
-   * and disable the local provisioning lifecycle (see `lastKnownLocalHostId`).
-   *
-   * Cheap and self-retiring: it runs only while the id is unknown, on a poll
-   * that is already happening, and stops for good on the first answer.
+   * Without the ID the twin looks remote. An expired lease can make chats
+   * read-only because neither the empty-directory nor booting-local guard
+   * matches. Binding a dialable twin through the relay disables local
+   * provisioning. See `lastKnownLocalHostId`.
    */
   private async reseedLocalHostIdIfUnknown(): Promise<void> {
     if (!this.hasLocalHost || this.lastKnownLocalHostId !== null) {
@@ -1911,22 +1593,10 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * The shell's answer WINS over the persisted one whenever it has one.
-   *
-   * Consulting the shell only when the cache was empty made the persisted value
-   * authoritative, and it is not: the host can be re-enrolled while the
-   * renderer is not running, leaving a stale id behind. On the next launch that
-   * stale value would neutralise an obsolete twin while THIS machine's current
-   * registry entry stayed remote-kind - relay-dialable and auto-selectable -
-   * which is the exact failure this seed exists to prevent, just pointed at a
-   * different id.
-   *
-   * The persisted value survives only as the fallback for a shell that cannot
-   * answer (web/mobile, or a machine that has never enrolled).
-   *
-   * Best-effort throughout: a shell that throws must not stop the directory
-   * from starting. Failing closed here would trade a mislabelled row for an app
-   * that lists no hosts at all.
+   * Prefer the shell ID even with a warm cache. Re-enrollment while the
+   * renderer was closed can leave the wrong twin protected and the current
+   * one selectable through the relay. If the shell cannot answer, keep any
+   * persisted ID. A seed error must never prevent startup and hide all hosts.
    */
   private async seedLocalHostIdFromShell(): Promise<void> {
     let hostId: string | null;
@@ -1942,14 +1612,9 @@ export class HostDirectoryService implements IHostDirectoryService {
       return;
     }
     this.adoptLocalHostId(hostId);
-    // THE SEED PATH IS A STATE CHANGE AND HAS TO SAY SO. `snapshot()` reads
-    // `lastKnownLocalHostId` to neutralise this machine's registry twin into a
-    // `bootingLocalEntry`, so adopting an id here changes what every listener
-    // would compute - and this is the one caller of `adoptLocalHostId` with no
-    // emit behind it (`onLocalHostChange` emits immediately after its own
-    // call). Without this, the durable id could move from null to a real id
-    // with nobody told, which `emit`'s own doc already promises cannot happen
-    // for a re-enrollment.
+    // A new ID can turn a remote twin into a booting local row. Unlike a
+    // live snapshot, the shell seed has no surrounding emit to notify
+    // listeners of that change.
     this.emit();
     appLogger.debug("[host-directory] seeded local host id from shell", {
       hostId,
@@ -1957,17 +1622,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * The ONE place `lastKnownLocalHostId` moves from one id to another, for
-   * both movers - the shell seed at start and a live snapshot re-enrollment.
-   *
-   * A re-enrollment does not just change which row `snapshot()` neutralises;
-   * every other holder of the OLD id is now pointing at an obsolete twin that
-   * the registry may keep listing as a remote-kind, relay-dialable row.
-   * Updating only the field left every OTHER holder of the old id pointing at
-   * that obsolete row: the app strands on a dead relay target with the local
-   * Retry path disabled - the exact lockout the id tracking exists to
-   * prevent. So the holders migrate with the id: "this machine" follows the
-   * machine.
+   * Both shell seeds and live snapshots can reveal re-enrollment. The old
+   * ID may still resolve to a dead relay target with local Retry disabled.
    *
    * The Settings viewing scope follows this computer across re-enrollment.
    * Existing tiles retain their original host IDs, as do notification origins.
@@ -1984,10 +1640,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (previous === null || previous === next) {
       return;
     }
-    // The Settings viewing scope is a holder too. A pin of this machine's
-    // OLD id would keep Settings administering the dead registry twin (and
-    // read `vanished` once the twin deregisters). A genuine remote pin never
-    // matches `previous`, so it is left alone.
+    // A pin to the old twin would show `vanished` once it deregisters.
+    // Leave genuine remote pins alone.
     const settingsScope = useSettingsHostScopeStore.getState();
     settingsScope.adoptHostId(previous, next);
     appLogger.debug("[host-directory] local host id re-enrolled", {
@@ -2072,12 +1726,8 @@ export class HostDirectoryService implements IHostDirectoryService {
       if (byId.has(entry.hostId)) {
         continue;
       }
-      // This machine's own host id is served exclusively by the local arm.
-      // While the local host is down/booting the registry twin is the only
-      // entry carrying it, and it is remote-kind and relay-dialed. Present it
-      // as a non-dialable LOCAL entry instead of dropping it, so the id stays
-      // resolvable for selection while nothing can dial it through the relay
-      // (see `lastKnownLocalHostId`).
+      // While the local host boots, keep its ID resolvable for selection
+      // without allowing a relay dial. See `lastKnownLocalHostId`.
       const projected =
         entry.hostId === this.lastKnownLocalHostId
           ? bootingLocalEntry(entry)
@@ -2112,10 +1762,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Poll-path emit: skips the fan-out when the snapshot is value-equal to the
-   * last one emitted. Every non-poll mutation (local host change, selection,
-   * re-enrollment) still emits unconditionally and refreshes the baseline, so
-   * a change landing between two polls can never be swallowed.
+   * Compare against the last emit, including local snapshots and ID changes,
+   * so updates between polls are reflected in the baseline.
    */
   private emitIfSnapshotChanged(): void {
     if (
@@ -2209,49 +1857,25 @@ function hostDirectorySnapshotsEqual(
   if (a.length !== b.length) {
     return false;
   }
-  // Index access is in-bounds for both arrays under the length check above.
   return a.every((entry, index) => hostDirectoryEntryEquals(entry, b[index]));
 }
 
 /**
- * Rewrites the registry's view of THIS machine into the local, not-yet-dialable
- * entry the local arm will publish once the host is up.
+ * A missing local snapshot can mean boot or restart. A busy host with a
+ * live snapshot keeps its endpoint. Reuse the registry label and version
+ * when the snapshot is missing. A null URL blocks relay dials in the app
+ * and individual tabs. Local kind keeps provisioning and the loading or
+ * Retry card available.
  *
- * `websocketUrl: null` is what makes it safe: `isHostDialable()` refuses it, so
- * no transport - app-wide or per-tab - can reach for the relay against our own
- * host. `kind: "local"` is what makes it useful: the readiness controller keeps
- * `localTarget` true, so the local provisioning lifecycle stays armed and the
- * surface offers the loading/Retry card instead of the dead-end one.
+ * A presence lease cannot supply the missing local URL. Keep the twin
+ * non-dialable until an endpoint exists so terminal tombstone recovery
+ * can detect when a pending kill has a route.
  *
- * The registry's label/version are kept: they are this machine's, and they are
- * the freshest description available while the host is down.
- *
- * `transportDialability` is forced to `not-dialable` rather than carried over
- * from the twin's presence lease. It is the truth about DIALABILITY - nothing
- * can reach this entry - and dialability transitions are an event other
- * surfaces subscribe to: the landing-terminal tombstone recovery bridge fires
- * its pending kill on a `not-dialable -> dialable` edge. Copying the lease's
- * `dialable` would make
- * it fire at boot against an entry with no `websocketUrl` (the mutation
- * rejects), and then see no edge when the real host publishes - stranding the
- * tombstone and leaving the host terminal alive.
- *
- * Written coarsely on purpose: this is a FABRICATED local entry, not a verdict
- * the cloud reached about a machine, so there is no reason to derive. The
- * derivation reads it back as `offline`, which is what "this machine's own host
- * process is down" means - and the comment on `hostUnavailability` says exactly
- * that locality is decided by a direct read of the process, never by a relay.
- *
- * What that `offline` must NOT be read as is "this machine's host is dead". It
- * is produced whenever the local snapshot is merely ABSENT, which covers boot,
- * a restart, and a host busy enough to lose a probe - and on 2026-08-11 it was
- * the row that locked a healthy machine's chats read-only, freshly derived on
- * every relaunch because the registry twin arrives from the cloud before the
- * local snapshot arrives from the shell. `useHostReachability` therefore
- * recognises this entry by its shape (`kind: "local"` with no `websocketUrl` -
- * nothing else in the directory can produce that pair) and reports
- * `host-starting`, the same verdict the empty directory has produced since
- * 2026-07-14 for the same "not published yet" reason.
+ * Only a direct process observation can establish local availability. The
+ * coarse `offline` result here means the snapshot is missing. The registry
+ * can arrive first on every launch, so `useHostReachability` initially treats
+ * a local row without a URL as `host-starting`. This avoids a premature
+ * read-only lock on healthy chats.
  */
 function bootingLocalEntry(twin: HostDirectoryEntry): LocalHostDirectoryEntry {
   return {
@@ -2266,10 +1890,8 @@ function bootingLocalEntry(twin: HostDirectoryEntry): LocalHostDirectoryEntry {
 }
 
 /**
- * The local host, read DIRECTLY from the running process rather than from any
- * relay verdict — so the coarse bit is written, not derived. A local snapshot
- * exists only when this machine's host is up and serving, which is the whole
- * evidence needed for "dialable".
+ * Use direct evidence from the local process for availability. A relay
+ * verdict cannot establish local dialability.
  */
 function toLocalEntry(
   snapshot: LocalHostSnapshot | null,
@@ -2284,17 +1906,9 @@ function toLocalEntry(
     owner: null,
     websocketUrl: snapshot.websocketUrl,
     version: snapshot.version,
-    // Projected from the shell, never assumed. This is the ONE place a
-    // `HostAvailability` becomes a `HostTransportDialability`, and it is the
-    // seam that keeps `busy` from ever reading as death downstream: the shell
-    // used to drop the whole snapshot the moment a probe failed, so the
-    // renderer's only two states were "available" and "no entry at all", which
-    // is the vocabulary that turned a busy host into a dead one on 2026-08-11.
-    //
-    // A live snapshot is `available | busy` today, so this is total in
-    // practice - written as a projection rather than a hardcoded "dialable" so
-    // that widening `LiveHostAvailability` produces the right entry instead of
-    // a silent false claim.
+    // Project shell availability here so a missed probe on a busy host
+    // does not look like death. Both current live states are reachable,
+    // but hardcoding that would silently misreport future states.
     transportDialability: isHostReachable(snapshot.availability)
       ? "dialable"
       : "not-dialable",

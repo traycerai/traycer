@@ -37,8 +37,8 @@ function runCliWithEnv(
   // write, not Traycer's, and it would hide a real one in the tree diff.
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    HOME: home,
-    USERPROFILE: home,
+    HOME: home, // home-use HOME child data control CLI
+    USERPROFILE: home, // home-use USERPROFILE child data control CLI
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     ...extraEnv,
   };

@@ -52,25 +52,9 @@ export {
  * Version-aware projections for the `chat.subscribe` stream that both ends
  * need and neither owns alone.
  *
- * The compatibility entry points include:
- *
- * 1. `projectChatClientFrameForVersion` - the OUTBOUND half of `1.7`
- *    compatibility. A new client sends live frames; a peer that negotiated
- *    `1.4`-`1.6` must receive the shape ITS contract declares. Sending the
- *    live frame verbatim and letting the receiver's zod strip the extra keys
- *    is not a downgrade mechanism - it is exactly the "rely on permissive
- *    unknown-field parsing as version negotiation" anti-pattern, and it hides
- *    the moment a new field stops being strippable.
- *
- * 2. `normalizeV16MessagesInShallowSnapshot` - the narrowly-scoped message
- *    pass that keeps the `1.6` full-chat snapshot on its shallow path after
- *    `1.7` opened above it.
- *
- * 3. `projectChatServerFrameForVersion` - the host's outbound projection,
- *    including `projectChatActionAckForVersion` for the 1.12 refusal cause.
- *
- * These are pure and dependency-free so the host and the OSS clients run the
- * same code rather than two drifting copies.
+ * Clients and hosts must project outbound frames to the negotiated schema. A
+ * receiver stripping unknown keys cannot substitute for negotiation. Shared
+ * receive-side helpers normalize older frames in place.
  */
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -90,12 +74,8 @@ import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/
  * The minor that added the typed draft-image refusal `cause` to a rejected
  * `MISSING_ATTACHMENT_BYTES` acknowledgement.
  *
- * A SEPARATE cliff from {@link CHAT_SUBSCRIBE_AUTO_MODE_MINOR}, and they sit
- * one apart, so naming this rather than leaving a bare `12` beside a named `13`
- * is the whole point: the two ride different axes - a line can carry the cause
- * without carrying `auto`, which is exactly what `1.12` is - and collapsing
- * them would either strip the cause from a line that can read it or hand
- * `auto` to one that cannot.
+ * Keep the thresholds separate. Version 1.12 accepts the cause, but
+ * `auto` requires 1.13.
  */
 const CHAT_SUBSCRIBE_DRAFT_IMAGE_CAUSE_MINOR = 12;
 
@@ -224,13 +204,8 @@ const CHAT_SUBSCRIBE_AUTO_MODE_MINOR = 13;
  * The minor whose bundled `row-order.ts` first projects an auto-mode judge
  * notice row ({@link autoJudgeNoticeRowSource}).
  *
- * `1.16`, the tier line, rather than `1.13`: the notice's durable event has
- * been written since the judge shipped, but the ROW arrived with the
- * permissions redesign that opened `1.16`, so `1.13`-`1.15` peers bundle a
- * projection that draws nothing for it. A separate constant from
- * {@link CHAT_SUBSCRIBE_AUTO_MODE_MINOR} for the reason the draft-image cause
- * above is one: the two floors are different facts that happen to share a
- * mode.
+ * Peers on 1.13–1.15 support `auto` but cannot draw the judge notice
+ * row for a `permission.blocked` event until 1.16.
  */
 const CHAT_SUBSCRIBE_AUTO_JUDGE_NOTICE_MINOR = 16;
 
@@ -240,10 +215,8 @@ const CHAT_SUBSCRIBE_AUTO_JUDGE_NOTICE_MINOR = 16;
  * notices, plans, the session and plan runtime events - take an open string
  * (`open-harness-wire.ts`).
  *
- * A literal, for the reason {@link CHAT_SUBSCRIBE_AUTO_MODE_MINOR} became one:
- * this names the minor where the open leaves ARRIVED, and a floor written as
- * the registry's latest minor slides up with the ceiling and refuses every
- * peer still on the line that introduced them.
+ * Keep introduction minors fixed. Using the latest minor would exclude peers
+ * that already support these fields.
  *
  * The host reads this one constant (`heardMinorForDriveMinor` in its
  * `chat-frame-projection.ts`, no twin): it caps its per-harness floor at this
@@ -254,63 +227,41 @@ const CHAT_SUBSCRIBE_AUTO_JUDGE_NOTICE_MINOR = 16;
 export const CHAT_SUBSCRIBE_OPEN_HARNESS_MINOR = 22;
 
 /**
- * The first minor whose queue may carry a `conversation-message` item (a
- * human's message in a bot conversation waiting on the bot's trunk, Tracy
- * Bots). A literal for the reason the constant above is one. The host omits
- * the item, and the queue events that name it, from every peer below this
- * minor (`chat-frame-projection.ts`), the way it omits the port-forward item
- * below `1.14`; the client needs no predicate on it, since a `1.25` peer
- * parses with the union its line binds.
+ * A `conversation-message` queues a person's message on the bot's trunk.
+ * The host filters queue kinds by negotiated minor because the client uses a
+ * shared windowed parser.
  */
 export const CHAT_SUBSCRIBE_CONVERSATION_MESSAGE_MINOR = 25;
 
 /**
- * The first minor whose queue may carry a `task-checkin` item (a bot's
- * check-in on the tasks it tracks, waiting on its trunk, Tracy Bots). Same
- * posture as the constant above: the host omits the item, and the queue
- * events that name it, from every peer below this minor
- * (`chat-frame-projection.ts`); a `1.26` peer parses with the union its line
- * binds and needs no predicate.
+ * First minor supporting a `task-checkin` on the bot's trunk for tasks it
+ * tracks.
  */
 export const CHAT_SUBSCRIBE_TASK_CHECKIN_MINOR = 26;
 
 /**
- * The first minor whose queue may carry a `task-overdue` item (the nudge that
- * a tracked task's periodic check-in is a whole period late, waiting on its
- * trunk, Tracy Bots T14). Same posture as the two constants above: the host
- * omits the item, and the queue events that name it, from every peer below
- * this minor (`chat-frame-projection.ts`); a `1.27` peer parses with the
- * union its line binds and needs no predicate.
+ * First minor supporting a `task-overdue` nudge on the bot's trunk when a
+ * tracked task's check-in is a full period late.
  */
 export const CHAT_SUBSCRIBE_TASK_OVERDUE_MINOR = 27;
 
 /**
- * The first minor whose queue may carry a `memory-curation` item (the ask
- * that the environment's main bot curate its shared memory, waiting on its
- * trunk, Tracy Bots T44b). Same posture as the constants above: the host
- * omits the item, and the queue events that name it, from every peer below
- * this minor; a `1.35` peer parses with the union its line binds and needs
- * no predicate.
+ * First minor supporting a `memory-curation` request on the main bot's trunk
+ * for the environment's shared memory.
  */
 export const CHAT_SUBSCRIBE_MEMORY_CURATION_MINOR = 35;
 
 /**
- * The first minor whose queue may carry a `notification-digest` item (a
- * digest of the person's notification feed, waiting on the personal bot chat
- * that subscribed to it, Tracy Bots T84). Same posture as the constants
- * above: the host omits the item, and the queue events that name it, from
- * every peer below this minor.
+ * First minor supporting a `notification-digest` from the person's feed for the
+ * subscribed personal bot chat.
  */
 export const CHAT_SUBSCRIBE_NOTIFICATION_DIGEST_MINOR = 39;
 
 /**
- * The first minor whose `tool_call` block and `tool_call.completed` event may
- * carry `agentMessageDelivery` (where a cross-host send stands). A literal for
- * the reason the constants above are. The host deletes the key by name from
- * every block and completed event it sends a peer below this minor
- * (`chat-frame-projection.ts`), the way it deletes the page stamps below
- * `1.23`; the client needs no predicate on it, since a `1.29` peer parses with
- * the schemas its line binds.
+ * Below this minor the host strips cross-host `agentMessageDelivery` status
+ * from both `tool_call` blocks and `tool_call.completed` events. The client's
+ * shared windowed parser can still accept the stamp, so enforce the cutoff on
+ * the host.
  */
 export const CHAT_SUBSCRIBE_AGENT_MESSAGE_DELIVERY_MINOR = 29;
 
@@ -318,10 +269,7 @@ export const CHAT_SUBSCRIBE_AGENT_MESSAGE_DELIVERY_MINOR = 29;
  * Typed against the live enum on purpose: a rename of the mode breaks this
  * compile rather than leaving a string literal that silently matches nothing.
  *
- * ONE predicate, not a table, matching the host's own
- * `minimumChatSubscribeMinorForPermissionMode` - the mode enum has grown once
- * in its life, and a per-mode table would invite a row where a single question
- * says the fact.
+ * Match the host's `minimumChatSubscribeMinorForPermissionMode`.
  */
 const AUTO_PERMISSION_MODE: PermissionMode = "auto";
 
@@ -331,11 +279,8 @@ const AUTO_PERMISSION_MODE: PermissionMode = "auto";
  * A null version - the handshake has not resolved - reads as NOT capable, the
  * same safe direction `supportsV17` takes.
  *
- * The host has a twin of this predicate for the frames it SENDS
- * (`chatSubscribeSupportsPermissionMode`), and the two must move together. This
- * copy lives here for the reason the module header gives: the client→host half
- * belongs to both peers, and a protocol-side predicate is what keeps the OSS
- * clients and the host from drifting into two answers.
+ * Keep this client predicate in sync with the host's outbound
+ * `chatSubscribeSupportsPermissionMode`.
  */
 export function supportsAutoPermissionMode(
   negotiated: SchemaVersion | null,
@@ -356,61 +301,27 @@ export function supportsAutoPermissionMode(
  *
  * ## Why a row needs a floor at all, when the event that backs it does not
  *
- * The row is not backed by a new event KIND. It is an ordinary
- * `approval.denied` carrying auto-judge metadata, so every line decodes the
- * event itself perfectly well. What an older peer lacks is the CODE: it bundles
- * a `row-order.ts` that predates `autoJudgeUnattendedDenialRowSource`, so its
- * own projection produces no row where the host's produced one.
- *
- * On the windowed line that is not cosmetic. Ordinals ARE the address space -
- * the skeleton carries one entry per row and `loadRange` is addressed by index
- * - so a peer that materializes one fewer row than the host counted cannot fill
- * the id it was answered for. The skeleton entry is opaque (`rowId`,
- * `createdAt`, `role`, sizes - no source kind), so nothing fails loudly; the row
- * is simply never drawn, and the range that would have filled it is asked for
- * again.
+ * A client can decode an `approval.denied` event yet lack the code to
+ * draw its judge row. Windowed clients build rows locally, but the
+ * skeleton gives only opaque row ids and `loadRange` uses ordinals.
+ * A missing row can leave an id unfilled and trigger repeated reads.
  *
  * ## Why a FLOOR rather than projecting the row out
  *
- * The decisive reason is that a projection cannot REACH the peer this is about.
- * On the windowed line the client runs `projectTranscriptRows` itself - to map
- * the records a range served back onto the skeleton row ids it was answered for
- * (`transcript-window.ts`'s `assistantTurnKeysForServedRows` /
- * `namedLiveEventIds`) - and the copy it runs is the one it shipped with.
- * Making TODAY's module version-aware changes what a new client does; it
- * changes nothing about a released one, whose projection is already missing the
- * row. The only lever that reaches a peer running stale code is refusing it.
+ * Released clients run their bundled `projectTranscriptRows`. Changing today's
+ * projection cannot fix those clients. Live host, renderer and publisher must
+ * agree on ordinals, and the publisher has no negotiated version. Hiding a
+ * refusal would also conceal a permission decision.
  *
- * Three more reasons point the same way:
- *
- * - `row-projection.ts` is deliberately ONE enumeration, shared by the live
- *   host, the renderer and the PUBLISHER writing a head's index section. The
- *   publisher has no negotiated version to be version-aware against, and "a
- *   published copy and a live chat that disagreed about ordinals would be the
- *   same chat rendering differently depending on how it was opened".
- * - The row records that Traycer REFUSED something without asking anyone. An
- *   old peer silently served a transcript with that row removed is being shown
- *   a permission-relevant omission, which is the harm the compatibility rules
- *   put above preservation.
- * - The precedent one file over is already termination, not dropping: stateful
- *   frames (`snapshot`, `queueChanged`, `eventAppended`) are NOT droppable, and
- *   the host evicts a below-floor subscriber with a typed
- *   `CHAT_HARNESS_REQUIRES_NEWER_CLIENT` instead. Only transient
- *   harness-bearing events are projected away.
+ * Refuse incompatible subscribers with `CHAT_HARNESS_REQUIRES_NEWER_CLIENT`.
+ * Stateful frames such as snapshots cannot simply be dropped like transient
+ * harness events.
  *
  * ## How the host uses it
  *
- * `requiredChatSubscribeMinorForChat` already walks `chat.events` for the
- * sender floor; this folds into that same loop with one `Math.max`, so history
- * containing the row keeps the chat above the floor even after its
- * `permissionMode` has been switched back - which is exactly the hole, since
- * the mode floor reads `chat.settings` and a durable row outlives the setting
- * that produced it.
- *
- * Lives here rather than beside the row source because the MINOR is a
- * `chat.subscribe` fact and `persistence/chat-transcript` does not own one; it
- * reads the row predicate rather than restating its condition, so the two
- * cannot drift.
+ * Include the row minimum when checking event history. A durable row can
+ * outlive the `permissionMode` setting that produced it. Keep stream minors
+ * here and use the persistence predicates so the row conditions stay in sync.
  */
 export function minimumChatSubscribeMinorForTranscriptEvent(
   event: ChatEvent,
@@ -449,15 +360,8 @@ export function supportsTranscriptRowsFor(
 /**
  * Whether this frame would ask the host to run `auto`.
  *
- * By SHAPE rather than by a list of the six mode-bearing kinds. The list is
- * already written down twice in `subscribe.ts` (the pre-auto options and their
- * live re-binds), and a third copy here would be the one nobody updates: a
- * seventh frame growing a `settings` tuple would leak through a kind list and
- * cannot leak through this.
- *
- * `in` narrowing rather than an index into the union, because the union's
- * members genuinely differ - `newSettings` is nullable where `settings` is not,
- * and only two frames have either.
+ * Check by shape so new frames carrying the same settings cannot bypass the
+ * guard. Unlike `settings`, `newSettings` can be null.
  */
 function carriesAutoPermissionMode(frame: ChatSubscribeClientFrame): boolean {
   if (
@@ -484,12 +388,9 @@ function carriesAutoPermissionMode(frame: ChatSubscribeClientFrame): boolean {
 /**
  * Whether the negotiated line can decode the `1.7` interview action fields.
  *
- * A null version - the handshake has not resolved yet - reads as NOT capable.
- * That is the safe direction and not merely the cautious one: a projected
- * frame is valid on every line INCLUDING `1.7` (each new field is defaulted),
- * whereas an unprojected frame sent to a `1.6` host carries intent that host
- * will silently discard, turning a deliberate Skip into a plain error with no
- * evidence anywhere that it happened.
+ * Treat an unresolved handshake as incapable. Newer hosts can default
+ * omitted fields. Sending Skip to a 1.6 host would lose that intent and
+ * leave a plain error.
  */
 export function supportsInterviewSettlementActions(
   negotiated: SchemaVersion | null,
@@ -500,7 +401,7 @@ export function supportsInterviewSettlementActions(
 /**
  * Encode a live client frame for the line this session actually negotiated.
  *
- * On `1.7` this is the identity. Below it:
+ * Interview fields need no downgrade from 1.7 onward. Below 1.7:
  *
  * - `send` loses browser annotations, which do not exist on the released
  *   lines.
@@ -514,12 +415,8 @@ export function supportsInterviewSettlementActions(
  *   refuses it instead of relying on an older host to discard an unknown
  *   action literal.
  *
- * TWO CLIFFS, and the second one is the case this comment used to only predict.
- * It said that the moment a line above `1.7` grew another client-frame field,
- * identity for every minor `>= 7` would become WRONG - and `1.13` is that line:
- * it re-bound six frames to the live permission-mode enum, so a frame saying
- * `auto` rode out unchanged onto `1.7`-`1.12` and the host rejected the user's
- * send or settings update against its frozen pre-auto union.
+ * The `auto` mode requires 1.13 even on frames that support the interview
+ * fields.
  *
  * The `auto` cliff is a REFUSAL, not a strip, and that asymmetry is the point.
  * The `1.7` fields are additions, so removing one leaves a frame the older line
@@ -531,17 +428,14 @@ export function supportsInterviewSettlementActions(
  * it. Refusal costs that user a failed action; projection costs them the mode,
  * with nothing to see.
  *
- * `supportsInterviewSettlementActions` stays what it is - the `1.7` predicate -
- * rather than being widened to mean "current", and a third growth above `1.13`
- * needs its own test here for the same reason.
+ * Keep `supportsInterviewSettlementActions` specific to 1.7. Check later
+ * capabilities separately.
  */
 function projectChatClientFrameBeforeUltracode(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
-  // BEFORE the `1.7` identity return, because this cliff is higher than that
-  // one: a `1.10` line takes the identity path and is exactly the line that
-  // cannot decode the value.
+  // Check before the 1.7 return because 1.7–1.12 cannot decode `auto`.
   if (
     !supportsAutoPermissionMode(negotiated) &&
     carriesAutoPermissionMode(frame)
@@ -645,40 +539,19 @@ function neutralizeQuestionCustomAnswer(questions: unknown): void {
  * Normalize live-only message fields on a snapshot that took the `1.6`
  * SHALLOW path.
  *
- * The shallow schema validates the whole bounded envelope deeply and leaves
- * `chat.messages` / `chat.events` structural, because a deep zod parse over a
- * full-chat history is seconds of render-thread CPU per snapshot. That skips
- * the compatibility defaults living inside those arrays - which for a `1.6`
- * peer is the interview settlement fields, `allowsCustomAnswer` on each
- * question, and the two browser arrays on a user-authored message. Consumers
- * are typed as if they are present, so without this pass they read `undefined`
- * where the type promises a value (`block.draftAnswers.map` throws).
+ * Deep parsing a full history costs seconds on the render thread. The shallow
+ * path validates the bounded envelope but leaves messages and events
+ * structural. Mutate messages in place to avoid copying history.
  *
- * This OVERWRITES rather than fills. A legal `1.6` frame cannot carry any of
- * these fields - the frozen `1.6` schemas have no such keys - so a value found
- * here did not come from a conforming `1.6` host, and the shallow path has by
- * construction not validated it. Filling only the absent keys would let a
- * mislabeled, buggy or hostile peer smuggle an unvalidated `outcome`,
- * `settlement` authority or `delivery` projection past the parser and into
- * history, where it would read as canonical truth. Reading them as absent is
- * both the safe interpretation and the honest one: on this line they ARE
- * absent, whatever bytes arrived.
+ * Overwrite even present values. A conforming 1.6 host cannot send these
+ * fields, and unvalidated settlement or delivery claims must never become
+ * authoritative. Consumers need live defaults for browser annotations and
+ * interview fields. Use null delivery because there is no 1.6 outbox to supply
+ * pending state.
  *
- * `delivery` neutralizes to null rather than to a pending projection: a `1.6`
- * host has no outbox to project from, and inventing one would make history
- * claim a delivery state nobody recorded.
- *
- * The pass stays narrow - user-authored payloads and interview blocks only -
- * and mutates in place rather than rebuilding, because copying the history is
- * the cost the shallow path exists to avoid.
- *
- * SCOPE - `chat.messages` ONLY. The snapshot's queue needs nothing here: the
- * frozen `1.6` schema DEEP-parses it, so a browser payload on a `1.6` queue
- * item is stripped as an unknown key and the caller's live re-parse then
- * supplies `[]` from the live payload schema's `.default([])`. That second,
- * live parse is therefore part of the contract rather than a cosmetic
- * re-validation. The frames that arrive OUTSIDE a snapshot get no frozen parse
- * at all - see `normalizeV16BrowserPayloadsInFrame`.
+ * This pass covers messages only. The frozen 1.6 parse strips browser fields
+ * from queue items and the required live re-parse supplies empty arrays.
+ * Outside snapshots see `normalizeV16BrowserPayloadsInFrame`.
  */
 export function normalizeV16MessagesInShallowSnapshot(
   messages: ReadonlyArray<unknown>,
@@ -708,24 +581,10 @@ export function normalizeV16MessagesInShallowSnapshot(
 }
 
 /**
- * Neutralize the `1.7`-only browser arrays on a NON-snapshot server frame that
- * arrived on the `1.6` line.
- *
- * Snapshots get their neutralization for free: they are parsed against the
- * frozen `1.6` schemas first, which strip the browser keys as unknown before a
- * live re-parse defaults them to `[]`. `messageAccepted` and `queueChanged` are
- * not: a client parses them with the LIVE union whatever line it negotiated, so
- * a mislabeled, stale or hostile "`1.6`" peer's browser payload would arrive
- * VALIDATED and be written into history as canonical - the same smuggling the
- * snapshot pass exists to prevent, through the door beside it.
- *
- * Same OVERWRITE reading as `normalizeV16MessagesInShallowSnapshot`: a legal
- * `1.6` frame cannot carry these fields, so on this line they are absent
- * whatever bytes arrived. Empty, never `undefined` - consumers are typed as if
- * both arrays are present.
- *
- * Mutates in place and ignores every other frame kind, so a caller can hand it
- * each parsed frame unconditionally.
+ * Before 1.7, `messageAccepted` and `queueChanged` use the live parser
+ * without a frozen parse. Even validated browser annotations cannot be trusted
+ * on a line without them. Overwrite them in place with the empty arrays
+ * consumers expect. Ignore other frames.
  */
 export function normalizeV16BrowserPayloadsInFrame(frame: unknown): void {
   if (!isRecord(frame)) return;
@@ -748,95 +607,30 @@ export function normalizeV16BrowserPayloadsInFrame(frame: unknown): void {
  * Neutralize the `1.7`-only interview fields on a frame received on a
  * pre-`1.7` line.
  *
- * The interview half of receive-side `1.7` compatibility, and the one the two
- * passes above do not reach: `normalizeV16BrowserPayloadsInFrame` owns the
- * USER-authored browser payloads, and `normalizeV16MessagesInShallowSnapshot`
- * neutralizes a message history but nothing beside it. A pre-`1.7` peer's
- * interview fields otherwise reach consumers unopposed - the same smuggling
- * the two passes above refuse, through the doors beside them. On the TYPED
- * carriers they arrive validated, which is the sharper version of the problem:
- * the live union accepted them, so nothing downstream has reason to doubt
- * them. On a chat event's `metadata` - `record(string, unknown)` - and on a
- * shallow snapshot's `z.custom` histories they arrive unexamined instead, and
- * this pass is the only thing that looks at them at all.
+ * The host parses client frames with the negotiated schema. Clients generally
+ * parse server frames against the live union, so even validated typed fields
+ * may encode unsupported facts. Metadata is opaque even after deep parsing.
  *
- * TWO ROUTES REACH THIS, and the second is easy to lose. Most frames fall
- * through to the generic live parse and are handed here after it. But the
- * exact-`1.6` snapshot takes its own fast path in `ChatStreamClient`, and
- * BOTH schemas on that path leave `chat.messages` and `chat.events`
- * structural (`z.custom(isStructuralRecord)`) - so neither parse strips
- * anything inside either history, and that route calls this pass directly on
- * the frame it just parsed. Wiring it to the message-only pass instead is
- * what left the shipped `1.6` cohort's event log open.
+ * Run this pass after the generic parse (including 1.0–1.5 snapshots) and
+ * directly on exact 1.6 snapshots before the live re-parse. Both shallow
+ * schemas leave both histories structural. Check message blocks and event
+ * metadata independently, and cover appended events too.
  *
- * EVERY carrier of an interview, because a pass written for one of them
- * silently leaves the rest open - which is the exact defect the outbound
- * projector's `blockDelta` case was fixed for, and this is its inbound mirror.
+ * Mirror the outbound projector's interview cases, but verify against the
+ * schemas and receive paths. Matching switches cannot prove completeness.
+ * Include settlement and delivery on both lifecycle frames, answer selection on
+ * `interviewAnswered`, and outcome and drafts on `interviewErrored`. Both
+ * `blockDelta` arms matter because requested events carry questions and
+ * resolved events carry answers. `interviewRequested` itself has no questions.
  *
- * "Mirror" is how the enumeration below was DERIVED rather than recalled:
- * `projectChatServerFrameForVersion` already had to decide, frame by frame,
- * what a pre-`1.7` peer may see, so its interview-bearing cases are the list,
- * one for one, and adding a case there without one here reopens a door. It is
- * a strong heuristic, not a proof - two hand-written switches agreeing is not
- * an independent oracle, and the projector is not exhaustive over every
- * live/frozen difference (`turnStateChanged`'s `activeTurn` differs by line
- * with no case at all). What is checked here is the INTERVIEW surface, against
- * the schemas and the receive call sites.
+ * Parsed `messageAccepted` carries only a user message. Handle malformed inputs
+ * defensively. Delegating message normalization also clears browser annotations
+ * idempotently. The browser pass covers queue changes. Managed commands have no
+ * interview fields. Acks match by `clientActionId`, and pre-1.7 clients cannot
+ * queue `interviewDeliveryRetry`.
  *
- * Its other non-interview cases are accounted for by name rather than by
- * silence. `messageAccepted` is one of them - see the bullet below for why it
- * is not a live interview carrier despite having an arm here. Of the rest:
- * `queueChanged` carries browser payloads, owned by
- * `normalizeV16BrowserPayloadsInFrame` beside this; `managedCommandsChanged`
- * has no interview surface at all; and `actionAck`'s only `1.7` delta is the
- * `interviewDeliveryRetry` value in its `action` enum, which no consumer
- * dispatches on - the GUI matches an ack to its OWN `pendingActions` by
- * `clientActionId` and never reads `action`, and a client on this line cannot
- * have queued that action to match. That one the projector refuses outright
- * rather than projecting, which is why it has no field to neutralize here.
- *
- * Only this direction needs a pass at all. A host resolver selects the
- * negotiated contract's OWN `clientFrameSchema` and parses against it, so a
- * pre-`1.7` client's `1.7` field is dropped as an unknown key before the
- * session handler runs. A client cannot mirror that: apart from the two
- * snapshot fast paths and the windowed union, it parses server frames with the
- * live union whatever line it negotiated - which is precisely the asymmetry
- * these passes exist to cover.
- *
- * - `snapshot`, on both routes. `1.0`-`1.5` match NEITHER fast path (one is
- *   exact-current, the other exact-`1.6`) and reach the generic parse whole;
- *   exact-`1.6` arrives from its fast path. BOTH histories it carries:
- *   `chat.messages` holds the blocks, and `chat.events` is the second place
- *   settlement reaches a subscriber - the one the outbound `projectSnapshot`
- *   calls "the easier to miss", and it was missed here.
- * - `eventAppended`, the single-event door onto the same durable log.
- * - `interviewAnswered` and `interviewErrored`, the dedicated lifecycle frames.
- *   Both gained `1.7` fields of their own (`delivery`, `settlementId`,
- *   `settlementSource`, plus `outcome`/`draftAnswers` on the errored one), and
- *   `interviewAnswered.answers` is a live answer array - so selection evidence
- *   has a straight path in that no message-level pass can see.
- * - `blockDelta`, on BOTH its arms: questions ride `interview.requested`,
- *   answer selection rides `interview.resolved`.
- * - `messageAccepted` is DEFENSIVE, not a live carrier, and the difference is
- *   worth stating because the arm reads like the others: its `message` binds
- *   `userMessageSchema`, whose `role` is the literal `"user"`, so a parsed
- *   frame cannot hold an assistant message with interview blocks. The arm
- *   costs one delegation and covers the unparsed and malformed inputs this
- *   helper also accepts; it is not what closes a hole.
- *
- * `interviewRequested` alone needs nothing, and this is a fact about the frame
- * rather than an omission: its live shape is `blockId` + `requestedAt`, byte
- * for byte its pre-`1.7` shape. The questions live on the block, never on it.
- *
- * The message cases delegate to the pass above, so all seven message-level
- * fields are neutralized together rather than by two rules that could drift.
- * Its overlap with the browser pass on a user-authored `messageAccepted` is
- * idempotent by construction - both write the same empty arrays.
- *
- * Same OVERWRITE reading as the passes above: a legal pre-`1.7` frame cannot
- * carry these fields, so on this line they are absent whatever bytes arrived.
- * Mutates in place and ignores every other frame kind, so a caller can hand it
- * each parsed frame unconditionally.
+ * Overwrite unsupported fields in place even when present. Ignore unrelated
+ * frames.
  */
 export function normalizeV16InterviewFieldsInFrame(frame: unknown): void {
   if (!isRecord(frame)) return;
@@ -846,14 +640,8 @@ export function normalizeV16InterviewFieldsInFrame(frame: unknown): void {
       if (!isRecord(snapshot)) return;
       const chat = snapshot.chat;
       if (!isRecord(chat)) return;
-      // Independently guarded, not `&&`-chained: a snapshot whose `messages`
-      // is not an array must still have its `events` neutralized, and vice
-      // versa. Defensive rather than a live bypass - both production routes
-      // parse these as `z.array(...)`, so a non-array half fails before it
-      // reaches here - but this function takes `unknown` by contract, and a
-      // guard that lets one malformed history silence the other is the kind
-      // of coupling that becomes a bypass the first time a caller hands it
-      // something less validated.
+      // Guard histories independently. Both parsers require arrays, but for
+      // unknown input a malformed history must never shield the other.
       if (Array.isArray(chat.messages)) {
         normalizeV16MessagesInShallowSnapshot(chat.messages);
       }
@@ -880,12 +668,8 @@ export function normalizeV16InterviewFieldsInFrame(frame: unknown): void {
       return;
     }
     case "interviewErrored": {
-      // `draftAnswers` is emptied rather than selection-neutralized: the whole
-      // array is `1.7`-only, so on this line there are no drafts to keep. It
-      // is cleared BESIDE `outcome` because the live frame's own refinement
-      // ties them together - drafts are only meaningful under `skipped`, so
-      // nulling `outcome` while leaving drafts would manufacture exactly the
-      // combination that schema rejects.
+      // Clear all drafts with the outcome. Drafts require `skipped`, and
+      // neither field exists before 1.7.
       frame.outcome = null;
       frame.draftAnswers = [];
       frame.settlementId = null;
@@ -915,9 +699,8 @@ export function normalizeV16InterviewFieldsInFrame(frame: unknown): void {
 /**
  * A server frame reduced to the wire shape of a specific negotiated line.
  *
- * Same reasoning as `ProjectedChatSubscribeClientFrame`: a projected frame is
- * missing keys the live type declares as present, which is the whole point, so
- * it deliberately is not `ChatSubscribeServerFrame`.
+ * As with `ProjectedChatSubscribeClientFrame`, live required keys may be
+ * absent.
  */
 export interface ProjectedChatSubscribeServerFrame {
   readonly kind: string;
@@ -1306,14 +1089,8 @@ function stripAnswerSelection(value: unknown): unknown {
 /**
  * Drop `allowsCustomAnswer` from every question of one interview carrier.
  *
- * Stripped HERE - on the legacy path - and nowhere else. `1.7`+ take the
- * projector's identity return by design (`is identity on {1,7}`) and observe
- * the field, the same way they observe interview settlement; the freeze
- * boundary for questions is `@1.6`, which is exactly the set this path serves.
- *
- * Without it the projected frame would carry a field the frozen `@1.6`
- * contract then strips on parse, so `parse(projected)` would stop equalling
- * `projected` - the invariant the compat suite pins.
+ * Strip below 1.7 so the frozen 1.6 parse leaves the projected frame
+ * structurally unchanged. Keep the field from 1.7 onward.
  */
 function stripQuestionCustomAnswer(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
@@ -1451,52 +1228,26 @@ function projectSnapshot(
 /**
  * Encode a live SERVER frame for the line the subscriber negotiated.
  *
- * This is the host→client counterpart of
- * `projectChatClientFrameForVersion`, and it lives here - in the protocol,
- * beside the frozen schemas - rather than in the host, so the shapes it
- * produces and the shapes `1.4`–`1.6` declare cannot drift apart in separate
- * repositories.
+ * Keep projection beside the frozen schemas. A receiver may strip unknown
+ * keys, so a successful parse alone cannot show that the host sent only
+ * fields the negotiated version supports.
  *
- * It matters that this is a real projection and not "the old schema will drop
- * the extra keys anyway". A frozen zod schema stripping unknown keys is the
- * RECEIVER's parse, which proves nothing about what a host puts on the wire: a
- * host that never projects sends `1.7` bytes to a `1.6` peer and relies on
- * that peer's leniency, which is unknown-field parsing standing in for
- * negotiation - the exact anti-pattern the plan rules out. Projecting on the
- * send side means the bytes are honest for the negotiated line.
- *
- * Every `1.7`-only surface is covered, including the nested ones that are easy
- * to miss because they are several levels below the frame kind:
- *
- * - `snapshot` → `chat.messages[].blocks[]` interview blocks;
- * - `messageAccepted` → browser annotations on its user message;
- * - `blockDelta` → `interview.resolved` answers;
- * - `eventAppended` and the snapshot's `chat.events` → interview settlement
- *   metadata on durable chat events (see `INTERVIEW_SETTLEMENT_METADATA_KEY`);
- * - `interviewAnswered` → answers plus the delivery projection;
- * - `interviewErrored` → outcome, saved drafts and delivery;
- * - the snapshot's `managedCommands` and the `managedCommandsChanged` frame →
- *   `relaunchOnHostRestart` on each command (the `1.6` line binds the
- *   pre-relaunch command shape).
- *
- * Queue prompt items carry the same user-authored browser payload as accepted
- * messages, so snapshots and `queueChanged` frames project that payload too.
+ * Cover snapshot interview blocks and durable event metadata, appended events,
+ * both interview deltas and the answered and errored lifecycle frames. Project
+ * browser annotations on accepted messages and on queue prompts in snapshots
+ * and `queueChanged`. Strip `relaunchOnHostRestart` from managed commands in
+ * snapshots and `managedCommandsChanged`.
  */
 function projectChatServerFrameBeforeUltracode(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  // The >=1.7 fast path still needs the newer draft-image cause downgrade,
-  // which rides `CHAT_SUBSCRIBE_DRAFT_IMAGE_CAUSE_MINOR` - 1.12, not the 1.11
-  // this line named while the work was in review.
+  // The draft-image ack cause requires 1.12 even on the 1.7 fast path.
   const bridgeProjected = projectChatActionAckForVersion(frame, negotiated);
-  // BEFORE the 1.7 identity return: `chat.imported` shipped on the 1.8 line,
-  // and a released 1.7 client's strict event enum fails the WHOLE snapshot on
-  // an unknown member - so every pre-1.8 peer must never see the event. A
-  // client that cannot render an import provenance row has nothing to do with
-  // the value anyway.
-  // A Slack message degrades to a plain user row first, so every older pass
-  // below meets only the payload kinds its line names.
+  // Run import, external, Slack and canvas projections before the 1.7 return.
+  // Pre-1.8 strict event enums reject an entire snapshot for `chat.imported`.
+  // Convert Slack messages to plain user rows before older projections inspect
+  // payload kinds.
   const preImportSafe = projectPreCanvasAnnotationFrame(
     projectPreSlackMessageFrame(
       projectPreExternalMessageFrame(
@@ -1543,9 +1294,6 @@ function projectChatServerFrameBeforeUltracode(
     case "blockDelta": {
       const event = frame.event;
       if (!isRecord(event)) return frame;
-      // Questions travel on `interview.requested`, answers on
-      // `interview.resolved` - two carriers on the same frame kind, so a strip
-      // written for one silently misses the other.
       if (event.type === "interview.requested") {
         return {
           ...frame,
@@ -1589,11 +1337,8 @@ function projectChatServerFrameBeforeUltracode(
 
 // ─── Chat-event interview metadata (BOTH directions) ───────────────────────
 //
-// The outbound projector and the inbound normalizer bind the same vocabulary,
-// so they live together: the keys below, the projection that removes them for
-// a pre-`1.7` peer, and the neutralizer that refuses them from one. Splitting
-// the pair across the file is what let the inbound half ship without the
-// event-log door at all.
+// Share keys so outbound projection and inbound normalization cover the same
+// event metadata before 1.7.
 
 /**
  * The ONE metadata key a `1.7`+ host may use to attach interview settlement
@@ -1679,9 +1424,7 @@ export const INTERVIEW_DELIVERY_REPAIR_DIAGNOSTIC_METADATA_KEY =
  * The delivery identities a history rewrite cancelled, written on a
  * `history.deleted` event: `[{ settlementId, deliveryId, blockId }]`.
  *
- * The one structured interview fact that does NOT ride an `interview.*` event,
- * which is exactly why it outlived the first four - see
- * `INTERVIEW_METADATA_CHAT_EVENT_TYPES` below.
+ * Register `history.deleted` even though it is outside `interview.*`.
  */
 export const DELETED_INTERVIEW_DELIVERIES_METADATA_KEY =
   "deletedInterviewDeliveries";
@@ -1690,28 +1433,10 @@ export const DELETED_INTERVIEW_DELIVERIES_METADATA_KEY =
  * EVERY `1.7`-only structured interview key a durable chat event's metadata
  * may carry, as one list both directions read.
  *
- * A list rather than four named deletions, and the reason is a bug this
- * already caused. The doc on `INTERVIEW_SETTLEMENT_METADATA_KEY` above states
- * the obligation plainly - "a typed projector cannot strip a key it was never
- * told about" - and the host then added the two companion keys below as its
- * OWN local constants while importing the first two from here. Protocol had
- * never heard of them, so both projectors passed them straight through to
- * every pre-`1.7` peer, `settlementId` included, for as long as they existed.
- *
- * So the vocabulary lives here and the host imports every key from it.
- *
- * REGISTERING A NEW FACT TAKES TWO EDITS, and the second is the one that gets
- * forgotten: add the key to this list, AND add its carrier event type to
- * `INTERVIEW_METADATA_CHAT_EVENT_TYPES` if it does not ride an `interview.*`
- * event. Either edit alone leaves the leak intact - both helpers check the
- * carrier before they ever reach this list, which is exactly how
- * `deletedInterviewDeliveries` survived on `history.deleted` while sitting one
- * `push` away from being covered.
- *
- * Neither edit is ENFORCED. This list is maintained by hand and the host's
- * `createEvent` takes an open record, so nothing detects a new key declared
- * elsewhere. That is a convention, and the two rounds of leaks above are what
- * it costs when the convention is not followed.
+ * Import these keys in the host. Register each new key here and its event type
+ * in `INTERVIEW_METADATA_CHAT_EVENT_TYPES`. Both directions check the carrier
+ * first, so omitting either registration leaks the fact. Neither step is
+ * enforced because `createEvent` accepts an open record.
  *
  * `answers` is deliberately NOT here - it is a pre-`1.7` key whose CONTENTS
  * are filtered rather than removed, which is a different operation.
@@ -1727,23 +1452,9 @@ const INTERVIEW_STRUCTURED_METADATA_KEYS: ReadonlyArray<string> = [
 /**
  * Event types whose METADATA can carry a `1.7` interview fact.
  *
- * Enumerated by what the metadata holds, not by what the event is about, and
- * that distinction is the whole reason this list has a name of its own. It was
- * `INTERVIEW_CHAT_EVENT_TYPES` - the three `interview.*` types - and under that
- * predicate a fifth structured key survived every widening of the KEY list,
- * because it rides `history.deleted`: a history rewrite cancels the delivery
- * obligations of the interviews it removed, and records which ones it
- * cancelled as `settlementId`/`deliveryId` pairs. No reading of "is this an
- * interview event" reaches it, so both directions returned at this gate before
- * the key list was ever consulted.
- *
- * The lesson is in the name: a gate that enumerates the SUBJECT will keep
- * missing carriers, because a fact travels on whatever event happens to know
- * it. Add an event type here the moment its metadata can hold one.
- *
- * Ordinary metadata on these events is untouched either way -
- * `history.deleted` keeps `fromMessageId`, its anchors and its counts, exactly
- * as every pre-`1.7` peer has always received them.
+ * Include every carrier. A history rewrite records cancelled `settlementId` and
+ * `deliveryId` pairs on `history.deleted`, outside `interview.*`. Preserve
+ * ordinary metadata such as `fromMessageId`, anchors and counts.
  */
 const INTERVIEW_METADATA_CHAT_EVENT_TYPES: ReadonlyArray<string> = [
   "interview.requested",
@@ -1787,42 +1498,18 @@ function projectChatEvent(event: unknown): unknown {
  * The inbound mirror of `projectChatEvent`: neutralize the `1.7`-only
  * interview metadata on ONE durable chat event received on a pre-`1.7` line.
  *
- * Deliberately NOT stated as "parsed with the live union", because on the
- * carrier this pass exists for it never is. `chatEventSchema.metadata` is
- * `record(string, unknown)`, so even a deep parse leaves these values opaque -
- * and on the `1.6` snapshot route the events are `z.custom` and not parsed at
- * all. This helper is the only thing between that metadata and a consumer,
- * which is why it validates the shapes it walks rather than trusting them.
+ * Check event shapes in both snapshot history and `eventAppended`.
+ * Metadata stays opaque after deep parsing and 1.6 shallow snapshots check only
+ * event structure.
  *
- * Deliberately adjacent to the projector, gated on the same event types and
- * the same enumerated keys. The event log reaches a subscriber through two
- * frames - a `snapshot`'s `chat.events` and `eventAppended` - and both call
- * this, so the projector's own claim ("selection evidence reaches a `1.4`-`1.6`
- * peer through `snapshot.chat.events` and `eventAppended` unless it is
- * stripped here") is now true in both directions.
+ * Delete structured keys from open metadata to match their absence before 1.7.
+ * Live typed fields require neutral values instead. Answer metadata bypasses
+ * the answer schema, so explicitly set `selection` to null for the same
+ * no-evidence value as typed answers. Revisit if readers ever distinguish
+ * absence from null.
  *
- * The settlement and delivery keys are DELETED, where the typed fields this
- * pass touches take their live neutral default instead (`null`, `[]` or `{}`,
- * per field). The difference is the carrier, not the intent: `metadata` is an
- * open record, so no consumer type promises those keys and ABSENT is exactly
- * the state a conforming pre-`1.7` peer produces - the same state
- * `projectChatEvent` hands one. A block or frame field, by contrast, is
- * declared present on the live type, so "unstated" there has to be spelled
- * with a value.
- *
- * `selection` inside `metadata.answers` is NULLED rather than deleted, and
- * that is deliberate canonicalization rather than a default this parse
- * supplies. `chatEventSchema.metadata` is `record(string, unknown)`, so those
- * answers never pass through `runtimeInterviewAnswerSchema` and a projected
- * legacy event leaves `selection` absent, not null. Null is chosen because it
- * is the one value the live answer schema calls "no evidence" wherever an
- * answer IS parsed, so every reader sees the same neutral whichever carrier it
- * came from. No consumer distinguishes absent from null here today; if one
- * ever must, delete it and this comment is the reason to revisit.
- *
- * Mutates in place, matching the rest of the receive-side passes. The
- * projector rebuilds because it must not touch the host's own frame; a
- * received frame is this client's alone.
+ * Mutate the client's own received frame in place. Outbound projection must
+ * rebuild to preserve the host's original.
  */
 function neutralizeChatEventInterviewMetadata(event: unknown): void {
   if (!isRecord(event)) return;
@@ -1914,8 +1601,7 @@ export const CHAT_SUBSCRIBE_ARTIFACT_STAMP_MINOR = 31;
 
 /**
  * Older peers receive a bot's send without the post it wrote
- * (`tool_call.botSendReceipt`, Tracy Bots T94). It rides the unreleased
- * `1.40`; the host deletes the key below it.
+ * (`tool_call.botSendReceipt`). The host strips it below 1.40.
  */
 export const CHAT_SUBSCRIBE_BOT_SEND_RECEIPT_MINOR = 40;
 
@@ -1927,12 +1613,8 @@ export const CHAT_SUBSCRIBE_CHECKPOINT_ARTIFACT_KINDS_MINOR = 33;
  * answers (`tool_call.quotedPersonMessage`), on rows and on
  * `tool_call.completed`; the host deletes the key below it.
  *
- * 1.52 is unreleased: no release tag speaks it. It was 1.50 until `main`
- * took 1.50 for the sandbox card, and 1.51 until `main` took 1.51 for shells
- * on another host; if `main` reaches its own 1.52 first, this line is
- * renumbered above main's at the merge, and this threshold moves with it.
- * Once a released host speaks 1.52, a new field needs a new minor, a strip
- * below it and a `COMPATIBILITY.md` entry.
+ * Introduced in 1.52. After release, extend this stamp in a new minor,
+ * project it for older peers and document it in `COMPATIBILITY.md`.
  */
 export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 52;
 
@@ -1942,12 +1624,7 @@ export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 52;
  * host's answer to a person's write. A reader takes the keys' absence as
  * unknown, never as open.
  *
- * Rides the same unreleased 1.52 as
- * {@link CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR}, under its rule: if
- * `main` reaches its own 1.52 first, this line is renumbered above main's at
- * the merge and this threshold moves with it; once a released host speaks
- * 1.52, a new field needs a new minor, a strip below it and a
- * `COMPATIBILITY.md` entry.
+ * Introduced in 1.52 alongside `tool_call.quotedPersonMessage`.
  */
 export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 52;
 
@@ -2398,7 +2075,7 @@ function projectMessageDeliveryFrame(
 
 /**
  * Older peers receive an agent's tool row without the feedback it drafted
- * (`tool_call.feedbackDraft`). It rides the unreleased `1.42`.
+ * (`tool_call.feedbackDraft`), introduced in 1.42.
  */
 export const CHAT_SUBSCRIBE_FEEDBACK_DRAFT_MINOR = 42;
 
@@ -2919,13 +2596,11 @@ function legacyTranscriptFrame(
     };
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
   const snapshot = frame.snapshot;
-  if (
-    !(
-      "turns" in snapshot ||
-      "liveTurnIds" in snapshot ||
-      "recordIndexRevision" in snapshot
-    )
-  )
+  if (!(
+    "turns" in snapshot ||
+    "liveTurnIds" in snapshot ||
+    "recordIndexRevision" in snapshot
+  ))
     return frame;
   const legacy = withoutKeys(snapshot, [
     "turns",

@@ -249,7 +249,6 @@ function authorityLinesOf(
   return { ...none, above: seeButNotChangeLine(label) };
 }
 
-/** The invitation a picked team has, where it is a team and has one. */
 function invitationFor(
   environmentId: string | null,
   invitations: readonly EnvironmentInvitation[],
@@ -260,7 +259,6 @@ function invitationFor(
   );
 }
 
-/** A label the page read, and the configuration it named. */
 type ReadLabel = {
   readonly environmentId: string;
   readonly label: string;
@@ -363,9 +361,6 @@ function useGoneConfiguration(input: {
   // none: one question per answer, and only once the list stops carrying the
   // team. The read is account-wide and nothing else has reason to refresh it.
   const question = absent ? listedAt : null;
-  // The question that has been answered, once one has — named by the
-  // membership answer it was asked for AND the entry that answered it, because
-  // an answer is only evidence about the entry it landed in.
   const [answeredQuestion, setAnsweredQuestion] =
     useState<AnsweredQuestion | null>(null);
 
@@ -439,17 +434,8 @@ function useGoneConfiguration(input: {
     return watching;
   }, [question, entryHash, queryClient, readInvitations]);
 
-  // Answered once the read has answered AGAIN since the question went out.
-  // With nothing in flight at the sample, a later answer can only come from a
-  // request made after the membership answer — the provenance no stamp carries
-  // on its own, and the reason the cancel above is load-bearing rather than
-  // tidiness. A read that fails does not count as an answer, so a failing read
-  // ends the asking rather than confirming a removal.
-  //
-  // The question is named by the membership answer it was asked for, so one
-  // answered for an EARLIER membership answer says nothing about this one —
-  // and by the ENTRY that answered it, so an answer stops being evidence the
-  // moment the page starts rendering a different entry's data.
+  // A reply for an earlier membership list or another cache entry cannot
+  // confirm this removal.
   const answered =
     answeredQuestion !== null &&
     answeredQuestion.listedAt === listedAt &&
@@ -486,7 +472,7 @@ function useGoneConfiguration(input: {
 
   useEffect(() => {
     if (goneId === null) return;
-    // Said before the selection moves.
+    // Announce the removal before changing the selection.
     toast(notInLine(label), { id: leftToastId(goneId) });
     // The selection is a store every page and the picker's trigger read, so
     // it moves after the render that found the team gone, never during it. It
@@ -502,7 +488,6 @@ function useGoneConfiguration(input: {
   return { invitation };
 }
 
-/** The team invited the person back: its grant and Accept are one press away. */
 function InvitedInstead(props: {
   readonly invitation: EnvironmentInvitation;
 }): ReactNode {

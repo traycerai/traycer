@@ -1,3 +1,4 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 import {
   useLayoutEffect,
   useMemo,
@@ -8,7 +9,7 @@ import {
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTwoFilesPatch } from "diff";
-import type { EditorOptions } from "@pierre/diffs/edit";
+
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -168,7 +169,6 @@ const spine = new HostClient({
   findHostById: (hostId) =>
     hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
 });
-// `bind()` died with the active slot (D17): address via a requester.
 const hostClient = spine.createRequester(mockLocalHostEntry);
 hostClient.setRequestContext(
   createRendererContextFixture({ bearerToken: "token" }),
@@ -269,26 +269,22 @@ export function DiffEditFocusFixture() {
     state.setAttribute("data-comparison-identity", harness.comparisonIdentity);
   };
   const editing = useFixtureEditing("diff-edit-browser-regression");
-  const editorOptions = useMemo<EditorOptions<undefined>>(
+  const editorOptions = useMemo<DiffEditorOptions>(
     () => ({
       ...editing.editAdapter.editorOptions,
-      onAttach: (editor, fileInstance) => {
+      onAttach: (editor) => {
         attachCountRef.current += 1;
         writeTestState();
-        editing.editAdapter.editorOptions.onAttach?.(editor, fileInstance);
+        editing.editAdapter.editorOptions.onAttach?.(editor);
       },
-      onChange: (file, lineAnnotations, event) => {
+      onChange: ({ file }) => {
         testStateRef.current?.setAttribute(
           "data-line",
           file.contents.split("\n")[29],
         );
         changeCountRef.current += 1;
         writeTestState();
-        editing.editAdapter.editorOptions.onChange?.(
-          file,
-          lineAnnotations,
-          event,
-        );
+        editing.editAdapter.editorOptions.onChange?.({ file });
       },
       onBlur: () => {
         blurCountRef.current += 1;
@@ -301,13 +297,7 @@ export function DiffEditFocusFixture() {
   const hookSession = editing.editSession;
   const editSession = useMemo(
     () =>
-      hookSession === undefined
-        ? undefined
-        : {
-            editorOptions,
-            oldFile: hookSession.oldFile,
-            newFile: hookSession.newFile,
-          },
+      hookSession === undefined ? undefined : { ...hookSession, editorOptions },
     [editorOptions, hookSession],
   );
   useLayoutEffect(() => {
@@ -359,10 +349,13 @@ export function DiffEditFocusFixture() {
         />
         <button
           id="rewrite"
-          onClick={() => {
+          onClick={(event) => {
             harness.worktreeContent =
+              event.currentTarget.dataset.contents ??
               "agent-" +
-              harness.worktreeContent.replace("value30", "outside30");
+                harness.worktreeContent
+                  .replace("outside30", "newer30")
+                  .replace("value30", "outside30");
             harness.notify();
           }}
         >
@@ -400,7 +393,8 @@ const identity = {
   workspacePath: RUNNING_DIR,
   filePath: plain ? "example.txt" : FILE_NAME,
 };
-const initialText = "const first = 1;\nconst second = 2;";
+const initialText =
+  params.get("initial") ?? "const first = 1;\nconst second = 2;";
 
 if (params.has("file")) harness.worktreeContent = initialText;
 
@@ -519,26 +513,23 @@ if (params.has("missing") || params.has("cold")) {
   // The worker can colour the read view even when the editor's own
   // highlighter cannot load a grammar. Hold the editor cold through autosave.
   const highlighter = await getSharedHighlighter({ themes: [], langs: [] });
-  const load = highlighter.loadLanguage.bind(highlighter);
-  const loaded = highlighter.getLoadedLanguages.bind(highlighter);
+  const load = highlighter.loadLanguages.bind(highlighter);
+  const loaded = highlighter.hasLoadedLanguages.bind(highlighter);
   const grammarReady = new Promise<void>((resolve) => {
     window.addEventListener("release-grammar", () => resolve(), { once: true });
   });
-  if (params.has("cold")) {
-    // Full renders use the shared highlighter independently of the editor.
-    const render = highlighter.codeToHast.bind(highlighter);
-    highlighter.codeToHast = (text, options) =>
-      render(text, { ...options, lang: "text" });
-    void grammarReady.then(() => {
-      highlighter.codeToHast = render;
-    });
-  }
-  highlighter.getLoadedLanguages = () => [];
-  highlighter.loadLanguage = async (...languages) => {
+  const render = highlighter.codeToTokens.bind(highlighter);
+  highlighter.codeToTokens = (text, options) =>
+    render(text, { ...options, lang: "text" });
+  highlighter.hasLoadedLanguages = (languages) =>
+    languages.every((lang) => lang === "text") && loaded(languages);
+  highlighter.loadLanguages = async (languages) => {
+    if (languages.every((lang) => lang === "text")) return load(languages);
     if (params.has("missing")) throw new Error("test grammar unavailable");
     await grammarReady;
-    await load(...languages);
-    highlighter.getLoadedLanguages = loaded;
+    await load(languages);
+    highlighter.hasLoadedLanguages = loaded;
+    highlighter.codeToTokens = render;
     document.documentElement.dataset.grammarLoaded = "true";
   };
 }

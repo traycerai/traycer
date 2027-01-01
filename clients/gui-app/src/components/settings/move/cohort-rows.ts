@@ -1,14 +1,5 @@
-/**
- * Local-row subtitle, default pick, verb, and move-sheet plane notes from
- * `environment.status` planes. E4's picker cohort slot reads these through
- * `environment/local-row-cohort.tsx`; this file draws no UI of its own.
- *
- * A host below `environment.status@1.1` has no planes: the caller must not
- * call this (E4 greys that row; we draw no cohort line).
- *
- * Subtitle is the text before the verb. E4 renders `Move to Personal` and
- * `Finish moving` from `verb`.
- */
+// Require environment.status@1.1 or newer. Older hosts have no planes,
+// so the picker cannot show a cohort line or offer a move.
 
 export const ENVIRONMENT_PLANE_IDS = ["records", "broker", "room"] as const;
 export type EnvironmentPlaneId = (typeof ENVIRONMENT_PLANE_IDS)[number];
@@ -62,7 +53,6 @@ export interface PlanesCohort {
   readonly defaultToLocalRow: boolean;
   /** The retrospective sheet is offered while any plane is unrecorded. */
   readonly showRetrospective: boolean;
-  /** What the move sheet names per plane, through E4's row props. */
   readonly planeNotes: readonly PlaneMoveSheetNote[];
 }
 
@@ -163,13 +153,7 @@ function localRowSubtitle(input: {
   return LOCAL_ROW_NOT_MOVED;
 }
 
-/**
- * A plane is still this computer's own, or stopped: it has something to move,
- * and a surface that invites the move has something to invite. Read from the
- * planes rather than from a Local row's wording, so a computer that stopped
- * sharing counts too - its row says `stopped using Personal`, not `its own
- * settings, not in Personal yet`.
- */
+/** Stopped planes still have settings to move despite the Local row wording. */
 export function planesHaveLocal(planes: EnvironmentPlanes): boolean {
   return planeValues(planes).some(isThisComputers);
 }

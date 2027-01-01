@@ -497,7 +497,6 @@ describe("a refusal retiring chat tiles from a tab whose closed-tile cache is fu
     });
   }
 
-  /** The tab's closed-tile cache holds exactly its bound of payloads, the oldest being `OLDEST`, with the tab left holding two chat tiles and a bystander. */
   function fillTheCache(): void {
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(TAB, bystander());

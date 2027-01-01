@@ -6,6 +6,7 @@ import {
   claimShutdownRequestSchema,
   claimShutdownRequestSchemaV11,
   claimShutdownRequestSchemaV12,
+  claimShutdownRequestSchemaV14,
   claimShutdownResponseSchema,
   claimShutdownResponseSchemaV13,
   commitShutdownRequestSchema,
@@ -28,9 +29,8 @@ export const lifecycleClaimShutdownV10 = defineRpcContract({
 /**
  * @1.1 declares whether the coordinator will bring the host back up. A host
  * that knows a restart follows publishes its restart tombstone to every
- * attached client (D5/M1); one told `"shutdown"` behaves exactly as it does
- * today. Additive minor on an EXISTING method per the two-sided release
- * invariant - a new method name would break the fail-closed handshake.
+ * attached client on a best-effort basis after commit. A `"shutdown"` claim
+ * skips publication.
  */
 export const lifecycleClaimShutdownV11 = defineRpcContract({
   method: "lifecycle.claimShutdown",
@@ -92,6 +92,23 @@ export const lifecycleClaimShutdownUpgradeV12ToV13 = defineUpgradePath<
 >({
   from: lifecycleClaimShutdownV12.schemaVersion,
   to: lifecycleClaimShutdownV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const lifecycleClaimShutdownV14 = defineRpcContract({
+  method: "lifecycle.claimShutdown",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: claimShutdownRequestSchemaV14,
+  responseSchema: claimShutdownResponseSchemaV13,
+});
+
+export const lifecycleClaimShutdownUpgradeV13ToV14 = defineUpgradePath<
+  typeof lifecycleClaimShutdownV13,
+  typeof lifecycleClaimShutdownV14
+>({
+  from: lifecycleClaimShutdownV13.schemaVersion,
+  to: lifecycleClaimShutdownV14.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

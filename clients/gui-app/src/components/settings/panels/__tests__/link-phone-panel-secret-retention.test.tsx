@@ -32,7 +32,6 @@ const submittedInputs = vi.hoisted(() => ({
   records: [] as Array<{
     readonly message: string;
     readonly read: () => unknown;
-    readonly clear: () => void;
   }>,
 }));
 
@@ -66,7 +65,6 @@ vi.mock("@/hooks/use-submitted-secret-input", async (importOriginal) => {
       submittedInputs.records.push({
         message,
         read: submitted.read,
-        clear: submitted.clear,
       });
       return submitted;
     },
@@ -74,7 +72,6 @@ vi.mock("@/hooks/use-submitted-secret-input", async (importOriginal) => {
 });
 
 interface AuthHttpCall {
-  readonly path: string;
   readonly method: string;
   readonly codePresent: boolean;
 }
@@ -90,7 +87,6 @@ interface MutationObserverReference {
 
 interface SubmittedInputReference {
   readonly read: () => unknown;
-  readonly clear: () => void;
 }
 
 interface DeferredResponse {
@@ -157,7 +153,6 @@ function installAuthHttpBoundary(
     }
     const body = typeof init?.body === "string" ? init.body : "";
     calls.push({
-      path: url.pathname,
       method: init?.method ?? "GET",
       codePresent: body.includes(code),
     });
@@ -450,7 +445,6 @@ describe("LinkPhonePanel submitted claim retention", () => {
       );
       expect({
         requestContainsCode:
-          boundary.calls[0]?.path === "/api/v3/auth/link/respond" &&
           boundary.calls[0]?.method === "POST" &&
           boundary.calls[0]?.codePresent,
         mutationSucceeded:
@@ -569,9 +563,7 @@ describe("LinkPhonePanel submitted claim retention", () => {
     const replay = await replayRetainedMutation(queryClient, boundary, secret);
     expect({
       requestContainsCode:
-        boundary.calls[0]?.path === "/api/v3/auth/link/respond" &&
-        boundary.calls[0]?.method === "POST" &&
-        boundary.calls[0]?.codePresent,
+        boundary.calls[0]?.method === "POST" && boundary.calls[0]?.codePresent,
       codeInputCleared,
       decisionInputCleared,
       mutationStateSecretFree: !retention.mutationStateContainsSecret,

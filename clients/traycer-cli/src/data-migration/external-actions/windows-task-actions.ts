@@ -379,7 +379,7 @@ function nameOf(token: XmlToken | undefined): string | null {
 
 /**
  * The definition in the one form Task Scheduler's re-serialization cannot
- * change (measured on Windows, see the 718-5 qualification record): BOM, XML
+ * change (measured on Windows): BOM, XML
  * declaration, line endings and whitespace-only text between elements
  * removed; element text with its character references decoded once and only
  * `&`, `<`, `>` re-escaped; the task-level `<Settings><Enabled>` normalized

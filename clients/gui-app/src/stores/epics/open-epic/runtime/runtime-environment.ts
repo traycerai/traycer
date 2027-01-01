@@ -3,12 +3,9 @@
  * is allowed to know `window` and `appLogger` exist.
  *
  * Everything below this file reaches for timers, microtasks, the clock and the
- * log through the injected environment, never through a global. That is not
- * testing hygiene: the runtime is scheduled to move into a dedicated Web Worker
- * per renderer window, where `window` and the GUI's `appLogger` do not exist,
- * and a `window.setTimeout` compiles today and throws the moment a worker entry
- * imports it — surfacing as a blank pane rather than as a build error. This
- * module is the piece that gets REPLACED at that boundary; nothing else has to.
+ * log through the injected environment. The worker lacks `window` and the GUI’s
+ * `appLogger`, so global access can compile but leave the pane blank at
+ * runtime.
  */
 import type {
   RuntimeClock,

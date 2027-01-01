@@ -7,12 +7,6 @@
  * Everything re-exported here is a building block of that record, not a
  * record itself, so it stays public.
  *
- * This file is now a barrel - the per-concern shapes live in sibling
- * files (`foundation`, `content-blocks`, `senders`, `messages`,
- * `chat-events`, `chat`, `artifacts`, `tui-agents`). Splitting kept the
- * 591-line monolith from growing unbounded; importing through this barrel
- * preserves every existing consumer path.
- *
  * yjs-backed fields in the on-disk shape are modeled as their
  * materialized plain-JSON equivalents:
  *

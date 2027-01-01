@@ -184,7 +184,6 @@ describe("CommGraphSubscriptionManager", () => {
     manager.attach();
     manager.setHostIds(["host-a"]);
 
-    // A capped snapshot: two rows handed over, but the log's head is 5.
     opened[0].handlers.onSnapshot(
       [
         makeEvent({ id: 1, timestamp: 100 }),
@@ -192,13 +191,11 @@ describe("CommGraphSubscriptionManager", () => {
       ],
       5,
     );
-    // Overflow drains as event frames - ids at or below the head: history.
     opened[0].handlers.onEvent(makeEvent({ id: 3, timestamp: 300 }));
     opened[0].handlers.onEvent(makeEvent({ id: 5, timestamp: 500 }));
     expect(manager.getSnapshot().lastArrival).toBeNull();
     expect(manager.getSnapshot().events).toHaveLength(4);
 
-    // The first row ABOVE the head is the first genuine arrival.
     opened[0].handlers.onEvent(makeEvent({ id: 6, timestamp: 600 }));
     expect(manager.getSnapshot().lastArrival?.id).toBe(6);
     manager.dispose();
@@ -594,8 +591,6 @@ describe("CommGraphSubscriptionManager failure containment", () => {
     // transactional either.
     expect(() => manager.setHostIds(["host-b"])).not.toThrow();
 
-    // The departed host is gone from the published state and the survivor kept
-    // its rows.
     expect(manager.getSnapshot().hosts.map((host) => host.hostId)).toEqual([
       "host-b",
     ]);

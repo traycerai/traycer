@@ -45,6 +45,7 @@ function sandboxHost(input: {
   readonly hostId: string;
   readonly name: string;
   readonly state: HostSandboxState;
+  readonly lifecycleFromRegistry?: boolean;
   readonly ownerKind: HostScopeSandbox["ownerKind"];
   readonly owner?: NonNullable<HostListItem["owner"]>;
   readonly summary?: Partial<SandboxSummary>;
@@ -67,6 +68,7 @@ function sandboxHost(input: {
     sandbox: {
       state: input.state,
       registryState: input.state,
+      ...(input.lifecycleFromRegistry ? { lifecycleFromRegistry: true } : {}),
       frozen: false,
       summary,
       ownerKind: input.ownerKind,
@@ -124,6 +126,32 @@ function factValue(label: string): string | null {
 afterEach(cleanup);
 
 describe("HostChoiceInfoContent", () => {
+  it.each([
+    { lifecycleFromRegistry: false, status: "Waiting for room" },
+    { lifecycleFromRegistry: true, status: "Resuming" },
+  ])(
+    "shows $status according to the source of the sandbox lifecycle",
+    ({ lifecycleFromRegistry, status }) => {
+      const host = sandboxHost({
+        hostId: "waiting-sandbox",
+        name: "Waiting box",
+        state: "resuming",
+        ownerKind: "user",
+        lifecycleFromRegistry,
+        summary: {
+          wakeOperationId: "wake-current",
+          capacityWait: { operationId: "wake-current", since: 1 },
+        },
+      });
+      renderInfo(host, "view", {
+        extra: null,
+        stageWakeHint: null,
+        surfaceState: null,
+      });
+      expect(factValue("Status")).toBe(status);
+    },
+  );
+
   it("shows a personal sandbox's lifecycle, personal rates, size, payer and wake effect", () => {
     const hostId = "personal-sandbox-private-id";
     const host = sandboxHost({
@@ -153,9 +181,6 @@ describe("HostChoiceInfoContent", () => {
     expect(screen.getByText("Selecting this sandbox wakes it.")).not.toBeNull();
     expect(document.body.textContent).not.toContain(hostId);
     expect(document.body.textContent).not.toContain("private-user-id");
-    expect(document.body.textContent).not.toContain(
-      "summary-personal-sandbox-private-id",
-    );
   });
 
   it("shows an unnamed team's awake range and stopped rate without exposing its ID", () => {
@@ -215,9 +240,6 @@ describe("HostChoiceInfoContent", () => {
     expect(document.body.textContent).not.toContain("$");
     expect(screen.getByText("Selecting won’t wake it")).not.toBeNull();
     expect(document.body.textContent).not.toContain(hostId);
-    expect(document.body.textContent).not.toContain(
-      "summary-unpriced-sandbox-private-id",
-    );
   });
 
   it("uses the staged fork action's wake hint for a sleeping sandbox", () => {

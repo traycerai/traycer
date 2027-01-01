@@ -356,9 +356,7 @@ export function registerSupportIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  // Ticket 09 / T6: same wire shape as `supportSubmitReport` (draftId + the
-  // five public fields + optional privateDiagnostics), so it reuses that
-  // parser rather than duplicating an identical one.
+  // Public drafts share the submit request's wire format.
   bridge.handleInvoke(
     RunnerHostInvoke.supportBuildPublicDraft,
     (event, form: unknown) => {
@@ -620,9 +618,7 @@ function parseSupportPrivateOutcome(
   throw new Error(`${context} must be "delivered", "unconfirmed", or "none"`);
 }
 
-// Exactly ticket 05's five `SerializedReportIssuePrivateDiagnostics` keys,
-// plus `environment`,
-// all required whenever `privateDiagnostics` is sent at all - the serializer
+// When sent, `privateDiagnostics` requires every key. The serializer
 // never omits one (an "empty" cause/registry is `null`/all-`unavailable`,
 // not a missing key), so a missing key here is a real contract violation,
 // not an optional field left out.

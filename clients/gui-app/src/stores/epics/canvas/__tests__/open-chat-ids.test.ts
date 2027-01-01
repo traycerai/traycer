@@ -56,7 +56,6 @@ function keyOf(chatId: string): string {
   return chatDraftKey(epic1Chat(chatId));
 }
 
-/** Every view tab in `tabIds` belongs to the task `epic-1`. */
 function tabsOf(tabIds: ReadonlyArray<string>): EpicCanvasStore["tabsById"] {
   return Object.fromEntries(
     tabIds.map((tabId) => [tabId, { tabId, epicId: "epic-1", name: tabId }]),
@@ -91,7 +90,6 @@ describe("selectOpenChatDraftKeys", () => {
         group("g-2", "vertical", [pane("p-2", [chatB.instanceId])]),
       ]),
     );
-    // tab-2 is a bare pane in a different view tab entirely.
     const chatC = chatRef("chat-c");
     const tab2 = canvasOf([chatC], pane("p-3", [chatC.instanceId]));
 

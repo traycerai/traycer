@@ -31,7 +31,6 @@ const SANDBOX_ROW = {
   profile: "agent",
 } as const;
 
-/** A team's own computer (T141): a team-owned row of kind `machine`. */
 const MACHINE_ROW = {
   ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
   hostId: "machine-host-id",

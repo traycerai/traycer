@@ -397,7 +397,6 @@ export class DesktopTouchFrames implements WindowTouchTab {
     if (sendsFingerPairs) this.pairedSteps.add(step);
   }
 
-  /** The page scrolls under the finger. */
   noteScroll(): void {
     this.fingers.noteScroll();
   }
@@ -424,7 +423,6 @@ export class DesktopTouchFrames implements WindowTouchTab {
     if (this.embedScroll.hasTaken()) this.fingers.noteTaken();
   }
 
-  /** As `EmbedScroll.noteWorld`. */
   noteWorld(
     method: string,
     sessionId: string,
@@ -894,7 +892,6 @@ export class DesktopTouchFrames implements WindowTouchTab {
     };
   }
 
-  /** The lone finger once `input` came in. */
   private loneAfter(
     { type, touchPoints }: DesktopTouchInput,
     seconds: number | null,

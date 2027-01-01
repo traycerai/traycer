@@ -253,7 +253,6 @@ describe("landingBrowserTabCount", () => {
           scope: epicScope("epic-1"),
           tabs: [tabInfo({ tabId: "epic-1", url: "https://example.com/" })],
         }),
-        // Another device entirely.
         sessionInfo({
           sessionId: "host-b-session",
           hostId: "host-b",
@@ -434,7 +433,6 @@ describe("useLandingBrowserOpenTab", () => {
     act(() => {
       result.current.opener.open({ placeholderInstanceId: null });
     });
-    // The popup lands while this open waits: the device is at the cap now.
     rerender({ sessions: atCap });
     act(() => {
       releaseBlocker();
@@ -504,8 +502,6 @@ describe("useLandingBrowserOpenTab", () => {
     act(() => {
       result.current.opener.open({ placeholderInstanceId: null });
     });
-    // While this open waits: the popup fills the first device, and the panel
-    // moves on to a second one with room.
     rerender({
       hostId: "host-b",
       browserSessions: { [HOST_ID]: atCap, "host-b": otherDevice },
@@ -632,7 +628,6 @@ describe("useLandingBrowserOpenTab", () => {
   // pending count, the ref is the only guard standing.
   it("keeps a device's latch when a DIFFERENT device's open settles", async () => {
     const settles: Array<(identity: BrowserOpenedTab) => void> = [];
-    /** Which device each ask actually went to, in order. */
     const asked: string[] = [];
     const hostRef = { current: "host-a" };
     const openTab = vi.fn(() => {
@@ -654,7 +649,6 @@ describe("useLandingBrowserOpenTab", () => {
       { wrapper: QueryWrapper },
     );
 
-    // A is asked, and does not answer.
     act(() => {
       result.current.open({ placeholderInstanceId: null });
     });
@@ -662,7 +656,6 @@ describe("useLandingBrowserOpenTab", () => {
       expect(asked).toEqual(["host-a"]);
     });
 
-    // The panel's target moves to B while A is still out.
     hostRef.current = "host-b";
     rerender();
     // Captured from the render B is dispatched in, which is where a chord and
@@ -697,7 +690,6 @@ describe("useLandingBrowserOpenTab", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    // One ask for B, not two: A's settle released A's latch and only A's.
     expect(asked).toEqual(["host-a", "host-b"]);
   });
 
@@ -743,7 +735,6 @@ describe("useLandingBrowserOpenTab", () => {
     expect(onOpened).toHaveBeenCalledTimes(1);
   });
 
-  // The latch is released when the mutation settles, so the NEXT ask opens.
   it("opens again once the device has answered", async () => {
     const openTab = vi.fn(() =>
       Promise.resolve({ sessionId: "s", tabId: "t", handoffToken: null }),

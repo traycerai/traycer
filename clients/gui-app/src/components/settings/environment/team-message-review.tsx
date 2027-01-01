@@ -467,7 +467,6 @@ function MessageReviewEditor(props: {
 function InstructionsField(props: {
   readonly view: InstructionsView;
   readonly pending: boolean;
-  /** An instructions save is in flight. */
   readonly saving: boolean;
   /** Instructions are saved, so there is something to reset. */
   readonly canReset: boolean;

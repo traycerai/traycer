@@ -40,8 +40,8 @@ function runWriter(prefix: string): Promise<ChildResult> {
     const child = spawn("bun", [WRITER_CHILD], {
       env: {
         ...process.env,
-        HOME: h.home,
-        USERPROFILE: h.home,
+        HOME: h.home, // home-use HOME child config lock contender
+        USERPROFILE: h.home, // home-use USERPROFILE child config lock contender
         PREFIX: prefix,
         COUNT: String(WRITES_PER_WRITER),
       },

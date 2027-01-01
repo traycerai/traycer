@@ -41,9 +41,6 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
- * `PrDetailBody` component-level tests - (b) GHES/unknown-host cache-only
- * zero-live-churn, and (c) warm-cache reopen paints before first live frame.
- *
  * `usePrDetailSubscription` resolves its transport via `useTabHostId()` ->
  * `useHostStreamClientFor` (NOT the app-wide default-host
  * `StreamRuntimeContext`), so this file wraps `PrDetailBody` in a real
@@ -68,10 +65,7 @@ vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
 }));
 
 vi.mock("@/lib/host", () => ({
-  // Added when the PR detail spinner became a BOUNDED load (invariant 6):
-  // past its budget it renders `TileHostLoadState`, whose Report-issue action
-  // reaches the barrel's `useHostBinding`. `null` is the production shape for
-  // "no binding", which that surface already handles.
+  // Report issue on timeout reads useHostBinding. Null models no binding.
   useHostBinding: () => null,
   useHostDirectory: () => ({
     onChange: () => ({ dispose() {} }),
@@ -86,7 +80,6 @@ vi.mock("@/lib/host", () => ({
   // these tests already assert nothing about. `PrDetailFilesTab` has its own
   // file for the diff/stale/unavailable states.
   useHostClient: () => null,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => null,
 }));
 
@@ -125,8 +118,7 @@ import {
 
 type MockWsStreamClient =
   SharedMockWsStreamClient<PrSubscribeDetailServerFrame>;
-// Instantiation expression: binds the shared generic class to THIS
-// suite's frame type, so `new MockWsStreamClient()` needs no argument.
+// Bind the frame type so the mock constructor needs no argument.
 const MockWsStreamClient =
   SharedMockWsStreamClient<PrSubscribeDetailServerFrame>;
 
@@ -346,7 +338,6 @@ const CHANGES_REQUESTED_REVIEW: PrActivitySection["items"][number] = {
 const FAILING_CHECK_NAME = "Run Pre-commit / pre-commit (pull_request)";
 const FAILING_CHECK_QUOTE = `check ${FAILING_CHECK_NAME}`;
 
-/** What the two attention rows say they are about, in the order they list. */
 const QUEUE_ROW_HEADLINES = [FAILING_CHECK_NAME, CHANGES_REQUESTED_REVIEW.body];
 
 function ownedBy(chat: ChatProjection): PrOwnerRef {
@@ -395,7 +386,6 @@ describe("PrDetailBody", () => {
     readonly repo: string;
     readonly prNumber: number;
     readonly isActive: boolean;
-    /** The chats of the open task the body is mounted in. */
     readonly chats: ReadonlyArray<ChatProjection>;
   }
 
@@ -764,10 +754,7 @@ describe("PrDetailBody", () => {
     // The merge line stays pinned too: the base branch is what every hunk in
     // the diff below is being compared against.
     expect(bar.contains(screen.getByTestId("pr-detail-merge-line"))).toBe(true);
-    // ...while the reference lines are not in the bar at all - the diffstat,
-    // comment count and freshness moved into the always-visible context card,
-    // because a pinned bar has to earn every line it spends and those are
-    // consulted once rather than re-read while scrolling.
+    // Keep one-off reference details in the card to save pinned space.
     expect(bar.textContent).not.toContain("comment");
     expect(screen.queryByTestId("pr-detail-header-meta")).toBeNull();
   });
@@ -802,8 +789,7 @@ describe("PrDetailBody", () => {
     );
     await screen.findByTestId("pr-detail-body");
 
-    // Files and Checks used to opt into a full-bleed container and shift the
-    // whole document sideways on every tab switch.
+    // Tab switches must keep the document from shifting sideways.
     const shellClasses = (): string =>
       screen.getByTestId("pr-detail-shell").className;
     const overview = shellClasses();
@@ -817,13 +803,8 @@ describe("PrDetailBody", () => {
       expect(shellClasses()).toBe(overview);
     }
 
-    // jsdom does not evaluate container queries, so the card renders here
-    // whatever the threshold is. What IS checkable is the threshold itself -
-    // and that is the thing that broke twice. It was derived from the column
-    // width alone (1520, then 1400) and both times landed at or above the
-    // ~1400px a maximised window with the PR panel open actually measures, so
-    // the card never appeared once. This ceiling is not arithmetic; it is the
-    // observation, and it is what the arithmetic has to come in under.
+    // jsdom cannot evaluate container queries. Check that the threshold
+    // fits under the observed ~1400px with the PR panel open and maximised.
     const card = screen.getByTestId("pr-detail-card-gutter");
     const threshold = /@min-\[(\d+)px\]/.exec(card.className)?.[1] ?? null;
     expect(threshold).not.toBeNull();
@@ -838,11 +819,8 @@ describe("PrDetailBody", () => {
   });
 
   it("caps the card's width fluidly instead of forcing a bare fixed width", async () => {
-    // `shrink-0` alone made this a hard-coded 18rem regardless of how much
-    // room the flex row actually had. `w-full max-w-[min(24vw,18rem)]` lets
-    // the item size down to whatever space remains rather than overflowing
-    // it, and pairs the rem ceiling with a viewport term so the cap is not a
-    // fixed layout dimension.
+    // Let the card shrink with the row. The viewport cap can fall below
+    // the 18rem ceiling on narrow screens.
     renderBody({
       epicId: "epic-width",
       githubHost: "github.com",
@@ -988,9 +966,8 @@ describe("PrDetailBody", () => {
 
     it("quotes the failing CHECK, not the generic PR overview", async () => {
       // The queue keys check rows on `prCheckContextKey(context, index)`, which
-      // is the details URL when there is one. Matching on `entry.name` instead
-      // never hit, so every send silently pasted the overview quote and the
-      // reader lost the one fact they asked for - which check failed.
+      // uses the details URL when available. Matching by name can silently
+      // quote the overview instead.
       await openPullRequest({
         epicId: "epic-send-check",
         chats: [RELEASE_HELPER],

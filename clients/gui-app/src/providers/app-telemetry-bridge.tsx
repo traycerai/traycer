@@ -10,12 +10,7 @@ import { getLayoutSnapshot } from "@/stores/layout/layout-store";
 import { useTabsStore } from "@/stores/tabs";
 
 /**
- * The app shell's own telemetry, for the lifetime of the shell (L-84).
- *
- * Two things launch from here because both are facts about the app starting
- * rather than about any surface in it, and this component is already mounted
- * once for the shell's lifetime - which is exactly the "on app launch" moment
- * they want, so neither needs a bootstrap of its own.
+ * Start both telemetry tasks here because the bridge mounts once per shell.
  *
  * The periodic resource sampler reads its workload context here rather than
  * inside the sampler, so `lib/resources/resource-telemetry.ts` stays

@@ -23,8 +23,6 @@ export interface MermaidAttrs {
  *    boundary treat the block as a single unit.
  *  - `defining: true` - copy/paste preserves the wrapper rather than
  *    absorbing the contents into surrounding prose.
- *  - `draggable: true` - Tiptap surfaces a drag handle; combined with the
- *    atom semantics this lets users reorder the block like a heading.
  */
 export const MermaidNode = Node.create({
   name: "mermaidBlock",
@@ -47,9 +45,6 @@ export const MermaidNode = Node.create({
           // class="language-mermaid">` shape emitted by server-side
           // markdown renderers.
           const codeEl = element.querySelector("code");
-          // `textContent` is typed as non-null here - `element` is an
-          // `HTMLElement` and for HTML elements the property is always a
-          // string. Null-checking it would be dead code.
           if (codeEl !== null) return codeEl.textContent;
           return element.textContent;
         },

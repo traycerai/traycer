@@ -1,3 +1,7 @@
+import {
+  submittedJob,
+  submittedJobCases,
+} from "@traycer-clients/shared/test-fixtures/submitted-job";
 import { EventEmitter } from "node:events";
 import electronLog from "electron-log";
 import { spawn } from "node:child_process";
@@ -33,14 +37,8 @@ import {
 // the property doesn't exist at all by default). The exact value doesn't
 // matter — nothing asserted reads it back.
 //
-// `bootoutStaleAgent` gates its `/bin/launchctl bootout` subprocess on
-// `process.platform === "darwin"`. In a real test process that condition
-// holds and the bootout would touch the user's actual launchd domain,
-// which is a real side effect we must not produce. Force the platform
-// off-darwin for the duration of these tests so the bootout is a clean
-// no-op. The 5 `runLaunchctlBootout` tests exercise the spawn-side
-// behavior directly via an injected stub spawn — they don't need the
-// platform gate to be true.
+// Default to Linux so bootout cannot touch the user's launchd domain.
+// Darwin cases stub spawn, as do the direct runLaunchctlBootout tests.
 let originalResourcesPath: PropertyDescriptor | undefined;
 let originalPlatform: PropertyDescriptor | undefined;
 beforeAll(() => {
@@ -117,18 +115,9 @@ vi.mock("../../host/host-removal-state", () => ({
   isHostRemovedByUser: () => isHostRemovedByUserMock(),
 }));
 
-// Marker-path seam: the REAL `getHostFsLayout` resolves under
-// `os.homedir()`. An earlier revision of this file sandboxed that with a
-// `process.env.HOME` override, which only holds when the runtime consults
-// $HOME - node's `os.homedir()` does, Bun's does NOT - so a Bun-driven run
-// of this suite would have pointed `registerHostLoginItem`'s real `rm` at
-// the developer's actual `~/.traycer` marker. Mock the layout seam itself
-// so no runtime's homedir semantics are in the trust chain at all.
-// `userLaunchAgentPlistPath` gets the same treatment for the same reason:
-// the register cycle's legacy-manifest cleanup would otherwise `rm` the
-// invoking user's REAL `~/Library/LaunchAgents/ai.traycer.host.plist`.
-// `labelForEnvironment` / `smAppServiceAgentLabelId` (module-init time)
-// stay real.
+// Bun's os.homedir() can ignore HOME. Stub both paths so real rm calls
+// cannot delete the user's ~/.traycer marker or ~/Library/LaunchAgents
+// plist. Keep the module-init label helpers real.
 vi.mock("../../host/host-paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../host/host-paths")>();
   return {
@@ -225,15 +214,17 @@ function makeFakeChild(): FakeChildHandle {
 
 // Imported AFTER the mocks so module-init evaluates against them.
 const {
-  canRefreshHostLoginItem,
+  probeHostLoginItemRefresh,
   registerHostLoginItem,
   readHostLaunchdJobTarget,
+  readLegacyHostLaunchdJobTarget,
   readHostLaunchdJobs,
   readHostLoginItemStatus,
   readHostStartLoginItemStatus,
   readParkedRegistrationTakeover,
   retireCompetingCliRegistrationAtLaunch,
   overrideAgentPrintRunnerForTests,
+  overridePrintDisabledRunnerForTests,
   runLaunchctlBootout,
   withHostLoginItemRegistrationLock,
   hasPendingLoginItemRevision,
@@ -392,6 +383,17 @@ function agentJobNotFoundPrintResult(): ProbeCommandResult {
   };
 }
 
+function printDisabledResult(entries: readonly string[]): ProbeCommandResult {
+  return {
+    exitCode: 0,
+    stdout: ["disabled services = {", ...entries, "\t}", ""].join("\n"),
+    stderr: "",
+    timedOut: false,
+    spawnFailed: false,
+    signal: null,
+  };
+}
+
 // What `launchctl print gui/<uid>/<agent-label>` answers when launchd holds
 // the agent's job: any exit-0 print is a job launchd found, which the shared
 // classifier reads as `observed`. This is the healthy-machine default every
@@ -441,6 +443,7 @@ beforeEach(() => {
     bootoutDrainPending = false;
     return agentJobNotFoundPrintResult();
   });
+  overridePrintDisabledRunnerForTests(async () => printDisabledResult([]));
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-login-item-"));
   // Throwing backstop, re-armed for every test: reaching the bootout spawn
   // without an explicit stub is a test bug, and the ONLY acceptable failure
@@ -458,9 +461,22 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   overrideAgentPrintRunnerForTests(null);
+  overridePrintDisabledRunnerForTests(null);
   rmHook.afterRemoveRecreate = null;
   rmSync(workHome, { recursive: true, force: true });
 });
+
+const submittedFailure = [
+  "gui/501/ai.traycer.host.agent = {",
+  "\tactive count = 0",
+  "\tpath = (submitted by smd.516)",
+  "\ttype = Submitted",
+  "\tmanaged_by = com.apple.xpc.ServiceManagement",
+  "\tstate = spawn failed",
+  "\tlast exit code = 78",
+  "}",
+  "",
+].join("\n");
 
 describe("registerHostLoginItem", () => {
   it("parks authority loss without compensating registration when the nested helper identity changes", async () => {
@@ -514,12 +530,8 @@ describe("registerHostLoginItem", () => {
     });
   });
 
-  // Overturns the pre-ruling contract: a READABLE `present` manifest is now
-  // migration work this cycle performs (see Part 3 below), not a park
-  // condition - collapsing it into "present therefore park" is exactly the
-  // defect that permanently deadlocked the <=1.1.6 upgrade cohort.
-  // `unreadable` is the only remaining disqualifier: we cannot retire what
-  // we cannot see, and must not register a second label beside it.
+  // Parking on a readable legacy manifest would block upgrades from <=1.1.6.
+  // An unreadable one cannot be retired safely before adding a second label.
   it.skipIf(process.getuid?.() === 0)(
     "parks before destructive registration when the legacy manifest is unreadable, not merely present",
     async () => {
@@ -537,10 +549,7 @@ describe("registerHostLoginItem", () => {
               .mockReturnValueOnce({ status: "enabled" }) // snapshot: primary
               .mockReturnValueOnce({ status: "enabled" }) // snapshot: legacy
               .mockReturnValue({ status: "not-registered" });
-            // Production change: this guard's refusal now ALWAYS reports
-            // "parked" rather than the prior primary status it used to
-            // return in its place - an `enabled` here used to read as a
-            // completed register cycle to the caller.
+            // Returning the prior enabled status would imply success.
             await expect(registerHostLoginItem(undefined, null)).resolves.toBe(
               "parked",
             );
@@ -638,12 +647,9 @@ describe("registerHostLoginItem", () => {
   });
 
   it("parks with `deferred-busy` when the legacy-serviceName unregister throws - a throwing clear is a FAILED teardown, not best-effort noise to skip past into the fresh label", async () => {
-    // `false` from `setLoginItemSettingsWithGuard` now means the Electron
-    // call THREW, distinct from a clean "nothing to clear". The old
-    // behaviour ("legacy cleanup is best-effort, always continue") let a
-    // still-live legacy registration coexist with a freshly registered
-    // agent label; `retireLegacyLabelRegistrations` now reports the failure
-    // upward and the cycle parks before ever touching the agent label.
+    // A false result from setLoginItemSettingsWithGuard means Electron threw.
+    // A thrown clear can leave the legacy registration live alongside the
+    // new agent, so retirement must stop before touching the agent label.
     setLoginItemSettings.mockImplementationOnce(() => {
       throw new Error("no inert old plist in this bundle");
     });
@@ -653,8 +659,6 @@ describe("registerHostLoginItem", () => {
     await expect(registerHostLoginItem(undefined, null)).resolves.toBe(
       "deferred-busy",
     );
-    // Only the one throwing call — the cycle never reaches the agent-label
-    // unregister/register pair.
     expect(setLoginItemSettings).toHaveBeenCalledTimes(1);
   });
 
@@ -680,12 +684,11 @@ describe("registerHostLoginItem", () => {
   });
 
   it("retries the post-register status read for the BTM-commit lag - a transient `not-registered` immediately followed by `enabled` resolves to `enabled` instead of failing closed", async () => {
-    // unregister read, then 3x transient `not-registered`, then `enabled`.
     // The retry loop must persist until the BTM database has committed.
-    getLoginItemSettings.mockReturnValueOnce({ status: "not-registered" }); // post-unregister
-    getLoginItemSettings.mockReturnValueOnce({ status: "not-registered" }); // initial post-register
-    getLoginItemSettings.mockReturnValueOnce({ status: "not-registered" }); // retry 1
-    getLoginItemSettings.mockReturnValueOnce({ status: "not-registered" }); // retry 2
+    getLoginItemSettings.mockReturnValueOnce({ status: "not-registered" }); // snapshot: primary
+    getLoginItemSettings.mockReturnValueOnce({ status: "not-registered" }); // snapshot: legacy
+    getLoginItemSettings.mockReturnValueOnce({ status: "not-registered" }); // post-clear
+    getLoginItemSettings.mockReturnValueOnce({ status: "not-registered" }); // post-register
     getLoginItemSettings.mockReturnValueOnce({ status: "enabled" }); // committed
 
     await expect(registerHostLoginItem(undefined, null)).resolves.toBe(
@@ -733,17 +736,9 @@ describe("registerHostLoginItem", () => {
   });
 
   it("refuses the cycle with `deferred-busy` when the caller's revalidation guard fails once the cycle is dequeued - no SMAppService mutation runs and the legacy manifest stays intact", async () => {
-    // Proves the fix for the "revalidate the idle gate after acquiring the
-    // lock" finding: a caller's own busy-check can go stale while queued
-    // behind another cycle on the shared registration lock, so the guard is
-    // re-run INSIDE the locked section, immediately before the bootout that
-    // would otherwise kill a host that picked up work while queued.
-    //
-    // The legacy-manifest assertion pins the label-split coupling
-    // invariant: legacy cleanup runs only in a COMMITTED cycle. A deferred
-    // cycle deleting the manifest would leave the still-running legacy
-    // host with no backing file (no auto-restart after crash/reboot)
-    // before any agent registration exists to replace it.
+    // Recheck under the lock before bootout. The host may have picked
+    // up work while queued. Removing its manifest would prevent automatic
+    // restart before a replacement exists.
     writeLegacyCliManifest();
     const revalidate = vi.fn().mockResolvedValue(false);
 
@@ -769,10 +764,7 @@ describe("registerHostLoginItem", () => {
     // Re-checked adjacent to every destructive edge (the top-level entry
     // guard, then once per edge: legacy bootout, legacy clear, primary
     // bootout, primary clear, primary register, pending-revision marker
-    // removal) - not just once at the top. This count is a pre-existing
-    // property of `mutationAllowed` threading, unrelated to this ticket's
-    // guard fix; pinning it exactly rather than `toHaveBeenCalled()` keeps
-    // a future edge that drops its re-check from passing silently.
+    // removal). An exact count catches a missing recheck.
     expect(revalidate).toHaveBeenCalledTimes(7);
     expect(setLoginItemSettings).toHaveBeenCalledTimes(3);
   });
@@ -954,14 +946,8 @@ describe("registerHostLoginItem", () => {
   );
 });
 
-// Acceptance evidence for the <=1.1.6 deadlock fix: a `present` legacy
-// manifest is now migration work the cycle performs, not a park condition.
-// No prior test in this file ever put a manifest on disk AND let the cycle
-// proceed - which is exactly how the regression shipped unnoticed. These
-// cover both directions the ruling promises: the manifest actually gets
-// retired and the cycle reaches primary registration (progress), and every
-// way that retirement can go wrong still fails closed before primary
-// registration (fail-closed).
+// Migration must prove the legacy manifest is gone before registering the
+// primary label, even if removal reported success.
 describe("registerHostLoginItem - legacy manifest retirement (present-manifest deadlock fix)", () => {
   it("progress: a present legacy manifest is actually retired, re-probed absent, and the real post-register status (including requires-approval) propagates", async () => {
     writeLegacyCliManifest();
@@ -974,7 +960,6 @@ describe("registerHostLoginItem - legacy manifest retirement (present-manifest d
     await expect(registerHostLoginItem(undefined, null)).resolves.toBe(
       "requires-approval",
     );
-    // Genuinely removed, not merely "the cycle didn't park".
     expect(existsSync(legacyCliManifestPath())).toBe(false);
     expect(setLoginItemSettings.mock.calls[0]?.[0]).toMatchObject({
       openAtLogin: false,
@@ -1043,13 +1028,8 @@ describe("registerHostLoginItem - legacy manifest retirement (present-manifest d
   });
 
   it("a park BEFORE the first mutation reports `parked`, never the prior primary status and never `deferred-busy`", async () => {
-    // Production change: this guard's refusal — whether it happens before
-    // any edge has run (this case) or mid-cycle after some have already
-    // landed (the fail-closed cases above) — now uniformly reports
-    // "parked", carrying the diagnosing snapshot in the warn log rather than
-    // in the return value itself. The prior behaviour distinguished a
-    // pre-mutation park (truthful prior status) from a post-mutation one
-    // (`deferred-busy`); that distinction is gone from the return value.
+    // The warning records the prior state for diagnosis. Returning it
+    // could make a parked cycle look successful.
     getLoginItemSettings
       .mockReturnValueOnce({ status: "requires-approval" }) // snapshot: primary - disqualifying
       .mockReturnValueOnce({ status: "not-registered" }); // snapshot: legacy
@@ -1069,30 +1049,11 @@ describe("registerHostLoginItem - legacy manifest retirement (present-manifest d
   });
 });
 
-// F7 (round 5 review): 46 tests above and not one of them exercised
-// unregister. That absence is how the defect shipped - register removed the
-// raw `RunAtLoad` plist, unregister only booted out the jobs and cleared the
-// SMAppService records, so a migration machine reported successful
-// deregistration while `~/Library/LaunchAgents/<cli-label>.plist` was still
-// on disk, and launchd started the host again at next login.
-//
-// The fix shares `removeCliLabelManifestProvably` between register and
-// unregister. These tests mirror the register-side "legacy manifest
-// retirement" describe block above one-for-one, from the unregister
-// direction, plus one case (`absent`) that block does not need in the same
-// shape and one (register-side regression) that is the existing 46 tests
-// staying green unmodified.
-//
-// `unregisterHostLoginItemGuarded`'s snapshot/bootout/clear steps consume
-// `revalidateBeforeMutation` in a FIXED, deterministic order under the
-// test's forced non-darwin platform (`bootoutStaleAgent` returns right after
-// its own `mutationAllowed` check once `process.platform !== "darwin"` -
-// confirmed by reading the production source, not assumed): bootout(agent),
-// bootout(legacy), clear(primary), clear(legacy), then - only if the
-// manifest is PRESENT and readable - the manifest removal's own
-// `mutationAllowed` check. A revalidator that returns `true` for the first N
-// calls and `false` after is how the "guard refuses mid-teardown" case below
-// lands exactly on the manifest step rather than anywhere earlier.
+// Bootout and SMAppService clears leave the raw RunAtLoad plist on disk,
+// where it can restart the host at login. Both paths must prove removal.
+// Off Darwin each bootout checks authority before returning. With two
+// clearable labels, the guards run in order for agent and legacy bootouts,
+// primary and legacy clears, then removal of a present, readable manifest.
 describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (register/unregister symmetry)", () => {
   function countingRevalidator(
     trueForFirstNCalls: number,
@@ -1113,8 +1074,6 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
     ).resolves.toBe(true);
 
     expect(existsSync(legacyCliManifestPath())).toBe(false);
-    // Order AND count matter here, not just "was called" - both service
-    // names are cleared, primary first.
     expect(setLoginItemSettings).toHaveBeenCalledTimes(2);
     expect(setLoginItemSettings.mock.calls[0]?.[0]).toMatchObject({
       openAtLogin: false,
@@ -1124,17 +1083,6 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
       openAtLogin: false,
       serviceName: "ai.traycer.host.plist",
     });
-
-    // Ablated (verification-only, never committed): temporarily removed the
-    // `removeCliLabelManifestProvably` call from
-    // `unregisterHostLoginItemUnserialized` (returning `true` unconditionally
-    // right after the two `setLoginItemSettingsWithGuard` clears, matching
-    // the pre-fix behavior exactly). Re-ran this test: it went red on
-    // `existsSync(legacyCliManifestPath()) === false` - the function still
-    // resolved `true`, but the manifest was still on disk, reproducing the
-    // original defect precisely (teardown reported success while the raw
-    // manifest survived). Reverted before committing anything;
-    // `host-login-item.ts` was never touched.
   });
 
   it("`deferred`: the guard refusing mid-teardown (at the manifest step specifically) reports false and does not claim teardown succeeded", async () => {
@@ -1150,11 +1098,8 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
       unregisterHostLoginItemGuarded(countingRevalidator(4), true),
     ).resolves.toBe(false);
 
-    // The earlier edges already ran (this is authority lost MID-teardown,
-    // not at the first guard) - both clears landed...
+    // Even after both clears, a surviving plist makes teardown incomplete.
     expect(setLoginItemSettings).toHaveBeenCalledTimes(2);
-    // ...but the manifest removal itself never ran, so the file survives -
-    // this is exactly why the overall result must be `false` and not `true`.
     expect(existsSync(legacyCliManifestPath())).toBe(true);
   });
 
@@ -1193,13 +1138,8 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
     async () => {
       writeLegacyCliManifest();
       const agentsDir = join(workHome, "Library", "LaunchAgents");
-      // Drops the search bit - `access()` on the known filename fails
-      // EACCES rather than ENOENT, the probe's `unreadable` branch. This is
-      // caught by `canBeginDestructiveRegistration`'s shared snapshot guard
-      // (the same one register's own "unreadable" test exercises above),
-      // before `removeCliLabelManifestProvably` is ever reached - asserting
-      // the OBSERVABLE outcome (parks, nothing ran) rather than which
-      // internal function produced it, per the brief.
+      // Without the search bit, access fails with EACCES instead of ENOENT.
+      // The removal guard rejects that snapshot before any mutation.
       chmodSync(agentsDir, 0o600);
       try {
         getLoginItemSettings
@@ -1264,8 +1204,6 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
       unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(false);
 
-    // Only the one throwing call - the primary clear's failure short-
-    // circuits before the legacy clear is ever attempted.
     expect(setLoginItemSettings).toHaveBeenCalledTimes(1);
     expect(existsSync(legacyCliManifestPath())).toBe(true);
   });
@@ -1286,19 +1224,8 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
     ).resolves.toBe(false);
 
     expect(setLoginItemSettings).toHaveBeenCalledTimes(2);
-    // The manifest removal step never runs - the legacy clear's failure
-    // short-circuits before it, so the raw RunAtLoad manifest survives.
     expect(existsSync(legacyCliManifestPath())).toBe(true);
   });
-
-  // Register-side regression guard (#7 of the brief): all 4 tests in
-  // "registerHostLoginItem - legacy manifest retirement" above are
-  // UNMODIFIED by this change - same fixtures, same assertions, same
-  // expected outcomes. Since both callers now share
-  // `removeCliLabelManifestProvably`, that block passing unchanged in the
-  // same run as everything above IS the register-side regression guard;
-  // splitting it into a separate duplicate test would only assert the same
-  // property twice under a different name.
 });
 
 describe("runLaunchctlBootout", () => {
@@ -1310,11 +1237,8 @@ describe("runLaunchctlBootout", () => {
   // (success / "not loaded" no-op / unexpected failure), and the
   // failure-mode safety net (timeout kill, error event).
   //
-  // Production change A: `runLaunchctlBootout` now resolves `Promise<boolean>`
-  // (previously `Promise<void>`) so `bootoutStaleAgent` can distinguish "BTM
-  // is provably cleared/clean" from "the BTM entry may still be present" -
-  // the register cycle treats the latter as best-effort and proceeds, while
-  // the uninstall teardown treats it as a failed deregistration.
+  // Registration can proceed after an unconfirmed bootout. Uninstall must
+  // fail because BTM may still hold the registration.
 
   it("invokes `/bin/launchctl bootout <target>` (never `--wait`, a usage error on macOS 15) with `stdio: ignore` so output never leaks into the Electron main process", async () => {
     const fake = makeFakeChild();
@@ -1900,7 +1824,6 @@ describe("readParkedRegistrationTakeover", () => {
     getLoginItemSettings
       .mockReturnValueOnce({ status: "not-found" }) // primary
       .mockReturnValueOnce({ status: "not-found" }); // legacy
-    // No `writeLegacyCliManifest()` call: manifest absent.
 
     await expect(readParkedRegistrationTakeover()).resolves.toEqual({
       kind: "takeover",
@@ -2114,7 +2037,7 @@ describe("readParkedRegistrationTakeover", () => {
       kind: "no-takeover",
       reason: "job-indeterminate",
     });
-    // Fails closed on the agent label's read; the CLI label is never probed.
+    // An indeterminate agent result stops takeover before the CLI probe.
     expect(printRunner).toHaveBeenCalledTimes(1);
   });
 
@@ -2176,15 +2099,9 @@ describe("readParkedRegistrationTakeover", () => {
   });
 });
 
-// Ticket packaging-smappservice-activation (issue #287 descriptor-hardening
-// review, Finding 3): a busy/indeterminate `desktop-install-cloud.js`
-// install leaves a `pending-login-item-revision.json` marker (see
-// `host-paths.ts:getHostFsLayout`'s doc comment for the full cross-repo
-// contract) so the ensure fast path can apply the refreshed LaunchAgent
-// registration once the host goes idle. `registerHostLoginItem` must only
-// resolve that marker when the cycle actually lands on `enabled` - any
-// other terminal status (denied approval, SMAppService refusing to
-// register) must leave it in place so a later cycle keeps retrying.
+// When host activity is busy or indeterminate, desktop-install-cloud.js
+// leaves pending-login-item-revision.json for ensure to retry at idle
+// (see getHostFsLayout). Keep the marker until registration is enabled.
 describe("registerHostLoginItem - pending LaunchAgent revision marker", () => {
   it("clears the marker when the register cycle ends enabled", async () => {
     writePendingRevisionMarker();
@@ -2344,7 +2261,6 @@ describe("registerHostLoginItem - launchd job check after an enabled register", 
       "enabled",
     );
 
-    // Exactly two prints: the poll stops at the first loaded answer.
     expect(printRunner).toHaveBeenCalledTimes(2);
     expect(printRunner).toHaveBeenNthCalledWith(
       1,
@@ -2419,7 +2335,6 @@ describe("registerHostLoginItem - launchd job check after an enabled register", 
     async (status) => {
       writePendingRevisionMarker();
       stageRegisterSettlingAs(status);
-      // Would flip the result to `not-registered` if it were ever consulted.
       printRunner.mockImplementation(async () => notFound);
 
       await expect(registerHostLoginItem(undefined, null)).resolves.toBe(
@@ -2448,7 +2363,7 @@ describe("hasPendingLoginItemRevision", () => {
   });
 });
 
-// M-B: `hasUnappliedPendingLoginItemRevision` is the re-cycle gate the
+// `hasUnappliedPendingLoginItemRevision` is the re-cycle gate the
 // HostController actually consults. It differs from the raw existence check
 // above only when a successful apply could not delete its marker (best-effort
 // unlink failed): that lingering marker must read as "already applied" so the
@@ -2578,7 +2493,10 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
     overrideAgentPrintRunnerForTests(async () => agentJobNotFoundPrintResult());
 
     await expect(
-      registerHostLoginItem(undefined, canRefreshHostLoginItem),
+      registerHostLoginItem(
+        undefined,
+        async () => (await probeHostLoginItemRefresh()) === "allowed",
+      ),
     ).resolves.toBe("deferred-busy");
     expect(bootout).not.toHaveBeenCalled();
     expect(setLoginItemSettings).not.toHaveBeenCalled();
@@ -2593,11 +2511,155 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
       target.endsWith(".agent") ? agentJobLoadedPrintResult() : cli,
     );
 
-    await expect(canRefreshHostLoginItem()).resolves.toBe(false);
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("not-refreshable");
     cli = { ...cli, timedOut: true };
-    await expect(canRefreshHostLoginItem()).resolves.toBe(false);
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("not-refreshable");
     cli = agentJobNotFoundPrintResult();
-    await expect(canRefreshHostLoginItem()).resolves.toBe(true);
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("allowed");
+  });
+
+  it("does not refresh an agent job that is loaded but has no process yet", async () => {
+    getLoginItemSettings.mockReturnValue({ status: "enabled" });
+    const loaded = agentJobLoadedPrintResult();
+    overrideAgentPrintRunnerForTests(async (target) =>
+      target.endsWith(".agent")
+        ? {
+            ...loaded,
+            stdout: loaded.stdout
+              .replace("state = running", "state = spawn scheduled")
+              .replace("\tpid = 4242\n", ""),
+          }
+        : agentJobNotFoundPrintResult(),
+    );
+
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("not-refreshable");
+  });
+
+  const unreadable = printDisabledResult(['"ai.traycer.host" => maybe']);
+  it.each([
+    {
+      name: "disabled",
+      listing: printDisabledResult([
+        '\t\t"ai.traycer.host.agent" => enabled',
+        '\t\t"ai.traycer.host" => disabled',
+      ]),
+      verdict: "fallback-disabled",
+    },
+    {
+      name: "enabled, but macOS has the agent's own label disabled",
+      listing: printDisabledResult(['\t\t"ai.traycer.host.agent" => disabled']),
+      verdict: "fallback-disabled",
+    },
+    {
+      name: "in no readable listing",
+      listing: unreadable,
+      verdict: "fallback-unknown",
+    },
+    {
+      name: "in a listing that timed out",
+      listing: { ...printDisabledResult([]), timedOut: true },
+      verdict: "fallback-unknown",
+    },
+    {
+      name: "in a listing launchctl refused",
+      listing: { ...printDisabledResult([]), exitCode: 1 },
+      verdict: "fallback-unknown",
+    },
+  ])(
+    "keeps the running agent through a refresh when the fallback service is $name",
+    async ({ listing, verdict }) => {
+      getLoginItemSettings.mockReturnValue({ status: "enabled" });
+      writePendingRevisionMarker();
+      const bootout = vi.fn((): never => {
+        throw new Error("unexpected bootout");
+      });
+      setBootoutSpawnFnForTests(bootout);
+      overrideAgentPrintRunnerForTests(async (target) =>
+        target.endsWith(".agent")
+          ? agentJobLoadedPrintResult()
+          : agentJobNotFoundPrintResult(),
+      );
+      const domains: string[] = [];
+      overridePrintDisabledRunnerForTests(async (domain) => {
+        domains.push(domain);
+        return listing;
+      });
+
+      await expect(probeHostLoginItemRefresh()).resolves.toBe(verdict);
+      await expect(
+        registerHostLoginItem(
+          undefined,
+          async () => (await probeHostLoginItemRefresh()) === "allowed",
+        ),
+      ).resolves.toBe("deferred-busy");
+      expect(new Set(domains)).toEqual(
+        new Set([`gui/${process.getuid?.() ?? 0}`]),
+      );
+      expect(bootout).not.toHaveBeenCalled();
+      expect(setLoginItemSettings).not.toHaveBeenCalled();
+      expect(await hasPendingLoginItemRevision("production")).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      name: "stops before the agent when the fallback is disabled",
+      disabledAfterFirstBootout: true,
+    },
+    {
+      name: "boots the agent out while the fallback stays enabled",
+      disabledAfterFirstBootout: false,
+    },
+  ])(
+    "rechecks the fallback between bootouts: $name",
+    async ({ disabledAfterFirstBootout }) => {
+      getLoginItemSettings.mockReturnValue({ status: "enabled" });
+      writePendingRevisionMarker();
+      overrideAgentPrintRunnerForTests(async (target) =>
+        target.endsWith(".agent")
+          ? agentJobLoadedPrintResult()
+          : agentJobNotFoundPrintResult(),
+      );
+      const booted: string[] = [];
+      setBootoutSpawnFnForTests((_command, args) => {
+        booted.push(args[1]);
+        if (args[1].endsWith(".agent"))
+          throw new Error("agent bootout reached");
+        if (disabledAfterFirstBootout) {
+          overridePrintDisabledRunnerForTests(async () =>
+            printDisabledResult(['\t\t"ai.traycer.host" => disabled']),
+          );
+        }
+        throw new Error("nothing to boot out");
+      });
+      await registerHostLoginItem(
+        undefined,
+        async () => (await probeHostLoginItemRefresh()) === "allowed",
+      );
+      const uid = process.getuid?.() ?? 0;
+      expect(booted).toEqual(
+        disabledAfterFirstBootout
+          ? [`gui/${uid}/ai.traycer.host`]
+          : [`gui/${uid}/ai.traycer.host`, `gui/${uid}/ai.traycer.host.agent`],
+      );
+    },
+  );
+
+  it("refreshes when only other labels are disabled", async () => {
+    getLoginItemSettings.mockReturnValue({ status: "enabled" });
+    overrideAgentPrintRunnerForTests(async (target) =>
+      target.endsWith(".agent")
+        ? agentJobLoadedPrintResult()
+        : agentJobNotFoundPrintResult(),
+    );
+    overridePrintDisabledRunnerForTests(async () =>
+      printDisabledResult([
+        '\t\t"ai.traycer.host.staging" => disabled',
+        '\t\t"ai.traycer.host" => enabled',
+      ]),
+    );
+
+    await expect(probeHostLoginItemRefresh()).resolves.toBe("allowed");
   });
 
   it("removes a competing CLI manifest when the agent is enabled", async () => {
@@ -2634,8 +2696,8 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
     expect(existsSync(legacyCliManifestPath())).toBe(true);
   });
 
-  // The formerly-ACCEPTED GAP, now closed: an LWCR/EX_CONFIG-wedged agent
-  // reads `enabled` while every spawn dies. On that machine the CLI
+  // An LWCR/EX_CONFIG-wedged agent can
+  // read `enabled` while every spawn dies. On that machine the CLI
   // registration may be the machine's only working host - including one
   // just installed via `service install --takeover` - and deleting it
   // would hand the machine back to a host that cannot run.
@@ -2644,17 +2706,7 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
     writeLegacyCliManifest();
     overrideAgentPrintRunnerForTests(async () => ({
       exitCode: 0,
-      stdout: [
-        "gui/501/ai.traycer.host.agent = {",
-        "\tactive count = 0",
-        "\tpath = (submitted by smd.516)",
-        "\ttype = Submitted",
-        "\tmanaged_by = com.apple.xpc.ServiceManagement",
-        "\tstate = spawn failed",
-        "\tlast exit code = 78",
-        "}",
-        "",
-      ].join("\n"),
+      stdout: submittedFailure,
       stderr: "",
       timedOut: false,
       spawnFailed: false,
@@ -2867,16 +2919,9 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
   });
 });
 
-// Codex #2. `requires-approval` means REGISTERED with the user's toggle off —
-// `pollRegisterStatusUntilSettled` says so in as many words. Removal shared its
-// entry guard with REGISTRATION, which refuses that state for a reason that
-// does not apply to removal: registration boots out and re-registers, so it
-// must refuse any prior state it could not put back. Removal has nothing to
-// put back.
-//
-// The consequence was that a user who had toggled the login item off could
-// never remove it: an explicit deregister parked on exactly the state it exists
-// to clear, and the registration outlived the uninstall.
+// `requires-approval` is a registered item with the user toggle off.
+// Re-registration cannot restore that choice, but explicit removal has
+// nothing to restore and must still clear the item.
 describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
   it("REMOVES a registered-but-disabled (requires-approval) login item", async () => {
     getLoginItemSettings
@@ -2903,13 +2948,9 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
     expect(setLoginItemSettings).toHaveBeenCalled();
   });
 
-  // Reversed direction (production change 3(i)): `not-found`/`not-supported`
-  // no longer refuse removal outright — a status we could read (even one with
-  // nothing to clear) admits the removal, and only that label's own
-  // SMAppService clear leg is skipped as meaningless. The bootouts and the
-  // manifest retirement still run; the OTHER label's clear (here,
-  // `not-registered`, which IS clearable) still fires. Only `null` (unreadable
-  // status) or an unreadable legacy manifest still refuse outright.
+  // Unreadable status or manifest blocks removal. `not-found` and
+  // `not-supported` skip just that label's clear. Both bootouts, the
+  // other clearable label and manifest retirement still apply.
   it("not-found admits removal — its own clear leg is skipped, the other label's still runs", async () => {
     getLoginItemSettings
       .mockReturnValue({ status: "not-registered" })
@@ -2918,8 +2959,6 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
     await expect(
       unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(true);
-    // Only the legacy label's clear ran — the primary leg has nothing to
-    // clear under `not-found` and is skipped, not attempted-and-ignored.
     expect(setLoginItemSettings).toHaveBeenCalledTimes(1);
     expect(setLoginItemSettings.mock.calls[0]?.[0]).toMatchObject({
       openAtLogin: false,
@@ -2943,13 +2982,8 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
   );
 });
 
-// Production change A, items (2) and (3): `bootoutStaleAgent` now
-// distinguishes "ok" from "bootout-failed" by the REAL launchctl exit code
-// (not just the caller's revalidation guard, which the existing
-// "deferred-busy"/"authority-lost" tests above already cover). These
-// blocks exercise that distinction end to end through the production
-// module's `setBootoutSpawnFnForTests` seam: the register cycle's
-// best-effort proceed, and the uninstall teardown's hard failure.
+// Script launchctl exits through the spawn stub to distinguish bootout
+// failure from loss of authority. Only teardown requires bootout success.
 describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl bootout failure (production change A)", () => {
   const originalGetuid = Object.getOwnPropertyDescriptor(process, "getuid");
 
@@ -3005,8 +3039,95 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
     return spawnStub;
   }
 
+  it.each(["agent", "legacy"] as const)(
+    "treats a path-only %s launchd print as unreadable",
+    async (whichLabel) => {
+      const targetLabel =
+        whichLabel === "agent" ? "ai.traycer.host.agent" : "ai.traycer.host";
+      overrideAgentPrintRunnerForTests(async (target) => {
+        if (target.endsWith(`/${targetLabel}`)) {
+          return {
+            exitCode: 0,
+            stdout: "path = /some/job.plist\n",
+            stderr: "",
+            timedOut: false,
+            spawnFailed: false,
+            signal: null,
+          };
+        }
+        return {
+          exitCode: 113,
+          stdout: "",
+          stderr: `Could not find service "${targetLabel}" in domain\n`,
+          timedOut: false,
+          spawnFailed: false,
+          signal: null,
+        };
+      });
+      const targetReader =
+        whichLabel === "agent"
+          ? readHostLaunchdJobTarget
+          : readLegacyHostLaunchdJobTarget;
+      await expect(targetReader()).resolves.toEqual({ kind: "unreadable" });
+    },
+  );
+
+  it.each(submittedJobCases)(
+    "reads a submitted job with %s and %s for Desktop teardown",
+    async (first, second, idle) => {
+      overrideAgentPrintRunnerForTests(async (target) => ({
+        ...agentJobLoadedPrintResult(),
+        stdout: submittedJob(target, first, second),
+      }));
+      await expect(readHostLaunchdJobTarget()).resolves.toEqual({
+        kind: idle ? "absent" : "unreadable",
+      });
+    },
+  );
+
+  it.each([
+    ["submitted spawn failed", "agent", submittedFailure],
+    [
+      "spawn failed",
+      "agent",
+      "gui/501/ai.traycer.host.agent = {\n\tpath = /Applications/Traycer.app/Contents/Library/LaunchAgents/ai.traycer.host.agent.plist\n\tstate = spawn failed\n}\n",
+    ],
+    [
+      "spawnfailed",
+      "legacy",
+      "gui/501/ai.traycer.host = {\n\tpath = /Library/LaunchAgents/ai.traycer.host.plist\n\tstate = spawnfailed\n}\n",
+    ],
+    ["not running", "agent", "state = not running\n"],
+    ["exited", "legacy", "state = exited\n"],
+    ["waiting", "agent", "state = waiting\n"],
+    ["pid zero", "legacy", "pid = 0\n"],
+  ] as const)(
+    "reads proven idle evidence as absent: %s (%s label)",
+    async (_idleName, whichLabel, idleEvidence) => {
+      const targetLabel =
+        whichLabel === "agent" ? "ai.traycer.host.agent" : "ai.traycer.host";
+      overrideAgentPrintRunnerForTests(async (target) => {
+        if (target.endsWith(`/${targetLabel}`)) {
+          return {
+            exitCode: 0,
+            stdout: idleEvidence,
+            stderr: "",
+            timedOut: false,
+            spawnFailed: false,
+            signal: null,
+          };
+        }
+        return agentJobNotFoundPrintResult();
+      });
+      const targetReader =
+        whichLabel === "agent"
+          ? readHostLaunchdJobTarget
+          : readLegacyHostLaunchdJobTarget;
+      await expect(targetReader()).resolves.toEqual({ kind: "absent" });
+    },
+  );
+
   it("register cycle: completes and reaches `enabled` even when both launchctl bootouts fail - best-effort, not a park", async () => {
-    // Every bootout exits 1 => "bootout-failed" at each edge.
     const spawnStub = scriptBootoutExits([1]);
     getLoginItemSettings
       .mockReturnValueOnce({ status: "not-registered" }) // snapshot: primary
@@ -3190,7 +3311,6 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
   });
 
   it("unregister teardown: still returns false when only the LEGACY bootout fails after a successful primary bootout", async () => {
-    // Primary bootout clears (0); legacy bootout fails (1).
     const spawnStub = scriptBootoutExits([0, 1]);
     getLoginItemSettings
       .mockReturnValueOnce({ status: "not-registered" }) // snapshot: primary
@@ -3199,10 +3319,7 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
     await expect(
       unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(false);
-    // The legacy bootout's failure short-circuits before either
-    // SMAppService clear runs.
     expect(setLoginItemSettings).not.toHaveBeenCalled();
-    // Both bootouts ran: primary succeeded, legacy failed.
     expect(spawnStub).toHaveBeenCalledTimes(2);
   });
 
@@ -3255,15 +3372,15 @@ describe("readHostLaunchdJobTarget", () => {
     };
   }
 
-  function jobPrint(fields: readonly string[]): ProbeCommandResult {
+  function jobPrint(
+    target: string,
+    fields: readonly string[],
+  ): ProbeCommandResult {
     return printResult(
       0,
-      [
-        "gui/501/ai.traycer.host.agent = {",
-        ...fields.map((field) => `\t${field}`),
-        "}",
-        "",
-      ].join("\n"),
+      [`${target} = {`, ...fields.map((field) => `\t${field}`), "}", ""].join(
+        "\n",
+      ),
       "",
     );
   }
@@ -3289,10 +3406,11 @@ describe("readHostLaunchdJobTarget", () => {
     ],
     [
       "the job is idle",
-      () => jobPrint(["state = waiting", "path = /some/path"]),
+      (target: string) =>
+        jobPrint(target, ["state = waiting", "path = /some/path"]),
     ],
   ] as const)("is absent when %s", async (_label, print) => {
-    overrideAgentPrintRunnerForTests(async () => print());
+    overrideAgentPrintRunnerForTests(async (target) => print(target));
 
     await expect(readHostLaunchdJobTarget()).resolves.toEqual({
       kind: "absent",
@@ -3316,11 +3434,13 @@ describe("readHostLaunchdJobTarget", () => {
     ],
     [
       "the job runs but launchd printed no pid",
-      async () => jobPrint(["state = running", "path = /some/path"]),
+      async (target: string) =>
+        jobPrint(target, ["state = running", "path = /some/path"]),
     ],
     [
       "the job's pid has no readable start identity",
-      async () => jobPrint(["state = running", `pid = ${await exitedPid()}`]),
+      async (target: string) =>
+        jobPrint(target, ["state = running", `pid = ${await exitedPid()}`]),
     ],
   ] as const)("is unreadable when %s", async (_label, print) => {
     overrideAgentPrintRunnerForTests(print);
@@ -3331,8 +3451,8 @@ describe("readHostLaunchdJobTarget", () => {
   });
 
   it("publishes a running job's pid and start identity", async () => {
-    overrideAgentPrintRunnerForTests(async () =>
-      jobPrint(["state = running", `pid = ${process.pid}`]),
+    overrideAgentPrintRunnerForTests(async (target) =>
+      jobPrint(target, ["state = running", `pid = ${process.pid}`]),
     );
 
     await expect(readHostLaunchdJobTarget()).resolves.toMatchObject({
@@ -3340,5 +3460,22 @@ describe("readHostLaunchdJobTarget", () => {
       pid: process.pid,
       startIdentity: expect.any(String),
     });
+  });
+
+  it("reads the legacy CLI job target independently from the primary agent label", async () => {
+    const uid = process.getuid?.() ?? 0;
+    const cliTarget = `gui/${uid}/ai.traycer.host`;
+    const targets: string[] = [];
+    overrideAgentPrintRunnerForTests(async (target) => {
+      targets.push(target);
+      return jobPrint(target, ["state = running", `pid = ${process.pid}`]);
+    });
+
+    await expect(readLegacyHostLaunchdJobTarget()).resolves.toMatchObject({
+      kind: "published",
+      pid: process.pid,
+      startIdentity: expect.any(String),
+    });
+    expect(targets).toEqual([cliTarget]);
   });
 });

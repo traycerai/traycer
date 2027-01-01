@@ -73,8 +73,6 @@ describe("deriveSpecDeadlineMs", () => {
   });
 
   it("treats a negative or zero rtt as the floor, never below it", () => {
-    // Mutation: dropping `Math.max(rttMs, 0)` - a clock-skewed negative sample
-    // would then SHORTEN every derived window instead of leaving the floor.
     const spec = { floorMs: 8_000, roundTrips: 4 };
 
     expect(deriveSpecDeadlineMs(spec, 0)).toBe(8_000);

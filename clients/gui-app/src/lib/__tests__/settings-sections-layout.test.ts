@@ -1,15 +1,5 @@
-/**
- * Getting started leads the whole list. Appearance is the second
- * Application entry. With Sounds, Diagnostics takes leader digit 9 and
- * Sessions takes 0. Without Sounds, Diagnostics takes 8, Sessions takes 9
- * and Link mobile app takes 0. `layout` is retired and resolves to
- * appearance. Hosts is an Environment page immediately after Environments.
- * Worktrees and host Diagnostics stay in the table but are retired from the
- * offered list. Mobile omits Keybindings and Link mobile app. This suite pins
- * the positions against `visibleSettingsSections()`, the same list the
- * leader-digit dispatcher walks. Vitest runs as a dev build, so that list
- * includes the two dev-only proof pages, which sit after Environment.
- */
+// Use the leader-digit dispatcher's visible sections. Vitest runs a dev
+// build, so the list includes both proof pages after Environment.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setMobileApp } from "@/lib/mobile-app";

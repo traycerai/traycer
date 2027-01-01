@@ -4,11 +4,8 @@ import type {
 } from "@/stores/composer/chat-store";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 
-// A synthesized row whose single segment is a setup-card / forked-chat-link /
-// imported-chat-marker / auto-judge-unattended-denial / auto-judge-notice /
-// bot-exchanges renders that segment
-// directly - its own card and its own find anchor -
-// instead of a normal message body. Both the renderer
+// After rowPaintsNothing excludes hidden rows such as auto-judge-notice,
+// a single special segment gets its own card and find anchor. The renderer
 // (renderSpecialSegment in chat-message.tsx) and the find projection
 // (chatFindUnitsForMessage in chat-find-projection.ts) key off this shape, so it
 // lives in one place to keep them from drifting.

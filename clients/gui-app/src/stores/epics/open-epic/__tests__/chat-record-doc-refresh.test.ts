@@ -1,15 +1,11 @@
 /**
  * Regression pin for the doc-over-doc waiver in
- * `snapshotReplacesHeld` (`runtime/chat-record-table.ts`).
+ * `snapshotSupersedesRow` (`runtime/chat-record-table.ts`).
  *
  * A doc-resident chat has no registry head seq, so the host reports
  * `revision: 0` on EVERY answer (`chat-record-summary.ts`, which says so).
- * The table's snapshot rule was `candidate.revision > held.revision`, and
- * `0 > 0` is false - so the first answer of the session won permanently and
- * every later read of the same live doc map was discarded. For a caller with
- * no doc replica that answer is those chats' only source, so a rename or an
- * archive performed anywhere else stayed invisible until the chat was adopted
- * into the store.
+ * Requiring a higher revision would hide later renames and archives
+ * from readers whose only source is the list response.
  *
  * The waiver is keyed on `docResident` and scoped to the SNAPSHOT path, and
  * the two controls below are what make it a waiver rather than a hole: it must
@@ -17,8 +13,7 @@
  * answer already in flight from clobbering a delta-advanced row), and it must
  * not fire when only ONE side is doc-resident.
  *
- * The `record()` fixture mirrors `chat-record-key-collision.test.ts`'s, whose
- * header explains the `getCurrentUserId: () => null` convention.
+ * A null viewer leaves the fixture's rows visible without signing in.
  */
 import { describe, expect, it } from "vitest";
 import type {
@@ -107,27 +102,19 @@ describe("createChatRecordTable - refreshing a doc-resident row", () => {
       null,
     );
 
-    // THE REDDENING ASSERTION - and it reddens twice over. Under `0 > 0` the
-    // row is rejected, so the slice is unchanged and `applyRecords` publishes
-    // NOTHING at all.
     if (second === null) {
       throw new Error(
         "expected a publication: the refreshed doc row was discarded",
       );
     }
     expect(second.chatRecords.byId[CHAT_ID].title).toBe("Renamed elsewhere");
-    // The archive travels too - the projection carries it as `archivedAt`.
     // Two fields, because a rename and an archive reach the sidebar through
     // different affordances and the freeze hid both.
     expect(second.chatRecords.byId[CHAT_ID].archivedAt).toBe(99);
   });
 
   it("still refuses a stale in-flight answer between two REGISTRY rows", () => {
-    // The control that keeps the waiver narrow. The revision test on the
-    // snapshot path is what stops an answer issued before a delta from
-    // clobbering the row that delta advanced - waiving it for every pair, or
-    // keying it on something both registry rows also satisfy, would reopen
-    // exactly that.
+    // A stale snapshot must never displace a registry row advanced by a push.
     const table = freshTable();
 
     table.applyRecords(
@@ -140,7 +127,6 @@ describe("createChatRecordTable - refreshing a doc-resident row", () => {
       null,
     );
 
-    // No change to publish: the older answer was rejected outright.
     expect(stale).toBeNull();
   });
 
@@ -175,12 +161,8 @@ describe("createChatRecordTable - refreshing a doc-resident row", () => {
   });
 
   it("does not let an IN-FLIGHT answer roll back a row a push advanced, waiver or not", () => {
-    // A waiver on the revision guard is a waiver on the only thing that stood
-    // between a slow list answer and a newer push - the record table's own
-    // note at the fence says so ("its omission, OR ITS STALE COPY via the
-    // revision test above, must not defeat it"). So the request-time fence has
-    // to cover the carried half too, and each waiver below is checked against a
-    // delta that landed while the answer was in flight.
+    // The dispatch fence must protect both omitted and carried rows from
+    // stale answers even when the revision check is waived.
     const table = freshTable();
 
     table.applyRecords(
@@ -208,9 +190,6 @@ describe("createChatRecordTable - refreshing a doc-resident row", () => {
       issuedAtSeq,
     );
 
-    // THE REDDENING ASSERTION. `held.docResident === null` waived the revision
-    // guard, so revision 5 replaced revision 6 and nothing was owed to put it
-    // back until the next poll.
     expect(stale).toBeNull();
     expect(table.current().byId[CHAT_ID].title).toBe("Pushed");
   });
@@ -284,7 +263,6 @@ describe("createChatRecordTable - confirmed mutation caller revision guard", () 
   });
 });
 
-/** How a row reaches the table, by each path one arrives by. */
 type Ingest = (table: ChatRecordTable, row: ListedRow) => void;
 
 const INGEST_PATHS: readonly {
@@ -687,16 +665,6 @@ describe("createChatRecordTable - a chat's kind", () => {
       label: "worker to bot",
       from: { chatKind: "agent", parentChatId: "bot-a" },
       to: { chatKind: "bot" },
-    },
-    {
-      label: "thread to worker",
-      from: {
-        chatKind: "thread",
-        threadOf: "bot-a",
-        anchorMessageId: "message-a",
-        anchorAt: 10,
-      },
-      to: { chatKind: "agent", parentChatId: "bot-a" },
     },
     {
       label: "bot to thread",

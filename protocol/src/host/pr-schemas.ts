@@ -8,7 +8,7 @@
  * PR at a time, keyed by its GitHub base coordinates.
  *
  * `githubHost` is reserved on every shape from v1.0 even though v1 sweeps
- * github.com only (decision #12) - so multi-host support is additive later
+ * github.com only. This makes multi-host support an extension
  * rather than a wire break. `sourceStatus` reflects the outcome of the sweep
  * that produced a frame; `liveness` is a per-PR fact (network eligibility)
  * that persists across sweeps.
@@ -459,7 +459,7 @@ export type PrActivityItem = z.infer<typeof prActivityItemSchema>;
 
 /**
  * `activity` section of a detail frame - the last ~20 comments and reviews,
- * chronological, full bodies (decision #11).
+ * chronological, with full bodies.
  */
 export const prActivitySectionSchema = lazySchema(() =>
   z.object({
@@ -487,7 +487,6 @@ export const prReviewThreadSubjectSchema = lazySchema(() =>
 );
 export type PrReviewThreadSubject = z.infer<typeof prReviewThreadSubjectSchema>;
 
-/** One message in a thread. Threads are replies, so there are usually several. */
 export const prReviewThreadCommentSchema = lazySchema(() =>
   z.object({
     id: z.string(),
@@ -967,10 +966,7 @@ function isCanonicalBase64(value: string): boolean {
  * One summary file WITH the byte-path sidecars - the shape
  * `pr.getLocalDiffSummary@1.0` binds.
  *
- * The `V11` in the name is historical: the sidecars were built on an
- * unreleased 1.1 that the release collapsed into 1.0, so this is now the only
- * line, not the upper half of a pair. There is no sidecar-less peer to project
- * for - `pr.getLocalDiffSummary` had never shipped at all.
+ * The `V11` suffix is historical. There is no separate 1.1 minor.
  *
  * `pathBytes` / `previousPathBytes` are canonical base64
  * ({@link prPathBytesTokenSchema}) of the raw path bytes exactly as git
@@ -1030,9 +1026,7 @@ export type PrGetLocalDiffSummaryResponse = z.infer<
  * schema above, which survives only as the base this extends).
  *
  * EVERY negotiated peer receives these rows, including two rows whose lossy
- * `path` strings collide under distinct `pathBytes`. The host's legacy
- * fold-back-to-lossy-merge BRANCH went with the 1.0 line that needed it, so a
- * client keying rows or its patch map by `path` alone is now the broken case.
+ * `path` strings collide under distinct `pathBytes`. Never key by path alone.
  *
  * Key by a DISCRIMINATED identity - tag the side, then the value: byte-
  * addressed when `pathBytes` is non-null, clean otherwise. Neither half works
@@ -1120,12 +1114,9 @@ export type PrGetLocalFileDiffRequest = z.infer<
  * `pr.getLocalFileDiff@1.0` request: the summary row's byte-path sidecars,
  * echoed verbatim per side (never derived client-side).
  *
- * `null` now carries exactly ONE meaning - "this side's `path` IS the
- * byte-exact UTF-8 path". The 1.0->1.1 bridge that used to manufacture
- * ambiguous `null`s meaning "legacy peer, token unavailable" was deleted with
- * the 1.0 line it bridged from, so the host may read `null` as a positive
- * byte-validity fact rather than an absence. It still resolves both cases to
- * the plain string pathspec today; that is now a choice, not a requirement.
+ * For a present path, a `null` sidecar means its UTF-8 string preserves
+ * the exact bytes. The host uses a literal pathspec for a clean path
+ * and a glob with byte-exact filtering for a non-null sidecar.
  */
 export const prGetLocalFileDiffRequestV11Schema = lazySchema(() =>
   prGetLocalFileDiffRequestSchema.extend({

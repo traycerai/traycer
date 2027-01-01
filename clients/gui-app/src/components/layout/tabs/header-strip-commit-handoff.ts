@@ -29,20 +29,10 @@ import { HEADER_STRIP_SCROLL_TEST_ID } from "./header-strip-geometry";
  *   cancel  the slot does NOT move, so there is nothing to re-base and the
  *           spring-back is untouched.
  *
- * WHY THIS IS A REGISTRY AND NOT A PER-ITEM EFFECT. It was a per-item effect
- * first, and that reached exactly ONE tab per commit: `TabItem` is memoized, so
- * an item whose props did not change never re-rendered, never ran its effect,
- * and never re-based - while its baseline moved anyway. Whether an item is
- * corrected has to depend on whether its BASELINE MOVED, never on whether React
- * happened to re-render it. So the pass is driven from the strip container's
- * layout boundary, which runs after every child's, and it walks every
- * registered item rather than relying on each to correct itself.
- *
- * That is also why nothing here tests opacity or drag direction. The hidden
- * dragged tab is corrected on the same terms as a visible neighbour; a
- * direction is just a sign; unequal widths are just different deltas. A branch
- * on any of those would be a check whose outcome differs across cases that are
- * the same case.
+ * Memoized items can skip their layout effects even when their slots move.
+ * After child effects run, the container checks every rendered frame during
+ * an armed pass, including hidden tabs. Direction and unequal widths affect
+ * the baseline delta, never which items need correction.
  *
  * Baselines are measured with the axis's layout offset (`offsetLeft` or
  * `offsetTop`), never `getBoundingClientRect()`. A layout offset excludes
@@ -97,11 +87,8 @@ export function registerHeaderStripItem(
 }
 
 /**
- * Re-publish an item's element and settle target.
- *
- * Called on EVERY render, because both can change: React can recreate the
- * element, and `jump` cancels the animation in flight so the re-base has to
- * restart one toward the CURRENT target.
+ * Publish every render. React can replace the node, and jumping cancels
+ * the spring, so restarting it needs the current target.
  */
 export function syncHeaderStripItem(input: {
   readonly value: MotionValue<number>;
@@ -201,13 +188,8 @@ export function handoffTransformFor(input: {
 /**
  * What one commit pass did, and - more importantly - what it could not do.
  *
- * `uncorrected` is the audit. A strip item that is in the DOM but not in the
- * registry cannot be re-based, and the first version of this mechanism let that
- * pass in silence: `SplitTabItem` renders its own frame and had not been
- * migrated, so a split group - the widest item in the strip - was exempt from
- * every commit in every direction while the tabs around it were corrected.
- * Reporting it is what turns that from an invisible visual defect into a
- * failing assertion.
+ * `uncorrected` flags frames missing a registration and first layouts
+ * with no seeded position but a nonzero displacement or target.
  */
 export interface HeaderStripHandoffReport {
   readonly rebased: readonly string[];
@@ -293,8 +275,6 @@ export function runHeaderStripCommitHandoff(
     if (id === null) continue;
     const entry = byNode.get(node);
     if (entry === undefined) {
-      // On screen, not participating. Never skip this quietly - that silence is
-      // exactly what hid the split group.
       uncorrected.push(id);
       continue;
     }
@@ -316,8 +296,6 @@ export function runHeaderStripCommitHandoff(
         appliedTransform: entry.value.get(),
       }),
     );
-    // `jump` cancels the in-flight animation, so the settle has to be restarted
-    // explicitly or the item parks at the re-based value.
     animate(entry.value, entry.target, entry.transition);
     rebased.push(id);
   }

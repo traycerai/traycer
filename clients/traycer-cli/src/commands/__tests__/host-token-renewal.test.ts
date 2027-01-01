@@ -82,71 +82,37 @@ import { UnaryDoor } from "./expired-host-token-unary-door";
  * `runLocalStream` are the real ones, on the fake host's doors; authn answers
  * at its HTTP edge.
  *
- * The ordering table, one line per row and the test that pins it:
+ * Renewal ordering:
  *
  *  1  The timer fires and the renewal succeeds: push, and arm again on the new
  *     end.
- *     -> "with the timer firing $firing, pushes the renewed token and arms
- *        again on the new end"
  *  2  The timer fires and the renewal is refused or fails: no push, no new
  *     timer, and no command listener is told.
- *     -> "a renewal authn answers $answer pushes nothing, arms no more, and
- *        does not end the read"
  *  3  The renewal answers after the old end: nothing is pushed to a settled
  *     dial.
- *     -> "pushes nothing to a dial that ended at the old end before authn
- *        answered"
  *  6  The command settles while the timer is armed: no mint and no push after.
- *     -> "clears the armed timer when the command settles: nothing is minted or
- *        pushed after"
  *  9  Another program saved a newer token, which this process has not read: the
  *     timer sends one mint, the write keeps the later-issued of the saved and
  *     the minted token, and that one is pushed and armed on.
- *     -> "after another program's save, mints once, then pushes and arms on the
- *        later-issued token the write keeps: $kept"
  * 11  A timer renewal and a bearer read in the same window: one mint.
- *     -> "shares one mint between the timer's renewal and a bearer read while it
- *        is out"
  * 12  A unary call whose held token ends within the lead: one fresh mint before
  *     the request, which presents the new token; with the mint failing or
  *     unreachable, the request goes on the held token and no gate ends it.
- *     -> "asks once before the request, and the request presents the new token"
- *     -> "sends on the held token when authn answers $answer, and nothing ends
- *        the call"
  * 17  A renewed token that still ends within the lead: one sign-in refresh, one
  *     more mint, no loop.
- *     -> "before a unary call: refreshes the sign-in once, mints once more,
- *        sends on that token, and no later call waits on it"
- *     -> "on an open stream: refreshes the sign-in once, mints once more, and
- *        does not ask again"
  *
  * Which calls wait. The process keeps, for a host process and a person, the
  * held token a call has waited to renew:
  *
  *  S1  The first call on a due token marks it and waits.
- *      -> "asks once before the request, and the request presents the new token"
- *      -> "while a renewal is out, a second call does not wait for it"
  *  S2  A later token is not marked: the first call on it waits, once.
- *      -> "waits again, once, when the token a renewal bought comes within the
- *         lead"
  *  S3  A token still due after a renewal is marked: no call waits on it.
- *      -> "before a unary call: refreshes the sign-in once, ... and no later
- *         call waits on it"
  *  S4  A failed renewal keeps the mark.
- *      -> "in an outage, a second call within the lead sends no mint and does
- *         not wait"
  *  S6  Another person is not affected by the mark.
- *      -> "keeps one person's waited renewal from another person's call in the
- *         same process"
  *  S7  Another program's save changes the token: the first call on the saved
  *      one waits, once. A sign-out is not driven.
- *      -> "waits, once, on a still-due token another program saved after a
- *         waited renewal"
  *  S9  The mark outlives the handle that set it: each call here ends its own.
- *      -> "in an outage, a second call within the lead sends no mint and does
- *         not wait"
  *  S10 The stream's timer is not held back by the mark.
- *      -> "is still renewed by the stream's timer, and the new token pushed"
  */
 
 /** How long before its end a held token is renewed. */
@@ -202,7 +168,7 @@ const askedAuthn: string[] = [];
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => home.path ?? actual.homedir() };
+  return { ...actual, homedir: () => home.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 vi.mock("@traycer/protocol/config/credentials", async (importOriginal) => {
   const actual =

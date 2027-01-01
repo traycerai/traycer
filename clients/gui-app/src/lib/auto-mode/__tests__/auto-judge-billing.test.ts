@@ -459,12 +459,7 @@ describe("autoJudgeTarget", () => {
     ).toEqual({ kind: "unknown" });
   });
 
-  // Finding: under Automatic's fallback, a conversation that itself runs on
-  // the `traycer` harness has NO fallback judge - the host's
-  // `autoJudgeCandidates` excludes a second Traycer candidate, so the person
-  // is asked. `autoJudgeTarget` must recognise `runHarnessId === "traycer"`
-  // under `source: "fallback"` and answer 'none' rather than naming a
-  // traycer judge for a traycer-hosted run.
+  // The host excludes a second Traycer candidate, so the user must decide.
   it("is 'none' under Automatic's fallback when the run itself is on the traycer harness - no second Traycer candidate exists", () => {
     expect(
       autoJudgeTarget({

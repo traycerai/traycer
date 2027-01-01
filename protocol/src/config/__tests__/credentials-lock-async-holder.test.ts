@@ -18,14 +18,8 @@ vi.hoisted(() => {
   vi.resetModules();
 });
 
-// Row 5: these tests pin a contended `acquireCredentialsLock` against a
-// live holder (5a), a stale spent-base marker owned by a live process driven
-// through the mutation store's public `rotate` (5b), and a first,
-// uncontended lock acquisition with a cold own-fingerprint cache (5c) to
-// judging liveness WITHOUT a SYNCHRONOUS `ps -o lstart=` spawn
-// (`execFileSync`, via `queryPidStartFingerprint`). Spying (not stubbing)
-// `execFileSync` keeps real behavior while letting each test count spawns
-// precisely.
+// Wrap the real calls so the tests can count synchronous fingerprint probes
+// without changing how live holders are identified.
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
@@ -48,9 +42,8 @@ function sha256(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
 
-// Row 5a/5b: platform is macOS-shaped (non-Linux, non-win32) production
-// code, which is why the fingerprint probe below is `ps -o lstart=` via
-// `execFileSync` rather than `/proc/<pid>/stat` or `tasklist`.
+// Linux reads `/proc/<pid>/stat`. Other POSIX systems use `ps -o lstart=`.
+// Prewarm our fingerprint for holder checks and test cold acquisition separately.
 describe.skipIf(isWindows)("credentials-lock async holder (row 5)", () => {
   let workDir: string;
 
@@ -92,13 +85,6 @@ describe.skipIf(isWindows)("credentials-lock async holder (row 5)", () => {
       child.kill("SIGKILL");
     });
 
-    // Pins 5a: a contended `acquireCredentialsLock` against a genuinely
-    // alive, positively-identified holder must not spawn `ps` synchronously
-    // on any poll iteration. Today, each contended iteration's
-    // `holderProvablyDead` -> `queryPidStartFingerprint` reads the holder's
-    // fingerprint via a synchronous `ps` spawn, even though `isProcessAlive`
-    // (POSIX `process.kill`, no spawn) already proves the holder alive and
-    // the recorded fingerprint still matches.
     it("never judges its live holder synchronously on any poll iteration", async () => {
       if (child.pid === undefined) {
         throw new Error("real sleep child was spawned without a pid");
@@ -131,8 +117,6 @@ describe.skipIf(isWindows)("credentials-lock async holder (row 5)", () => {
       // The holder is genuinely alive (matching fingerprint) for the whole
       // wait, so acquisition never succeeds.
       expect(result.acquired).toBe(false);
-      // 0 calls during the contended wait: an async holder-liveness check
-      // is what keeps this pinned.
       expect(execFileSync).toHaveBeenCalledTimes(0);
     });
   });
@@ -188,16 +172,6 @@ describe.skipIf(isWindows)("credentials-lock async holder (row 5)", () => {
       };
     }
 
-    // Pins 5b: a fresh spent-base marker naming a genuinely alive,
-    // positively identified process as owner must be judged without a
-    // synchronous `ps` spawn. Driven through `rotate` (the store's public
-    // entry point that reaches `markerOwnerProvablyDead` at
-    // credentials-mutation.ts:882), mirroring the "defers with spend-pending
-    // on a live foreign owner's fresh marker" case in
-    // credentials-mutation.test.ts, but asserting the liveness mechanism
-    // instead of the outcome. Today, `markerOwnerProvablyDead` ->
-    // `queryPidStartFingerprint` spawns `ps` synchronously for the marker's
-    // owner.
     it("never judges a live marker owner synchronously when rotate defers to spend-pending", async () => {
       if (child.pid === undefined) {
         throw new Error("real sleep child was spawned without a pid");
@@ -226,7 +200,6 @@ describe.skipIf(isWindows)("credentials-lock async holder (row 5)", () => {
         continuationRetryMs: 15,
       });
 
-      // Reset right before the measured operation.
       vi.mocked(execFileSync).mockClear();
 
       try {
@@ -241,8 +214,6 @@ describe.skipIf(isWindows)("credentials-lock async holder (row 5)", () => {
         // so rotate defers rather than spending.
         expect(result.outcome).toBe("spend-pending");
         expect(stub.calls()).toBe(0);
-        // 0 calls: an async marker-owner liveness check is what keeps this
-        // pinned.
         expect(execFileSync).toHaveBeenCalledTimes(0);
       } finally {
         store.dispose();
@@ -251,11 +222,6 @@ describe.skipIf(isWindows)("credentials-lock async holder (row 5)", () => {
   });
 
   describe("acquireCredentialsLock - first acquisition's own fingerprint (5c)", () => {
-    // Pins 5c: the very first acquisition in a fresh module instance (a
-    // cold `cachedOwnFingerprint`) must not spawn `ps` synchronously either.
-    // Today, `acquireCredentialsLock` stamps `ownPidStartFingerprint()` at
-    // write time (credentials-lock.ts:101), and with a freshly reset
-    // module-level cache that spawns `ps` synchronously via `execFileSync`.
     it("never spawns synchronously for its own uncontended, cold-cache first acquisition", async () => {
       // Fresh module registry so `cachedOwnFingerprint` starts as `undefined`.
       vi.resetModules();
@@ -263,7 +229,6 @@ describe.skipIf(isWindows)("credentials-lock async holder (row 5)", () => {
 
       const lockPath = join(workDir, "credentials-fresh.lock");
 
-      // Reset right before the measured operation.
       vi.mocked(execFileSync).mockClear();
 
       const result = await freshCredentialsLock.acquireCredentialsLock({
@@ -279,8 +244,6 @@ describe.skipIf(isWindows)("credentials-lock async holder (row 5)", () => {
         await result.handle.release();
       }
 
-      // 0 calls for the first, uncontended acquisition: an async
-      // own-fingerprint read is what keeps this pinned.
       expect(execFileSync).toHaveBeenCalledTimes(0);
     });
   });

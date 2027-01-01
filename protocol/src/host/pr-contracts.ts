@@ -3,11 +3,9 @@
  * and three unaries (the whole-PR local diff, plus its split
  * summary/per-file successor pair).
  *
- * The two streams are plain v1.0 - new top-level registry keys,
- * intersection-negotiated (no `degrade`, no floor/fixture change: `degrade`
- * and `RELEASED_FLOOR_METHOD_NAMES` are unary-only concepts; a peer lacking
- * these methods simply doesn't advertise them). The unaries must each
- * declare `degrade` and stay out of the floor - see their notes.
+ * Peers negotiate streams by intersection. Only unary methods declare
+ * `degrade`. These three use `unsupported` and stay outside
+ * `RELEASED_FLOOR_METHOD_NAMES`.
  */
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -79,11 +77,8 @@ export const prSubscribeDetailV10 = defineStreamRpcContract({
  * from - which the host already knows about, and which is usually sitting at
  * the very commit the PR is showing.
  *
- * Additive, post-v1.0.0 OPTIONAL unary method: a host that predates it lacks
- * the method entirely, the renderer falls back to the GitHub file list it
- * already had, so it rides the optional-capability channel
- * (`degrade: unsupported` in the registry) and stays out of the released floor
- * and baseline surface.
+ * If neither local diff format is supported, the diff tile shows an
+ * unavailable state with a GitHub link when it has the PR URL.
  */
 export const prGetLocalDiffV10 = defineRpcContract({
   method: "pr.getLocalDiff",
@@ -107,10 +102,8 @@ export const prGetLocalDiffV10 = defineRpcContract({
  * is invisible to the client at render time (the negotiated-manifest registry
  * records method NAMES only), and the client-side version projection would
  * silently strip a request-side "no patches" flag against a v1.0 host -
- * turning every summary ask into the full 2MiB monolith, undetectably. A new
- * name rides the optional-capability channel (`degrade: unsupported`), stays
- * out of the released floor/baseline, and fails loudly (`E_HOST_UNSUPPORTED`)
- * so the client can fall back to the monolith on purpose.
+ * turning a summary request into a full 2 MiB response. A distinct method
+ * returns `E_HOST_UNSUPPORTED` so the client can fall back to the full diff.
  */
 export const prGetLocalDiffSummaryV10 = defineRpcContract({
   method: "pr.getLocalDiffSummary",
@@ -123,11 +116,8 @@ export const prGetLocalDiffSummaryV10 = defineRpcContract({
  * `pr.getLocalFileDiff@1.0` - one file's patch from a range
  * `pr.getLocalDiffSummary` resolved, addressed by the summary's OID pair.
  * Mirrors `git.getFileDiff`'s per-file contract (256KiB default budget,
- * `isTruncated`/`truncatedAfterBytes`, `byteBudget: null` = load-full);
- * deliberately single-file rather than batched - the bundle tile fetches one
- * visible row at a time over both transports, and a batch method can sit
- * beside this later exactly as `git.getFileDiffs` sits beside
- * `git.getFileDiff` if relay latency ever demands it.
+ * `isTruncated`/`truncatedAfterBytes`, `byteBudget: null` = load-full). Each
+ * visible file section can request its own patch over either transport.
  *
  * Same optional-method posture as `pr.getLocalDiffSummary` above, and always
  * shipped together with it: a client only reaches for this after a summary

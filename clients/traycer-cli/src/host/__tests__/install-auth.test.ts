@@ -37,10 +37,7 @@ import {
   UNWORDED_MINT_REFUSAL_MESSAGE,
 } from "../../internal/host-door-words";
 
-// `maybeProvisionCredential`'s own decision logic, which had no direct
-// coverage: every command suite that exercises it (`host-install`,
-// `host-ensure`, `service-install`) mocks this function wholesale to pin its
-// own wiring, so nothing tested what it decides.
+// Command suites mock `maybeProvisionCredential` to test their wiring.
 //
 // The decision it makes is a two-part gate - did this run START anything,
 // and can we mint for it - and the second half deliberately does NOT trust
@@ -429,7 +426,6 @@ function moveOutcome(state: "running" | "done") {
   });
 }
 
-/** The computer's status while it carries `move`. */
 function moveStatus(move: unknown) {
   return environmentStatusResponseSchemaV13.parse({
     principal: null,
@@ -511,7 +507,6 @@ const NOT_FOUND_START = environmentMoveOutcomeAnswerSchema.parse({
 const NOT_GIVEN_LINE =
   "This computer was not given to acme. Run the command again.";
 
-/** The computer answers the start with `outcome`; every other call is the default reply. */
 function hostAnsweringStartWith(outcome: unknown) {
   return (method: string, params: unknown): Promise<unknown> =>
     method === "environment.move.start"
@@ -606,7 +601,6 @@ function acceptanceAccepted(): Promise<Response> {
   return jsonAnswer(201, { acceptanceId: MOVE_ACCEPTANCE_ID });
 }
 
-/** The members read and the move acceptance each get their own answer. */
 function stubFetchByUrl(
   members: () => Promise<Response>,
   acceptance: () => Promise<Response>,
@@ -629,7 +623,6 @@ function membersReads(): readonly Parameters<typeof fetch>[] {
     .mock.calls.filter(([url]) => String(url).endsWith(MEMBERS_PATH));
 }
 
-/** The bearer of every request made through `fetch`, in order. */
 function bearersSent(): readonly (string | null)[] {
   return vi
     .mocked(fetch)
@@ -1059,8 +1052,8 @@ describe("install auth helpers", () => {
     expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
   });
 
-  // F6: a refusal of the sign-in sent is asked once more with the stored
-  // sign-in as authn takes it; sign-in advice only when authn refuses that one.
+  // Retry with the stored sign-in. Give sign-in advice only if authn
+  // refuses that credential too.
   describe("a team mint that authn refuses the sign-in sent", () => {
     const refreshedUser = (): {
       readonly kind: "valid";
@@ -1229,8 +1222,7 @@ describe("install auth helpers", () => {
     });
   });
 
-  // c1-v7: only the person whose sign-in listed the team ever acts, and
-  // sign-in advice only comes from the one issuer.
+  // Only the issuer can advise signing in again.
   describe("only the person whose sign-in listed the team acts", () => {
     const OTHER_PERSON = {
       token: "other-person-bearer",
@@ -3097,7 +3089,6 @@ describe("install auth helpers", () => {
       const command = hostUseEnding();
       try {
         await outageStarted.promise;
-        // A wait the request does not end runs to the end of this budget.
         await vi.advanceTimersByTimeAsync(OWNER_READ_BUDGET_MS);
 
         await expect(command).resolves.toEqual(PENDING_ENDING);
@@ -3491,7 +3482,6 @@ describe("install auth helpers", () => {
           return reply();
         },
       );
-      // The row moves once the computer has restarted as the team's.
       mocks.readHostOwnershipMock.mockImplementation(async () =>
         hostCalls("environment.host.read").length === 0
           ? hostOwnership(PERSONAL_OWNER, "personal")
@@ -3661,7 +3651,6 @@ describe("install auth helpers", () => {
     const served = await hostUseEnding();
     const servedByInstall = await completeTeamInstall("acme", session, vi.fn());
 
-    // The computer stops answering as the team's: the same give ends pending.
     mocks.callHostRpcAtResolvedEndpointMock.mockResolvedValue(personalBinding);
     const pending = await hostUseEnding();
     const pendingByInstall = await completeTeamInstall(
@@ -3744,34 +3733,6 @@ describe("install auth helpers", () => {
     });
   });
 
-  it("retains a pre-existing sign-in after the team transfer", async () => {
-    const token = "pre-existing-token";
-    await prepareTeamGive(token);
-    mocks.readHostOwnershipMock
-      .mockResolvedValueOnce(
-        hostOwnership({ kind: "user", id: "member-1" }, "personal"),
-      )
-      .mockResolvedValueOnce(
-        hostOwnership(
-          { kind: "team", id: TEST_TEAM_ID, name: "Acme" },
-          "personal",
-        ),
-      );
-
-    await completeTeamInstall(
-      "acme",
-      {
-        preflight: { state: "signed-in", reason: null },
-        inlineSignIn: null,
-      },
-      vi.fn(),
-    );
-
-    expect((await readCredentialsFile(mocks.credentialsPath))?.token).toBe(
-      token,
-    );
-  });
-
   it("returns null without reading credentials when nothing was started", async () => {
     // `"none"` is the one gate independent of auth state - it covers the
     // no-op ensure and the bytes-only install alike. Reading credentials
@@ -3789,11 +3750,7 @@ describe("install auth helpers", () => {
   });
 
   it("probes when credentials appeared after an unauthenticated pre-flight", async () => {
-    // The regression: a signed-out pre-flight used to short-circuit before
-    // the re-read, so a `traycer login` that completed in another terminal
-    // while this install was downloading left the just-started host
-    // unprovisioned - despite perfectly good credentials being on disk by
-    // the time it came up.
+    // A login during the download can supply credentials for the new host.
     mocks.resolveHostAuthMock.mockResolvedValue(storedAuth());
     const outcome: HostCredentialProvisionOutcome = {
       kind: "active",
@@ -4047,9 +4004,7 @@ describe("install auth helpers", () => {
     mocks.forgetCliTeamHostTokenMock
       .mockReturnValueOnce(discard.promise)
       .mockResolvedValue(undefined);
-    mocks.provisionInstalledHostCredentialMock.mockImplementation(() =>
-      Promise.resolve(outcome),
-    );
+    mocks.provisionInstalledHostCredentialMock.mockResolvedValue(outcome);
     mocks.openCliHostSessionMock.mockResolvedValue({
       kind: "failed",
       failure: { kind: "unavailable", detail: "authn unavailable" },

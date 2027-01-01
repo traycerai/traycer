@@ -11,9 +11,7 @@ import { chatNoun } from "@/lib/display-title";
  * act on. The four remedies really are different: publish from the other
  * device, update this app, open the row you meant, contact support.
  *
- * Copy lives here rather than in the component so it is assertable without
- * rendering - and so the GUI and any future surface cannot describe the same
- * refusal differently.
+ * Centralize copy so surfaces agree and tests need no renderer.
  */
 
 export type CloudChatRefusal = {

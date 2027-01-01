@@ -4,17 +4,12 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sandboxHome } from "../../__tests__/sandbox-home";
 
-// #2267: `registerAgentInsteadOfRestart`'s SMAppService register (the
-// no-launchd-job restart fallback) mints no CLI host-start adoption grant,
-// so the supervisor it eventually starts finds its own admission proof
-// absent and, under a non-Background lifecycle mode with no presence
-// record, PARKS silently. Constructed regression (Linked mode + a forced
-// launch-presence write failure), not a measured report. Full derivation
-// and the real-vs-mocked boundary rationale: integration18/test-fixes.md.
+// In Linked mode a failed presence write leaves the supervisor dependent
+// on the fallback registration's start grant. Without it the host parks.
 
 vi.mock("electron", () => ({
   app: {
-    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
+    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")), // home-use HOME read Electron user data path
     isPackaged: false,
     getAppPath: vi.fn(() => "/tmp"),
     getVersion: vi.fn(() => "9.9.9"),
@@ -119,26 +114,18 @@ import { DEV_DESKTOP_SLOT_ENV } from "../dev-desktop-slot";
 import { HostLifecyclePolicyStore } from "../host-lifecycle-policy";
 import { HostLifecycleService } from "../host-lifecycle-transitions";
 
-// The real CLI lifecycle/adoption modules, imported directly across the
-// package boundary (no package alias exists for this yet - the coordinator's
-// own plan is to move these into shared after this RED lands). Every
-// transitive import they make (protocol config, `@traycer-clients/shared/
-// host-lock/process-identity`, `@traycer-clients/shared/host-update`) is
-// already aliased in this project's vitest config for the desktop suites
-// that use those packages directly.
+// Import the CLI lifecycle and adoption modules across the package boundary.
+// Keep runtime imports of that graph after sandboxHome() so initialization
+// runs under the test home even if a dependency reads HOME on import.
+// The type imports below do not evaluate those modules.
 //
-// VALUE imports of this graph are deliberately NOT static (only the two pure
-// types below are): `store/paths.ts` computes `TRAYCER_HOME`/`HOST_HOME` as
-// MODULE-LEVEL constants from `homedir()` at import time (lines 55-57), once,
-// never re-read. A static top-level import here would evaluate that module
-// before `beforeEach`'s `sandboxHome()` ever runs, caching whatever HOME was
-// ambient at file-load - not this test's sandbox - so every CLI-side
-// admission/consume call would read/write a DIFFERENT directory than the one
-// Desktop's `getHostFsLayout` (computed fresh on every call, no caching)
-// publishes to. That split cannot be told apart from a genuinely absent
-// grant by its symptom alone (soft assertions stuck failing, a real ack-wait
-// timeout) - it must be imported fresh, after the sandbox is in effect, via
-// `vi.resetModules()` + dynamic `import()` inside the `it` body below.
+// store/paths.ts asks for the data root on each call. The default resolver
+// checks the current home before reusing a cached root. CLI admission and
+// Desktop publication must agree on the resulting host directory.
+//
+// A split looks like an absent grant and can cause a real acknowledgement
+// timeout. Reset the module cache and import the CLI modules inside the
+// test, then check both paths before exercising the fallback.
 import type { SupervisorLifecycleGate } from "../../../../../traycer-cli/src/host/lifecycle-admission";
 import type { HostStartAdoptionConsumeResult } from "../../../../../traycer-cli/src/host/host-start-adoption";
 import {
@@ -161,13 +148,8 @@ const ENVIRONMENT = "production" as const;
 // the launched supervisor's `admitSupervisorLifecycle` call to find it.
 const SERVICE_LABEL = smAppServiceAgentLabelId(serviceLabelFor(ENVIRONMENT));
 
-// Gated on the same `readinessGate` the mocked readiness/reachability read:
-// `publishReachableHostSnapshot()` (`host-controller.ts`) only ever calls
-// this AFTER `waitForHostReady` reports ready, so on the current unfixed
-// tree it is never reached at all (the RED there is the readiness timeout
-// itself); the non-null snapshot shape below matches
-// `host-controller.test.ts`'s own `fakeHostLifecycle` success fixture, for
-// the fixed-behavior path where readiness genuinely flips true.
+// Publish a snapshot only after the same admission that enables readiness
+// and reachability, so a parked supervisor cannot look available.
 function fakeHostLifecycle(): HostControllerHostLifecycle {
   return {
     notifyRespawning: () => undefined,
@@ -211,13 +193,8 @@ afterEach(() => {
 
 describe("#2267: registering the login item as a restart fallback must mint a host-start grant (RED)", () => {
   it("registering the fallback mints a desktop grant that the eventual supervisor admits", async () => {
-    // Fresh, post-sandbox import of the whole CLI admission/adoption graph:
-    // `beforeEach` has already run `sandboxHome(workHome)` by this point, so
-    // `store/paths.ts`'s module-level `TRAYCER_HOME`/`HOST_HOME` compute
-    // against THIS test's sandbox rather than whatever HOME was ambient when
-    // this file first loaded. `resetModules()` first, so nothing reuses an
-    // instance a prior test (or the file's own static type-only imports,
-    // which carry no runtime module) already evaluated.
+    // Reset before importing to isolate CLI module state. The sandbox
+    // must already be in place if any dependency reads HOME on import.
     vi.resetModules();
     const { hostHomeDir } =
       await import("../../../../../traycer-cli/src/store/paths");
@@ -235,12 +212,7 @@ describe("#2267: registering the login item as a restart fallback must mint a ho
     // ---- World: packaged macOS, no launchd job, no host serving --------
     const layout = getHostFsLayout(ENVIRONMENT);
 
-    // The explicit split-detector the coordinator asked for, BEFORE anything
-    // that depends on the two sides agreeing: the CLI's own real home
-    // resolver against Desktop's own real layout root, both freshly computed
-    // for this exact test. A future regression here fails immediately and
-    // legibly, instead of manifesting as a `consumed.kind === "absent"` that
-    // is indistinguishable from a genuinely unminted grant.
+    // A directory mismatch looks like an absent grant. Check parity first.
     expect(hostHomeDir(ENVIRONMENT)).toBe(layout.rootDir);
 
     mkdirSync(layout.installDir, { recursive: true });
@@ -348,11 +320,8 @@ describe("#2267: registering the login item as a restart fallback must mint a ho
     // through its acknowledgement, before `recoverIfDown` releases the
     // publisher's capability/lease.
     //
-    // Object-property holders, not bare `let`s: a closure-only-assigned
-    // `let X | null` narrows to `never` at later reads under this file's
-    // tsconfig (the same TS2349 class fixed in integration15's
-    // provider-login-runner.test.ts). A `const` object with optional
-    // properties does not.
+    // TypeScript can narrow a nullable local assigned only in a callback
+    // to never at the later read. Keep the results on an object.
     const captured: {
       consumed?: HostStartAdoptionConsumeResult;
       admission?: SupervisorLifecycleGate;
@@ -397,24 +366,15 @@ describe("#2267: registering the login item as a restart fallback must mint a ho
         },
       );
       captured.admission = admission;
-      // Earn readiness/reachability from the SAME real captured admission,
-      // not a fixture-independent flag: on the current unfixed tree
-      // `admission.kind` is `"park"`, so this stays `false` and the RED
-      // shows up as the actual causal chain (no grant -> parked admission ->
-      // the host never becomes observably ready) rather than a downstream
-      // artifact of a fixture that told readiness "true" while telling
-      // reachability "false".
+      // Drive both probes from the same admission so a parked supervisor
+      // cannot appear ready or reachable through an independent mock.
       readinessGate.admitted = admission.kind === "run";
       return "enabled";
     });
 
     const recovery = await controller.recoverIfDown();
 
-    // Soft assertions FIRST, so all RED evidence - the absent consumption,
-    // the parked admission, and (via the readiness gate above) the
-    // downstream readiness/recovery failure - is retained together rather
-    // than the run stopping at whichever fails first. The hard recovery
-    // assertion below runs regardless, since `expect.soft` never throws.
+    // Report both admission failures and the recovery result together.
     expect.soft(captured.consumed?.kind).toBe("grant");
     expect.soft(captured.admission?.kind).toBe("run");
     expect

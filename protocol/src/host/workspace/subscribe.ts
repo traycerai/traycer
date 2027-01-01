@@ -1,66 +1,33 @@
 /**
- * `workspace.subscribeFileList@1.0` - versioned streaming-RPC contract for
- * live, SINGLE-LEVEL workspace directory listings.
- *
- * Serves the file explorer: one stream per workspace, opened on the workspace
- * root, whose covered set of directories grows and shrinks with the client's expansion
- * state. Every covered directory stays live for as long as the stream is open -
- * the host arms its filesystem watch on subscribe and drops it on close.
+ * The explorer shares a workspace.subscribeFileList stream per client,
+ * host and workspace. Start at the root, follow expansion and release
+ * watches on close.
  *
  * ## Single level, by construction
  *
- * There is deliberately NO depth field anywhere in this contract. A `listing`
- * frame describes exactly ONE directory, one level deep; covering a subtree
- * means naming each of its directories in a `watch` frame. Recursion is
- * structurally impossible rather than policed by a bound the server has to
- * judge.
+ * Each listing replaces one directory's direct children. There is no depth
+ * field. Watch each directory separately to cover a subtree.
  *
  * ## No filtering
  *
- * The server lists everything it can read - ignored files, dotfiles, all of it.
- * `ignored` is a display hint (the client dims those rows), never a filter.
- * Git status badges are NOT carried here; the client overlays them from the
- * existing `git.subscribeStatus` stream so that pipeline stays the one source
- * of truth.
+ * Include readable dotfiles and ignored files. Use ignored only for display
+ * and overlay Git badges from git.subscribeStatus.
  *
  * ## Path conventions
  *
- * Every path on this stream is POSIX-relative to the canonical workspace root:
- * `/`-separated, no leading slash. A directory entry's `path` ends in a slash
- * (`"src/"`).
- *
- * `directoryPath` / `directoryPaths` use that SAME trailing-slash directory
- * form, with `""` naming the workspace root. A directory is identified by
- * exactly the token the client already received as that directory's entry
- * `path`, so an expansion toggle can hand it straight
- * back in a `watch` frame without parsing the string (the renderer treats these
- * paths as opaque tokens). The host canonicalizes what it receives and rejects
- * anything resolving outside the workspace root.
+ * Pass entry paths back unchanged. Use POSIX paths relative to the canonical
+ * root without a leading slash. Directories end in a slash except the root
+ * (empty string). The host canonicalizes paths and rejects escapes.
  *
  * ## Frame semantics
  *
- * Frames are idempotent per directory: a `listing` REPLACES the client's prior
- * state for its `directoryPath` wholesale. There are no granular add/remove
- * events and no cross-frame ordering dependency beyond "latest listing wins",
- * which is what lets the server answer both a coverage-add and a filesystem
- * change with the same frame.
- *
- * Parent coverage is the source of truth for child existence: when a covered
- * directory's refresh shows a previously covered child gone, the server prunes
- * that child *and its covered descendants* via `pruned`. Unwatching a directory
- * likewise implicitly drops its covered descendants, so a client collapsing a
- * subtree only has to name its root.
- *
- * That invariant is ENFORCED, not assumed: a `watch` for a directory whose
- * parent is not covered is refused with `pruned` reason `"error"` (the root
- * `""` is always covered while the stream is open, so covering top-level
- * directories is always legal). A single `watch` frame may name a parent and
- * its descendants together - paths are processed ancestors-first within the
- * frame - but a path whose parent was itself refused is refused with it. A
- * client that only ever expands visible rows satisfies this for free.
- *
- * A directory the server cannot keep serving is pruned, never streamed as an
- * error - the stream survives an unreadable, vanished, or over-budget path.
+ * The latest listing replaces a directory's contents. Process watch paths
+ * ancestors first. Refuse children without a covered parent with pruned
+ * reason "error", even if the parent failed in this batch.
+ * When a child disappears from the full directory read, prune its covered
+ * subtree. Truncating a listing leaves coverage intact. Unwatch also drops
+ * descendants but ignores the root. Missing, unreadable or over-budget
+ * paths are pruned unless the root is lost, which closes the stream.
  *
  * Server frames:
  *
@@ -79,10 +46,8 @@
  *
  * ## Degrade story
  *
- * Brand-new method, deliberately NOT on the released floor (which covers the
- * unary `/rpc` name set) and unknown to every host shipped before it. A client
- * whose subscribe is rejected as an unknown method shows the file explorer as
- * unavailable.
+ * This stream is outside the released unary floor. Show the explorer as
+ * unavailable if the host rejects the method as unknown.
  */
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";

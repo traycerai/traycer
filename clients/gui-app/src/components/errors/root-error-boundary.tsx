@@ -82,7 +82,17 @@ export class RootErrorBoundary extends Component<
   }
 
   private handleReturnToStart = (): void => {
-    returnToStartPage(this.props.router, this.props.hasLocalHost ?? true);
+    const { router } = this.props;
+    // RouterProvider is unmounted, but other history subscribers still exist.
+    // Start the recovery load before the tab bridge can replay the crashed route.
+    const unsubscribe = router.history.subscribe((event) => {
+      void router.load(event);
+    });
+    try {
+      returnToStartPage(router, this.props.hasLocalHost ?? true);
+    } finally {
+      unsubscribe();
+    }
     this.setState({ error: null });
   };
 

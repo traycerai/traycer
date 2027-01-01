@@ -19,7 +19,6 @@ import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsOfStopped } from "@/lib/skill-store/skill-store-call";
 import { useFocusAfterClose } from "./use-focus-after-close";
 
-/** Asks what becomes of a followed repository's skills before it is no longer followed. */
 export function StopFollowingDialog(props: {
   readonly environmentId: string;
   readonly repository: SkillRepository;

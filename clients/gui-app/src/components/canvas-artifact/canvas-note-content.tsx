@@ -18,11 +18,9 @@ import {
   TITLE_TYPE_CLASS,
 } from "./canvas-title-fit";
 /**
- * The band laid over a mark's ink to take the pointer for it, `width` canvas
- * pixels across: a 2-pixel line is too thin to press, and nothing else of the
- * mark's box takes the pointer (see `isInkNote`). The width is measured on the
- * canvas and not in the mark's own drawing, which a resize stretches. The
- * round ends reach an arrow's tip and give a line of no length a spot.
+ * Widen thin strokes for pointer hits. Measure the band in canvas pixels to
+ * avoid stretching the hit area on resize. Round caps cover arrow tips and
+ * zero-length lines.
  */
 function inkGrab(width: number) {
   return {
@@ -445,11 +443,7 @@ export function CanvasNoteContent({
   onGrow,
 }: {
   readonly note: CanvasNote;
-  /**
-   * How wide the band over an ink mark's line that takes the pointer is, in
-   * canvas pixels. Null where a press on the mark does nothing, so that its
-   * line lets the pointer through as the rest of it does.
-   */
+  /** Minimum ink hit width in canvas pixels. Null disables the hit band. */
   readonly inkGrabWidth: number | null;
   readonly viewOnly?: boolean;
   readonly editing?: boolean;

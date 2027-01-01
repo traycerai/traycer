@@ -180,8 +180,7 @@ export function countdownRefusalLabel(
     case "wait":
       return DONT_WAIT_LABEL;
     // A resume is the wait finishing onto the tuple that failed: nothing is
-    // switched, and refusing it stops the wait. "Don't switch" here sat under
-    // "Resuming now…" (seen live).
+    // switched, and refusing it stops the wait.
     case "resume":
       return STOP_WAITING_LABEL;
     case "switch":

@@ -21,25 +21,9 @@ import { readHostTeardownProcesses } from "@traycer-clients/shared/host-lifecycl
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 
-// The supervisor's Linked-mode lifecycle teardown
-// (`createLifecycleTeardownPlatform().withLock`, `update-mutation.ts`
-// ~591-610) takes its lock under admission `lifecycle-teardown-maintenance`.
-// `lifecycleTeardownDisposition` (`clients/shared/host-update/contender.ts`
-// ~1356) admits EVERY `waiting-to-activate` record unconditionally, with no
-// claim/install check at all - unlike `supervisorRelaunchDisposition`
-// (~1458-1487), which judges every later start against that record and
-// REFUSES a `waiting-to-activate` whose claim is missing, whose claim
-// generation disagrees with the installed one, or whose installed version
-// disagrees with the claim or the target. So the teardown can stop a host
-// that nothing can ever start again: it admits parks that the very next
-// start (supervisor relaunch, or `host ensure`) would refuse.
-//
-// The review's ruling: the teardown should admit `waiting-to-activate` only where
-// `supervisorRelaunchDisposition` would. This suite drives the REAL
-// `createLifecycleTeardownPlatform().withLock("production", run)` against a
-// real attempt record on disk, proving today's over-admission (b1-b4, RED)
-// and pinning the shapes that are already correct on both sides of the fix
-// (b5-b8, GREEN guards).
+// For waiting-to-activate, teardown must check the claim, install generation
+// and version just as relaunch does. Otherwise it could stop a host that
+// cannot restart. Exercise the real attempt lock and on-disk record.
 //
 // HOME is redirected to a private temp dir BEFORE anything reads it -
 // `withLock` reaches the real outer attempt lock and `hostHomeDir()`, same
@@ -141,7 +125,9 @@ import type { CliScopedFileLockProbe } from "../../store/cli-lock";
 
 beforeAll(() => {
   expect(osHome.current).not.toBe("");
-  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
+  expect(hostHomeDir("production")).toBe(
+    join(osHome.current, ".traycer", "host"),
+  );
 });
 beforeEach(() => {
   mocks.pid.mockReset().mockResolvedValue(null);
@@ -159,7 +145,9 @@ afterAll(() => {
 
 afterEach(async () => {
   vi.clearAllMocks();
-  await rm(hostHomeDir("production"), { recursive: true, force: true });
+  const host = join(osHome.current, ".traycer", "host");
+  expect(hostHomeDir("production")).toBe(host);
+  await rm(host, { recursive: true, force: true });
 });
 
 const INSTALLED_VERSION = "2.0.0";

@@ -51,7 +51,9 @@ export function archiveVisibilityLabel(
   );
 }
 
-/** One-line "how is this list ordered" summary: field plus a direction arrow. */
+/** The person's own order, where a list has one beside its sorts. */
+export const CUSTOM_ORDERING_LABEL = "Custom";
+
 export function sortSummary(sort: SortMode): string {
   return `${SORT_FIELD_LABELS[sort.field]} ${
     sort.direction === SORT_DIRECTION.Asc ? "↑" : "↓"
@@ -68,14 +70,15 @@ export function sortSummary(sort: SortMode): string {
  * Each detail names its VALUE, never just that it changed: a direction the
  * label omits leaves ascending and descending indistinguishable, and a bare
  * "visibility changed" tells the user something is hidden without saying what,
- * which is the one thing they would act on. `visibilityLabel` is `null` for a
+ * which is the one thing they would act on. `sort` is `null` for a list in its
+ * own order, or one whose order a search fixes. `visibilityLabel` is `null` for a
  * panel showing its default visibility, and for a surface with no visibility
  * control at all.
  */
 export function viewTriggerLabel(args: {
   readonly base: string;
   readonly filterCount: number;
-  readonly sort: SortMode;
+  readonly sort: SortMode | null;
   readonly visibilityLabel: string | null;
 }): string {
   const details: string[] = [];
@@ -84,7 +87,7 @@ export function viewTriggerLabel(args: {
       `${args.filterCount} ${args.filterCount === 1 ? "filter" : "filters"} active`,
     );
   }
-  if (isSortModeActive(args.sort)) {
+  if (args.sort !== null) {
     const direction =
       args.sort.direction === SORT_DIRECTION.Asc ? "ascending" : "descending";
     details.push(

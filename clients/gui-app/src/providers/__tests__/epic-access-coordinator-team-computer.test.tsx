@@ -141,7 +141,6 @@ function signIn(userId: string): void {
     );
 }
 
-/** Traycer cloud, answering the read of the task with `answer`. */
 function installCloud(
   answer: () => Promise<TaskContextResult>,
   refuseFirstList: boolean,
@@ -194,7 +193,6 @@ function installCloud(
   return asked;
 }
 
-/** Opens the task on the computer owned by `owner`. */
 function openTask(owner: HostOwnerPrincipal): OpenEpicStoreHandle {
   mocks.computer.current = { ...localEntry, hostId: COMPUTER_ID, owner };
   const handle = openStoreForTestAtHost(
@@ -231,7 +229,6 @@ function openTask(owner: HostOwnerPrincipal): OpenEpicStoreHandle {
   return handle;
 }
 
-/** The open task's session reports `signal`, and its tab closes. */
 async function closes(
   handle: OpenEpicStoreHandle,
   signal: Partial<OpenEpicState>,
@@ -242,7 +239,6 @@ async function closes(
   );
 }
 
-/** An open task the computer owned by `owner` serves, then closes. */
 async function computerRefuses(owner: HostOwnerPrincipal): Promise<void> {
   const handle = openTask(owner);
   render(

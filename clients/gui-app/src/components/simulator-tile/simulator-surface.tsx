@@ -88,7 +88,7 @@ export function SimulatorSurface(props: {
     [sink],
   );
 
-  const pointerActive = useRef(false);
+  const activePointerId = useRef<number | null>(null);
   const sendTouch = (
     phase: SimulatorTouchPhase,
     event: ReactPointerEvent<HTMLElement>,
@@ -102,8 +102,8 @@ export function SimulatorSurface(props: {
     controller?.sendTouch(phase, point);
   };
   const endTouch = (event: ReactPointerEvent<HTMLElement>): void => {
-    if (!pointerActive.current) return;
-    pointerActive.current = false;
+    if (event.pointerId !== activePointerId.current) return;
+    activePointerId.current = null;
     sendTouch("end", event);
   };
 
@@ -147,17 +147,19 @@ export function SimulatorSurface(props: {
         onKeyDown={(event) => onKey(event, "down")}
         onKeyUp={(event) => onKey(event, "up")}
         onPointerDown={(event) => {
+          if (activePointerId.current !== null) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           event.currentTarget.focus();
-          pointerActive.current = true;
+          activePointerId.current = event.pointerId;
           sendTouch("begin", event);
         }}
         onPointerMove={(event) => {
-          if (!pointerActive.current) return;
+          if (event.pointerId !== activePointerId.current) return;
           sendTouch("move", event);
         }}
         onPointerUp={endTouch}
         onPointerCancel={endTouch}
+        onLostPointerCapture={endTouch}
       >
         <canvas
           ref={attachCanvas}

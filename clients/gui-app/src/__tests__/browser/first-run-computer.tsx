@@ -40,8 +40,7 @@ import { createPageQueryClient } from "./page-query-client";
 import { settingsHostHandlers } from "./settings-modal-handlers";
 
 /**
- * A computer with every agent there is, eight of them installed, and sixty
- * earlier sessions, for the setup to read.
+ * Setup scans installed agents and their earlier sessions.
  */
 const HOST_ID = "first-run-fixture";
 const HOUR = 60 * 60 * 1000;

@@ -1,5 +1,5 @@
 /**
- * A live chat body mounted for one tile occurrence, as the #4406 chip, route and
+ * A live chat body mounted for one tile occurrence, as the chip, route and
  * focus tests need it: a real session registered at the tile's address, its
  * baseline committed on an open connection, the serving lease ready, and the
  * real `useChatTileLiveSurface` publishing what the body shows.

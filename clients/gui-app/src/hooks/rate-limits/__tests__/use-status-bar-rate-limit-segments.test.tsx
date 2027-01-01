@@ -623,12 +623,7 @@ describe("useStatusBarRateLimitSegments", () => {
       expect(segment.tightest?.windowKey).toBe("codex:secondary");
     });
 
-    // The two cases this used to cover - a union of the automatic entry with a
-    // pick, and the tightest being drawn once when it is also picked - were
-    // both about a selection that said `automatic: true` AND named a window.
-    // That selection no longer exists: an empty pick list IS Automatic,
-    // so there is one list to draw and no union to de-duplicate. What
-    // survives of the pair is the ORDER claim, which is the filter's own.
+    // An empty pick list means Automatic, so there is no union to deduplicate.
     it("draws explicit picks in catalog order rather than pick order", () => {
       codexSelection({ limitKeys: ["codex:secondary", "codex:primary"] });
 
@@ -1665,12 +1660,10 @@ describe("useStatusBarRateLimitSegments", () => {
       expect(segments.map((segment) => segment.tightest?.usedPercent)).toEqual([
         70, 10,
       ]);
-      // Each carries the profile's own identity mark, the ambient row's too.
       expect(segments.map((segment) => segment.account?.label)).toEqual([
         "work",
         "Terminal",
       ]);
-      // And each is its own query, mount target and refresh target.
       expect(mocks.batches[0].requests).toEqual([
         { providerId: "codex", profileId: "work" },
         { providerId: "codex", profileId: null },
@@ -1779,13 +1772,11 @@ describe("useStatusBarRateLimitSegments", () => {
         RETRY_HOST_ID,
       );
 
-      // The split happened: one target per http batch.
       expect(
         mocks.batches
           .filter((batch) => batch.requests.length === 1)
           .map((batch) => batch.requests[0].profileId),
       ).toEqual(["second", "first"]);
-      // And the strip still draws them as resolved.
       expect(segmentIdentities(result.current.cluster)).toEqual([
         ["opencode", "first"],
         ["opencode", "second"],

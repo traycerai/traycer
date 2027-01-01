@@ -145,7 +145,6 @@ describe("swapping a moved task's tabs", () => {
     ]);
     expect(chatTiles(second)).toEqual(["chat-a@host-box"]);
     expect(chatTiles(other)).toEqual(["chat-a@host-laptop"]);
-    // A second pass finds nothing left on the old computers.
     expect(
       swapMovedTaskTabs({
         epicId: "task-1",
@@ -649,7 +648,6 @@ describe("swapping a moved task's tabs", () => {
     warmChatSession("chat-a", "host-b");
     const registry = __getChatSessionRegistryForTests();
 
-    // Verified Continue Here to host-c at epoch 2.
     const continued = new Map([["chat-a", record("host-c", "env-acme", 2)]]);
     expect(
       swapMovedTaskTabs({
@@ -1109,7 +1107,6 @@ describe("swapping a moved task's tabs", () => {
     openChat(tab, "chat-a", "host-a");
     const empty = new Map<string, MovedChatRecordPlacement>();
 
-    // First unverified fallback swaps A -> B.
     expect(
       swapMovedTaskTabs({
         epicId: "task-1",

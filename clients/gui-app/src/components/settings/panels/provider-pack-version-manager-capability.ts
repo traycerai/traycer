@@ -10,12 +10,8 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
  * download into, or can download into but not switch to, is not a degraded
  * version manager, it is a broken one.
  *
- * The handshake negotiates support PER METHOD, so one member cannot stand in
- * for the other three. It used to: the panel gated on `usePackVersion` alone,
- * reasoning that a host either has the whole surface or none of it. That holds
- * for the hosts that exist today, but nothing enforces it - a host advertising
- * a strict subset would light up controls whose calls deterministically return
- * unsupported-method.
+ * The handshake negotiates each method independently. Check all four
+ * so a partial implementation cannot enable unsupported actions.
  *
  * NOT every optional method the panel calls, and the difference matters.
  * `providers.refreshPackDiscovery` is a deliberate NON-MEMBER: it backs one

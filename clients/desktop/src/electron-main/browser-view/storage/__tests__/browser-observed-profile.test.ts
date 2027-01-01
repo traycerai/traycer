@@ -43,11 +43,7 @@ vi.mock("../../../app/logger", () => ({
   // it off with `mockReturnValueOnce`.
   isDebugEnabled: vi.fn(() => true),
   log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
-  // The real one, near enough for these assertions: what matters is that the
-  // trace passes its fields through a truncating redactor at all. Wrapped in
-  // `vi.fn` (identical behaviour) so the S2 gate tests can prove the decision
-  // batch's OWN sanitize calls are skipped, not merely that the final log line
-  // never lands.
+  // The identity spy detects formatting work even if no log is emitted.
   sanitizeLogFields: vi.fn((fields: Record<string, unknown>) => fields),
   describeLogError: (error: unknown) => String(error),
 }));

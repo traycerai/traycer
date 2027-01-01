@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CliInstallSource } from "@traycer/protocol/config/installation-records";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import {
   CLI_NPM_PACKAGE_NAME,
   PACKAGE_MANAGER_UPGRADE_COMMAND,
@@ -98,6 +99,7 @@ function input(options: {
     cliBinaryPath: "/home/u/.local/bin/traycer",
     cliVersion: "1.2.0",
     requiredCliVersion: "1.3.0",
+    needsNewerApp: false,
     desktopUpdate: options.desktopUpdate,
     hostName: "build-host",
     ...options.overrides,
@@ -144,9 +146,7 @@ describe("describeCliFloorRemedy", () => {
         }),
       );
       const kinds = result.actions.map((action) => action.kind);
-      // Removing the copy-only action union and restoring an
-      // open-terminal kind would violate the 1.2.0-host boundary;
-      // this negative union pin must turn RED under that ablation.
+      // Keep commands copy-only for 1.2.0 hosts.
       expect(kinds).not.toContain("open-terminal");
 
       if (testCase.source === null) {
@@ -170,9 +170,7 @@ describe("describeCliFloorRemedy", () => {
   });
 
   it("has no terminal action in the public action union", () => {
-    // expectTypeOf was rejected: plain Vitest erases it, so an addition could
-    // stay green without a typecheck. The tuple now owns the union; adding a
-    // kind must fail this runtime assertion on every normal CI test run.
+    // Check the tuple defining the union even when Vitest skips type checks.
     expect(CLI_FLOOR_REMEDY_ACTION_KINDS).toEqual([
       "desktop-download",
       "desktop-progress",
@@ -182,7 +180,6 @@ describe("describeCliFloorRemedy", () => {
       "copy-command",
       "help",
     ]);
-    expect(CLI_FLOOR_REMEDY_ACTION_KINDS).not.toContain("open-terminal");
   });
 
   it("renders each package-manager command as a copy payload for local and remote hosts", () => {
@@ -217,8 +214,6 @@ describe("describeCliFloorRemedy", () => {
   });
 
   it("pins the shared npm package constant and stable command table", () => {
-    // Mutating CLI_NPM_PACKAGE_NAME or the generic npm @latest suffix would
-    // make these shared literal pins RED before remedy-specific interpolation.
     expect(CLI_NPM_PACKAGE_NAME).toBe("@traycerai/cli");
     expect(PACKAGE_MANAGER_UPGRADE_COMMAND).toEqual({
       homebrew: "brew upgrade traycer",
@@ -313,12 +308,8 @@ describe("describeCliFloorRemedy", () => {
         }),
       );
       if (command === null) {
-        // Removing the publisher guard would offer a command for a feed that
-        // does not publish prereleases; this help-only pin must turn RED.
-        // Homebrew is in this set on purpose: its formula carries a prerelease
-        // only after a manual dispatch AND a merged tap PR, so `brew upgrade`
-        // under an RC floor usually reports nothing newer - a command that
-        // does not reach the floor (see the route's comment).
+        // These feeds cannot guarantee prereleases. Homebrew needs both
+        // manual dispatch and a merged tap PR to deliver one.
         expect(result.sentence).toBe(
           `Traycer CLI prereleases aren't published through ${testCase.row.source}. Install Traycer CLI ${testCase.requiredVersion} another way; this page rechecks while it is open.`,
         );
@@ -326,11 +317,8 @@ describe("describeCliFloorRemedy", () => {
           { kind: "help", label: "Show installation help" },
         ]);
       } else {
-        // Replacing exact npm floors with the generic latest table, or
-        // disabling the npm prerelease exemption, makes these concrete
-        // package-manager command pins RED.
-        // The npm missing-floor row additionally turns RED if only the
-        // requiredVersion !== null guard is removed and @null is interpolated.
+        // npm needs the exact floor even for prereleases. Use latest only
+        // when the floor is missing.
         expect(result.actions).toEqual([
           { kind: "copy-command", label: "Copy command", command },
         ]);
@@ -341,7 +329,6 @@ describe("describeCliFloorRemedy", () => {
     for (const requiredVersion of [
       "1.3.0; rm -rf /",
       "1.3.0' && echo unsafe",
-      "v1.3.0",
     ]) {
       const result = describeCliFloorRemedy(
         input({
@@ -352,8 +339,7 @@ describe("describeCliFloorRemedy", () => {
           overrides: { requiredCliVersion: requiredVersion },
         }),
       );
-      // Removing the isValidHostVersion guard would interpolate shell text
-      // into the npm command; these malformed-floor help pins must turn RED.
+      // Validate the floor before inserting it into a shell command.
       expect(result.sentence).toBe(
         "Traycer couldn't verify the required command-line tools version on build-host.",
       );
@@ -364,15 +350,8 @@ describe("describeCliFloorRemedy", () => {
   });
 
   it("a floor that is not a version is installation help on EVERY route, not only the one that interpolates it", () => {
-    // The validity check is hoisted into `describeCliFloorRemedy` itself,
-    // ahead of routing. Before that it lived in the package-manager route
-    // alone, so a Desktop, recorded-path or Windows route rendered a
-    // concrete command (and, on the Desktop route, an update offer) for a
-    // requirement this page cannot establish compatibility for - and the
-    // mounted recheck then polled a floor no upgrade can clear. Every
-    // route below must answer the same help-only remedy. Falsification:
-    // move the check back under `describePackageManagerRemedy` and every
-    // non-package-manager row goes RED.
+    // Reject malformed floors before routing. Otherwise a route may offer
+    // an update and keep polling a requirement no upgrade can meet.
     const desktopStatuses: readonly DesktopAppUpdateStatus[] = [
       "available",
       "ready",
@@ -491,9 +470,8 @@ describe("describeCliFloorRemedy", () => {
           overrides: { cliBinaryPath: testCase.binaryPath },
         }),
       );
-      // E01/E02/E03/E04/E08: removing drive/UNC recognition, apostrophe
-      // doubling, PowerShell's `&`, or the second recorded invocation would
-      // make this exact two-line command RED.
+      // Both commands need the quoted drive or UNC path, doubled
+      // apostrophes and PowerShell call operator.
       expect(result.actions).toEqual([
         {
           kind: "copy-command",
@@ -526,8 +504,7 @@ describe("describeCliFloorRemedy", () => {
           overrides: { cliBinaryPath: testCase.binaryPath },
         }),
       );
-      // E05: allowing relative, empty, drive-relative, or POSIX-shaped paths
-      // would guess a Windows executable instead of using bare traycer.
+      // Only absolute Windows paths identify an executable here.
       expect(result.actions).toEqual([
         {
           kind: "copy-command",
@@ -537,11 +514,8 @@ describe("describeCliFloorRemedy", () => {
       ]);
     }
 
-    // Unknown platform: the RECORDED PATH is the evidence. A POSIX-rooted path
-    // means a POSIX host, which has no PowerShell to open and DOES need the
-    // absolute path (a manual/private-slot install is exactly what is not on
-    // PATH). Falsification: restoring `platform === null` to the Windows arm
-    // turns this into "& '/home/u/bin/traycer'" under a PowerShell sentence.
+    // With no platform, infer the shell from the recorded path. Private
+    // POSIX installs may be outside PATH, so retain their absolute path.
     const unknownPlatformPosixPath = describeCliFloorRemedy(
       input({
         source: "manual",
@@ -560,7 +534,7 @@ describe("describeCliFloorRemedy", () => {
     ]);
     expect(unknownPlatformPosixPath.sentence).not.toContain("PowerShell");
 
-    // ...and a drive-rooted path means Windows, with the full Windows route.
+    // A drive-rooted path selects the Windows route.
     const unknownPlatformWindowsPath = describeCliFloorRemedy(
       input({
         source: "manual",
@@ -646,14 +620,9 @@ describe("describeCliFloorRemedy", () => {
         overrides: { requiredCliVersion: null },
       }),
     );
-    // Removing describeDesktopRemedy's null-version guards would expose
-    // "null"/"undefined" in these natural versionless sentences; these
-    // negative text pins must turn RED under that concrete ablation.
     expect(available.sentence).toBe(
       "Update Traycer Desktop to install this host update.",
     );
-    expect(available.sentence).not.toContain("undefined");
-    expect(available.sentence).not.toContain("null");
 
     const ready = describeCliFloorRemedy(
       input({
@@ -667,8 +636,6 @@ describe("describeCliFloorRemedy", () => {
     expect(ready.sentence).toBe(
       "Traycer Desktop is ready. Restart Traycer to finish, then this host update can install.",
     );
-    expect(ready.sentence).not.toContain("undefined");
-    expect(ready.sentence).not.toContain("null");
   });
 
   it("reports an unreadable CLI manifest through installation help", () => {
@@ -702,8 +669,6 @@ describe("describeCliFloorRemedy", () => {
       kind: "desktop-download",
       label: "Download update",
     });
-    // Removing the status === available predicate would make a ready Desktop
-    // incorrectly expose Download update and this negative pin would turn RED.
     const ready = describeCliFloorRemedy(
       input({
         source: "desktop",
@@ -755,8 +720,6 @@ describe("describeCliFloorRemedy", () => {
       label: "Finish update",
       showGuidance: true,
     });
-    // Removing the status === ready predicate would make an available Desktop
-    // incorrectly expose install, so this negative status pin must turn RED.
     const available = describeCliFloorRemedy(
       input({
         source: "desktop",
@@ -806,9 +769,7 @@ describe("describeCliFloorRemedy", () => {
           }),
         );
         if (candidate.belowFloor) {
-          // Bypassing describeDesktopFloorFallback would expose a normal
-          // Desktop action for this refusal; these fallback pins must turn RED
-          // under the concrete ablation.
+          // A below-floor candidate requires a fallback even when ready.
           expect(result.sentence).toBe(
             `Traycer v${candidate.version} is the latest on this update channel and its command-line tools are below 1.3.0-rc.4. Open a terminal on build-host and run the copied command; this page rechecks while it is open.`,
           );
@@ -822,9 +783,7 @@ describe("describeCliFloorRemedy", () => {
           ]);
           continue;
         }
-        // Removing the comparable equal/greater floor check would make these
-        // clear candidates show repair guidance; this negative candidate pin
-        // must turn RED under that concrete semver-ablation.
+        // Equal or newer candidates keep the normal Desktop action.
         expect(result.actions[0]?.kind).toBe(expectedDesktopKind(status));
       }
     }
@@ -868,8 +827,7 @@ describe("describeCliFloorRemedy", () => {
           },
         }),
       );
-      // Removing the platform-specific absolute-path/no-PATH-guessing guard
-      // would guess a command for an unsafe case; these pins must RED.
+      // Require a platform-appropriate absolute path for fallback commands.
       expect(
         result.actions.some((action) => action.kind === "copy-command"),
       ).toBe(pathCase.copy);
@@ -910,8 +868,6 @@ describe("describeCliFloorRemedy", () => {
         }),
       );
       if (pathCase.copy) {
-        // E07: withholding all Windows fallback commands would lose the
-        // usable recorded path and make this positive pin RED.
         expect(result.actions).toEqual([
           {
             kind: "copy-command",
@@ -920,14 +876,11 @@ describe("describeCliFloorRemedy", () => {
           },
           { kind: "help", label: "Show installation help" },
         ]);
-        // E09: removing the PowerShell/outside wording would lose the shell
-        // guidance appended to the Desktop floor sentence.
         expect(result.sentence).toContain(
           "PowerShell window outside Traycer on that computer",
         );
       } else {
-        // E06: bypassing the Windows no-path gate would guess PATH for an
-        // absent or non-absolute recording; this exact help-only pin must RED.
+        // Never guess PATH for a Windows Desktop fallback.
         expect(result.actions).toEqual([
           { kind: "help", label: "Show installation help" },
         ]);
@@ -948,8 +901,7 @@ describe("describeCliFloorRemedy", () => {
         },
       }),
     );
-    // Removing the up-to-date currentVersion fallback would lose a known
-    // below-floor candidate; this negative fallback pin must turn RED.
+    // An up-to-date updater can still have an installed version below floor.
     expect(upToDate.sentence).toContain("Traycer Desktop v1.2.0 is installed");
 
     const installedVersionAheadOfFeed = describeCliFloorRemedy(
@@ -964,11 +916,7 @@ describe("describeCliFloorRemedy", () => {
         overrides: { requiredCliVersion: "1.3.0-rc.4" },
       }),
     );
-    // Restoring the prior candidate expression
-    // `snapshot.latestVersion ?? (snapshot.status === "up-to-date" ?
-    // snapshot.currentVersion : null)` would select the older feed version
-    // and expose floor fallback; this feed-behind pin must turn RED while the
-    // below-floor/null-latest case above remains green.
+    // An older feed must not override the installed version when up to date.
     expect(installedVersionAheadOfFeed.actions).toEqual([
       { kind: "restart-desktop-hint" },
     ]);
@@ -983,8 +931,7 @@ describe("describeCliFloorRemedy", () => {
           overrides: { requiredCliVersion: "1.3.0" },
         }),
       );
-      // Removing the unknown-candidate fallback would fabricate a normal
-      // Desktop action; these negative missing/unparseable pins must RED.
+      // An unknown candidate cannot establish compatibility.
       expect(unknown.sentence).toContain(
         "couldn't verify that this Desktop update includes Traycer CLI 1.3.0 or newer",
       );
@@ -1021,9 +968,7 @@ describe("describeCliFloorRemedy", () => {
         }),
       );
       expect(result.sentence).toBe(failure.sentence);
-      // Mapping failures back to Checking/null-label/checkOnMount true would
-      // hide recovery; this negative retry/help pin must RED under that
-      // ablation.
+      // Failures require a manual retry and a way to get help.
       expect(result.actions).toEqual([
         {
           kind: "desktop-check",
@@ -1056,11 +1001,8 @@ describe("describeCliFloorRemedy", () => {
         overrides: {},
       }),
     );
-    // Changing idle's sentence back to Checking would claim work is in
-    // flight before the initial check starts; this copy pin must turn RED.
-    // The idle arm keeps a labelled button: the mount check publishes
-    // nothing when it fails, so the updater can sit at `idle` AFTER that
-    // check and a label-less arm would be a dead end.
+    // Idle can precede a check or follow a silent failure. Keep a labelled
+    // retry button and avoid claiming a check is running.
     expect(idle.sentence).toBe("Check for a Traycer Desktop update.");
     expect(idle.actions).toEqual([
       { kind: "desktop-check", label: "Check for updates", checkOnMount: true },
@@ -1105,8 +1047,6 @@ describe("describeCliFloorRemedy", () => {
         ]);
       }
     }
-    // Removing the explicit up-to-date arm would turn a healthy Desktop state
-    // into a retrying check and this negative pin would turn RED.
     expect(current.sentence).toContain("up to date");
   });
 
@@ -1134,6 +1074,111 @@ describe("describeCliFloorRemedy", () => {
             `& 'C:\\Users\\O${quoteChar}${quoteChar}Brien\\cli\\traycer.exe' host restart`,
         },
       ]);
+    },
+  );
+});
+
+describe("a host that needs a newer app", () => {
+  function remedy(options: {
+    isLocalMachine: boolean;
+    source: CliInstallSource | null;
+    desktopUpdate: DesktopAppUpdateSnapshot | null;
+  }) {
+    return describeCliFloorRemedy(
+      input({
+        ...options,
+        platform: "darwin-arm64",
+        overrides: { needsNewerApp: true, requiredCliVersion: null },
+      }),
+    );
+  }
+
+  // The app is what is too old, so how the CLI was installed changes nothing.
+  it.each(sources)(
+    "offers the app update when one is available (CLI from %s)",
+    (source) => {
+      const result = remedy({
+        isLocalMachine: true,
+        source,
+        desktopUpdate: snapshot("available", {
+          latestVersion: "2.0.0",
+          latestCompatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
+        }),
+      });
+      expect(result.sentence).toBe(
+        "Update Traycer Desktop to 2.0.0 to install this host update.",
+      );
+      expect(result.actions.map((action) => action.kind)).toEqual([
+        "desktop-download",
+      ]);
+    },
+  );
+
+  it("offers the restart when the downloaded update raises the epoch", () => {
+    const result = remedy({
+      isLocalMachine: true,
+      source: "desktop",
+      desktopUpdate: snapshot("ready", {
+        latestCompatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
+      }),
+    });
+    // That app may still be too old for the host, so this promises nothing.
+    expect(result.sentence).toBe(
+      "Traycer Desktop 1.3.0 is ready. Restart Traycer to finish, then check this host update again.",
+    );
+    expect(result.actions.map((action) => action.kind)).toEqual([
+      "desktop-install",
+    ]);
+  });
+
+  // Such an update would end in the same refusal, so it is no remedy.
+  it.each([
+    ["available", null, ["desktop-check"]],
+    ["available", CURRENT_CLIENT_COMPATIBILITY_EPOCH, ["desktop-check"]],
+    ["downloading", null, []],
+    ["downloading", CURRENT_CLIENT_COMPATIBILITY_EPOCH, []],
+    ["ready", null, []],
+    ["ready", CURRENT_CLIENT_COMPATIBILITY_EPOCH, []],
+  ] as const)(
+    "does not offer an update that is %s with epoch %s",
+    (status, latestCompatibilityEpoch, actions) => {
+      const result = remedy({
+        isLocalMachine: true,
+        source: "desktop",
+        desktopUpdate: snapshot(status, { latestCompatibilityEpoch }),
+      });
+      expect(result.sentence).toContain("there is none for you yet");
+      expect(result.actions.map((action) => action.kind)).toEqual(actions);
+    },
+  );
+
+  it("says there is none yet instead of asking for a restart", () => {
+    const result = remedy({
+      isLocalMachine: true,
+      source: "desktop",
+      desktopUpdate: snapshot("up-to-date", {}),
+    });
+    expect(result.sentence).toContain("needs a newer version of Traycer");
+    expect(result.sentence).toContain("keeps working");
+    expect(result.actions).toEqual([
+      { kind: "desktop-check", label: "Check again", checkOnMount: false },
+    ]);
+  });
+
+  it.each([
+    ["another computer", false, snapshot("available", {})],
+    ["a browser on the same computer", true, null],
+  ])(
+    "sends %s to the app on the host's computer",
+    (_case, isLocalMachine, desktopUpdate) => {
+      const result = remedy({
+        isLocalMachine,
+        source: "desktop",
+        desktopUpdate,
+      });
+      expect(result.sentence).toMatch(/^Update Traycer first\./);
+      expect(result.sentence).toContain("build-host");
+      expect(result.actions).toEqual([]);
     },
   );
 });

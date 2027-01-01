@@ -20,10 +20,10 @@ import {
  *    nonce and the internal counter is never read or written. This is what the
  *    transport session uses, because a session multiplexes N mux streams and
  *    therefore issues concurrent seals/opens; routing those through the shared
- *    `nonce` field would race and reuse a (key, nonce) pair (T8-F1). The session
+ *    `nonce` field would race and reuse a (key, nonce) pair. The session
  *    reserves each counter synchronously and passes it in here.
  *
- * Nonce discipline (security-gate bar #3): every seal uses a distinct nonce
+ * Each seal under a given key requires a distinct nonce
  * (the stateful path advances by one per message; the stateless path trusts the
  * caller's monotonic reservation); the reserved `MAX_NONCE` is refused rather
  * than wrapped, so a (key, nonce) pair is never reused; and a failed open never

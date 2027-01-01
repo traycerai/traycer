@@ -94,7 +94,6 @@ interface BrowserViewEntryFactoryOptions {
     reason: string | null,
   ) => void;
   readonly emitStatus: (entry: BrowserViewEntry) => void;
-  /** The page's zoom inside its window. */
   readonly pageZoom: (entry: BrowserViewEntry) => number;
   readonly requestZoom: (entry: BrowserViewEntry, factor: number) => void;
   readonly refreshViewport: (entry: BrowserViewEntry) => void;
@@ -103,7 +102,6 @@ interface BrowserViewEntryFactoryOptions {
   readonly closeEntry: (entry: BrowserViewEntry) => void;
   /** Remembers a guest whose page crashed, for a later Reload to bring back. */
   readonly noteCrashedGuest: (entry: BrowserViewEntry) => void;
-  /** The person pressed or typed in the guest. */
   readonly observeDesktopInput: (
     entry: BrowserViewEntry,
     trigger: BrowserViewDesktopInput,
@@ -158,10 +156,8 @@ interface BrowserViewEntryFactoryOptions {
 }
 
 /**
- * Builds one guest record and wires its `webContents` events to the modules
- * that care. Everything a guest can report on its own - navigation, title,
- * paint, popups, find results, crashes, reserved chords - is routed from here;
- * the coordinator only owns what a caller asks for.
+ * Route each guest's own `webContents` events here. The coordinator owns
+ * caller requests.
  */
 export class BrowserViewEntryFactory {
   private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
@@ -432,10 +428,8 @@ export class BrowserViewEntryFactory {
           this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
           if (isMainFrame) this.observeNavigation(entry, "ready");
         },
-        // The page-initiated half of the guest scheme gate (browser security
-        // review, root cause C). `navigate` in the manager covers what this
-        // process asks for; these cover what the page asks for on its own -
-        // a link, a scripted `location =`, a server redirect, a subframe.
+        // Check schemes on page-initiated navigations, including scripted
+        // ones, redirects and subframes. Manager `navigate` checks its own URL.
         ...guestNavigationGuards(
           () => this.popups.hadRecentGuestGesture(webContents),
           () => this.popups.reportConnectorRefusal(entry),
@@ -578,39 +572,19 @@ export class BrowserViewEntryFactory {
   }
 
   /**
-   * A main-frame navigation that ended on an error page. Without this, a
-   * reload or a history move whose page fails (offline, DNS, a refused
-   * connection) left the entry at `loading` for good - the `did-navigate`
-   * settle only fires for a successful commit.
+   * Failed reloads and history moves need a settle because `did-navigate`
+   * requires success. In Electron 42.11.1, `WebContents::DidFinishNavigation`
+   * (`shell/browser/api/electron_api_web_contents.cc`) returns silently for
+   * stops, downloads and superseded navigations that never commit. Only the
+   * newest navigation can commit an error page. It emits one
+   * `did-fail-provisional-load`, followed by `did-fail-load` unless aborted.
    *
-   * Only `did-fail-provisional-load` is a settle, and it is treated exactly
-   * like `did-navigate` - unconditionally for the current navigation. That
-   * follows from the emitter, not the event's name or its docs. In Electron
-   * 42.11.1 (`shell/browser/api/electron_api_web_contents.cc`,
-   * `WebContents::DidFinishNavigation`): a navigation that never committed
-   * - cancelled by a stop, a download, or a newer navigation superseding it
-   * - returns before emitting ANYTHING, so a superseded navigation cannot
-   * be mistaken for the current one; a navigation that committed an ERROR
-   * PAGE emits `did-fail-provisional-load` and then, unless the code is
-   * `ERR_ABORTED`, `did-fail-load` too. So the provisional event fires
-   * exactly once per failed navigation, and Chromium only ever commits the
-   * newest one.
-   *
-   * `did-fail-load` is deliberately not listened to: it doubles the
-   * provisional event for the same navigation, and `WebContents::DidFailLoad`
-   * also emits it for a COMMITTED document whose load was interrupted (the
-   * page being left while still loading resources) - a false settle for the
-   * navigation that interrupted it.
-   *
-   * `ERR_ABORTED` is ignored rather than settled. Today it never reaches
-   * this event (an abort never commits); if a later Electron emits it here
-   * for a cancelled navigation, ignoring it degrades to the stall surface
-   * instead of reporting `ready` under a superseder still in flight.
-   *
-   * A rejected certificate is the one failure already settled when its
-   * error page commits: the certificate report marks the tab `dead` for its
-   * card first. The url still follows, as Chrome's address bar names the
-   * site whose certificate failed, and the card stays up.
+   * Ignore `did-fail-load` because it duplicates that event and can also
+   * report an interrupted load of the previous committed document. Ignore
+   * `ERR_ABORTED` defensively in case Electron starts reporting cancellations
+   * here. A stall is safer than marking a newer navigation ready too soon.
+   * A certificate refusal already set `dead`. Keep its card and update the
+   * address to the failing site.
    */
   private handleFailedLoad(
     entry: BrowserViewEntry,
@@ -626,9 +600,8 @@ export class BrowserViewEntryFactory {
       entry.status === "dead" && entry.certificateError !== null;
     if (entry.status !== "loading" && !certificateRefused) return;
     if (errorCode === ERR_ABORTED) return;
-    // The guest is now showing Chromium's error page FOR this url, so the
-    // entry follows it exactly as a successful commit would - otherwise the
-    // toolbar and the host's tab state keep naming the page that was left.
+    // The error page committed. Keep the toolbar and host tab on the failed
+    // URL.
     entry.currentUrl = validatedUrl;
     entry.requestedUrl = validatedUrl;
     entry.currentTitle = entry.webContents.getTitle();
@@ -644,13 +617,9 @@ export class BrowserViewEntryFactory {
     url: string,
   ): void {
     if (entry.internalNavigation) return;
-    // The renderer-owned guest is born at `about:blank`, and that birth
-    // navigation commits on this listener after the entry already carries the
-    // host's intended `requestedUrl`. Recording it here would overwrite that
-    // intent with `about:blank`, so the accepted initial navigation would then
-    // load `about:blank` and the tile would hang. Guest-driven navigations
-    // only count once the host has accepted the tab and issued its intended
-    // navigation.
+    // The renderer's initial about:blank can commit after the host sets
+    // requestedUrl. Ignore guest navigations until acceptance or the host will
+    // load that blank page and leave the tile hanging.
     if (!entry.identity.lifecycle.accepted) return;
     entry.currentUrl = url;
     entry.requestedUrl = url;
@@ -679,22 +648,17 @@ export class BrowserViewEntryFactory {
   ): void {
     if (entry.internalNavigation) return;
     if (!isMainFrame) return;
-    // See handleCommittedNavigation: a pre-acceptance guest navigation must not
-    // overwrite the host's intended initial URL.
+    // Protect the host's initial URL until acceptance, as on a full commit.
     if (!entry.identity.lifecycle.accepted) return;
     entry.currentUrl = url;
     entry.requestedUrl = url;
     entry.currentTitle = entry.webContents.getTitle();
     this.observePrimaryProfileOrigin(url, entry.webContents, entry.profile);
     this.annotations.end(entry, "navigation");
-    // A same-document navigation is a settle too. Back/forward between two
-    // pushState history entries (any Turbo-style app: GitHub, for one) fires
-    // `did-start-navigation` + `did-navigate-in-page` and never
-    // `did-navigate`, so a history move that set `loading` would otherwise
-    // never return to `ready` and the tile's loader would sit over a live
-    // page for good. `setStatus` dedupes on an unchanged status, so the
-    // already-ready case (an ordinary pushState / hash change) still has to
-    // publish the new url/title/history readings through a bare emit.
+    // History moves between pushState entries fire `did-start-navigation` and
+    // `did-navigate-in-page` without `did-navigate`. Settle loading here.
+    // `setStatus` skips an unchanged status and reason. If already ready with
+    // no status reason, emit the new URL, title and history directly.
     if (entry.status !== "ready" || entry.statusReason !== null) {
       this.setStatus(entry, "ready", null);
       return;
@@ -707,19 +671,14 @@ export class BrowserViewEntryFactory {
     detail: string,
   ): void {
     this.annotations.end(entry, "crash");
-    // An address still loading when the page crashed is what the tab names,
-    // as Chrome's address bar does, so Reload brings back that address. Only
-    // `navigate` sets `requestedUrl` apart from `currentUrl`; every settle
-    // joins them again.
+    // Keep the pending address for Reload. During navigation, requestedUrl can
+    // differ from the last committed URL.
     if (entry.status === "loading" && entry.requestedUrl !== entry.currentUrl) {
       entry.currentUrl = entry.requestedUrl;
       entry.currentTitle = "";
     }
-    // A crashed guest is reported as a plain `dead` tab status and its
-    // renderer guest is released. There is nothing to capture from a gone
-    // renderer and nothing to hand off. Its home is not told now - a page
-    // that keeps crashing would be placed again and again - but the crash is
-    // remembered, so Reload or an address brings the tab back, as in Chrome.
+    // A dead renderer has nothing to capture or hand off. Remember accepted
+    // tabs for Reload or navigation instead of recreating them in a crash loop.
     this.setStatus(entry, "dead", detail);
     this.noteCrashedGuest(entry);
     this.closeEntry(entry);
@@ -747,20 +706,13 @@ export class BrowserViewEntryFactory {
     } else {
       this.userActivation.clearTileGesture(entry);
     }
-    // The guest seam runs BEFORE the macOS app-menu accelerator and is the
-    // only place in the chain that knows a browser tile has focus, so the
-    // whole focus-scoped input policy is decided here. `preventDefault` is
-    // what stops a menu equivalent on the same key from also firing.
-    // The guest's OWN window decides the policy: each renderer registers a
-    // table derived from its own surface state, and this seam is the only
-    // place that knows which window's guest has focus.
+    // Use the focused guest's window to select the renderer's reserved chords.
+    // Prevent the default before the macOS menu can run the same key.
     const reserved = this.chords.match(entry.surface?.windowId ?? null, input);
     if (reserved !== null) {
       event.preventDefault();
-      // Every reserved chord is one-shot - holding Cmd+T at ~25 Hz would open
-      // (and split for) a tab per repeat - but the repeat is still CLAIMED
-      // above, or it walks straight into the menu equivalent while the first
-      // press's asynchronous close is still in flight.
+      // Prevent repeats from reaching the menu even during a pending close,
+      // but dispatch only once.
       if (!input.isAutoRepeat) this.chords.dispatch(entry.surface, reserved);
       return;
     }

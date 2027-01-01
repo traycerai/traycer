@@ -278,9 +278,7 @@ describe("projectChatClientFrameForVersion", () => {
 });
 
 describe("projectChatActionAckForVersion", () => {
-  // The ADJACENT pair, not a comfortable gap: `1.10` is the highest line that
-  // must never see the key, `1.12` the first that may. A test written against
-  // `1.9` would still pass with the threshold left at the wrong minor.
+  // Draft-image refusal causes start at 1.12. The 1.10 case is pre-bridge.
   const preBridge: SchemaVersion = { major: 1, minor: 10 };
   const bridge: SchemaVersion = { major: 1, minor: 12 };
 
@@ -368,20 +366,8 @@ function chatEventFixture(
 }
 
 /**
- * A production-shaped durable chat event of a chosen type. The projector is
- * typed against `event.type` and `event.metadata`; a stub missing the rest of
- * `chatEventSchema` would fail the frozen deep parse before the assertion
- * under test is reached.
- */
-/**
- * The structured keys that ride an `interview.*` event - a deliberate SUBSET
- * of the protocol's list, not a mirror of it.
- *
- * The fifth registered key, `deletedInterviewDeliveries`, rides
- * `history.deleted` and so cannot appear on the fixtures below; it has its own
- * arm. Naming this subset honestly matters here: a list that claimed to mirror
- * the protocol's while missing an entry is the same shape of mistake as the
- * projector that never knew about a key.
+ * Interview events use a subset of the structured metadata keys.
+ * The frozen deep parser requires complete chat events in these fixtures.
  */
 const STRUCTURED_METADATA_KEYS_ON_INTERVIEW_EVENTS: ReadonlyArray<string> = [
   INTERVIEW_SETTLEMENT_METADATA_KEY,
@@ -731,9 +717,6 @@ describe("normalizeV16MessagesInShallowSnapshot", () => {
     // it. `null` is "unstated" - the behaviour this line already had - whereas
     // neutralizing to `false` would let the smuggled byte withdraw the free
     // text channel, which is the harm rather than the fix.
-    //
-    // FALSIFICATION: remove `neutralizeQuestionCustomAnswer` from the pass and
-    // the `false` reaches the renderer while every sibling above still passes.
     const block = legacyInterviewBlock("iv-custom");
     const seeded = block.questions;
     if (!Array.isArray(seeded)) throw new Error("expected questions array");
@@ -870,9 +853,6 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
     // renders exactly as this line behaved before the field existed.
     // Neutralizing to `false` would let the smuggled byte WIN - it would
     // withdraw the free-text channel, which IS the harm.
-    //
-    // FALSIFICATION: drop the `normalizeV16InterviewFieldsInFrame` call from
-    // `chat-stream-client` and `false` survives to the renderer.
     const frame = requestedDelta(false);
     normalizeV16InterviewFieldsInFrame(frame);
     expect(questionOf(frame).allowsCustomAnswer).toBeNull();
@@ -883,7 +863,6 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
     normalizeV16InterviewFieldsInFrame(permissive);
     expect(questionOf(permissive).allowsCustomAnswer).toBeNull();
 
-    // Only the off-line key moves.
     expect(questionOf(frame).question).toBe("Which library?");
     expect(questionOf(frame).options).toEqual([
       { label: "date-fns", description: null, preview: null },
@@ -895,9 +874,6 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
     // two event types on one frame kind. A pass written for either alone leaves
     // the other open, which is exactly the defect the outbound projector's
     // `blockDelta` case was fixed for; this is its inbound mirror.
-    //
-    // FALSIFICATION: delete the `interview.resolved` arm and this reddens while
-    // the questions test above stays green.
     const frame: Record<string, unknown> = {
       kind: "blockDelta",
       hasBinaryPayload: false,
@@ -915,7 +891,6 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
 
     const answers = recordAnswers(asRecord(frame.event, "event").answers);
     expect(answers[0].selection).toBeNull();
-    // The answer the provider actually receives is untouched.
     expect(answers[0].values).toEqual(["date-fns"]);
   });
 
@@ -925,10 +900,6 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
     // neither and their snapshots reach the generic live parse with every
     // interview block intact. The `1.6` message pass is wired only to the
     // branch they skip, so before this arm nothing neutralized them at all.
-    //
-    // FALSIFICATION: drop the `snapshot` case and the smuggled `false` reaches
-    // the renderer for every pre-`1.6` peer, while the `blockDelta` arms above
-    // stay green - which is exactly why this needed its own arm.
     const block = legacyInterviewBlock("iv-old-line");
     const seeded = block.questions;
     if (!Array.isArray(seeded)) throw new Error("expected questions array");
@@ -956,9 +927,6 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
     // message carrying interview blocks is well-formed there even though the
     // frame means "your send was accepted" - and the browser pass beside this
     // one returns early on anything that is not a user message.
-    //
-    // FALSIFICATION: drop the `messageAccepted` case and this reddens while the
-    // snapshot arm above stays green.
     const block = legacyInterviewBlock("iv-accepted");
     const seeded = block.questions;
     if (!Array.isArray(seeded)) throw new Error("expected questions array");
@@ -1013,12 +981,8 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
     // `answers` here is a live answer array with a straight path for selection
     // evidence. The outbound projector has had a case for this frame all
     // along; that asymmetry is what proves the inbound gap was a gap.
-    //
-    // FALSIFICATION: delete the `interviewAnswered` arm and the four
-    // neutralization assertions redden while the blockDelta arms above stay
-    // green. The `values` / `blockId` / `resolvedAt` expectations below are
-    // preservation checks and survive that mutation by design - they are here
-    // to catch a pass that over-reaches, not to detect its absence.
+    // Check values, blockId and resolvedAt too so the pass cannot strip
+    // fields that older peers need.
     const frame = liveParsed({
       kind: "interviewAnswered",
       hasBinaryPayload: false,
@@ -1039,7 +1003,6 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
 
     const answers = recordAnswers(frame.answers);
     expect(answers[0].selection).toBeNull();
-    // The answer itself is what this line has always carried.
     expect(answers[0].values).toEqual(["date-fns"]);
     expect(frame.settlementId).toBeNull();
     expect(frame.settlementSource).toBeNull();
@@ -1047,7 +1010,6 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
     // to project from, so inventing one would make the card claim a delivery
     // state nobody recorded - the same reading the message-level pass takes.
     expect(frame.delivery).toBeNull();
-    // Everything the frame has always meant survives untouched.
     expect(frame.blockId).toBe("iv-1");
     expect(frame.resolvedAt).toBe(20);
   });
@@ -1100,19 +1062,12 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
     // those two doors in its own comment. Before this arm the inbound side
     // closed neither: settlement facts and answer selection rode a chat
     // event's metadata straight past the pass.
-    //
-    // FALSIFICATION: drop `neutralizeChatEventInterviewMetadata` from either
-    // arm and that arm's expectations redden on their own.
     const appended = eventAppendedFrame(
       chatEventWith("e-resolved", 20, "interview.resolved", {
         ...resolvedAnswersMetadata(),
         source: "traycer_a2a",
         [INTERVIEW_SETTLEMENT_METADATA_KEY]: nestedSettlementFacts(),
         [INTERVIEW_DELIVERY_METADATA_KEY]: { outboxId: "ob-1" },
-        // The two COMPANION facts the host writes on durable
-        // `interview.errored` events. They were declared in the host rather
-        // than here, so neither projector knew them and both leaked
-        // `settlementId` to every pre-1.7 peer.
         [INTERVIEW_DELIVERY_ACCEPTANCE_METADATA_KEY]: {
           settlementId: "gui-1",
           deliveryId: "dlv-1",
@@ -1187,9 +1142,6 @@ describe("normalizeV16InterviewFieldsInFrame", () => {
     // non-array `messages` is refused before it gets here. What is being kept
     // out is the coupling itself, since this function's contract is `unknown`
     // and one malformed history must not silence the other.
-    //
-    // FALSIFICATION: chain the guards behind one `&&` and this reddens while
-    // the well-formed snapshot arms stay green.
     const event = chatEventWith("e-resolved", 20, "interview.resolved", {
       [INTERVIEW_SETTLEMENT_METADATA_KEY]: nestedSettlementFacts(),
     });
@@ -1488,21 +1440,8 @@ describe("1.6 shallow snapshot + normalizer vs deep 1.7 parse", () => {
     expect(shallowInterviews.length).toBeGreaterThan(0);
     expect(shallowInterviews).toEqual(deepInterviews);
 
-    // THE STRUCTURAL PROOF that the shallow path did not deep-walk the
-    // histories - a deterministic replacement for the timing assertion this
-    // test used to make.
-    //
-    // A deep zod parse REBUILDS every object it validates, so the messages it
-    // returns are new references. The shallow schema validates the two history
-    // arrays with `z.custom`, which passes the value through untouched, so its
-    // messages are the SAME objects as the input's. Identity is therefore an
-    // exact witness for "no deep walk happened", and unlike a wall-clock ratio
-    // it cannot flake on a loaded CI runner.
-    //
-    // It is also a strictly stronger regression gate: swapping the shallow
-    // schema for the deep one fails this immediately and unambiguously,
-    // whereas a timing floor only fails once the machine is quiet enough to
-    // measure the difference.
+    // Deep Zod parsing rebuilds records. The shallow z.custom checks keep
+    // the originals, so identity distinguishes these paths without timing CI.
     const identityInput = structuredClone(payload);
     const identitySnapshot = identityInput.snapshot;
     if (!isRecord(identitySnapshot)) throw new Error("expected snapshot");
@@ -1533,15 +1472,8 @@ describe("1.6 shallow snapshot + normalizer vs deep 1.7 parse", () => {
       expect(event).toBe(inputEvents[index]);
     });
 
-    // The contrast that makes the assertions above meaningful rather than
-    // vacuous: the deep parse does NOT preserve identity.
-    //
-    // The references MUST come from the very object handed to the deep parse.
-    // Comparing against `inputMessages` - which belongs to a different clone -
-    // would pass no matter what the deep parser did, because two clones never
-    // share references. That is a test that can only ever succeed, which is
-    // worse than no test: it reports the contrast as verified while checking
-    // nothing.
+    // Compare each parse to its own input. A different clone would always
+    // have different references, even if the deep parser rebuilt nothing.
     const deepInput = structuredClone(payload);
     const deepSnapshot = deepInput.snapshot;
     if (!isRecord(deepSnapshot)) throw new Error("expected snapshot");
@@ -2469,16 +2401,8 @@ describe("chat-event metadata projection", () => {
   });
 
   it("strips the interview delivery fact riding a NON-interview event", () => {
-    // The fifth key, and the one that outlived four widenings of the key list
-    // because no widening could reach it: `deletedInterviewDeliveries` rides
-    // `history.deleted`, so a gate enumerating the three `interview.*` types
-    // returned before the key list was ever consulted. Fixing it meant
-    // enumerating carriers by what their METADATA holds, not by what the event
-    // is about.
-    //
-    // FALSIFICATION: remove "history.deleted" from
-    // `INTERVIEW_METADATA_CHAT_EVENT_TYPES` and this reddens while every
-    // `interview.*` arm stays green - adding the key alone fixes nothing.
+    // Include history.deleted in the carrier list. An interview-only filter
+    // would leak deletedInterviewDeliveries to pre-1.7 peers.
     const event = chatEventWith("e-deleted", 40, "history.deleted", {
       // Ordinary deletion metadata every pre-1.7 peer has always received.
       fromMessageId: "m-7",
@@ -2529,17 +2453,8 @@ describe("chat-event metadata projection", () => {
   });
 
   it("removes the host's two COMPANION metadata facts, not just the two protocol declared", () => {
-    // The gap this pins: the host wrote `interviewDeliveryAcceptance` and
-    // `interviewDeliveryRepairDiagnostic` as its OWN local constants while
-    // importing the settlement/delivery keys from protocol. Both ride durable
-    // `interview.errored` events and both carry `settlementId`, so both
-    // projectors passed a 1.7 identity to every pre-1.7 peer - the exact
-    // failure `INTERVIEW_SETTLEMENT_METADATA_KEY`'s own doc warns about, "a
-    // typed projector cannot strip a key it was never told about".
-    //
-    // FALSIFICATION: drop either companion key from
-    // `INTERVIEW_STRUCTURED_METADATA_KEYS` and this reddens while the
-    // settlement/delivery arms stay green.
+    // Both companion fields on interview.errored carry settlementId.
+    // Strip both for peers predating the 1.7 settlement format.
     const event = chatEventWith("e-errored", 30, "interview.errored", {
       // The legacy fields a 1.4-1.6 peer has always received. They must NOT
       // move: the companion events write `code` beside the envelope, and
@@ -2559,7 +2474,6 @@ describe("chat-event metadata projection", () => {
     });
     const frame = eventAppendedFrame(event);
 
-    // Identity on the live line: a 1.7 peer is entitled to both facts.
     expect(projectChatServerFrameForVersion(frame, live)).toBe(frame);
 
     for (const version of legacyLines()) {
@@ -2576,7 +2490,6 @@ describe("chat-event metadata projection", () => {
           INTERVIEW_DELIVERY_REPAIR_DIAGNOSTIC_METADATA_KEY,
         ),
       ).toBe(false);
-      // Byte for byte what this line has always carried.
       expect(metadata.reason).toBe("Interview delivery repair required.");
       expect(metadata.code).toBe("OUTBOX_MISSING");
     }

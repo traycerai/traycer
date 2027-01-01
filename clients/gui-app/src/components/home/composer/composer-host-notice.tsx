@@ -16,15 +16,14 @@ import { Button } from "@/components/ui/button";
  * owner from a host already working in the task. It is information, not a
  * blocker, so it is a status rather than an alert.
  *
- * The G4 `repointed` kind used to share this slot. It is a toast now
- * (`toastRepointedStagingReset`), and only when the move actually reset
- * staged worktree/branch intent: a derivation move is informational, not a
- * blocker, and the persistent banner outlived the condition it described -
- * after a failover round trip it announced the user's own host as news.
+ * Use a toast only when a host move resets staged worktree or branch intent. A
+ * persistent notice can outlast a failover.
  */
 export interface ComposerHostNoticeState {
   readonly kind: "refused" | "mirror";
   readonly message: string;
+  /** Announce a `refused` notice politely: it reports a wait. */
+  readonly role?: "status";
   /** Keep the notice visible while its check or primary action is pending. */
   readonly pending?: boolean;
   /** The primary remedy the notice offers, or `null` for none. */
@@ -50,7 +49,7 @@ export function ComposerHostNotice(props: ComposerHostNoticeProps): ReactNode {
   const Icon = refused ? AlertTriangle : Info;
   return (
     <div
-      role={refused ? "alert" : "status"}
+      role={notice.role ?? (refused ? "alert" : "status")}
       data-testid="composer-host-notice"
       data-notice-kind={notice.kind}
       className={

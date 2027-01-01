@@ -62,7 +62,6 @@ function optionLine(
   }
 }
 
-/** Which key the webhook takes, and the key itself to copy or replace. */
 export function WebhookKeyDialog(props: {
   readonly webhook: ConnectorWebhook;
   readonly actions: WebhookActions;

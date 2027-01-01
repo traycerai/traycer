@@ -7,12 +7,15 @@ import "@/lib/epics/__tests__/new-chat-prestart-host-mocks";
 import {
   mountComposer,
   payloadAt,
+  selectCodexHarness,
+  toolbar,
   sharedComposerMocks,
 } from "./landing-composer-real-actions-harness";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
+import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { markOpenedDraftAsNewTask } from "@/components/task-bots/intro-drafts";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -115,6 +118,52 @@ it.each([
         emptySettings: text.length === 0 ? settings : null,
       }),
     );
+  },
+);
+
+it.each(["Send", "Call the bot"])(
+  "%s uses the model and text chosen after returning to the draft exactly once",
+  async (name) => {
+    const reply = Promise.withResolvers<unknown>();
+    createEpic.mockImplementation(() => reply.promise);
+    const view = mountComposer("call-create-draft", null);
+    const draft = (active: boolean) => (
+      <SurfaceActivityProvider active={active}>
+        <LandingComposer
+          draftId="call-create-draft"
+          pendingCreateId="pending-draft"
+          initialSettings={null}
+          workspaceControls={() => null}
+        />
+      </SurfaceActivityProvider>
+    );
+    view.rerender(draft(true));
+    const editor = await screen.findByTestId("composer-editor");
+    const previous = toolbar().getState().selection.modelSlug;
+    view.rerender(draft(false));
+    view.rerender(draft(true));
+    expect(createEpic).not.toHaveBeenCalled();
+    selectCodexHarness();
+    const model = toolbar().getState().selection.modelSlug;
+    expect(model).not.toBe(previous);
+    const text = "Check the new selection";
+    await userEvent.type(editor, text);
+    await userEvent.click(await screen.findByRole("button", { name }));
+    await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+    expect(
+      payloadAt(createEpic.mock.calls[0]?.[0], ["chat", "initialMessage"]),
+    ).toMatchObject({
+      settings: { model },
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    });
+    await act(async () => {
+      reply.resolve({ roomInfo: null });
+      await reply.promise;
+    });
+    expect(createEpic).toHaveBeenCalledTimes(1);
   },
 );
 

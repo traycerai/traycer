@@ -138,9 +138,6 @@ describe("Focused document line projection", () => {
     const result = project([source]).at(0);
     if (result === undefined) throw new Error("expected projected turn");
     expect(result.role).toBe("assistant");
-    if (result.role !== "assistant") {
-      throw new Error("expected projected assistant turn");
-    }
     expect(result.segments.map((segment) => segment.id)).toEqual([
       "bubble",
       `operation-db1-update-${BASE + 60_003}`,
@@ -174,9 +171,6 @@ describe("Focused document line projection", () => {
     const anchored = joined.at(0);
     if (anchored === undefined) throw new Error("expected joined row");
     expect(anchored.role).toBe("assistant");
-    if (anchored.role !== "assistant") {
-      throw new Error("expected joined assistant row");
-    }
     expect(
       documentsAt(anchored, 0).documents.map((item) => item.artifactId),
     ).toEqual(["first", "second"]);
@@ -329,7 +323,6 @@ describe("Focused document line projection", () => {
     expect(rows.map((row) => row.key)).toEqual([projected.id]);
     const firstRow = rows.at(0);
     if (firstRow === undefined) throw new Error("expected transcript row");
-    expect(firstRow.kind).toBe("hydrated");
     if (firstRow.kind !== "hydrated") {
       throw new Error("expected hydrated row");
     }
@@ -421,9 +414,6 @@ describe("Focused document line projection", () => {
     const result = project([source]).at(0);
     if (result === undefined) throw new Error("expected projected turn");
     expect(result.role).toBe("assistant");
-    if (result.role !== "assistant") {
-      throw new Error("expected projected assistant turn");
-    }
     expect(
       documentsAt(result, 0).documents.map(({ artifactId, change }) => [
         artifactId,
@@ -534,13 +524,11 @@ describe("Focused document line projection", () => {
     const updated = computeStableTranscriptListRows(nextRows, stable);
     const updatedRow = updated.result.at(0);
     if (updatedRow === undefined) throw new Error("expected updated row");
-    expect(updatedRow.kind).toBe("hydrated");
     if (updatedRow.kind !== "hydrated") {
       throw new Error("expected updated hydrated row");
     }
     const previousRow = stable.result.at(0);
     if (previousRow === undefined) throw new Error("expected previous row");
-    expect(previousRow.kind).toBe("hydrated");
     if (previousRow.kind !== "hydrated") {
       throw new Error("expected previous hydrated row");
     }

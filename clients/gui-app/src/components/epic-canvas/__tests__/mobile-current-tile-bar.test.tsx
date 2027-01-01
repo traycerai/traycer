@@ -61,8 +61,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicLiveArtifactTitleGenerating: () => false,
 }));
-// The title hook's cloud-list arm (a TanStack query) - this suite mounts no
-// QueryClient, and no tile here is a chat the projection lacks a record for.
 // The header path draws the front tab only while its task is on screen, and
 // mounts the task panel's drawer beside it; neither is under test here.
 vi.mock("@/components/epic-canvas/mobile/use-tab-presented", () => ({
@@ -697,7 +695,6 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       renderInHeader(TERMINAL_TILE);
       const front = screen.getByTestId("mobile-front-tab");
       touch("pointerDown", front);
-      // The press opens nothing while it is held.
       expect(screen.queryByTestId("mobile-open-tabs")).toBeNull();
       act(() => {
         vi.advanceTimersByTime(LONG_PRESS_MS);
@@ -801,10 +798,6 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
     });
 
     it("binds the terminal's own host for the authority read it mounts outside any tile", () => {
-      // Regression: the bar rendered the terminal control outside a
-      // `<TabHostProvider>`, so selecting a terminal tile on a phone threw
-      // above the tile's error boundary - and kept throwing on every reload,
-      // since the same tile was re-selected.
       render(
         <MobileCurrentTileBar
           epicId="epic-1"

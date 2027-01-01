@@ -129,12 +129,8 @@ const ARROW_KEYS: ReadonlySet<string> = new Set([
   "ArrowRight",
 ]);
 
-/**
- * Settings ▸ Permissions ▸ Judge: which model checks commands in Auto mode on
- * this machine - Automatic, or a model you pick - and a pointer to any
- * provider set to review its own, whose switch lives on Providers ▸
- * {provider} ▸ Permissions.
- */
+// Choose the Auto mode judge here. Look under a provider's Permissions
+// for its own review switch, where supported.
 export function JudgeTab(): ReactNode {
   return (
     <AutoModeHostGate
@@ -166,7 +162,6 @@ export function JudgeTab(): ReactNode {
   );
 }
 
-/** What the tiles present, and the one way to change it. */
 interface JudgePick {
   /** The latest pick, until its write settles. */
   readonly draft: JudgeDraft | null;
@@ -175,17 +170,9 @@ interface JudgePick {
   readonly request: (selection: AutoJudgeSelection | null) => void;
 }
 
-/**
- * The judge the tiles present, and the write behind it.
- *
- * **Nothing is disabled while a write is in flight.** The mutation's
- * host-scoped queue orders two picks; what an old disable was standing in for
- * is that the tiles must not RESEED from the record while a write is pending,
- * and they do not - they present the latest pick (`draft`) until its write
- * settles, whatever earlier writes do. A refused write clears the draft, which
- * is the rollback: the tiles fall back to the record the host holds, and the
- * mutation's own toast says the change was not saved.
- */
+// The client's per-host mutation queue orders picks without disabling tiles.
+// Show the latest draft until its write settles. On refusal, show the host
+// record again and let the mutation report the failure.
 function useJudgePick(
   stored: AutoJudgeSelection | null,
   canWrite: boolean,
@@ -200,10 +187,8 @@ function useJudgePick(
       if (selection !== null && selection.model.length === 0) return;
       lastDraftId.current += 1;
       const id = lastDraftId.current;
-      // A switch to Automatic records the pick it clears - what the tiles
-      // present right now, which can be a pick still saving - so the second
-      // tile keeps it on show, dimmed, until the host's own `lastSelection`
-      // takes over.
+      // Remember the visible pick while switching to Automatic. It may
+      // still be saving, so the cached lastSelection can be older.
       setDraft((current) => ({
         id,
         selection,
@@ -225,7 +210,6 @@ function useJudgePick(
   };
 }
 
-/** The selection the tiles present: the latest pick, else the stored one. */
 function presentedPick(
   draft: JudgeDraft | null,
   stored: AutoJudgeSelection | null,
@@ -233,17 +217,10 @@ function presentedPick(
   return draft === null ? stored : draft.selection;
 }
 
-/**
- * The catalog of the pick the second tile shows, for its label and for
- * whether a last pick can run. Read while the provider is available only:
- * a provider that cannot run is reported before its model is, and a read
- * would start its server for nothing.
- *
- * The pick's own account's catalog: a managed profile can offer a model the
- * ambient account does not, and the ambient list would report that pick as
- * no longer offered. A pick whose profile the provider no longer offers reads
- * the ambient list - the removed-account notice is what reports it.
- */
+// Avoid starting an unavailable provider just to read its models. Use the
+// pick's profile because its catalog can differ from the ambient one.
+// For a removed profile, use ambient models and let judgeWarningCause
+// decide which warning takes priority.
 function useShownPickModels(
   shown: AutoJudgeSelection | null,
   harnesses: ReadonlyArray<GuiHarnessOption> | undefined,
@@ -270,29 +247,18 @@ function useShownPickModels(
   return row === undefined ? undefined : models;
 }
 
-/**
- * The Auto mode judge card: a lead line, the lines about what could not be
- * read, and the two tiles.
- */
 function AutoJudgeCard(props: { readonly hostId: string | null }): ReactNode {
-  // Two readers of one record. The SELECTION is shown whatever its age - the
-  // picker hands off to it - while the VERDICT (`effective`, `blocked`) is
-  // withheld from the moment it is invalidated until a re-read lands. That is
-  // the composer's rule, so Settings and the composer never name different
-  // accounts.
+  // Keep showing the selection while refreshing. Hide invalidated verdicts
+  // so Settings and the composer agree on the account.
   const query = useAutoJudgeQuery();
   const verdict = useAutoJudgeVerdict();
-  // A pick made on this card still wins over a focus re-read until its save
-  // settles: the tiles present the draft over the record, and the save cancels
-  // any read in flight before it writes its echo.
+  // A draft wins over focus reads. Saving cancels reads before caching.
   useRefetchOnWindowFocus(query.refetch);
   const hostCanWrite = useHostSupportsMethod(props.hostId, "autoJudge.set");
   const canEditConfiguration = useCanEditConfiguration();
   const canWrite = hostCanWrite && canEditConfiguration;
-  // Two gates on two lines, as the composer draws them: the picker's effort
-  // FOOTER writes through `set`, so it needs a `set` line that stores the
-  // effort; every LABEL that names one (the face, the "Now:" line) reports
-  // what `get`'s host runs, so it needs a `get` line whose host applies one.
+  // The footer needs a set version that stores effort. Labels need a get
+  // version whose host applies it.
   const storesEffort = autoJudgeSetStoresReasoningEffort(
     useHostMethodSchemaVersion(props.hostId, "autoJudge.set"),
   );
@@ -389,20 +355,12 @@ interface JudgeTilesProps {
   readonly harnesses: ReadonlyArray<GuiHarnessOption> | undefined;
   readonly providers: ReadonlyArray<ProviderCliState> | undefined;
   readonly shownModels: ReadonlyArray<GuiAgentModelOption> | undefined;
-  /** The host's `autoJudge.set` stores an effort: the picker draws its footer. */
   readonly storesEffort: boolean;
-  /** The host's `autoJudge.get` runs one: the face and "Now:" line name it. */
   readonly hostRunsEffort: boolean;
 }
 
-/**
- * The two tiles, one radio group: "✦ Automatic" and "◎ A model you pick".
- *
- * Each tile's radio is the control, labelled by its title and described by
- * its description; the tile body is a pointer convenience that does what
- * choosing the tile does. The picker's face is a sibling of the radio, never
- * inside it.
- */
+// The labelled radios are the controls. Tile bodies offer a larger pointer
+// target. Keep the picker face beside its radio.
 function JudgeTiles(props: JudgeTilesProps): ReactNode {
   const { state, pick } = props;
   const picker = useJudgePicker(props);
@@ -410,22 +368,15 @@ function JudgeTiles(props: JudgeTilesProps): ReactNode {
   const opensPicker = judgeTileOpensPicker(state);
   const inert = state.row === "loading" || state.readOnly;
 
-  // A choice that changes the outcome ends a provider switch still waiting
-  // for its models: the latest click wins, and that switch must not land
-  // after it. Choosing Automatic ends one even when Automatic is already on
-  // - it is an explicit "Automatic", whichever part of the tile it lands on
-  // (the radio's own click, below, covers the checked circle and Space).
+  // Even reselecting Automatic cancels a switch waiting for models so
+  // it cannot override the user's latest choice.
   const chooseAutomatic = (): void => {
     picker.toolbar.dropPending();
     if (pick.displayed !== null) pick.request(null);
   };
-  // What choosing the second tile does in each row: nothing when it is
-  // already chosen, bring the last pick back when it can run, and open the
-  // picker when there is none or it cannot. In Picked, a switch still
-  // waiting is itself this tile's choice (it lands even if the panel
-  // closed meanwhile), and clicking the tile again is not a new one, so it
-  // survives; so it does opening the picker. Any tile choice clears the line
-  // a dropped switch left behind.
+  // Restoring a runnable pick supersedes a pending switch. Reopening the
+  // picker or reselecting the model tile lets the switch finish,
+  // even if the panel closes. Clear any dropped-switch notice.
   const choosePick = (): void => {
     picker.toolbar.clearDroppedSwitch();
     if (state.row === "last-runs" && state.shown !== null) {
@@ -443,10 +394,9 @@ function JudgeTiles(props: JudgeTilesProps): ReactNode {
         className="@lg:grid-cols-2"
         value={radioValue(state)}
         disabled={inert}
-        // Pointer clicks on a radio, Space, and an arrow arriving on it. An
-        // arrow onto "A model you pick" brings the last pick back when it can
-        // run; where it cannot, it only moves focus - Space or Enter opens
-        // the picker (below), and an arrow never does.
+        // On the model radio an arrow can restore a runnable pick.
+        // Otherwise it moves focus. Space or Enter opens the picker
+        // when there is no runnable last pick to restore.
         onValueChange={(next) => {
           if (next === AUTOMATIC) chooseAutomatic();
           else if (next === PICK && state.row === "last-runs") choosePick();
@@ -461,10 +411,8 @@ function JudgeTiles(props: JudgeTilesProps): ReactNode {
         >
           <AutomaticTileContent
             {...props}
-            // Radix answers a click on an already-checked radio with no
-            // `onValueChange`, and the tile hands radio clicks to the radio,
-            // so the checked circle (and Space, a native click) would reach
-            // neither.
+            // Radix skips onValueChange on a checked radio, including a
+            // click from Space. Cancel the pending switch here too.
             onRadioClick={() => {
               picker.toolbar.dropPending();
             }}
@@ -487,11 +435,9 @@ function JudgeTiles(props: JudgeTilesProps): ReactNode {
             {...props}
             picker={picker}
             onRadioClick={(event) => {
-              // A pointer click on the radio opens the picker where choosing
-              // the tile does; the click an arrow key synthesizes (Radix
-              // checks the radio it lands on) must not. A real click is a
-              // tile choice even on the checked radio, which Radix answers
-              // with no `onValueChange`.
+              // Ignore Radix clicks synthesized by arrow navigation.
+              // Real clicks count even on the checked radio, where
+              // onValueChange does not fire.
               if (arrowKeyHeld.current) return;
               picker.toolbar.clearDroppedSwitch();
               if (!opensPicker) return;
@@ -511,21 +457,14 @@ function JudgeTiles(props: JudgeTilesProps): ReactNode {
   );
 }
 
-/** The checked tile, from what is displayed; neither while loading. */
 function radioValue(state: JudgeTileState): string {
   if (state.row === "loading") return "";
   return state.row === "picked" ? PICK : AUTOMATIC;
 }
 
-/**
- * Whether a click on a tile belongs to a control inside it rather than to the
- * tile: the radio (it answers through `onValueChange`), a link, or an enabled
- * face (it opens the picker itself). A click that did not start inside the
- * tile's own DOM is one from the picker's panel, which is portaled away but
- * still bubbles through React to the tile. An INERT face is not a control -
- * its click is the tile's, which is how a click on the dimmed chip restores
- * the last pick.
- */
+// Ignore controls and picker portal clicks that bubble through React
+// from outside the tile. An inert face hands its click to the tile so
+// clicking a dimmed chip can restore the last pick.
 function tileClickHitControl(
   event: MouseEvent<HTMLDivElement>,
   faceInert: boolean,
@@ -538,11 +477,7 @@ function tileClickHitControl(
   return !(faceInert && control.matches(JUDGE_MODEL_FACE_SELECTOR));
 }
 
-/**
- * Whether an arrow key is down right now. Radix checks the radio an arrow key
- * moves focus onto by clicking it while the key is held, and this is the same
- * signal it reads, so the two agree on which clicks an arrow made.
- */
+// Radix synthesizes radio clicks while the arrow key is held.
 function useArrowKeyHeld(): RefObject<boolean> {
   const held = useRef(false);
   useEffect(() => {
@@ -595,11 +530,7 @@ function AutomaticTileContent(
   );
 }
 
-/**
- * The first tile's status line, shown only while Automatic is selected: the
- * spinner alone while the switch to it saves, then what Automatic resolves
- * to, once the host's verdict about Automatic is current.
- */
+// Show only the spinner while saving. Wait for a current Automatic verdict.
 function AutomaticFoot(props: JudgeTilesProps): ReactNode {
   const { state, verdict } = props;
   if (state.row === "loading" || state.row === "picked") return null;
@@ -630,21 +561,15 @@ function PickTileContent(
   const radioId = useId();
   const titleId = useId();
   const descriptionId = useId();
-  // The effort footer is the judge's Effort control: drawn only on a host
-  // whose `autoJudge.set` stores one, and only over the pick on show - a
-  // change in it saves the store's selection at once, and in the rows whose
-  // seed is a placeholder or a pick that cannot run ("Choose a model", a
-  // broken last pick, a harness this build does not know) that would save
-  // the seed as the judge. It is seeded with the level the host runs (the
-  // stored effort, else the model's lowest).
+  // Changing effort saves immediately. Require a host that stores it and
+  // a marked pick so a placeholder cannot become the judge.
   const drawsEffortFooter = props.storesEffort && judgeSelectionMarked(state);
   const reasoning = useStore(
     picker.toolbar.store,
     (toolbar) => toolbar.reasoning,
   );
-  // The store resolves the selected model's effective effort (stored when
-  // offered, else lowest) even when `autoJudge.set` hides the footer. A Max
-  // label follows it only when `autoJudge.get` says the host runs it.
+  // Effective effort uses the stored level when offered, else the lowest.
+  // Max labels depend on what the host runs even when the footer is hidden.
   const maxModeContext = useMemo<MaxModeContext>(
     () => ({
       kind: "judge",
@@ -676,18 +601,15 @@ function PickTileContent(
           withUltracode={false}
           store={picker.toolbar.store}
           maxModeContext={maxModeContext}
-          // No Fast setting to carry; the effort footer per
-          // `drawsEffortFooter` above.
+          // Judge settings have no Fast toggle.
           withServiceTier={false}
           withReasoning={drawsEffortFooter}
           disabled={judgePickerDisabled(state)}
           // Not the composer's toggle target: the model-picker shortcut and
           // the palette's "Change model…" belong to the chat behind Settings.
           registerActivation={false}
-          // The machine Settings is scoped to, for the catalog and for
-          // "Add a profile", whose flow mounts outside Settings' binding.
-          // `null` only while Settings follows the effective host, where the
-          // two are the same machine.
+          // Profile creation runs outside Settings. Pass its host to keep
+          // the profile and catalog together. Null follows the effective host.
           createProfileHostId={props.hostId}
           runTargetHostId={props.hostId}
           // No terminal to open a provider's setup session into from Settings;
@@ -705,14 +627,9 @@ function PickTileContent(
   );
 }
 
-/**
- * The second tile's status line. A provider switch waiting for its models,
- * or the line one dropped for having none left behind, reports here whichever
- * tile is selected, because that pick belongs to this tile. Otherwise only
- * while a picked model is selected: the spinner alone while it saves, then
- * what is wrong with the stored pick or, when nothing is, who it bills - each
- * once the host's verdict is current.
- */
+// Show pending switches here even on Automatic. A dropped-switch
+// notice can sit alongside the picked model's status. Show saving
+// until the draft settles, then wait for the current verdict.
 function PickFoot(
   props: JudgeTilesProps & { readonly toolbar: JudgeToolbarStore },
 ): ReactNode {
@@ -720,8 +637,6 @@ function PickFoot(
   if (pending !== null) {
     return <PendingSwitchLine pending={pending} harnesses={props.harnesses} />;
   }
-  // A switch dropped for having no models, or failing to load them, still
-  // says so above whatever the tile now describes.
   const dropped = props.toolbar.droppedSwitch;
   return (
     <>
@@ -733,10 +648,6 @@ function PickFoot(
   );
 }
 
-/**
- * The stored pick's own line, while it is selected: the spinner alone while
- * it saves, then what is wrong with it or, when nothing is, who it bills.
- */
 function PickStatus(props: JudgeTilesProps): ReactNode {
   const { verdict } = props;
   const openProvider = useOpenJudgeProvider();
@@ -775,14 +686,11 @@ function PickStatus(props: JudgeTilesProps): ReactNode {
   );
 }
 
-/** The judge's picker: its store, its face, and the embedding that joins them. */
 interface JudgePicker {
   readonly toolbar: JudgeToolbarStore;
   readonly face: JudgeFace;
   readonly embedding: HarnessModelPickerEmbedding;
-  /** Opens the picker, as a click on its face would. */
   readonly open: () => void;
-  /** Records, on the tile's pointerdown, whether the picker was open. */
   readonly noteOpenAtPointerDown: () => void;
   /** Reads (and clears) what the last pointerdown recorded. */
   readonly wasOpenAtPointerDown: () => boolean;
@@ -801,9 +709,7 @@ function useJudgePicker(props: JudgeTilesProps): JudgePicker {
       effective: props.record?.effective,
       harnesses,
     }),
-    // The shown pick's own effort; an unpicked seed has none.
     seedReasoning: state.shown?.reasoningEffort ?? "",
-    // Marked is exactly "the seed is the pick on show".
     seedIsPick: selectionMarked,
     storesEffort: props.storesEffort,
     pickerOpen,
@@ -863,16 +769,9 @@ function useJudgePicker(props: JudgeTilesProps): JudgePicker {
   };
 }
 
-/**
- * What the second tile's face shows in a tile state: the pick, or the last
- * pick dimmed - with its blocker when it cannot run - or "Choose a model".
- * The provider icon, the model's catalog label (else its slug), the effort
- * the host runs it at when the model advertises one and the host applies it
- * (the stored effort while the model still offers it, else its lowest -
- * `effectiveJudgeReasoningEffort`, the host's own rule), and the account
- * when the composer button would name it: one account of a provider that
- * can have profiles, or two of any other.
- */
+// Fall back to the slug without a catalog label. Use the host's effective
+// effort rule and the composer's account threshold. A broken last pick
+// shows its blocker before the user clicks.
 function judgeFace(input: {
   readonly state: JudgeTileState;
   readonly models: ReadonlyArray<GuiAgentModelOption> | undefined;

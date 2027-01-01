@@ -94,7 +94,6 @@ describe.each(windows)("asking before a change in %s", (windowName, open) => {
       chatIds: ["worker"],
       place: { kind: "bot" },
     });
-    // The end of the row.
     expect(document.activeElement).toBe(
       screen.getByText("Changing").closest("div"),
     );

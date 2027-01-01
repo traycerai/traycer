@@ -72,12 +72,8 @@ export async function fetchGitHubReleaseAssetWithAuth(
   }
   const { owner, repo } = policy.repository;
   const listingUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/tags/${encodeURIComponent(ref.tag)}`;
-  // ONE listing per (repo, tag) per process, not one per download attempt. A
-  // resumed archive download retries up to `MAX_DOWNLOAD_ATTEMPTS` times, and
-  // without this each retry re-listed the release - turning a slow download
-  // into hundreds of api.github.com calls and eventually into the rate-limit
-  // 403 that `isRateLimited` now has to disentangle from a real auth failure.
-  // A release's asset set does not change under a download.
+  // Assets are stable during a download. Reuse the listing across resumed
+  // attempts to avoid exhausting GitHub's API rate limit.
   const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}#${ref.tag}`;
   let release = releaseListingCache.get(cacheKey);
   if (release === undefined) {
@@ -92,12 +88,8 @@ export async function fetchGitHubReleaseAssetWithAuth(
       },
     );
     if (!listing.ok) {
-      // A 404 here is ambiguous: GitHub masks a repository the token cannot
-      // see behind the same status a genuinely missing tag returns. Only the
-      // repository probe can tell them apart, and only the "no access" answer
-      // is an authentication problem - a missing tag with a perfectly good
-      // token must keep its 404, or the user is told to re-authenticate for a
-      // release that simply was not published.
+      // GitHub also returns 404 for inaccessible repositories. Probe visibility
+      // so inaccessible repos fail auth while a missing tag keeps its 404.
       if (listing.status === 404) {
         await assertRepositoryVisible(resolver, policy, init.signal ?? null);
       }
@@ -108,8 +100,8 @@ export async function fetchGitHubReleaseAssetWithAuth(
   }
   const assetUrl = releaseAssetApiUrl(release, ref.assetName, policy);
   if (assetUrl === null) {
-    // A 200 listing is proof of access, so this 404 can only mean the asset is
-    // absent. Never routed through the probe above.
+    // A successful listing may be cached. A missing asset gets a local 404
+    // without probing repository access.
     return new Response(null, { status: 404, statusText: "Not Found" });
   }
   const headers = new Headers(init.headers);
@@ -120,11 +112,7 @@ export async function fetchGitHubReleaseAssetWithAuth(
   });
 }
 
-/**
- * Resolved release payloads, keyed by repository and tag. Module-level to match
- * the resolver's own lifetime: both are per-process, and a CLI process is one
- * command.
- */
+/** Like the resolver, this cache lasts one process (one CLI command). */
 const releaseListingCache = new Map<string, unknown>();
 
 /** Test seam: a new process starts with no cache, and a test should too. */
@@ -161,29 +149,14 @@ async function assertRepositoryVisible(
       signal,
     });
   } catch (error) {
-    // "Best effort" has to mean best effort at the PROBE, not at the caller's
-    // verdict. An incidental failure here - offline, 5xx, DNS - escaped to
-    // `registryFetch`, which rethrows every non-authentication error
-    // unchanged, so a transient blip surfaced INSTEAD of the 404 this probe
-    // was called to explain.
-    //
-    // Two kinds still have to escape:
-    //   - `AuthenticationRequiredError` IS the verdict this probe exists to
-    //     reach. `fetchWithGitHubReleaseAuth` raises it on a 401/403 that is
-    //     not a rate limit, having already discarded the lease.
-    //   - a caller-requested abort, or cancellation silently stops working
-    //     here and the caller waits out the rest of the operation.
+    // Preserve auth failures and caller cancellation. Other probe errors
+    // would mask the original 404 because registryFetch rethrows them.
     if (error instanceof AuthenticationRequiredError) throw error;
     if (signal !== null && signal.aborted) throw error;
     return;
   }
-  // Through `cancelResponseBody`, not a raw `cancel()`. This is the LAST call
-  // site of the masked-verdict problem the rest of this change fixes, and it
-  // sat one line above the verdict it would erase: a rejecting cancel here
-  // replaced the caller's 404 on a 200/500 probe, and on a 404 probe it took
-  // out `discardLease()` and the `AuthenticationRequiredError` below with it -
-  // so a revoked credential stayed cached and the CLI reported a generic
-  // registry failure instead of asking the user to re-authenticate.
+  // A raw cancel() rejection could mask the original 404 or skip both
+  // lease invalidation and the CLI's re-authentication guidance below.
   await cancelResponseBody(probe);
   if (probe.status !== 404) return;
   resolver.discardLease();

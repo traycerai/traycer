@@ -167,7 +167,6 @@ function frameWithin(modes: readonly ShadowRootMode[]): HiddenFrame {
   return { frame, root, found };
 }
 
-/** Whether the question about a point of the page is cancelled. */
 function isCancelledAt(question: string, x: number, y: number): boolean {
   return !window.dispatchEvent(
     new CustomEvent(question, { cancelable: true, detail: { x, y } }),

@@ -46,7 +46,6 @@ interface Computer {
   readonly select: (anchor: number, head: number) => void;
   /** An edit that reaches this computer from another one. */
   readonly receive: (edit: (body: Y.XmlFragment) => void) => void;
-  /** Where this computer draws the cursor of `other`. */
   readonly caretOf: (other: Computer) => number | null;
 }
 

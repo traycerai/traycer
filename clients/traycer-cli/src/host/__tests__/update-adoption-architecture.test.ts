@@ -3,22 +3,8 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// F10 (Ticket 05 review, round 5): the CLI adapter's own doc comment claims
-// "an architecture check asserts that name never appears in this file's
-// export surface" - but no such check existed. The reviewer showed the claim
-// was decorative: `writeAdoptionProof` (the MINT half) could be re-exported
-// from `update-adoption.ts`, or imported directly by any other CLI source
-// file from `@traycer-clients/shared/host-update`, and nothing in the suite
-// would catch it. This file binds that property for real, the same way
-// `clients/shared/__tests__/host-update-contender-architecture.test.ts` binds
-// its own lock-site allowlists: by walking real production source and
-// failing on the exact identifier, not by trusting a comment.
-//
-// Ablated: temporarily re-added `export { writeAdoptionProof } from
-// "@traycer-clients/shared/host-update";` to `update-adoption.ts` and ran
-// this suite - both tests below went red (the adapter-export test on the
-// re-export line itself, the whole-package test on the same line via the
-// walker). Reverted immediately; not left in the tree.
+// Desktop mints adoption proofs. Scan production CLI sources to keep
+// writeAdoptionProof out of CLI imports and re-exports.
 
 const CLI_SRC_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx"]);

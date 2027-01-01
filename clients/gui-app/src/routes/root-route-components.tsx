@@ -1,3 +1,5 @@
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useEffect, type ReactNode } from "react";
@@ -25,6 +27,7 @@ import {
   SoundtrackSignalsBridge,
   SoundtrackWarmupBridge,
 } from "@/components/layout/bridges/soundtrack-signals-bridge";
+import { ArtifactTitlesBridge } from "@/components/layout/bridges/artifact-titles-bridge";
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
 import { OffersBehindSettingsBridge } from "@/components/layout/bridges/offers-behind-settings-bridge";
@@ -134,20 +137,10 @@ export function RootComponent() {
 
   return (
     <>
-      {/* Host-independent chrome: these are the ONLY surfaces pulled outside
-          HostReadyGate so they keep working while the page is gated on host
-          readiness (the "Setting up Traycer Host…" screen). The menu command
-          listener routes native menu items; the dialog host renders
-          host-independent About/Logs dialogs; notification emission drains
-          app-local persisted rows; the wake-retry bridge revives
-          terminally-closed warm chat sessions (it must live OUTSIDE the gate:
-          a wake pulse arriving while the gate shows its fallback would
-          otherwise find no listener and never be replayed, leaving the warm
-          session dead after the host comes back). Always-mounted shell
-          bridges like these remain available while any individual surface
-          projects its own readiness fallback. All only depend on the
-          runner host + auth + local stores/registries, which are available
-          without a ready host. */}
+      {/* Menus, local dialogs and persisted notifications can work while
+          the host is unavailable. Keep wake retry mounted too. Missed wake
+          pulses are never replayed, so warm chat sessions could stay dead
+          after the host returns. */}
       <MenuCommandListener />
       <HostTrayCommandListener />
       {/* Offers a force restart while the shell reports this machine's host
@@ -163,6 +156,7 @@ export function RootComponent() {
           whoever wrote it; see `HostLifecycleModeSetAnalytics`. */}
       <HostLifecycleAnalyticsBridge />
       <NotificationEmissionController />
+      <ArtifactTitlesBridge />
       <AppIconBadgePublisher />
       {/* The bell's skill reads, once per window and with no computer: a
           person reviews their teams' skills whether or not one runs. */}
@@ -184,17 +178,12 @@ export function RootComponent() {
           that. That navigation survives anyway because it DECLARES
           itself in history state and this bridge reads the marker off the
           CURRENT location at hydration; see `startup-navigation-intent.ts`.
-          Mounting this earlier is not the fix and was measured to cost more
-          than it buys: from up there it also sees the transient `/` that a cold
-          launch redirects ITSELF to (`requireSignedIn` fires while stored
-          tokens are still validating), which is not user intent. */}
+          Mounting earlier would mistake the cold-start redirect to `/`
+          during token validation for user intent. */}
       {admission.admitted ? <TabNavigationRouteBridge /> : null}
       <StartupKeysBridge admitted={admission.admitted} />
-      {/* The window narrator (D10). It MUST be outside HostReadyGate: the gate
-          replaces its children during cold start, so a modal mounted inside it
-          could never narrate the cold start it exists for. Signed-in only -
-          which is also what resets its "this window has been served" latch,
-          since signing out unmounts it. */}
+      {/* Keep the modal outside the gate so it can explain cold starts. Mount
+          it only while admitted. */}
       {admission.admitted ? (
         <WindowHostModalHost bypassed={isHostIndependentRoute} />
       ) : null}
@@ -212,14 +201,11 @@ export function RootComponent() {
       <ChatSessionWakeRetryController />
       {/* Outside the gate: a call can end while the gate covers the page. */}
       {admission.admitted ? <CallOutcomeNotice /> : null}
-      {/* Everything host-dependent stays BEHIND the gate, preserving the exact
-          mount timing it had when the gate wrapped the whole RouterProvider -
-          these bridges + the page only mount once the host is reachable (or the
-          route is a /settings bypass). One controller (`HostScopeReady`) now
-          owns readiness subscriptions for the bridges below: the shell and
-          top-level host are always mounted, and host-dependent bridges opt
-          into their declared default-host scope rather than each creating its
-          own route gate. */}
+      {/* RootHostGate controls route readiness. Its default-host bridges
+          share one HostScopeReady subscription. */}
+      {/* A move has to keep observing even when the only host disappears. */}
+      <MoveProgressDialog />
+      {isStandalone ? null : <OnePlanMoveDialog />}
       <RootHostGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />
@@ -330,16 +316,8 @@ export function RootSurface(props: {
       ) : (
         <SampleSceneProvider>
           <AppShell>
-            {/*
-             * Mounted HERE and not inside AppShell or RootDndProvider, on
-             * purpose. It owns the tear-off flow, which reaches `useRouterState`
-             * and so throws without a router. This is a route component - it
-             * renders under `<Outlet />` and cannot exist outside
-             * `RouterProvider` - which makes the router requirement structural
-             * rather than a runtime check. Rendered by the provider instead, it
-             * would mount wherever the provider mounts, which is the
-             * provider-light case the move fixes.
-             */}
+            {/* Tear-off needs useRouterState. Mount here under the router
+                because AppShell and RootDndProvider can run without it. */}
             <TabDetachOwner />
             <Outlet />
           </AppShell>

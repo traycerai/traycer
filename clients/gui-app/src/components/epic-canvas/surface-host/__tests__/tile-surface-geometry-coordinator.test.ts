@@ -15,9 +15,7 @@ import {
  * total no-op - it never invokes its callback. Installing a controllable
  * replacement at MODULE LOAD TIME (before any test body runs, so it is in
  * place before this coordinator's lazily-constructed singleton observer is
- * ever created) lets these tests fire real RO callbacks on demand. Same
- * technique this repo already used for the height-only
- * resize pin.
+ * ever created) lets tests fire real RO callbacks on demand.
  */
 class ControllableResizeObserver implements ResizeObserver {
   readonly callback: ResizeObserverCallback;
@@ -327,10 +325,8 @@ describe("unregister and re-registration", () => {
     );
     rectsSecond.length = 0;
 
-    // The first registration's own cleanup fires late, after the second
-    // registration has already replaced it under the identical key -
-    // exactly the StrictMode double-invoke ordering the sentinel
-    // bug got wrong ("cleanup cancelled but didn't clear").
+    // Run the first cleanup after its replacement has claimed the same
+    // key. The stale cleanup must leave the new observer active.
     unregisterFirst();
 
     stubRect(slot, { left: 0, top: 0, width: 250, height: 250 });
@@ -422,9 +418,7 @@ describe("displaced-element unobserve (design-review F2)", () => {
     stubRect(newSlot, { left: 0, top: 0, width: 200, height: 200 });
     registerTileSurfaceGeometrySlot("chat-1", newSlot, () => {});
 
-    // New registration survives...
     expect(soleObserver().observed.has(newSlot)).toBe(true);
-    // ...and the displaced target is no longer observed.
     expect(soleObserver().observed.has(oldSlot)).toBe(false);
   });
 

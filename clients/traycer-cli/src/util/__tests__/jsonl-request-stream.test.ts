@@ -23,7 +23,6 @@ async function* streamOf(
   }
 }
 
-/** Collects every line the seam delivers, never stopping. */
 async function collect(
   stream: AsyncIterable<unknown>,
   maxLineBytes: number,

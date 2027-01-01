@@ -12,7 +12,6 @@ const APPEARANCE: OfficeAppearance = {
   accent: "#7fd6ff",
 };
 
-/** An agent of no host, created at 0, with whatever a case says otherwise. */
 export function officeAgent(
   overrides: Partial<OfficeAgentInput> & { readonly id: string },
 ): OfficeAgentInput {

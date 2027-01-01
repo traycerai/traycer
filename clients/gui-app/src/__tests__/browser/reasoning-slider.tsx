@@ -26,12 +26,8 @@ import { LEADER_SCOPE_MODEL_PICKER } from "@/lib/keybindings/leader-scope";
 import { cn } from "@/lib/utils";
 import "@/index.css";
 
-// Manual visual-QA fixture for the reasoning slider / Fast leader-badge
-// polish: mounts the REAL `HarnessModelPickerModelSettingsFooter` with real
-// `index.css`, so the gradient crossfade, the sparkle field, the per-stop
-// digit badges and the Fast toggle all render and behave exactly as they do
-// inside the picker. Driven manually (navigate here and click around) - it
-// is not an automated regression check.
+// Manually check the slider crossfade, sparkles, step shortcuts and Fast
+// badge in the real picker footer. This is a visual check only.
 
 type ThemeModeChoice = "light" | "dark";
 type ReasoningOptionCount = 2 | 3 | 4 | 6 | 10;

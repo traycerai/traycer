@@ -215,10 +215,6 @@ describe("chat.subscribe@1.15 client frame: messageDeliveryRestored requires the
   });
 
   it("is refused below 1.15 with the exact message", () => {
-    // A refusal test that can actually fail: if the throw in
-    // `projectChatClientFrameForVersion` were ever removed, this frame would
-    // come back unchanged instead of throwing, and every assertion below
-    // would fail.
     for (const version of PRE_1_15_VERSIONS) {
       expect(() =>
         projectChatClientFrameForVersion(RESTORED_FRAME, version),
@@ -478,8 +474,6 @@ describe("chatMessageDeliveryStateSchema: the four execution phases", () => {
   });
 
   it("no longer parses the removed paused phase", () => {
-    // Regression guard: if `paused` were ever re-added to the discriminated
-    // union this would start succeeding.
     const result = chatMessageDeliveryStateSchema.safeParse({
       phase: "paused",
       code: "MISSING_ATTACHMENT_BYTES",

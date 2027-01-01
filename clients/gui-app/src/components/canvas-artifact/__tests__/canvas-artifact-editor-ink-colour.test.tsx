@@ -26,7 +26,6 @@ type DrawingTool = keyof typeof TOOL_KEYS;
 const FROM = { button: 0, pointerId: 1, clientX: 10, clientY: 10 };
 const TO = { pointerId: 1, clientX: 110, clientY: 90 };
 
-/** The editor on a canvas holding one mark, one Note and one Text. */
 function mountEditor(): FixtureCanvasStore {
   const store = storeFromFixture({
     pages: [{ id: "page-1", name: "Flow" }],
@@ -64,7 +63,6 @@ function select(id: string): Element {
   return node;
 }
 
-/** Selects a note and presses one of its bar's swatches. */
 function pickColour(id: string, swatch: string): void {
   select(id);
   fireEvent.click(screen.getByRole("button", { name: swatch }));

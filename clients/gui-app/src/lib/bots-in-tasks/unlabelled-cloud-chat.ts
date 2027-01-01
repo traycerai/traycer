@@ -92,11 +92,8 @@ export function teammateUnlabelledNotice(ownerName: string | null): string {
 export const OPEN_TASK_THERE_SENTENCE = "Open this task there to update it.";
 
 /**
- * What a row of the person's own agent says while its computer, named
- * `computerName`, has not labelled it and is not known to run an older
- * Traycer: the step it needs only where one is known to apply, the task
- * opened on that computer, when it opens here as its copy (`opensCopy`) and
- * that computer runs a current Traycer (`current`).
+ * Suggest opening the task on its host only when a copy opens here and
+ * the host is known to run a current Traycer.
  */
 export function ownUnlabelledNotice(input: {
   readonly computerName: string;

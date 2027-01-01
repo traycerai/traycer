@@ -236,7 +236,6 @@ function useTierWalk(args: {
     : { kind: "answered", preview: query.data.candidates };
 }
 
-/** The sentence above the rows, and the rows, for the model and problem picked. */
 function useTestAnswer(args: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly draft: RoutingDraft;

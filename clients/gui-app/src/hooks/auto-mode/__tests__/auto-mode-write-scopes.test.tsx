@@ -127,20 +127,6 @@ function wrapperWith(queryClient: QueryClient) {
   };
 }
 
-/** A promise plus its resolver, pulled apart so a test can settle it by hand. */
-function deferred<T>(): {
-  readonly promise: Promise<T>;
-  readonly resolve: (value: T) => void;
-} {
-  let resolve: (value: T) => void = () => {
-    throw new Error("resolve called before assignment");
-  };
-  const promise = new Promise<T>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
 interface DirectAuthFixture {
   readonly auth: AuthService;
   readonly runnerHost: MockRunnerHost;
@@ -297,17 +283,10 @@ afterEach(() => {
 // ─── 4a: the headline serialization test ───────────────────────────────────
 
 describe("useAutoJudgeSetMutation - client-side write ordering", () => {
-  // FALSIFICATION (performed and reverted by hand - see the report back):
-  // deleting the `scope: autoJudgeWriteScope(...)` line from
-  // `use-auto-judge-set-mutation.ts` makes both `mutate()` calls dispatch
-  // immediately - `request` is called twice before either promise settles -
-  // so the "called once" assertion below goes red. The line was restored by
-  // retyping it afterward; `git checkout`/`git restore`/`git stash` were
-  // never used, per the instruction that the tree carries other uncommitted
-  // work.
+  // Without a shared write scope both requests could start immediately.
   it("holds the second differently-selected write until the first settles, and the cache ends on the second response", async () => {
-    const first = deferred<AutoJudgeSetResponse>();
-    const second = deferred<AutoJudgeSetResponse>();
+    const first = Promise.withResolvers<AutoJudgeSetResponse>();
+    const second = Promise.withResolvers<AutoJudgeSetResponse>();
     mocks.request.mockImplementationOnce(() => first.promise);
     mocks.request.mockImplementationOnce(() => second.promise);
 
@@ -402,8 +381,8 @@ describe("useAutoJudgeSetMutation - client-side write ordering", () => {
 
 describe("useAutoPolicySetMutation - client-side write ordering", () => {
   it("holds a second differently-bodied write until the first settles, cache ends on the second body", async () => {
-    const first = deferred<AutoPolicySetResponse>();
-    const second = deferred<AutoPolicySetResponse>();
+    const first = Promise.withResolvers<AutoPolicySetResponse>();
+    const second = Promise.withResolvers<AutoPolicySetResponse>();
     mocks.request.mockImplementationOnce(() => first.promise);
     mocks.request.mockImplementationOnce(() => second.promise);
 
@@ -466,7 +445,7 @@ describe("useAutoPolicySetMutation - client-side write ordering", () => {
     });
   });
 
-  // Weak-half fallback per the assignment: the judge and policy writes must
+  // The judge and policy writes must
   // not share a scope id, or a judge write and a policy write for the SAME
   // host would serialize against each other for no reason - they are two
   // different host-side records (`auto-judge.json` vs. the cloud account
@@ -490,7 +469,7 @@ describe("useAutoPolicySetMutation - refresh after the sign-in's PUT", () => {
     recordNegotiatedHostManifest(POOL_HOST_ID, {
       "host.accountSettings.refresh": { major: 1, minor: 0 },
     });
-    const pendingPut = deferred<AutoPolicySaveResult>();
+    const pendingPut = Promise.withResolvers<AutoPolicySaveResult>();
     const puts: Array<{ readonly bearer: string; readonly body: string }> = [];
     vi.spyOn(fixture.runnerHost, "saveAutoPolicy").mockImplementation(
       (bearer, body) => {
@@ -544,7 +523,7 @@ describe("useAutoPolicySetMutation - refresh after the sign-in's PUT", () => {
     recordNegotiatedHostManifest(POOL_HOST_ID, {
       "host.accountSettings.refresh": { major: 1, minor: 0 },
     });
-    const pendingPut = deferred<AutoPolicySaveResult>();
+    const pendingPut = Promise.withResolvers<AutoPolicySaveResult>();
     const puts: Array<{ readonly bearer: string; readonly body: string }> = [];
     vi.spyOn(fixture.runnerHost, "saveAutoPolicy").mockImplementation(
       (bearer, body) => {

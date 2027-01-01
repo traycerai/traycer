@@ -128,7 +128,6 @@ describe("host binding survives restart", () => {
     resetCanvas();
     expect(useEpicCanvasStore.getState().tabsById).toEqual({});
 
-    // Simulate a hydrate from persisted snapshot.
     useEpicCanvasStore.setState(
       {
         tabsById: persisted.tabsById,
@@ -164,8 +163,7 @@ describe("host binding survives restart", () => {
   it("useHostReachability reports `host-starting` (never `unreachable`) while the directory is empty", () => {
     // An empty directory means the local host has not published yet
     // (boot / ensure / post-wake) - no bound host's fate is knowable, so
-    // the verdict must stay non-fatal. The 2026-07-14 incident rendered
-    // every tab's death banner from exactly this transient window.
+    // the verdict must stay non-fatal.
     directoryEntries.current = [];
 
     const { result } = renderHook(() => useHostReachability(SOURCE_HOST));
@@ -196,16 +194,8 @@ describe("host binding survives restart", () => {
     // This exact shape - `kind: "local"` with no `websocketUrl` - is produced
     // by one thing only: `HostDirectoryService.snapshot()` standing the
     // registry's twin of THIS machine in for a local snapshot that has not
-    // arrived. It used to assert `unreachable`, and int #48 is why that had to
-    // change: the substitution fires for boot, for a restart, and for a host
-    // merely busy enough to lose a probe, so a verdict of "dead" locked every
-    // chat on a demonstrably healthy machine to its published copy.
-    //
-    // `host-starting` is the same answer the empty-directory arm has given
-    // since 2026-07-14 for the same unknowable state; the twin just makes the
-    // directory non-empty so that arm cannot see it. This does not weaken the
-    // 2026-08-08 protection either - with no `websocketUrl` there is nothing
-    // to dial, so no tile can spin against a corpse.
+    // arrived. Boot, restart or a missed probe can leave a healthy machine
+    // in this state. The directory is nonempty but there is no URL to dial.
     directoryEntries.current = [
       {
         hostId: SOURCE_HOST,
@@ -262,18 +252,13 @@ describe("host binding survives restart", () => {
   });
 
   it("answers a remote entry from its directory status (unavailable => unreachable)", () => {
-    // SUPERSEDES the earlier pin ("does not treat a remote presence-lease
-    // status as tab reachability"). That rule predates the unified sidebar
-    // handing this hook LOCK-BADGE and LIVE-VS-COPY ROUTING duties: with
-    // remote entries hardwired "reachable", an unavailable owner's rows
-    // carried no lock, routed to a LIVE tab, and dialed a dead host forever
-    // (two-slot live check, 2026-08-08). A populated directory explicitly
+    // Treating unavailable hosts as reachable would hide the lock badge
+    // and route to a live tab that keeps dialing. A populated directory
     // marking a host unavailable is high-confidence evidence, and every
     // consumer of "unreachable" degrades recoverably - the badge and
     // routing flip back on the next directory refresh, and the dead-tile
-    // banner is reactive, never a tab kill. The 2026-07-14 incident's
-    // protection lives in the EMPTY-directory arm ("host-starting"),
-    // which is untouched.
+    // banner updates without killing the tab. Empty directories still
+    // mean host-starting.
     directoryEntries.current = [
       {
         hostId: SOURCE_HOST,

@@ -301,8 +301,6 @@ describe("useMountedPaneTabs", () => {
   });
 
   it("retains the chat underneath when the tab covering it closes", () => {
-    // The filmed regression: chat is open, a second tab is opened over it in
-    // the same pane, then closed. The chat must never have unmounted.
     const tabs = [chatTab(1), specTab(1)];
     const { result, rerender } = renderMounted({
       activeTabId: "inst-chat-1",

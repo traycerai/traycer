@@ -343,8 +343,6 @@ function retireNewChatDraftId(draftId: string): void {
   }
 }
 
-// Merge a partial patch onto the epic's current draft (seeded from
-// EMPTY_DRAFT_PATCH on first touch). Single writer behind every `set*` reducer.
 const mergePatch = (
   prior: NewConversationModalDraftPatch,
   partial: Partial<NewConversationModalDraftPatch>,
@@ -968,7 +966,6 @@ function persistedPatch(
       patch.settings === null
         ? null
         : chatRunSettingsSchemaPreUltracode.parse(patch.settings),
-    // Fourth seam of the same class: the caret travels with the strip.
     // `selection` is persisted here so a focus round-trip can restore it, and
     // a removed pending image node shifts every position after it.
     ...(patch.content === null

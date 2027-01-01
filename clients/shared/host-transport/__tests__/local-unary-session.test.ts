@@ -1368,7 +1368,6 @@ describe("local unary session", () => {
     discovering.socket.fireMessage(sessionAck(false));
 
     const error = await replay;
-    expect(error).toBeInstanceOf(HostTransportFailureError);
     expect(error).not.toBeInstanceOf(RetryableTransportError);
     expect(mayHaveReachedHost(error)).toBe(false);
     if (!(error instanceof HostTransportFailureError)) {
@@ -1425,7 +1424,6 @@ describe("local unary session", () => {
     discovering.socket.fireMessage(fatal);
 
     const error = await pending;
-    expect(error).toBeInstanceOf(RetryableTransportError);
     if (!(error instanceof RetryableTransportError)) {
       throw new Error("expected the timeout fatal to stay retryable");
     }
@@ -1506,7 +1504,6 @@ describe("local unary session", () => {
     expect(sent[0]?.params).toEqual({ message: "discover" });
     expect(cancelFrames(discovering)).toHaveLength(0);
     const error = await queued;
-    expect(error).toBeInstanceOf(HostRequestAbortedError);
     if (!(error instanceof HostRequestAbortedError)) {
       throw new Error("expected the queued abort");
     }
@@ -1552,7 +1549,6 @@ describe("local unary session", () => {
       { kind: "cancel", requestId: "req-1" },
     ]);
     const error = await aborted;
-    expect(error).toBeInstanceOf(HostRequestAbortedError);
     if (!(error instanceof HostRequestAbortedError)) {
       throw new Error("expected the in-flight abort");
     }
@@ -1616,7 +1612,6 @@ describe("local unary session", () => {
       clearTimeout(timer);
     }
 
-    expect(outcome).toBeInstanceOf(HostTransportFailureError);
     expect(outcome).not.toBeInstanceOf(RetryableTransportError);
     if (!(outcome instanceof HostTransportFailureError)) {
       throw new Error("expected the per-call timeout");
@@ -1699,7 +1694,6 @@ describe("local unary session", () => {
     );
     controller.abort();
     const error = await waiting;
-    expect(error).toBeInstanceOf(HostRequestAbortedError);
     if (!(error instanceof HostRequestAbortedError)) {
       throw new Error("expected the waiting call to abort");
     }
@@ -1794,7 +1788,6 @@ describe("local unary session", () => {
       },
     });
     const error = await first;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the incompatible handshake");
     }
@@ -1848,7 +1841,6 @@ describe("local unary session", () => {
       ),
     );
     const error = await first;
-    expect(error).toBeInstanceOf(Error);
     if (!(error instanceof Error)) {
       throw new Error("expected socket construction to reject the call");
     }
@@ -1942,7 +1934,6 @@ describe("local unary session", () => {
     discovering.socket.fireMessage(sessionAck(true));
 
     const error = await first;
-    expect(error).toBeInstanceOf(RetryableTransportError);
     if (!(error instanceof RetryableTransportError)) {
       throw new Error("expected the closed handshake to be retryable");
     }
@@ -1994,7 +1985,6 @@ describe("local unary session", () => {
     discovering.socket.fireMessage(sessionAck(true));
 
     const error = await first;
-    expect(error).toBeInstanceOf(HostRpcError);
     expect(error).not.toBeInstanceOf(RetryableTransportError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the host fatal");
@@ -2249,7 +2239,6 @@ describe("local unary session", () => {
     discovering.socket.fireMessage(sessionAck(true));
 
     const error = await first;
-    expect(error).toBeInstanceOf(HostRpcError);
     expect(error).not.toBeInstanceOf(RetryableTransportError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the malformed frame");
@@ -2354,7 +2343,6 @@ describe("local unary session", () => {
     discovering.socket.fireMessage(sessionAck(true));
 
     const error = await first;
-    expect(error).toBeInstanceOf(RetryableTransportError);
     if (!(error instanceof RetryableTransportError)) {
       throw new Error("expected the transport error");
     }
@@ -2408,7 +2396,6 @@ describe("local unary session", () => {
     discovering.socket.fireMessage(sessionAck(true));
 
     const error = await first;
-    expect(error).toBeInstanceOf(HostRequestAbortedError);
     if (!(error instanceof HostRequestAbortedError)) {
       throw new Error("expected the authority abort");
     }
@@ -2699,7 +2686,6 @@ describe("local unary session", () => {
     });
 
     const ownerError = await owner;
-    expect(ownerError).toBeInstanceOf(HostRpcError);
     expect(ownerError).not.toBeInstanceOf(RetryableTransportError);
     if (!(ownerError instanceof HostRpcError)) {
       throw new Error("expected the owner's refusal");
@@ -2777,9 +2763,6 @@ describe("local unary session", () => {
     const ownerError = await owner;
     const statusError = await statusWaiter;
     const echoError = await echoWaiter;
-    expect(ownerError).toBeInstanceOf(HostRpcError);
-    expect(statusError).toBeInstanceOf(HostRpcError);
-    expect(echoError).toBeInstanceOf(HostRpcError);
     if (
       !(ownerError instanceof HostRpcError) ||
       !(statusError instanceof HostRpcError) ||
@@ -2908,7 +2891,6 @@ describe("local unary session", () => {
       },
     });
     const transientError = await transient;
-    expect(transientError).toBeInstanceOf(RetryableTransportError);
     if (!(transientError instanceof RetryableTransportError)) {
       throw new Error("expected the transient unauthorized");
     }
@@ -2945,7 +2927,6 @@ describe("local unary session", () => {
       error: { code: "UNAUTHORIZED", message: "Invalid or expired token" },
     });
     const permanentError = await permanent;
-    expect(permanentError).toBeInstanceOf(HostRpcError);
     expect(permanentError).not.toBeInstanceOf(RetryableTransportError);
     if (!(permanentError instanceof HostRpcError)) {
       throw new Error("expected the permanent unauthorized");
@@ -2995,7 +2976,6 @@ describe("local unary session", () => {
     const error = await captureRejection(
       echoCall(session, "req-queued", controller.signal),
     );
-    expect(error).toBeInstanceOf(HostRequestAbortedError);
     if (!(error instanceof HostRequestAbortedError)) {
       throw new Error("expected the queued abort");
     }
@@ -3147,7 +3127,6 @@ describe("local unary session", () => {
     const error = await captureRejection(
       echoCall(session, "req-client", new AbortController().signal),
     );
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the missing client canonical");
     }
@@ -3177,7 +3156,6 @@ describe("local unary session", () => {
       capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
     });
     const error = await refused;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the missing degrade");
     }
@@ -3217,7 +3195,6 @@ describe("local unary session", () => {
       capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
     });
     const error = await refused;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the unsupported degrade");
     }
@@ -3255,7 +3232,6 @@ describe("local unary session", () => {
       capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
     });
     const error = await refused;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the absent fallback");
     }
@@ -3338,7 +3314,6 @@ describe("local unary session", () => {
       capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
     });
     const error = await refused;
-    expect(error).toBeInstanceOf(Error);
     if (!(error instanceof Error)) {
       throw new Error("expected the adapt rejection");
     }
@@ -3376,7 +3351,6 @@ describe("local unary session", () => {
       capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
     });
     const error = await refused;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the downgrade refusal");
     }
@@ -3414,7 +3388,6 @@ describe("local unary session", () => {
       capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
     });
     const error = await refused;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the missing older minor");
     }
@@ -3536,7 +3509,6 @@ describe("local unary session", () => {
     const discovering = await releaseOutstandingHandshake(client, sockets);
     discovering.socket.fireMessage(sessionAck(false));
     const error = await replay;
-    expect(error).toBeInstanceOf(HostTransportFailureError);
     if (!(error instanceof HostTransportFailureError)) {
       throw new Error("expected the unkeyed replay refusal");
     }
@@ -3588,7 +3560,6 @@ describe("local unary session", () => {
     client.releaseIdleLocalSessions();
     discovering.socket.fireMessage(sessionAck(true));
     const error = await refused;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the released lease");
     }
@@ -3610,7 +3581,6 @@ describe("local unary session", () => {
     const duplicate = await captureRejection(
       echoCall(session, "req-dup", new AbortController().signal),
     );
-    expect(duplicate).toBeInstanceOf(HostRpcError);
     if (!(duplicate instanceof HostRpcError)) {
       throw new Error("expected the duplicate id");
     }
@@ -3932,7 +3902,6 @@ describe("local unary session", () => {
     const ownerError = await owner;
     expect(ownerError).toBeInstanceOf(Error);
     const bridgeError = await bridge;
-    expect(bridgeError).toBeInstanceOf(HostRpcError);
     if (!(bridgeError instanceof HostRpcError)) {
       throw new Error("expected the released lease to fail the first waiter");
     }
@@ -4010,7 +3979,6 @@ describe("local unary session", () => {
     client.releaseIdleLocalSessions();
     discovering.socket.fireMessage(statusAck(1));
     const error = await owner;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the downgrade failure");
     }
@@ -4323,7 +4291,6 @@ describe("local unary session", () => {
       error: null,
     });
     const error = await pending;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the method mismatch");
     }
@@ -4418,7 +4385,6 @@ describe("local unary session", () => {
       error: null,
     });
     const error = await pending;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the response upgrade failure");
     }
@@ -4542,7 +4508,6 @@ describe("local unary session", () => {
     expect(discovering.socket.closed).toBeNull();
     respondStatus(discovering.socket, frame, true);
     const error = await refused;
-    expect(error).toBeInstanceOf(Error);
     if (!(error instanceof Error)) {
       throw new Error("expected the adapt response rejection");
     }
@@ -4579,7 +4544,6 @@ describe("local unary session", () => {
       capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
     });
     const error = await refused;
-    expect(error).toBeInstanceOf(HostRpcError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the unknown fallback target");
     }
@@ -4627,7 +4591,6 @@ describe("local unary session", () => {
       },
     });
     const error = await pending;
-    expect(error).toBeInstanceOf(RetryableTransportError);
     if (!(error instanceof RetryableTransportError)) {
       throw new Error("expected the retryable response");
     }
@@ -4669,7 +4632,6 @@ describe("local unary session", () => {
       error: { code: "UNAUTHORIZED", message: "Invalid or expired token" },
     });
     const error = await pending;
-    expect(error).toBeInstanceOf(HostRpcError);
     expect(error).not.toBeInstanceOf(RetryableTransportError);
     if (!(error instanceof HostRpcError)) {
       throw new Error("expected the wire error");
@@ -4696,7 +4658,6 @@ describe("local unary session", () => {
       socket.failSend = "cancel";
       await vi.advanceTimersByTimeAsync(5_000);
       const error = await pending;
-      expect(error).toBeInstanceOf(HostTransportFailureError);
       if (!(error instanceof HostTransportFailureError)) {
         throw new Error("expected the response timeout");
       }
@@ -4738,13 +4699,11 @@ describe("local unary session", () => {
       throw new Error("expected the queued call");
     }
     const queuedError: unknown = await waiting;
-    expect(sent).toBeInstanceOf(HostTransportFailureError);
     if (!(sent instanceof HostTransportFailureError)) {
       throw new Error("expected the sent call to be uncertain");
     }
     expect(sent.message).toBe("peer dropped");
     expect(mayHaveReachedHost(sent)).toBe(true);
-    expect(queuedError).toBeInstanceOf(RetryableTransportError);
     if (!(queuedError instanceof RetryableTransportError)) {
       throw new Error("expected the queued call to fail before send");
     }
@@ -4795,8 +4754,6 @@ describe("local unary session", () => {
       throw new Error("expected the queued call");
     }
     const queuedError: unknown = await waiting;
-    expect(sent).toBeInstanceOf(HostRpcError);
-    expect(queuedError).toBeInstanceOf(HostRpcError);
     if (
       !(sent instanceof HostRpcError) ||
       !(queuedError instanceof HostRpcError)

@@ -501,11 +501,8 @@ describe("<ReasoningSegment />", () => {
   // block keeps its button through the same completion transition, so moving
   // focus out of it takes away the reader's Space/Enter route and relocates
   // them for no visible reason - the button is still sitting right there.
-  //
-  // Two guards stop this and either one is sufficient: `headerless &&` on the
-  // effect, and the `activeElement === body` check inside it. So a mutation of
-  // just one SURVIVES this test - that is redundancy, not a gap. Removing both
-  // fails it. Do not read a surviving single-guard mutant as untested.
+  // Both the controlRemoved guard and the body focus check independently
+  // prevent the handoff, so changing just one can leave this test green.
   it("leaves focus alone when the header survives completion", () => {
     const props = {
       markdown: "Detailed chain of thought",
@@ -531,10 +528,8 @@ describe("<ReasoningSegment />", () => {
 
   // The reader moved the caret somewhere deliberately between the commit and
   // the effect. An effect that fires regardless would yank them back.
-  //
-  // Same redundancy as above: the blur handler clearing the latch (on a blur
-  // that names where focus went) and the `activeElement === body` check each
-  // stop this alone, so only removing both fails this test.
+  // Either clearing the latch when blur names a new target or checking
+  // body focus prevents this.
   it("does not reclaim focus the reader has moved elsewhere", () => {
     const props = {
       markdown: "Detailed chain of thought",
@@ -570,15 +565,9 @@ describe("<ReasoningSegment />", () => {
   // The other half of the ambiguous blur. A click on a non-focusable transcript
   // surface ALSO blurs with no `relatedTarget` and leaves focus on the body, and
   // it is a deliberate departure - so completion must not pull the reader back
-  // into the trace. Indistinguishable from a removal blur at dispatch time,
-  // which is why the layout effect re-reads real focus ownership every commit
-  // and corrects the latch while the control still exists.
-  // NO intervening render between the click-away and the completion that
-  // removes the control. The first version of this test put a streaming rerender
-  // in between, which is what the then-current fix needed to observe the blur -
-  // so the test passed for a reason the product could not rely on, and the bug
-  // it claimed to cover still reproduced without that extra commit. The latch is
-  // now settled off the event itself, not off the next render.
+  // into the trace. A removal blur looks the same at dispatch time.
+  // Allow the blur microtask but no intervening render before completion.
+  // The latch must settle without another streaming commit.
   it("does not reclaim focus after the reader clicks away to nothing", async () => {
     const props = {
       markdown: "Detailed chain of thought",
@@ -750,9 +739,6 @@ describe("<ReasoningSegment />", () => {
   // latch unconditionally made the handoff a no-op in the real product while
   // every test here stayed green. `relatedTarget` separates the two cases:
   // removal hands focus to nothing.
-  //
-  // This test simulates the browser jsdom is not, so it fails only for the code
-  // under test and not for the environment.
   //
   // KNOWN UNTESTABLE HERE: the `control.isConnected` check inside the blur's
   // microtask. Removing it leaves every test in this file green, and that is the

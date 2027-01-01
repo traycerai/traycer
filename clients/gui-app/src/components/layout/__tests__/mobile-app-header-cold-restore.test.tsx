@@ -353,15 +353,8 @@ describe("MobileAppHeader on a cold-restored epic tab", () => {
     fireEvent.change(input, { target: { value: "Renamed on the phone" } });
     fireEvent.blur(input);
 
-    // Post-T11 this dispatches through the session's own write-command
-    // queue, never `useEpicUpdateTitle` - and the queue's `onEnqueued` stamps
-    // an optimistic overlay onto the projected `epic.title` the same way it
-    // does an artifact rename onto `artifacts.byId`
-    // (`epic-records-replica.ts`'s `stampWriteCommand` has an
-    // `update-epic-title` arm calling `beginEpicTitleMutationWithId`, same
-    // shape as the artifact arms beside it). So the header already reads the
-    // committed-to-be title from the enqueue alone - no forced doc echo
-    // needed to observe it.
+    // The session queue projects an optimistic title on enqueue. The visible
+    // rename needs no document echo and does not prove acknowledgment.
     expect(titleCalls()).toHaveLength(1);
     const firstTitleCall = titleCalls().at(0);
     if (firstTitleCall === undefined) {

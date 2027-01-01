@@ -14,7 +14,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type {
   WorktreeEntryScripts,
   WorktreeIntent,
@@ -211,22 +211,18 @@ const PRE_CREATE_CONTEXT: WorktreeScriptsContext = {
       : `traycer/${suffix}`,
 };
 
-function renderDialog() {
-  const onOpenChange = vi.fn();
-  useWorktreeIntentStagingStore
-    .getState()
-    .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
-  render(
+function ScriptsDialogHost() {
+  const [open, setOpen] = useState(true);
+  return (
     <TooltipProvider>
       <WorktreeScriptsDialog
-        open
-        onOpenChange={onOpenChange}
+        open={open}
+        onOpenChange={setOpen}
         target={{ workspacePath: WORKSPACE, summary: summaryWith(null) }}
         context={PRE_CREATE_CONTEXT}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   );
-  return { onOpenChange };
 }
 
 function setupDefaultField(): HTMLTextAreaElement {
@@ -261,7 +257,10 @@ describe("<WorktreeScriptsDialog /> Escape at Radix dismiss boundary", () => {
 
   it("Escape while editing Branch naming cancels the edit, keeps the dialog open, and preserves dirty scripts", async () => {
     const user = userEvent.setup();
-    const { onOpenChange } = renderDialog();
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
+    render(<ScriptsDialogHost />);
 
     await waitFor(() => {
       expect(screen.getByRole("dialog")).toBeTruthy();
@@ -273,7 +272,6 @@ describe("<WorktreeScriptsDialog /> Escape at Radix dismiss boundary", () => {
     });
     expect(setupDefaultField().value).toBe("echo unsaved-scripts");
 
-    // Enter Branch naming editing (fresh override).
     fireEvent.click(screen.getByTestId("repo-branch-prefix-choice-override"));
     expect(screen.getByLabelText("Prefix")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Prefix"), {
@@ -284,20 +282,27 @@ describe("<WorktreeScriptsDialog /> Escape at Radix dismiss boundary", () => {
     // on document, so this is the regression that a mock Dialog cannot catch.
     await user.keyboard("{Escape}");
 
-    // (a) dialog still open
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
 
-    // (b) Branch naming back in non-editing (inherited) view
     expect(screen.queryByLabelText("Prefix")).toBeNull();
     expect(screen.getByTestId("repo-branch-prefix-choice-global")).toBeTruthy();
 
-    // (c) scripts field still has the unsaved edit
     expect(setupDefaultField().value).toBe("echo unsaved-scripts");
 
-    // Second Escape (not editing) closes the dialog normally.
+    const field = setupDefaultField();
+    await user.click(field);
     await user.keyboard("{Escape}");
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(
+      await screen.findByRole("dialog", { name: "Discard changes?" }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(field.value).toBe("echo unsaved-scripts");
+
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("Escape while editing an existing saved override also cancels only the editor", async () => {

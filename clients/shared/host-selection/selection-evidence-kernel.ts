@@ -15,28 +15,16 @@
  *
  * ## Dial classification: the one rule that must not be got wrong
  *
- * `confirmed-refusal` means THIS ATTEMPT was terminally refused by the
- * transport itself - connection refused, a Noise/relay handshake rejection, a
- * relay attach refusal. It is deliberately NOT
- * `isConfirmedTransportRefusal(entry, hasReadyLiveSession)` from
- * `host-client/remote-fetcher.ts`: that helper is a PRE-DIAL directory gate
- * that folds the cloud-DTO verdict (`offline`) into its
- * answer, so feeding it here would let a DTO flip advance the death counter -
- * exactly what invariant 5 forbids, and exactly the false-Offline window the
- * audit measured (≤4 h relay fuse).
- *
- * That rule is enforced STRUCTURALLY rather than by review: this kernel has
- * no "classify this error" entry point at all. A caller states the outcome it
- * observed through one of the four `reportDial*` methods. There is no argument
- * you can pass that turns a directory verdict into a refusal.
+ * Only a terminal transport refusal on this attempt (connection, Noise or
+ * relay handshake, or relay attach) counts as `confirmed-refusal`. Never use
+ * `isConfirmedTransportRefusal` from `host-client/remote-fetcher.ts` here.
+ * Its pre-dial directory check includes cloud `offline`, which cannot advance
+ * the death counter. Producers report observed outcomes via `reportDial*`.
  *
  * ## Producers
  *
- * P1.1 landed the kernel, its inventory and its attach choreography with the
- * producers deliberately unwired; P1.3 wired them through
- * {@link SelectionEvidenceTarget}, which this class declares `implements`
- * against so a signature drift fails the build rather than silently orphaning
- * a producer. The transports feeding it are the remote session's connect loop
+ * Implementing {@link SelectionEvidenceTarget} catches producer signature
+ * drift at compile time. Producers include the remote session connect loop
  * (`host-transport/remote/remote-session.ts` - one `reportDial*` per connect
  * generation, `sessionEstablished` at its ready boundary, `sessionLost` at its
  * teardown funnel), the local WS transport's refcounted per-host connectivity
@@ -230,7 +218,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
    * the snapshot fill in exactly the slices nothing newer has superseded.
    */
   private appliedSelectionRevision = -1;
-  private appliedLeasesRevision = -1;
+  private leasesHighWaterMark = -1;
   /**
    * Which attach attempt is current. A rotation (identity transition) starts a
    * new one while the previous claim may still be in flight; only the latest
@@ -299,6 +287,11 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     }
     this.subscriptions.length = 0;
     this.listeners.clear();
+  }
+
+  /** Selection and leases have independent high-water marks. */
+  get appliedLeasesRevision(): number {
+    return this.leasesHighWaterMark;
   }
 
   snapshot(): SelectionKernelSnapshot {
@@ -706,12 +699,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       // replayed tombstone lands - the composition root binds the relay to
       // this kernel and only then calls `start()`.
       //
-      // Sessions already survive that window and it is worth being precise
-      // about why, because it is the reason intents did not: a session is
-      // recorded in `this.sessions` and the ATTACH INVENTORY is read from
-      // there, so the inventory carries it across the boundary. An intent has
-      // no such carrier, so it needs this one. Same class of
-      // window-knowledge, same treatment.
+      // The attach inventory carries sessions, but has no restart intents.
       //
       // Latest-per-host, matching the relay's own retention bound: a newer
       // tombstone describes the restart actually in progress, and the engine
@@ -821,7 +809,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
             kind: result.kind,
           });
           this.appliedSelectionRevision = -1;
-          this.appliedLeasesRevision = -1;
+          this.leasesHighWaterMark = -1;
           this.publish(DETACHED_SNAPSHOT);
           return result;
         }
@@ -843,23 +831,10 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
    * Hands the authority the restart intents this window observed while it had
    * no accepted incarnation, and forgets them.
    *
-   * CONSUMED, not re-announced - the semantics are "these were observed while
-   * nobody could hear them; deliver them once", and a later attach must not
-   * re-open a settled episode. A redundant delivery would be inert anyway
-   * (the engine keys episodes on `(hostId, tombstoneId)` and a duplicate can
-   * never extend one), which is also why no third dedup mechanism is added
-   * here if the relay's own retention and this one ever overlap: the engine
-   * already bounds a double delivery.
-   *
-   * BOUNDED BY AGE, on this kernel's own clock. A retained value needs its own
-   * expiry: the only releases were a successful attach and a `sessionEstablished`
-   * for the host, so a refused first attach (`superseded` by a rotation) kept
-   * an intent for as long as the window stayed unattached and then delivered
-   * it at the next attach - where the engine stamps a FRESH episode from its
-   * `now`, opening a 60 s `restarting-expected` hold on a host that had been
-   * up the whole time and never re-announced a session to this kernel. An
-   * intent older than one episode length describes an outage the authority
-   * has already finished bounding; it is dropped, not delivered.
+   * Consume each intent once. The engine deduplicates overlapping relay
+   * reports by host and tombstone id without extending the episode.
+   * It dates episodes at receipt, so use our own clock to discard intents
+   * older than one episode (60s) before they can start a fresh hold.
    */
   private flushRetainedRestartIntents(): void {
     const retained = Array.from(this.retainedRestartIntents);
@@ -910,8 +885,8 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     revision: number,
     leases: readonly HostLeaseSnapshot[],
   ): void {
-    if (revision <= this.appliedLeasesRevision) return;
-    this.appliedLeasesRevision = revision;
+    if (revision <= this.leasesHighWaterMark) return;
+    this.leasesHighWaterMark = revision;
     this.publish({ ...this.current, leases });
   }
 
@@ -925,9 +900,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
   private installSnapshot(snapshot: SelectionAuthoritySnapshot): void {
     const selectionIsFresher =
       this.appliedSelectionRevision < snapshot.revision;
-    const leasesAreFresher = this.appliedLeasesRevision < snapshot.revision;
+    const leasesAreFresher = this.leasesHighWaterMark < snapshot.revision;
     if (selectionIsFresher) this.appliedSelectionRevision = snapshot.revision;
-    if (leasesAreFresher) this.appliedLeasesRevision = snapshot.revision;
+    if (leasesAreFresher) this.leasesHighWaterMark = snapshot.revision;
     const departedHostIds = selectionIsFresher
       ? snapshot.departedHostIds
       : this.current.departedHostIds;

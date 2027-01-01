@@ -224,21 +224,8 @@ export function ReasoningSegment(props: ReasoningSegmentProps) {
   // selectable element: the header button is the keyboard/assistive-tech
   // control, and a click that ends a text selection (click-drag) must not
   // collapse the trace, so reasoning stays copyable.
-  // On a FINISHED headerless block the click changes no pixels: the body is
-  // shown because `headerless` shows it, not because `expanded` is set, and
-  // there is no tail to collapse back to. It still WRITES `expanded`, and that
-  // write is read later - when a sibling segment arrives and gives this block a
-  // header, `expanded` decides whether the trace the reader is looking at stays
-  // put or folds away under them.
-  //
-  // Keeping that pin is deliberate (see the `headerless` prop docs: `expanded`
-  // is the only signal that means intent). TOGGLING it is not: a second click,
-  // equally invisible, silently un-pins, so a reader clicking around in the
-  // trace gets opposite outcomes from identical gestures with no feedback
-  // either way. Where the gesture cannot be seen it only ever pins.
-  //
-  // `promote !== null` is excluded because inside the live window the click
-  // leaves the window, which is very much visible.
+  // Promotion visibly leaves the live window, so it takes precedence over
+  // pinning a finished headerless block.
   const bodyPinsOnly = bodyClickOnlyPins(
     headerless,
     isStreaming,
@@ -269,16 +256,9 @@ export function ReasoningSegment(props: ReasoningSegmentProps) {
     [bodyPinsOnly, setExpanded, toggle],
   );
 
-  // The tail preview is this block's OWN bounded scroller. Inside a container
-  // that already bounds and pins it, that scroller is not just redundant but
-  // harmful - two nested `overflow-y-auto`s fighting for one wheel - so the
-  // body renders in full and the container does the capping.
+  // Let a bounding parent handle scrolling to avoid competing wheel targets.
   const showTail = isStreaming && !expanded && !bodyBoundedByParent;
-  // `headerless` shows the body on its own terms, not through `expanded`: with
-  // no header row there is nothing else to render, and a closed body would make
-  // the block disappear from the transcript entirely. `showTail` above is
-  // deliberately NOT given the same treatment - a headerless block still
-  // previews rather than dumping a growing trace into an open group.
+  // A headerless block would disappear if closed. Keep its streaming preview.
   const bodyShown = headerless || isStreaming || expanded;
   const label = reasoningBlockLabel(isStreaming, durationMs);
 
@@ -361,26 +341,9 @@ export function ReasoningSegment(props: ReasoningSegmentProps) {
   // runs after commit, and if the reader moved focus somewhere deliberately in
   // between, that is theirs to keep.
   //
-  // Three writers, because no single one of them is sufficient.
-  //
-  // `onFocus` sets it, immediately - a commit is not guaranteed between focusing
-  // the control and it being taken away.
-  //
-  // `onBlur` clears it only when focus went somewhere REAL. A blur carrying no
-  // `relatedTarget` is ambiguous: it is what Chromium dispatches when a focused
-  // element is REMOVED (jsdom dispatches nothing at all), and also what a click
-  // on a non-focusable transcript surface produces. Clearing on both would let
-  // removal cancel the handoff it is meant to trigger - invisibly, in the engine
-  // this ships in, with every test still green. Not clearing on either leaves
-  // the opposite bug, where a reader who clicked away has focus pulled into the
-  // trace on completion.
-  //
-  // So the layout effect settles the ambiguous case, and it is the authority
-  // whenever the control exists: it re-reads real focus ownership after every
-  // commit, which corrects a stale latch left by a click-to-nowhere. On the
-  // commit that REMOVES the control React has already detached the ref, so it
-  // bails and preserves the last reading - focus ownership as of the last commit
-  // that still had a button, which is exactly what the handoff needs to know.
+  // Record focus immediately because the button can vanish before another
+  // commit. Chromium blurs on removal with no relatedTarget. jsdom may emit
+  // nothing, so preserve the last focus reading on removal.
   const headerFocusedRef = useRef(false);
   const onHeaderFocus = useCallback((): void => {
     headerFocusedRef.current = true;
@@ -391,18 +354,8 @@ export function ReasoningSegment(props: ReasoningSegmentProps) {
         headerFocusedRef.current = false;
         return;
       }
-      // A blur naming no new focus owner is TWO different events: the reader
-      // clicking a non-focusable transcript surface, and Chromium removing the
-      // focused control (jsdom dispatches nothing at all there). They are
-      // identical at dispatch time, so decide once the DOM has settled - a
-      // control still in the document was left behind, a detached one was taken
-      // away.
-      //
-      // A microtask, not a re-render. The previous version resampled focus in a
-      // layout effect, which is correct only if some OTHER commit lands between
-      // the click and the completion that removes the control; with no commit in
-      // between the stale reading survived and completion stole focus back. This
-      // runs off the event itself, so it does not depend on a render arriving.
+      // A click on a non-focusable surface also has no relatedTarget. Check
+      // connection in a microtask because no render may follow the click.
       settleAmbiguousBlur(event.target, () => {
         headerFocusedRef.current = false;
       });
@@ -483,11 +436,8 @@ function ReasoningHeader(props: ReasoningHeaderProps) {
       onClick={props.onToggle}
       onFocus={props.onFocus}
       onBlur={props.onBlur}
-      // A hidden control sits next to the group's own trigger, which carries the
-      // SAME label - so on name alone a screen reader hears "Thinking, button"
-      // twice with nothing to tell them apart, and this one deliberately has no
-      // `aria-expanded` to hint at what it does. Spell the action out. A visible
-      // header needs none of this: it is where it is, next to what it opens.
+      // Name the hidden action explicitly so screen readers can distinguish
+      // it from the group trigger even without an expansion hint.
       aria-label={
         visuallyHidden
           ? hiddenHeaderActionLabel(label, promotes, expanded)
@@ -537,9 +487,7 @@ function ReasoningHeader(props: ReasoningHeaderProps) {
           label only. Not on a visually hidden header: that block's visible
           label is the group header, which draws the estimate itself. */}
       {isStreaming && !visuallyHidden ? <ThinkingTokensEstimate /> : null}
-      {/* Trailing, and hidden until the row is hovered/focused/open - the
-          leading always-on caret it replaces sat next to the Brain icon and
-          read as two glyphs competing to be the row's marker. */}
+      {/* Keep the caret trailing so it doesn't compete with the Brain icon. */}
       <ChevronRight
         // Named so the alignment tests can find it without walking
         // `lastElementChild`, which any new wrapper or sibling silently breaks.
@@ -600,7 +548,6 @@ function ReasoningTail({ markdown }: { readonly markdown: string }) {
         "data-[overflowing=true]:[mask-image:linear-gradient(to_bottom,transparent,black_1.25rem)]",
       )}
     >
-      {/* The tail preview only renders while the reasoning streams. */}
       <ReasoningContent markdown={markdown} className="" isStreaming />
     </div>
   );

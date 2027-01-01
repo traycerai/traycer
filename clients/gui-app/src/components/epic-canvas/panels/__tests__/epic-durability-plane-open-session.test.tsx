@@ -373,7 +373,6 @@ function hostMessengerFactory(args: {
 }
 
 interface CapturedArtifactLane {
-  readonly artifactId: string;
   readonly authorityEpoch: string;
   readonly callbacks: ArtifactStreamCallbacks;
   readonly updates: Array<{
@@ -588,12 +587,10 @@ async function openStatusRigForEpic(
     return { close: () => undefined };
   };
   const artifactFactory: ArtifactStreamClientFactory = ({
-    artifactId: subscribedArtifactId,
     authorityEpoch,
     callbacks,
   }) => {
     const lane: CapturedArtifactLane = {
-      artifactId: subscribedArtifactId,
       authorityEpoch,
       callbacks,
       updates: [],
@@ -993,7 +990,6 @@ describe("open-session durability status in the connection pill", () => {
       });
       expect(handle.store.getState().epic.title).toBe(title);
       expect(pill().getAttribute("aria-label")).toBe("Saving changes");
-      // Closing now asks: the title is not saved until its answer comes.
       expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       await act(async () => {
@@ -1042,7 +1038,6 @@ describe("open-session durability status in the connection pill", () => {
       });
       expect(handle.store.getState().epic.title).toBe(title);
       expect(pill().getAttribute("aria-label")).toBe("Saving changes");
-      // Closing now asks: the title is not saved until its answer comes.
       expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       await act(async () => {

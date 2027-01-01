@@ -63,7 +63,6 @@ const proposalField = lazySchema(() =>
     .min(1),
 );
 
-/** The longest text that tells a bot what to do with a trigger's events. */
 export const CONNECTOR_INSTRUCTION_MAX = 2_000;
 /** What the bot does with each event, in the person's or the bot's words. */
 export const connectorTriggerInstructionSchema = lazySchema(() =>
@@ -134,7 +133,6 @@ export type ConnectorBinding = z.infer<typeof connectorBindingSchema>;
 
 /** Who may send an event a trigger matches. */
 export const CONNECTOR_TRIGGER_SENDERS = ["human", "system", "either"] as const;
-/** The value types a trigger parameter takes. */
 export const CONNECTOR_TRIGGER_PARAMETER_TYPES = [
   "string",
   "number",
@@ -254,7 +252,6 @@ export const connectorBotActivitySchema = lazySchema(() =>
 );
 export type ConnectorBotActivity = z.infer<typeof connectorBotActivitySchema>;
 
-/** The computer a bot runs on. */
 export const connectorBotComputerSchema = lazySchema(() =>
   z.strictObject({
     name: z.string().min(1).max(1_000),

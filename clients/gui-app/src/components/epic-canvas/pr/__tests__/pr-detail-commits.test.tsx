@@ -114,7 +114,6 @@ describe("PrDetailCommits", () => {
   });
 
   it("does not open GitHub when the sha is copied", async () => {
-    // The chip used to be a second route to where the row already goes.
     const opened: string[] = [];
     renderCommits((url) => opened.push(url));
 

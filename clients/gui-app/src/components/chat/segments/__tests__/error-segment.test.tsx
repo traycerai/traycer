@@ -881,7 +881,6 @@ describe("<ErrorSegment /> sandbox refusals", () => {
         "This sandbox ran out of credits, which ended the turn. Add credits, then send a message to pick up where it stopped.",
       ),
     ).toBeDefined();
-    // The host's raw sentence is replaced, not shown beside the copy.
     expect(screen.queryByText(RAW_MESSAGE)).toBeNull();
     expect(screen.queryByText("Error")).toBeNull();
   });

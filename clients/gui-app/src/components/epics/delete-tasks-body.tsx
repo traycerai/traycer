@@ -250,10 +250,7 @@ function WorktreeCleanupRow(props: {
 }) {
   const { candidate, checked, onToggle } = props;
   const branch = candidate.branch ?? "detached HEAD";
-  // Per-row loss/uncertainty hint. Dirty rows name the concrete uncommitted
-  // loss; clean rows with local-only commits name that concrete loss; clean rows
-  // whose branch status could not be probed carry a neutral "unverified" note
-  // (never "safe" / "loss-free"). A clean, proven row is quiet.
+  // A failed branch probe must never imply that removal is safe.
   const status = candidate.branchStatus;
   let hint: ReactNode = null;
   if (candidate.uncommittedCount > 0) {

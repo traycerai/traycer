@@ -47,7 +47,6 @@ interface ChangeFormProps {
   readonly notices: readonly FactoryDashboardNotice[];
   /** Drawn as a sheet under the tab, which scrolls above it. */
   readonly compact: boolean;
-  /** The request is being made. */
   readonly pending: boolean;
   /** `null` starts a new bot with it. */
   readonly onContinue: (agentId: string | null) => void;

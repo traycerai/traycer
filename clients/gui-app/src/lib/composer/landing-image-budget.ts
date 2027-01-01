@@ -151,10 +151,7 @@ export function registerContentRootSource(source: ContentRootSource): void {
  * {@link LANDING_IMAGE_MAX_BYTES_PER_IMAGE}), and it does it per holder, so a
  * few open edits refuse pastes that would comfortably fit.
  *
- * The failure direction is safe, which is why it survived a merge unnoticed:
- * over-charging never admits past the budget, it only refuses work. It is still
- * wrong, and it is invisible from the outside - the user sees a full store they
- * do not have.
+ * Overcharging stays within budget but falsely signals a full store.
  */
 export interface ExtraImageSizeSource {
   /** Declared byte size per hash, for every root this source is holding. */
@@ -185,11 +182,8 @@ export const LANDING_IMAGE_BUDGET_BYTES = 64 * 1024 * 1024;
  * What the LEGACY prompt stash allowed a single blob to be, and therefore the
  * most `landing-image-import.ts` can still put in this partition.
  *
- * The stash plane itself is gone - #1979 replaced it with the composer Drafts
- * control and deleted the repository, codec, store and preparation policy. What
- * survives is its DATA: that change migrates existing stash entries into closed
- * start-page drafts, and the importer writes those blobs through `LandingImageWrite.put`
- * verbatim, with no ceiling of its own. The stash kept an animated GIF/WebP at
+ * Migration into closed start-page drafts writes blobs verbatim through
+ * `LandingImageWrite.put` without a per-image cap. The stash kept animations at
  * full size up to this number because an animation cannot be re-encoded
  * frame-faithfully, so a migrated one can still be this large.
  *

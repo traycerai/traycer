@@ -29,10 +29,9 @@ import {
  * major per method - narrowed to the majors `served` says this peer can
  * actually handle.
  *
- * `served` is required rather than defaulted because forgetting it is exactly
- * the bug it exists to prevent, and a default would make forgetting silent.
- * A peer that implements everything its registry installs passes
- * {@link SERVES_EVERY_INSTALLED_MAJOR}, which says so out loud.
+ * Require the serving policy explicitly. Omitting a method from it offers all
+ * installed majors for that method. Use {@link SERVES_EVERY_INSTALLED_MAJOR} to
+ * do this for the whole registry.
  */
 export function buildStreamManifest(
   registry: VersionedStreamRpcRegistry,
@@ -174,9 +173,8 @@ function checkStreamCompatibilityForMethods(
 /**
  * Whether our own registry installs `minor` on `method`'s `major` line.
  *
- * Shared by both bridging branches on purpose. It used to exist only on the
- * same-major path, and the cross-major path's failure to ask the same
- * question is what let a deleted released contract pass the release oracles.
+ * When bridging to the peer's canonical minor, check that exact contract. A
+ * major alone cannot prove a released minor is still installed.
  */
 function lineInstallsMinor(
   registry: VersionedStreamRpcRegistry,
@@ -207,34 +205,17 @@ function canBridgeStream(
   if (mine.major !== theirs.major) {
     const shared = highestSharedMajor(mine, theirs);
     if (shared === null) return false;
-    // A shared major that is NEITHER side's canonical is not checkable from
-    // anywhere: a manifest entry names a concrete minor only for its
-    // canonical major, so with (say) mine [1,2]@2 against theirs [1,3]@3 the
-    // shared line 1 has no advertised minor on either side and selection
-    // would have to guess one. Neither side's symmetric check covers it -
-    // the branch below that trusts additive-minors only holds when the
-    // shared line is OUR canonical, where the minor we speak is the one we
-    // advertise. Refuse the bridge rather than green-light an unverifiable
-    // pairing.
+    // Only canonical majors advertise a minor. If neither peer names this line
+    // as canonical, neither can verify a concrete pairing.
     if (shared !== mine.major && shared !== theirs.major) return false;
-    // A shared MAJOR is not a bridge. Retaining a major says nothing about
-    // which of its MINORS are still installed, and the handshake selects a
-    // concrete `{major, minor}` - so "we both have major 1" passed here while
-    // the peer's actual v1.0 contract had been deleted from the line. Both
-    // release oracles went green and the subscribe-time check then rejected
-    // the released peer, which is precisely the outage this guard exists to
-    // prevent.
-    //
+    // The handshake selects a concrete minor even across majors.
     // When the shared line is THEIR canonical major, their canonical minor is
     // the one they will speak on it, so our line has to install exactly that.
     if (shared === theirs.major) {
       return lineInstallsMinor(registry, method, shared, theirs.minor);
     }
-    // When the shared line is OUR canonical major they are the newer side,
-    // and additive-minors makes the frames we author parse against whatever
-    // they grew. Their minor on a non-canonical major is not in the manifest,
-    // so this direction is not checkable from here - the symmetric check runs
-    // on their side, where it is.
+    // Our canonical frames project under additive minor changes. Only the peer
+    // can check whether it still installs our advertised minor.
     return true;
   }
   if (mine.minor < theirs.minor) {

@@ -55,24 +55,28 @@ function htmlViewerBootstrap(): void {
     ] as const) {
       const viewport = isVertical ? window.innerHeight : window.innerWidth;
       const extent = isVertical ? root.scrollHeight : root.scrollWidth;
-      const position = isVertical ? root.scrollTop : root.scrollLeft;
+      const max = Math.max(0, extent - viewport);
+      const position = isVertical
+        ? root.scrollTop
+        : Math.min(
+            max,
+            Math.max(
+              0,
+              root.scrollLeft +
+                (window.getComputedStyle(root).direction === "rtl" ? max : 0),
+            ),
+          );
       const start = trackStart(isVertical);
       const track = Math.max(0, viewport - 12 - start);
       const length = Math.min(track, Math.max(28, (viewport / extent) * track));
       const offset =
-        start +
-        (extent <= viewport
-          ? 0
-          : (position / (extent - viewport)) * (track - length));
+        start + (max === 0 ? 0 : (position / max) * (track - length));
       button.hidden = extent <= viewport + 1;
       button.style[isVertical ? "height" : "width"] = `${length}px`;
       button.style.transform = isVertical
         ? `translateY(${offset}px)`
         : `translateX(${offset}px)`;
-      button.setAttribute(
-        "aria-valuemax",
-        String(Math.max(0, extent - viewport)),
-      );
+      button.setAttribute("aria-valuemax", String(max));
       button.setAttribute("aria-valuenow", String(Math.round(position)));
     }
   };
@@ -399,7 +403,6 @@ function htmlViewerBootstrap(): void {
       :where(body, body *)::-webkit-scrollbar-corner { background: transparent; }
     `;
       document.head.appendChild(style);
-      // A page can take another title while it is read.
       new MutationObserver(() => {
         if (document.title !== reportedTitle) notifyZoom();
       }).observe(document.head, {

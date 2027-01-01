@@ -173,9 +173,9 @@ async function postPushTokens(
   bearerToken: string,
   body: PushTokensRequestBody,
 ): Promise<PushTokenFetchResult> {
-  // Not `AbortSignal.timeout`, which the iOS WebView floor lacks; see
-  // `request-abort.ts`. A legacy write reads no body; a stamped one reads its
-  // answer within the same deadline, and the timer is cleared once both settle.
+  // Stamped writes share one deadline for the request and response body.
+  // Legacy writes skip the response body. Clear the timer after the last
+  // required read settles.
   const abort = composeRequestAbort(null, PUSH_TOKEN_FETCH_TIMEOUT_MS);
   const stamped = body.binding !== undefined;
   let response: Response;

@@ -129,12 +129,6 @@ function isActivationDebt(
     return runningVersion !== installed.runtimeVersion;
   }
   if (!isValidHostVersion(runningVersion)) return false;
-  // Identity is the STRING, as the CLI's `readActivationState` reads it: a
-  // release host publishes exactly its catalog version, so a running
-  // `1.3.0+a` beside a recorded `1.3.0+b` is another build of the release,
-  // not the recorded install - debt. The comparator is build-metadata-blind
-  // and is consulted only to keep an INCOMPARABLE pair (a `local-*` pin
-  // beside a release) out of debt, never for ordering or equality.
   if (runningVersion === installed.version) return false;
   return compareHostVersions(runningVersion, installed.version).comparable;
 }

@@ -1042,7 +1042,6 @@ function sandboxRowLines(
   return terms === null ? [todayLine] : [terms, todayLine];
 }
 
-/** The New row of `configurationKey`; `null` for none, or no key. */
 function newRowOf(
   rows: readonly NewRowFacts[],
   configurationKey: string | null,
@@ -1055,7 +1054,6 @@ function newRowOf(
   );
 }
 
-/** The staged New target, when it is the one of `configurationKey`. */
 function stagedNewTargetOf(
   stage: StagedSandbox | null,
   configurationKey: string | null,

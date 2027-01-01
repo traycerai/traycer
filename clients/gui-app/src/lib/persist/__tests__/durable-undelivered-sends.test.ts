@@ -49,7 +49,6 @@ describe("undelivered sends on the desktop", () => {
     expect(key).not.toBeNull();
     expect(await claim(first, id, "chat-1")).toBe(true);
 
-    // Chromium loses its storage, and the app restarts.
     localStorage.clear();
     await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
@@ -184,7 +183,6 @@ describe("undelivered sends on the desktop", () => {
       dispatch: { input: { chatId: "chat-1" } },
     });
     expect(stored(main, SENDS, id)?.stopRequested).toBeUndefined();
-    // The refused window loads what main has.
     await reloaded;
     expect(
       stale.staged.useStagedSandboxStore.getState().bySurface[surface],
@@ -367,7 +365,6 @@ describe("undelivered sends on the desktop", () => {
     expect(localStorage.getItem(recordKey(SENDS, "legacy-1"))).toBeNull();
     expect(localStorage.getItem(HANDOFFS)).toBeNull();
 
-    // A copy that comes back is never read.
     seedLocalStorage("a stale copy");
     const second = await openWindow(main, "w2");
     expect(
@@ -533,7 +530,6 @@ describe("undelivered sends on the desktop", () => {
     fs.failWrites = true;
 
     expect(handSend(window, MESSAGE_CONTENT, true, 1_000)).toBeNull();
-    // The composer keeps its stage; nothing was handed.
     expect(
       window.staged.useStagedSandboxStore.getState().bySurface[
         COMPOSER_SURFACE

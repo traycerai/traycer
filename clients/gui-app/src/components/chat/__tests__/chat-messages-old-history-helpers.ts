@@ -284,6 +284,7 @@ export function scene(
     heightCap: null,
     courierSkin: true,
     teamChat: false,
+    teammateChat: false,
     visible: true,
     getMessageActions: null,
     tileFind: null,
@@ -360,7 +361,6 @@ export function installOldHistoryEnvironment(): void {
  */
 let animations: AnimationDoubles | null = null;
 
-/** After each case. */
 export function cleanUpOldHistoryEnvironment(): void {
   animations?.restore();
   animations = null;

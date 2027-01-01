@@ -16,35 +16,13 @@ import {
   type LayoutLandingTarget,
 } from "@/stores/settings/settings-search-store";
 
-/**
- * Landing on a `place` of the layout form: a region's row (A.5 gap 1), a list
- * row inside a region, or an area. Under the tab's `LayoutUsageProvider`.
- *
- * The request OUTLIVES the call that made it, because the page mounts after
- * the navigation commits - so it is read from the store's one slot, and
- * clearing the slot is what ends it.
- *
- * **The request survives the renders that make the row exist** (5.9). Two
- * writes can be what puts the row on the page - picking its section, which the
- * page does (`useSettingsLandingArea`), and opening the row's own disclosure,
- * which this does - and both of them re-render, so the row does not exist until
- * React has committed them. The effect therefore RETURNS, leaving the request
- * in the slot; it runs again in the commit they produce, where the page is in
- * the state the row needs and the DOM is laid out.
- *
- * **Two things can hold it longer, and each re-runs the effect when it ends.**
- * The surface can have nothing land in it: hidden behind another tab
- * (`visible`), or handing over to the modal it becomes (`handoffPending`). And
- * a provider's row is drawn only once the watched host has listed its
- * providers (`providerList`). Neither has a deadline: a newer request, an area
- * picked by hand and leaving the page each end the wait. Where the list lacks
- * the provider, or cannot be read, the region's own row stands in, so the link
- * still lands somewhere.
- *
- * Once it could be answered the request is spent, whether or not a row was
- * there to answer with: a landing that fired later, on an unrelated keystroke,
- * would be a scroll nobody asked for.
- */
+// Under LayoutUsageProvider, keep the request in the store across navigation
+// and the commits that select the area and open the region. Only then can
+// the row exist. Wait without a timeout for visibility, modal handoff and,
+// for provider rows, the host's list. Fall back to the region when the list
+// is unavailable or lacks the provider. A newer request, manual area change
+// or leaving the page ends the wait. Once ready, consume even a missing
+// target so an unrelated keystroke cannot trigger a late scroll.
 export function useLayoutRegionLanding(input: {
   /** Scopes the row to this page: the editor draws the same row ids. */
   readonly rootRef: { current: HTMLDivElement | null };
@@ -92,7 +70,6 @@ export function useLayoutRegionLanding(input: {
   ]);
 }
 
-/** The area `place` is in, which the page picks. */
 export function layoutAreaForPlace(place: LayoutLandingTarget): LayoutAreaId {
   if (place.kind === "area") return place.area ?? "presets";
   return LAYOUT_REGIONS[place.regionId].surface;
@@ -120,10 +97,8 @@ function landOnPlace(
   if (!isVisible(row ?? root)) return false;
   if (row === null) return true;
   landOnSettingsRow(row);
-  // The scroll is for the eye; the focus is for the hands. A keyboard user
-  // would otherwise land with focus wherever navigation had left it, looking
-  // at a flash they could not act on. Not from the search box, which keeps its
-  // focus for every result so typing and the arrows go on working in it.
+  // Focus the row for keyboard use unless search needs to keep receiving
+  // typing and arrow keys.
   const searching = document.activeElement?.closest(
     "[data-settings-search-box]",
   );

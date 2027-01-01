@@ -246,7 +246,6 @@ describe("landing terminal lifecycle", () => {
       "discovered-instance",
     ]);
     expect(result.tabs[0]).toMatchObject({
-      instanceId: "first",
       sessionId: "terminal-1",
       hostId: HOST_A,
       cwd: "/canonical/launch",
@@ -442,6 +441,7 @@ describe("landing terminal lifecycle", () => {
     });
 
     expect(result.tabs).toEqual([
+      // A nonempty result lets the panel skip its final auto-spawn step.
       {
         ...tab({
           instanceId: "adopted-instance",
@@ -452,8 +452,6 @@ describe("landing terminal lifecycle", () => {
       },
     ]);
     expect(result.adoptedTabs).toHaveLength(1);
-    // The panel uses this non-empty result to skip its final auto-spawn step.
-    expect(result.tabs.length === 0).toBe(false);
   });
 
   it("adopts an unmatched running session as a provider sign-in tab when providerLoginProviderFor resolves a provider", () => {
@@ -483,10 +481,6 @@ describe("landing terminal lifecycle", () => {
     // Adoption folds straight into `tabs` too - there was nothing to merge
     // against.
     expect(result.tabs).toEqual(result.adoptedTabs);
-    // Not the cwd-derived default title a plain adoption of this identical
-    // session produces below - the marker name replaces it entirely rather
-    // than decorating it.
-    expect(result.adoptedTabs[0]?.name).not.toBe("project · New Terminal");
   });
 
   it("adopts no unmatched EXITED session, registry-claimed or not", () => {

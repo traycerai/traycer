@@ -9,25 +9,8 @@ import {
   type ProcessIdentityToken,
 } from "../process-identity";
 
-// RED-FIRST, through the real spawn boundary rather than a reader seam.
-//
-// These tests call ONLY `verifyProcessIdentity`, `verifyProcessIdentityAsync`,
-// `getPublishedProcessIdentityVerdict` and `readLiveProcessStartTimeMs` - the
-// four entry points that exist, unchanged in shape, on both sides of the
-// Windows denied-read fix. On the pre-fix bytes an exact read that is DENIED
-// (a session-0 service, an elevated holder read by an unelevated caller) has
-// no fallback at all, so every one of these verdicts stays `"indeterminate"`
-// forever. A test built on the NEW reader seams
-// (`__setWindowsDeniedReadCreationReaderForTest` and friends) would fail on
-// the pre-fix bytes with an IMPORT error - those seams do not exist yet -
-// rather than a wrong verdict, so this file goes around the readers entirely
-// and drives the real `tasklist` / `powershell` spawn `execFileSync` and
-// `execFile` make, faked here.
-//
-// See `process-identity-windows-denied-read-seams.test.ts` for the
-// post-fix-only seam-based coverage (the tolerance edge, the "no fallback for
-// a non-Windows token" gate) - that file needs the new seams to exist, so it
-// is deliberately kept out of the red-proof swap.
+// Fake tasklist and PowerShell calls through `execFileSync` and `execFile`.
+// `process-identity-windows-denied-read-seams.test.ts` injects readers.
 
 interface Win32Scenario {
   readonly pid: number;

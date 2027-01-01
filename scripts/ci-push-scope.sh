@@ -99,7 +99,7 @@ case "${workflow}" in
       case "$1" in
         *.md) return 1 ;;
       esac
-      [[ $1 =~ ^((protocol|clients/shared)/|scripts/(test-worker-environment|test-poll-lasts-its-test)[.]ts$) ]]
+      [[ $1 =~ ^((protocol|clients/shared)/|scripts/(test-worker-environment|test-poll-lasts-its-test|vitest-run-temp|vitest-cache-inputs|test-home|check-scratch-base|run-root-key)[.]ts$) ]]
     }
     ;;
   # The CLI's real-launchd provisioning and readiness rows
@@ -114,7 +114,7 @@ case "${workflow}" in
       case "$1" in
         *.md) return 1 ;;
       esac
-      [[ $1 =~ ^((protocol|clients/shared|clients/traycer-cli)/|scripts/(test-worker-environment|test-poll-lasts-its-test)[.]ts$) ]]
+      [[ $1 =~ ^((protocol|clients/shared|clients/traycer-cli)/|scripts/(test-worker-environment|test-poll-lasts-its-test|vitest-run-temp|vitest-cache-inputs|test-home|check-scratch-base|run-root-key)[.]ts$) ]]
     }
     ;;
   # Every committed `gradle-wrapper.jar` is checked against the checksums Gradle

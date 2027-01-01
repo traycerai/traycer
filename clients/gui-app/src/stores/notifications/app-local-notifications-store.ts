@@ -482,15 +482,9 @@ export function createAppLocalNotificationsStore(initialName: string) {
           });
         },
 
-        // For cause-keyed entries (recurring host errors): replaces the
-        // existing row so the single entry carries the latest occurrence -
-        // fresh timestamp, latest detail - instead of either stacking
-        // duplicates or (like `upsert`) silently dropping every recurrence
-        // after the first, which a persisted store would otherwise do
-        // forever. A recurrence flips the row back to unread only when the
-        // user's read-acknowledgement is older than the resurface cooldown;
-        // a cause firing every few seconds must not re-light the badge as
-        // fast as it fires.
+        // Replace recurring host errors by cause so one row keeps the latest
+        // time and detail. Preserve read status during the cooldown to avoid
+        // lighting the badge on every recurrence.
         upsertReplacing: (entry) => {
           if (get().activeUserId === null) return;
           set((state) => {

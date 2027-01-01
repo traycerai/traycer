@@ -280,7 +280,6 @@ test.describe("transcript view-switch enter fade at 1280", () => {
     const result = await page.evaluate(
       async (): Promise<{
         readonly startsAfterFirst: number;
-        readonly overlappedSwitches: number;
         readonly startsAfterOverlapped: number;
         readonly overlappedRunningCounts: ReadonlyArray<number>;
         readonly overlappedOpacities: ReadonlyArray<string>;
@@ -357,14 +356,12 @@ test.describe("transcript view-switch enter fade at 1280", () => {
 
         const overlappedRunningCounts: number[] = [];
         const overlappedOpacities: string[] = [];
-        let overlappedSwitches = 0;
         for (let step = 0; step < 5; step += 1) {
           if (!isRunning(firstFade)) {
             throw new Error(
               `first fade stopped running before overlap switch ${String(step)}`,
             );
           }
-          overlappedSwitches += 1;
           skin = !skin;
           current = await waitForReplacement(current, skin);
           await new Promise<void>((resolve) =>
@@ -397,7 +394,6 @@ test.describe("transcript view-switch enter fade at 1280", () => {
 
         return {
           startsAfterFirst,
-          overlappedSwitches,
           startsAfterOverlapped,
           overlappedRunningCounts,
           overlappedOpacities,
@@ -408,7 +404,6 @@ test.describe("transcript view-switch enter fade at 1280", () => {
     );
 
     expect(result.startsAfterFirst).toBe(1);
-    expect(result.overlappedSwitches).toBe(5);
     expect(result.startsAfterOverlapped).toBe(1);
     expect(result.overlappedRunningCounts).toEqual([0, 0, 0, 0, 0]);
     expect(result.overlappedOpacities).toEqual(["1", "1", "1", "1", "1"]);

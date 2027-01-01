@@ -1,8 +1,3 @@
-/**
- * One trigger's form, with Sentry's events: what it opens with, Cancel, focus,
- * and what Save sends. Over a fake connector client
- * (`bot-triggers-test-support.tsx`).
- */
 import { screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

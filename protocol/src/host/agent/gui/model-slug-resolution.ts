@@ -1,42 +1,17 @@
 import type { GuiAgentModelOption } from "./unary-schemas";
 
 /**
- * Which catalog row a persisted model slug denotes.
- *
- * Traycer identifies a model by a persisted string (`ChatRunSettings.model`)
- * and then has to find it again in a LIVE, account-scoped catalog. Those two
- * things drift: a row's `slug` carries account-entitlement decoration
- * (`opus[1m]`, `claude-fable-5[1m]`), so a slug persisted when the account
- * listed the undecorated id - or a canonical id supplied by an A2A caller -
- * no longer string-equals any row. Exact equality answers "absent" and every
- * caller reads that as "the model is gone".
- *
- * Resolution is therefore three passes: exact `slug` first, then the row whose
- * `metadata.resolvedModel` (the adapter-published canonical wire id) equals
- * the input, then a match that tolerates a trailing tier marker (`[1m]`)
- * present on only one side.
- * Exact-first is load-bearing, not a preference - rows DUPLICATE
- * `resolvedModel` (Claude's `default` and `opus[1m]` both resolve to the same
- * canonical id), so alias matching alone cannot be a unique index.
+ * Entitlement changes can add or remove tier markers in the live catalog,
+ * leaving a stored slug out of sync.
+ * Prefer exact slugs because multiple rows can share a resolved model.
  */
 export type ModelMatch =
   | { readonly kind: "exact"; readonly model: GuiAgentModelOption }
   | {
       readonly kind: "alias";
       /**
-       * First tied row in catalog order. Only ever a READ.
-       *
-       * An alias match must never be written back into a stored `modelSlug`.
-       * Ambiguity is the obvious reason - `default` and `opus[1m]` tie, so
-       * first-in-order picks by catalog accident - but the rule holds for a
-       * UNIQUE alias too, because the matched row's own slug may itself be a
-       * floating pointer: `sonnet` publishes `claude-sonnet-5`, so healing a
-       * pinned `claude-sonnet-5` onto `sonnet` trades a version pin for a
-       * pointer that follows the account to the next Sonnet. An alias proves
-       * current ROUTING equivalence, never durable identity.
-       *
-       * Holding the input costs nothing - the row still renders, still answers
-       * capability questions, and still runs.
+       * First match in catalog order, for reads only. Even a unique alias
+       * can float, so writing it back could silently replace a version pin.
        */
       readonly model: GuiAgentModelOption;
       /** `true` when more than one row publishes this canonical id. */
@@ -47,27 +22,12 @@ export type ModelMatch =
   | { readonly kind: "none" };
 
 /**
- * Metadata key carrying the id a row's provider reports it currently routes to.
- *
- * A MATCHING KEY, never an identity. Measured against a real account, Claude's
- * `default` and `opus[1m]` BOTH report `claude-opus-5[1m]` - so the value is
- * itself entitlement-decorated, is duplicated across rows, and FLOATS: that
- * same value read `claude-opus-4-8[1m]` eight provider-CLI patch releases
- * earlier. Use it to find a row; never persist it, key durable state on it, or
- * treat two rows sharing one as interchangeable for anything but a capability
- * read.
- *
- * Kept in free-form adapter metadata; the agent-facing model summary projects
- * it for display. A host that doesn't publish it degrades to exact-only matching.
+ * Current routing metadata can be decorated, duplicated and change over
+ * time. Use it for matching and display only, never as durable identity.
  */
 export const RESOLVED_MODEL_METADATA_KEY = "resolvedModel";
 
-/**
- * A row's canonical wire id, or `null` when the adapter doesn't publish one.
- *
- * Optional by construction: only adapters whose catalog can decorate a slug
- * populate it. Every consumer must survive its absence.
- */
+/** Adapters may omit the canonical id. Such rows match exact slugs only. */
 export function modelResolvedModel(model: GuiAgentModelOption): string | null {
   const resolved = model.metadata[RESOLVED_MODEL_METADATA_KEY];
   if (typeof resolved !== "string") return null;
@@ -75,15 +35,9 @@ export function modelResolvedModel(model: GuiAgentModelOption): string | null {
 }
 
 /**
- * Metadata flag marking rows that came from a retained catalog rather than a
- * live provider read, because the live read failed.
- *
- * A property of the READ, not of the model, so an adapter serving stale stamps
- * it on every row of that response and a caller may read it off any one of them
- * (including `models.at(0)` when the row it wanted is absent). Diagnostics
- * only - no behaviour keys off it - but without it "the model was missing" and
- * "the model was missing from a catalog we already knew was old" are the same
- * telemetry event.
+ * Claude stamps each fallback row after a failed live read. Diagnostics
+ * can distinguish stale catalog misses, and the host skips saving stale
+ * results as fresh model lists.
  */
 export const CATALOG_SERVED_STALE_METADATA_KEY = "catalogServedStale";
 
@@ -96,13 +50,8 @@ export function catalogServedStale(
 
 const NO_MATCH: ModelMatch = { kind: "none" };
 
-/**
- * The bracketed tier grammar: digits plus at most one unit letter (`[1m]`,
- * `[200k]`). Deliberately NOT "any trailing bracket" - `model[preview]` is a
- * real, distinct id and must not fold onto `model`. The same grammar as the
- * host's rate-catalog tier fallback; private here so this module's exported
- * surface is unchanged.
- */
+// Match numeric tiers like [1m] and [200k], keeping [preview] distinct.
+// Keep the grammar aligned with the host rate catalog.
 const TIER_MARKER_PATTERN = /\[\d+[a-z]?\]$/i;
 
 interface TierSplit {
@@ -197,36 +146,14 @@ function closestTierMatches(
 }
 
 /**
- * Three-pass resolution of `slug` against `models`.
+ * Scope models to one harness with {@link modelsForHarness} because
+ * different harnesses can share a slug. An empty slug means no selection.
  *
- * 1. exact `slug`;
- * 2. the row whose `metadata.resolvedModel` equals `slug`;
- * 3. the rows that agree with `slug` once a trailing tier marker (`[1m]`) is
- *    set aside - provided the marker is on at most one side or is the same on
- *    both. Two different markers are two different tiers and never match, on
- *    whichever of the row's two fields the conflicting marker sits. It keeps
- *    the earlier passes' precedence: rows matching on `slug` before rows
- *    matching on `resolvedModel`, and within each, the same marker before a
- *    missing one. An unmarked input whose matches name more than one tier is
- *    left unresolved. Only rows that publish `resolvedModel` take part: that
- *    is the signal of an adapter whose catalog decorates slugs, and every
- *    other row keeps exact-only matching.
- *
- * Pass 3 exists because a catalog can gain or lose the marker between two
- * provider CLI releases: Claude's 2.1.280 listed `opus[1m]` and
- * `claude-fable-5-1[1m]`, and 2.1.282 lists `opus` and `claude-fable-5-1` for
- * the same account. A slug persisted under either form is in neither field of
- * the other, so passes 1 and 2 answer "the model is gone" for a model that is
- * still listed. It only runs after both earlier passes miss, so a match they
- * would have made is unchanged. Its result is an `alias` like pass 2's: held
- * verbatim, never written back, and the CLI still receives the persisted slug.
- *
- * `models` must already be scoped to one harness - slugs are only unique
- * within a harness's catalog. Use {@link modelsForHarness} when the caller
- * holds a mixed list.
- *
- * An empty `slug` means "nothing selected", not "unknown model", and resolves
- * to `none` rather than accidentally alias-matching a row with no canonical id.
+ * Try exact slug, then resolvedModel. Only rows with a nonempty resolvedModel
+ * qualify for tier matching. Providers can add or drop tiers. Prefer slug to
+ * resolvedModel, then matching markers to missing markers. Reject a
+ * conflicting tier on either field and leave cross-tier ties unresolved.
+ * Keep sending the stored slug to the CLI even when an alias matches.
  */
 export function resolveModelBySlug(
   models: readonly GuiAgentModelOption[],
@@ -273,13 +200,8 @@ export function modelsForHarness(
 }
 
 /**
- * The row a READ-ONLY consumer should use - one that reads capability or
- * configuration off the row and discards it.
- *
- * An ambiguous alias match is usable here: the tied rows are, by definition,
- * the same underlying model, so any of them answers a capability question.
- * Callers that read a field which could differ across tied rows should check
- * {@link aliasTieDisagreement} rather than silently taking the first.
+ * Read shared capabilities from the first match. For fields that may
+ * differ between tied rows, check {@link aliasTieDisagreement} first.
  */
 export function readableModelMatch(
   match: ModelMatch,
@@ -313,4 +235,35 @@ export function aliasTieDisagreement<T>(
   if (match.kind !== "alias" || !match.ambiguous) return false;
   const first = project(match.model);
   return match.tied.some((candidate) => !Object.is(project(candidate), first));
+}
+
+/** Claude's own `default` row: no model by name, only what Claude picks. */
+export function isClaudeDefaultModel(
+  harnessId: GuiAgentModelOption["harnessId"],
+  modelSlug: string,
+): boolean {
+  return harnessId === "claude" && modelSlug === "default";
+}
+
+/**
+ * The model to use when none was chosen: the first row of the harness's list.
+ *
+ * Claude's first row is its `default`, whose model differs by account and
+ * changes over time, so the named row for the same model stands in for it, or
+ * the first named row when none is. `default` itself is the answer only when
+ * the list names no model.
+ */
+export function pickDefaultModel(
+  models: readonly GuiAgentModelOption[],
+): GuiAgentModelOption | null {
+  const first = models.at(0);
+  if (first === undefined) return null;
+  if (!isClaudeDefaultModel(first.harnessId, first.slug)) return first;
+  const named = modelsForHarness(models, "claude").filter(
+    (model) => !isClaudeDefaultModel(model.harnessId, model.slug),
+  );
+  const sameModel = readableModelMatch(
+    resolveModelBySlug(named, modelResolvedModel(first) ?? ""),
+  );
+  return sameModel ?? named.at(0) ?? first;
 }

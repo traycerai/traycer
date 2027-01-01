@@ -162,7 +162,6 @@ export function awaitsParentKind(record: ClassifiableTaskChat): boolean {
   );
 }
 
-/** Classify one row against the task's own ids ({@link readTaskChat}). */
 export function classifyTaskChat(
   record: ClassifiableTaskChat,
   census: TaskChatCensus,

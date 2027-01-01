@@ -179,9 +179,7 @@ describe("epic.subscribe@1.3 contracts and registry wiring", () => {
 
   it("registers epic.subscribe@1.3 with a 3: version entry above @1.2", () => {
     const line = hostStreamRpcRegistry["epic.subscribe"][1];
-    // Not `latestMinor` - the status minors (@1.4-@1.6) sit above this one,
-    // and the top of the line is pinned once in `versioned-stream-rpc.test.ts`
-    // rather than re-asserted by every minor's own test.
+    // framework/__tests__/versioned-stream-rpc.test.ts pins latestMinor.
     expect(line.versions[3]?.contract).toBe(epicSubscribeV13);
     expect(line.versions[0]?.contract).toBe(epicSubscribeV10);
     expect(line.versions[1]?.contract).toBe(epicSubscribeV11);

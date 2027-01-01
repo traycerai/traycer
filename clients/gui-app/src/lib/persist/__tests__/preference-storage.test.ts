@@ -167,7 +167,6 @@ class ScriptedBridge implements DesktopPreferenceBridge {
       record: { value: null, revision: this.opened.revision },
     });
 
-  // This window stays signed out: no account is ever admitted.
   admission: DesktopPreferenceBridge["admission"] = () =>
     Promise.resolve({ admissionId: 1, accountId: null });
 

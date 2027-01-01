@@ -158,6 +158,8 @@ import type {
   ServiceTierFooterConfig,
 } from "@/components/home/pickers/harness-model-picker-footers";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { chatModelPickerSurfaceKey } from "@/lib/commands/active-model-picker-registry";
+import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
 import { useRegisterActiveModelPicker } from "@/hooks/command-palette/use-register-active-model-picker";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
@@ -221,16 +223,13 @@ import {
   usePaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
-import { isClaudeDefaultModel } from "@/lib/model-label";
+import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
 
 const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
-// No working directory is scoped to the picker surface itself - this feeds
-// the commands prewarm query below, where an empty set is the correct shape
-// (see the comment at its call site).
 const EMPTY_COMMANDS_WORKING_DIRECTORIES: ReadonlyArray<string> = [];
 const EMPTY_PROFILES_BY_HARNESS_ID: ReadonlyMap<
   GuiHarnessId,
@@ -411,10 +410,6 @@ function reasoningFooterActionable(
  * ⌥-digit leader scope stands down - which is exactly what a surface with no
  * effort to carry needs. A disabled-but-present config would still print an
  * effort on the trigger.
- *
- * Lifted to module scope rather than inlined in the `useMemo`: this branch was
- * the seventeenth in `HarnessModelPickerImpl`, one past the complexity ceiling,
- * and a decision this self-contained reads better named anyway.
  */
 function buildReasoningFooter(input: {
   readonly withReasoning: boolean;
@@ -739,6 +734,12 @@ function previousSignIn(open: boolean, look: SavedModelLook | null) {
   return open ? null : (look?.lastSignIn ?? null);
 }
 
+function usePickerSurfaceKey(): string | null {
+  const staged = use(ComposerStagedSurfaceKeyContext);
+  const chat = use(ComposerCallContext);
+  return staged ?? (chat === null ? null : chatModelPickerSurfaceKey(chat));
+}
+
 function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const {
     store,
@@ -1055,9 +1056,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     presenceRef.current = presence;
   });
   // Shared by both intent effects below - a stable identity (empty deps) so
-  // listing it as an effect dependency never itself retriggers them. Kept as
-  // its own function (rather than inlined) so the guards are a single source of
-  // truth and don't duplicate into both effect bodies.
+  // listing it as an effect dependency never itself retriggers them.
   //
   // Each query is asked separately whether it is due, rather than sharing one
   // verdict: models are seeded by the app-load prefetch while the commands
@@ -1452,8 +1451,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     });
   }
 
-  // Falls back to the fallback harness list's label while the catalog hasn't
-  // resolved the active provider yet (e.g. still loading).
   const activePanelLabel = useMemo(
     () =>
       activeProvider?.label ??
@@ -1495,8 +1492,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     onClosePicker: closeOnly,
     onSignInInSettings: () => focusProviderSettings("usage", true, null),
   });
-  // Rail entries: one per visible provider (see `visibleRailEntries`); the
-  // rail no longer splits by profile - that lives in the profile dropdown.
   const railEntries = useMemo(
     () =>
       visibleRailEntries({
@@ -1762,18 +1757,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     onProfileChange: handleProfileChange,
   });
 
-  // Active-composer registration: while this picker's surface is active and it
-  // isn't disabled, expose its open/close toggle + current-selection summary to
-  // the `composer.model-picker.toggle` shortcut and the palette's "Change model…"
-  // command. `registerActivation` keeps fork / add-node dialog pickers out; the
-  // registration hook ref-parks the controller, so per-render identity churn is
-  // harmless.
   const modelPickerChord = useShownChord("composer.model-picker.toggle");
-  const stagedSurfaceKey = use(ComposerStagedSurfaceKeyContext);
+  const pickerSurfaceKey = usePickerSurfaceKey();
   const activationController = useMemo(
     () => ({
       toggle: () => handleOpenChange(!visibleOpen),
-      getSurfaceKey: () => stagedSurfaceKey,
+      getSurfaceKey: () => pickerSurfaceKey,
       openForHarness,
       getSelectionSummary: () =>
         modelPickerSelectionSummary(
@@ -1786,7 +1775,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       visibleOpen,
       presentation,
       openForHarness,
-      stagedSurfaceKey,
+      pickerSurfaceKey,
     ],
   );
   // Both shortcuts and the layout hotspot belong to an active composer.
@@ -2055,7 +2044,6 @@ function useEmbeddingOpenHandle(
   );
 }
 
-/** Fills an embedding's `closeRef` with the reducer's close; see its doc. */
 function useEmbeddingCloseHandle(
   embedding: HarnessModelPickerEmbedding | null,
   closeOnly: () => void,
@@ -2810,11 +2798,7 @@ function resolveActiveProviderId(input: {
   // "Cannot run" is `providerPackBlocksExecution`, the same question
   // `railEntryPackGated` asks, and NOT "has a pack state at all". Those differ
   // for exactly the case the lazy-download work created: a pack downloading
-  // behind a runnable bundled binary. Treating that as unselectable here while
-  // the rail deliberately renders its tab as selectable made the two disagree -
-  // the tab drew a shortcut badge, accepted the click, committed the selection,
-  // and then this function recomputed and threw it away. The user saw the tab
-  // bounce back, once per provider, for as long as the queue took to drain.
+  // behind a runnable bundled binary. Keep selection in sync with the rail.
   const selectable = (harness: HarnessOption): boolean => {
     const preparing = preparingByHarnessId.get(harness.id);
     if (preparing !== undefined && providerPackBlocksExecution(preparing)) {
@@ -2839,14 +2823,9 @@ function resolveActiveProviderId(input: {
     return selectedProviderId;
   }
   // Last resort - neither the active nor the selected provider can be landed
-  // on, so this picks one for the user. ORDER used to answer this by accident:
-  // degraded providers sank to the bottom of `orderModelPickerHarnesses`, so
-  // the first selectable entry was a ready one whenever a ready one existed.
-  // Order no longer says anything about runnability (a late verdict must not
-  // move a row), so the preference is stated here instead of being inherited
-  // from a sort. Without it, opening the picker on a fresh boot could land on
-  // whichever signed-out provider happens to come first in canonical order and
-  // show its reauth panel while a signed-in provider sits one tab away.
+  // on, so prefer a ready provider to showing reauth on a fresh boot.
+  // Auth verdicts don't set the sort order, so the first provider
+  // might still need sign-in.
   //
   // A degraded provider is still the fallback when every selectable one is
   // degraded: it is browseable and fixable, and the alternative is landing on

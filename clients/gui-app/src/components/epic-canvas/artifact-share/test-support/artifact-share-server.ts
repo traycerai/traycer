@@ -22,7 +22,6 @@ type NothingToShare = Extract<
   { audience: "none" }
 >["reason"];
 
-/** How the server ends a request it has been told not to carry out. */
 export type ShareRefusal =
   | { readonly kind: "throw"; readonly error: Error }
   | { readonly kind: "none"; readonly reason: NothingToShare };
@@ -32,11 +31,9 @@ export interface ArtifactShareServer {
   readonly update: (
     request: UpdateArtifactShareRequest,
   ) => Promise<UpdateArtifactShareResponse>;
-  /** The sharing as the server holds it now. */
   readonly current: () => PersonalArtifactShare;
   /** Has the next change's answer say `count` invitations got no email. */
   readonly leaveUnemailed: (count: number) => void;
-  /** Changes the sharing as another computer would. */
   readonly changeElsewhere: (edit: Partial<ShareEdit>) => void;
   /** Keeps the replies of `kind` from here on until each is released. */
   readonly hold: (kind: ShareRequestKind) => void;
@@ -111,7 +108,6 @@ export function createArtifactShareServer(
     );
   }
 
-  /** Throws the next request's refusal, or answers why it has nothing. */
   function takeRefusal(kind: ShareRequestKind): NothingToShare | null {
     const refusal = refusals.get(kind);
     refusals.delete(kind);

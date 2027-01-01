@@ -40,12 +40,8 @@ export function createActivityGroupOpenStore(
     markHeaded: (segmentIds) =>
       set((state) => {
         if (segmentIds.every((id) => state.headedIds.has(id))) return state;
-        // UNCAPPED, unlike `openIds`, and the asymmetry is the point. A FIFO cap
-        // here is not a cap, it is amnesia: evicting the oldest entry erases the
-        // fact that a header was once on screen, so the next remount of that
-        // group drops the header and unfolds a completed trace - the exact
-        // discontinuity this set exists to prevent, just delayed until the 257th
-        // group. A bound that can forget cannot back a latch.
+        // Keep headedIds uncapped. Eviction could hide a header and unfold
+        // a completed trace on remount.
         //
         // The growth is bounded by "reasoning blocks in this tab that have shown
         // a header", which is proportional to the transcript the tab is already
@@ -59,9 +55,8 @@ export function createActivityGroupOpenStore(
 
 // The SAME tile instance still fully remounts - evicted past its
 // pane's chat retention cap, evicted with its owning top-level surface, or
-// losing and regaining hosted eligibility. It no longer remounts on every
-// inner tab switch (pane chat retention - see
-// `stores/epics/canvas/retained-pane-chats.ts`). A close is NOT one of these:
+// losing and regaining hosted eligibility (see
+// `stores/epics/canvas/retained-pane-chats.ts`). A close is different:
 // it evicts this entry outright, and a reopen mints a fresh `tileInstanceId`.
 // Retaining the same store instance across a same-instance remount (instead of
 // always creating a fresh one) is what makes expanded activity groups survive
@@ -124,10 +119,8 @@ export function evictActivityGroupOpenStores(
   tileInstanceIds.forEach((id) => activityGroupOpenStoreRegistry.delete(id));
 }
 
-/** Promotes this tab's CURRENT state to durable -
- *  called from the canvas close sweep for every removed chat tile, BEFORE
- *  `evictActivityGroupOpenStores` drops the registry entry. A no-op if no
- *  store was ever created for this tab (never mounted). */
+/** The canvas close sweep saves a tab’s choices before registry eviction.
+ *  Skip tabs that have no store. */
 export function promoteActivityGroupOpenStoreToDurable(
   identity: ChatTabPersistenceIdentity,
 ): void {
@@ -135,16 +128,14 @@ export function promoteActivityGroupOpenStoreToDurable(
   if (choices) durableActivityGroupOpenCache.set(identity, choices);
 }
 
-/** Drops the durable chat-key entry - called when the CHAT itself is
- *  deleted, not on an ordinary tab close. */
+/** Called on chat deletion. Ordinary tab closes preserve durable choices. */
 export function evictActivityGroupOpenStoreForChat(
   identity: Pick<ChatTabPersistenceIdentity, "epicId" | "chatId">,
 ): void {
   durableActivityGroupOpenCache.deleteChat(identity);
 }
 
-/** Drops every durable chat-key entry belonging to a deleted/access-lost
- *  epic. */
+/** Called on epic deletion or loss of access. */
 export function evictActivityGroupOpenStoresForEpic(epicId: string): void {
   durableActivityGroupOpenCache.deleteEpic(epicId);
 }

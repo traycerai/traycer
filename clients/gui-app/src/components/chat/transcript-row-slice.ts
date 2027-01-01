@@ -12,30 +12,17 @@ import {
 /**
  * # The run of transcript rows the list is given
  *
- * The transcript list places every row it holds inside one container as tall
- * as all of them together, and the browser caps how tall an element can be:
- * 16,777,216 px at 100% zoom in Chromium, less at higher zoom. Rows placed past
- * the cap all report the cap as their position, so a long enough chat stops
- * scrolling at a fixed row and its later rows cannot be reached.
- *
- * So the list is never given the whole chat. It is given a contiguous SLICE of
- * the chat's rows, bounded in pixels, that re-centres on the reading position
- * as the reader moves and is re-seated when something jumps to a row outside
- * it. A chat that fits the bound is one slice from its first row to its last,
- * which is exactly what the list held before.
- *
- * A pure module, like `transcript-window.ts`: every operation takes the chat's
- * rows and returns a slice, so the arithmetic is testable without a renderer.
- * The slice is per mounted transcript (two tiles on one chat read different
- * places), and `chat-messages.tsx` holds it.
+ * Chromium caps element height at 16,777,216 px at 100% zoom and less when
+ * zoomed in. Later rows would share one position. Each mounted transcript
+ * therefore holds a pixel-bounded slice around its own reading position
+ * and resets it on jumps outside the slice.
  *
  * ## A slice is held by row, not by index
  *
- * Indexes into the chat's rows move under it: a send appends, a reindex
- * renames, a steer splits a turn into parts. Each end of the slice is the row
- * it stops at, resolved again against every new set of rows. A row that is
- * gone (a reindex renamed an unplaced row to its real id) is replaced by the
- * nearest row at or inside its ordinal, which every placed row carries.
+ * Sends, reindexing and steering shift indexes. Resolve both row keys on
+ * each update. If a key disappears, use the nearest row at or inside its
+ * ordinal. If no such row or ordinal exists, fall back to the saved
+ * index bounded by the last row.
  */
 
 /** One end of a slice: the row it stops at, and how to find it again. */
@@ -84,19 +71,10 @@ export interface ResolvedTranscriptRowSlice {
 /**
  * How much the list may hold, from the browser's measured height cap.
  *
- * Every figure is a share of the cap, and each share has one job:
- *
- * - `limit`, half the cap, is when a slice is trimmed. Rows outside the list
- *   enter it at ESTIMATED heights and are measured only once drawn, so the
- *   other half is headroom for estimates that came in short before a rebalance
- *   replaces them with measurements.
- * - `span`, half the limit, is what a seat or rebalance aims for around the
- *   reading position. Measured growth can double it before the limit trims.
- * - `margin`, a quarter of the span, is how near an edge that is not the
- *   chat's edge the reader comes before the slice re-centres. A re-centred
- *   reader stands half a span from each edge, so they cross a quarter of a
- *   span between slides: at 100% zoom about a million pixels, far more than a
- *   fling covers, which is what lets a slide wait for the scroll to rest.
+ * Trim above half the measured cap to leave room for underestimated heights.
+ * Aim for half that limit so measured rows can double before trimming.
+ * Recenter a detached reader near an interior edge. The quarter-span margin
+ * leaves room to wait for scrolling to stop.
  */
 export interface TranscriptRowSliceBudget {
   readonly limit: number;

@@ -14,10 +14,8 @@ const FRAME_FENCE_SCRIPT =
   "new Promise(function(resolve){requestAnimationFrame(function(){requestAnimationFrame(function(){resolve(true);});});})";
 
 /**
- * How long one command may keep an unshown guest drawing. A frame that has
- * not come by then is not coming (the machine is asleep, or the guest is
- * wedged), and holding the window unthrottled past it would be a standing
- * cost nobody reads.
+ * Bound each command's drawing hold so a sleeping machine or stalled guest
+ * cannot leave an unseen window unthrottled.
  */
 export const GUEST_DRAWING_DEADLINE_MS = 15_000;
 
@@ -65,36 +63,22 @@ interface Releasable {
 }
 
 /**
- * Everything that has to keep drawing for a guest's frame to exist, held as
- * one. Three things can withhold that frame, and each reader of a guest that
- * no person may be looking at needs all three for exactly as long as it reads:
- *
- * - the renderer parks an unshown guest where its compositor does not draw it
- *   (the draw hold moves it to a drawn, invisible posture);
- * - the guest's own background throttling stops its frames once its window is
- *   minimised or hidden;
- * - the window's compositor stops when the window is covered, minimised, on
- *   another Space or behind a locked screen.
- *
- * A remote device's capture holds it for its whole run; an agent's screenshot
- * and its frame-aligned input hold it for one command. Nothing here shows a
- * window or changes what a person sees.
- *
- * A release hands all three back at once, whatever the guest did, throttling
- * first, and then has the guest put back to sleep the way its window needs
- * (`browser-view-guest-rest.ts`). The window needs no such reset: one hidden
- * while held stops drawing as its last hold ends
- * (`windows/background-rendering.ts`).
+ * Keep an unseen guest drawing without showing it. Move it out of the
+ * renderer's parked position, suspend guest throttling and keep its window
+ * compositing even when covered, minimised, on another Space or locked.
+ * Remote capture holds all three throughout. For screenshots and frame-aligned
+ * input, release when the command ends or the drawing deadline expires.
+ * Release throttling first, then guest and window drawing. Reset the guest on
+ * final hand-back via `browser-view-guest-rest.ts`. A hidden window stops
+ * drawing on final release in `windows/background-rendering.ts`.
  */
 export class BrowserViewGuestDrawingHolds {
   constructor(private readonly options: BrowserViewGuestDrawingOptions) {}
 
   /**
-   * Copies a frame of the guest that shows every change made before the call.
-   * The copy is of the guest's own surface, so it needs no frame on screen,
-   * and it leaves a hidden guest hidden: a copy that never gets a frame keeps
-   * nothing awake.
-   * `null` when no frame came (the machine is asleep, or the guest is wedged).
+   * Fence earlier changes before copying the guest surface without showing it.
+   * The drawing deadline releases the holds independently of the later read
+   * timeout, which returns null if no frame arrives.
    */
   readFrame(entry: BrowserViewEntry): Promise<BrowserViewCapturedImage | null> {
     return this.drawWhile(entry, async (drawing) => {

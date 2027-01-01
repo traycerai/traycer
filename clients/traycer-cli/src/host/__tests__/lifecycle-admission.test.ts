@@ -49,10 +49,6 @@ function desktopPresenceRecord(): DesktopPresence {
   };
 }
 
-/**
- * A deps double that records which functions were called, in order, into
- * `calls`, and returns whatever the test configures.
- */
 function makeDeps(options: {
   readonly calls: string[];
   readonly policy: LifecycleRecordRead<HostLifecyclePolicy>;
@@ -185,6 +181,7 @@ describe("admitSupervisorLifecycle", () => {
         grant: {
           origin,
           acknowledgeSpawn: () => Promise.resolve(true),
+          acknowledgeSpawnWithPid: () => Promise.resolve(true),
           abandon: () => Promise.resolve(),
         },
       };

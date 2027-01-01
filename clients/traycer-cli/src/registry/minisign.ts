@@ -60,11 +60,9 @@ export interface MldsaSidecarCheck {
 
 export type VerifyMinisignArchiveResult = VerifyMinisignResult;
 
-// Verify a detached minisign signature against a local archive on
-// disk. Streams the archive through BLAKE2b-512 so we never load the
-// full file into memory. Fails closed (HOST_VERIFY_FAILED) if the file
-// signature, the trusted-comment signature or a required ML-DSA
-// countersignature doesn't verify.
+// Only prehashed mode streams the archive through BLAKE2b-512. Refuse
+// with HOST_VERIFY_FAILED if the file signature, trusted-comment signature
+// or required ML-DSA countersignature fails verification.
 export async function verifyMinisignArchive(
   opts: VerifyMinisignArchiveOptions,
 ): Promise<VerifyMinisignArchiveResult> {
@@ -93,9 +91,6 @@ export async function verifyMinisignArchive(
   if (parsed.algorithm === "prehashed") {
     archiveMessage = await hashFileBlake2b512(opts.archivePath);
   } else {
-    // Pure-Ed25519 verifies against the full archive bytes. Gate the
-    // memory cost with a clear assertion before we buffer - a hostile
-    // multi-GB archive should never silently exhaust the heap.
     const archiveStat = await stat(opts.archivePath);
     if (archiveStat.size > PURE_ALGORITHM_MAX_BYTES) {
       throw cliError({

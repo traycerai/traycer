@@ -100,8 +100,10 @@ import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-worksp
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import {
   chipModelName,
+  runHistoryOverride,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
+import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
 import {
   CHAT_FORK_NEEDS_UPDATE_WORD,
   chatForkCrossHostExplanations,
@@ -126,6 +128,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { usePrimaryActionShortcut } from "@/hooks/use-primary-action-shortcut";
 import { useInTaskSandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import {
@@ -1166,6 +1169,12 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               source: "direct_ui",
               include_history: true,
             });
+            if (result.refusal === undefined)
+              recordModelStandIn(
+                result.chatId,
+                settings,
+                runHistoryOverride(toolbar),
+              );
             if (target.carriesComposerDraft && result.refusal === undefined)
               // The dialog belongs to the source chat's tile, so the fork is
               // made in the source chat's task.
@@ -1413,7 +1422,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") submit();
+                if (isPlainEnter(event)) submit();
               }}
               disabled={createChat.isPending || attachEnvironment.isPending}
               aria-label={`Fork ${chatNoun(sourceChatKind)} title`}

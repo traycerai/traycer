@@ -297,8 +297,7 @@ describe("worktree cleanup settles only on the stream's backoff or a terminal en
         uncertain: [],
       }),
     );
-    // The cold dial and the handover each follow at once: the stream never
-    // enters backoff.
+    // Neither the cold dial nor the handover should back off.
     expect(backoffEntries()).toBe(0);
   });
 
@@ -372,8 +371,7 @@ describe("worktree cleanup settles only on the stream's backoff or a terminal en
         uncertain: [],
       }),
     );
-    // The cold dial and the handover each follow at once: the stream never
-    // enters backoff.
+    // Neither the cold dial nor the handover should back off.
     expect(backoffEntries()).toBe(0);
   });
 });

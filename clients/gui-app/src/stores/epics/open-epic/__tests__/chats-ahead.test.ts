@@ -564,7 +564,6 @@ describe("chats shown ahead of the task's list", () => {
       state().showChatsAhead(ofTask([BOT, OTHER]), a.source);
     });
 
-    /** Nothing is drawn, nothing more is taken, and a late end changes nothing. */
     function expectNoneAnyMore(): void {
       expect(state().chatsAhead).toBeNull();
       state().showChatsAhead(ofTask([row("late", {})]), streamOf().source);
@@ -587,7 +586,6 @@ describe("chats shown ahead of the task's list", () => {
       expectNoneAnyMore();
     });
 
-    /** Nor does anything say any more that the viewer is alone in the task. */
     function expectNothingSaid(): void {
       expect(state().aloneInTask).toBe(false);
       expectNoneAnyMore();

@@ -153,9 +153,7 @@ describe("the card of a service whose events ended", () => {
     await cardReads("PagerDuty access ended", `No incidents since ${TIME}`);
     expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
     answer.resolve(servicesOf(endedPagerDuty())());
-    expect(
-      await screen.findByRole("button", { name: "Reconnect" }),
-    ).toBeTruthy();
+    await screen.findByRole("button", { name: "Reconnect" });
   });
 
   it("starts a new attempt from Reconnect", async () => {
@@ -283,9 +281,7 @@ describe("the card of a service whose webhook sends nothing", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Switch on" }));
 
-    expect(
-      await screen.findByText("Couldn't switch the webhook on. Try again."),
-    ).toBeTruthy();
+    await screen.findByText("Couldn't switch the webhook on. Try again.");
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Switch on" })).toHaveProperty(
         "disabled",

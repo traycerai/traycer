@@ -18,19 +18,16 @@ import {
 interface FakeViewport {
   /** What the media query says right now - the value `change` fires with. */
   matches: boolean;
-  /** What `window.innerWidth` says right now, settled or not. */
-  innerWidth: number;
 }
 
 const MOBILE_BREAKPOINT = 768;
 const NARROW_WIDTH = MOBILE_BREAKPOINT - 100;
 const WIDE_WIDTH = MOBILE_BREAKPOINT + 256;
 
-const viewport: FakeViewport = { matches: false, innerWidth: WIDE_WIDTH };
+const viewport: FakeViewport = { matches: false };
 const changeListeners = new Set<() => void>();
 
 function setInnerWidth(width: number): void {
-  viewport.innerWidth = width;
   Object.defineProperty(window, "innerWidth", {
     configurable: true,
     writable: true,
@@ -188,12 +185,6 @@ describe("in a phone-layout-only bundle", () => {
  * Electron window does.
  */
 describe("useIsMobileViewport on a width-driven surface", () => {
-  it("reads the breakpoint the window opened at", () => {
-    render(<Probe />);
-
-    expect(shell()).toBe("desktop");
-  });
-
   // THE WEDGE. A window narrowing past the breakpoint, query first. The old
   // hook answered `innerWidth < MOBILE_BREAKPOINT` here, read the stale wide
   // value, and cached "desktop" for a narrow window.

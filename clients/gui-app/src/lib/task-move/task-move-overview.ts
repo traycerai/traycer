@@ -329,7 +329,6 @@ function destinationOf(inputs: MoveInputs): DestinationMeta {
   };
 }
 
-/** Every refusal code, as the sentence the person reads. */
 export function taskMoveRefusalSentence(
   code: TaskMoveRefusalCode,
   teamName: string,
@@ -541,7 +540,7 @@ function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
     staysOnTeam,
     candidates,
     privateTrees,
-    privateUnderShared: trees
+    privateUnderShared: movingTrees
       .filter((tree) => !tree.root.isPrivate)
       .reduce(
         (sum, tree) =>
@@ -961,23 +960,24 @@ function buildPrivateOverview(input: {
   const hasUnderShared = split.privateUnderShared > 0 && !destination.person;
   if (!hasPrivateTrees && !hasUnderShared) return null;
 
-  const tickedCount = split.privateTrees.filter((tree) =>
-    choices.privateTicked.has(tree.root.chatId),
+  const moving = new Set(split.moving);
+  const movingCount = split.privateTrees.filter((tree) =>
+    moving.has(tree.root),
   ).length;
-  const stayingCount = split.privateTrees.length - tickedCount;
+  const stayingCount = split.privateTrees.length - movingCount;
 
   let summaryLine: string;
   if (!hasPrivateTrees) {
     summaryLine = "Private sub-bots move with their parent";
-  } else if (tickedCount === 0) {
+  } else if (movingCount === 0) {
     summaryLine = `${plural(stayingCount, "private bot", "private bots")} ${stayingCount === 1 ? "stays" : "stay"} with you`;
   } else if (stayingCount === 0) {
     summaryLine =
-      tickedCount === 1
+      movingCount === 1
         ? "1 private bot moves"
-        : `All ${String(tickedCount)} private bots move`;
+        : `All ${String(movingCount)} private bots move`;
   } else {
-    summaryLine = `${plural(tickedCount, "private bot", "private bots")} ${tickedCount === 1 ? "moves" : "move"}, ${String(stayingCount)} ${stayingCount === 1 ? "stays" : "stay"} with you`;
+    summaryLine = `${plural(movingCount, "private bot", "private bots")} ${movingCount === 1 ? "moves" : "move"}, ${String(stayingCount)} ${stayingCount === 1 ? "stays" : "stay"} with you`;
   }
 
   const privateUnderSharedWarning = hasUnderShared
@@ -1205,17 +1205,19 @@ function buildOfflineChoices(input: {
   const offlineChoices = input.offline.map(({ tree, hostId }) => {
     const computerLabel = sourceLabels.get(hostId) ?? "a computer";
     const rawAnswer = input.choices.offline[tree.root.chatId] ?? null;
-    const hasNoSyncedCopy = tree.members.some((chat) =>
+    const missing = tree.members.find((chat) =>
       input.groups.noSyncedCopy.has(chat.chatId),
     );
-    const hasKindUnsettled = tree.members.some((chat) =>
-      input.groups.kindUnsettled.has(chat.chatId),
-    );
+    const blocker =
+      missing ??
+      tree.members.find((chat) => input.groups.kindUnsettled.has(chat.chatId));
     let syncDisabledReason: string | null = null;
-    if (hasNoSyncedCopy) {
-      syncDisabledReason = `No synced copy on cloud — turn ${computerLabel} on, or leave with you.`;
-    } else if (hasKindUnsettled) {
-      syncDisabledReason = `Still syncing from ${computerLabel} — turn it on, or leave with you.`;
+    if (blocker !== undefined) {
+      const label = sourceLabels.get(blocker.hostId) ?? "a computer";
+      syncDisabledReason =
+        missing !== undefined
+          ? `No synced copy on cloud — turn ${label} on, or leave with you.`
+          : `Still syncing from ${label} — turn it on, or leave with you.`;
     }
     if (syncDisabledReason !== null && rawAnswer !== "sync") {
       for (const member of tree.members) {

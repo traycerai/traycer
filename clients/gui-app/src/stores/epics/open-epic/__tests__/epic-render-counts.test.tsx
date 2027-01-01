@@ -4,9 +4,6 @@
  * Asserts the projector's identity contract end-to-end: editing one
  * artifact must NOT cause a component subscribed to a sibling artifact
  * (or to an unrelated slice such as the connection pill) to re-render.
- *
- * These tests are the safety net for the "records-lane commit -> targeted slice
- * patch -> no cross-component churn" claim that justifies the refactor.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { Profiler, type ProfilerOnRenderCallback } from "react";
@@ -235,7 +232,6 @@ describe("epic projector render-count regressions", () => {
       addSpec(session);
     });
 
-    // Adding a root invalidates rootIds → at least one extra render.
     expect((spy.counts.get("root") ?? 0) - initial).toBeGreaterThanOrEqual(1);
     handle.dispose();
   });

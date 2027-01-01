@@ -16,6 +16,23 @@ import {
   removeHostPidMetadataForPurgeWithVerifier,
 } from "../uninstall";
 
+const lockedRemoval = vi.hoisted(() => ({ path: "" }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rm: async (
+      path: Parameters<typeof actual.rm>[0],
+      options: Parameters<typeof actual.rm>[1],
+    ) => {
+      if (String(path) === lockedRemoval.path) {
+        throw Object.assign(new Error("file is locked"), { code: "EBUSY" });
+      }
+      return await actual.rm(path, options);
+    },
+  };
+});
+
 describe("removeHostPidMetadataForPurge", () => {
   it("propagates capability loss before pid metadata removal", async () => {
     let removeCalls = 0;
@@ -55,10 +72,7 @@ describe("removeHostPidMetadataForPurge", () => {
   });
 });
 
-// `uninstallHost` (Tech Plan, "host uninstall ... removes staged/
-// alongside install/") - a genuine sandbox exercising the real
-// filesystem removal, not a mocked call-count check, since the whole
-// point is that BOTH directories are actually gone from disk afterward.
+// Verify real removal of both staged and installed files in the sandbox.
 type Environment = "dev" | "production";
 
 let sandboxRoot = "";
@@ -163,6 +177,35 @@ describe("uninstallHost", () => {
     expect(result.removedStagedDir).toBe(true);
     expect(existsSync(installDir)).toBe(false);
     expect(existsSync(stagedDir)).toBe(false);
+  });
+
+  it("keeps the install record when locked files prevent install cleanup", async () => {
+    const { uninstallHost } = await import("../uninstall");
+    const installDir = installDirFor(ENV);
+    mkdirSync(installDir, { recursive: true });
+    writeFileSync(join(installDir, "traycer-host.exe"), "binary");
+    writeFileSync(
+      join(installDir, "install.json"),
+      JSON.stringify(sampleInstallRecordJson("1.0.0")),
+    );
+    const recordPath = join(installDir, "install.json");
+    lockedRemoval.path = installDir;
+
+    try {
+      await expect(
+        uninstallHost({
+          environment: ENV,
+          purgeChannelRuntime: false,
+          verifyMutationCapability: testMutationVerifier,
+          discardAttemptRecord: null,
+        }),
+      ).rejects.toThrow("file is locked");
+
+      expect(existsSync(recordPath)).toBe(true);
+      expect(existsSync(join(installDir, "traycer-host.exe"))).toBe(true);
+    } finally {
+      lockedRemoval.path = "";
+    }
   });
 
   it("removes the last-attempt record with the install it describes", async () => {

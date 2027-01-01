@@ -21,12 +21,10 @@ import type {
 
 /**
  * What the tile shows and opens. A clone is listed under no device id of its
- * own, so its `summary` is synthesised and carries the tile's own id, which
- * is only an address while the copy is still up: a clone dies with its last
- * session, and the id its exited emulator held names nothing on the host. So
- * `sourceSimulatorId` travels with it - the device whose `instances` list
- * this clone, which is the one address a gone copy still has, and the only
- * thing an open can name to make another.
+ * own, so its `summary` is synthesised and carries the tile's own id. The host
+ * removes a copy after its last session ends. On Android the serial identifies
+ * it until its emulator exits. Keep `sourceSimulatorId` to name the source when
+ * opening a replacement clone.
  */
 export interface SimulatorTileTarget {
   readonly summary: SimulatorSummary;

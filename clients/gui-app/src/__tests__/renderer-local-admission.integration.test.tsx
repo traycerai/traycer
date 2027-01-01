@@ -50,53 +50,16 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 
 /**
- * Cross-seam coverage for `s6-renderer-local-admission`.
+ * Exercise HostRuntimeProvider, AuthService and useAuthStore through
+ * renderer admission. Fake the authn HTTP and host WebSocket boundaries
+ * so local interaction runs through the real host query hooks.
  *
- * The composition this change fixes has no other test owner: host Vitest
- * globally stubs auth, and GUI tests mock the host away. This file drives
- * the REAL `AuthService` (constructed internally by the REAL
- * `HostRuntimeProvider`, exactly as production boots it) through a faked
- * authn HTTP boundary only, into the REAL `useAuthStore`, and asserts on
- * what the REAL renderer admission code (`root-landing-page.tsx` /
- * `router-auth.ts#requireSignedIn`) decides from it — with a REAL
- * `epic.listTasks` host round-trip through the REAL `useHostQuery` /
- * `useHostClient` production primitives (only the WebSocket wire is faked,
- * via `MockHostMessenger`).
- *
- * HISTORY, because this comment used to describe a live defect and now
- * describes a closed one. It read: the app's ACTUAL epics-list surfaces
- * "do NOT yet honor `admitsLocalPlane` … so today they render a permanent
- * loading skeleton under `unverified` rather than the local rows the host
- * would happily serve", scoped OUT of `s6-renderer-local-admission`.
- *
- * That was accurate, and it was the defect later filed
- * against this branch — written down here, in prose, before the filing
- * existed. It sat because a limitation recorded in a comment has no owner
- * and no trigger; the same night, the `it.skip` in
- * `hooks/epics/__tests__/use-cloud-epic-tasks-query.test.tsx` recorded the
- * same gap a second time and was un-skipped only after it was found.
- *
- * `resolveCloudTasksUserId` now gates on `admitsLocalPlane` and issues the
- * `localFirstPhase: "initial"` leg for an admitted identity, so the
- * epics-list half is CLOSED and asserted by that test.
- *
- * `epic-tab-existence-reconciler.tsx`'s `authStatus !== "signed-in"` gate is
- * NOT the same defect and is staying, deliberately. It was audited alongside
- * the above and kept: that reconciler force-closes tabs and deletes run
- * settings, and an `unverified` session still carries a live credential lease
- * to the host, so `epic.getTaskContexts` can return a genuine
- * `confirmed-absent` from the cloud. `unverified` commonly means authn's
- * validation endpoint was unreachable while the cloud-data path was fine — so
- * admitting it would widen a DESTRUCTIVE path on evidence gathered before the
- * account verdict. Restored tabs staying unreconciled until `signed-in` is the
- * cheaper failure. See the note at that gate.
- *
- * This file's `LocalEpicsProbe` still drives `epic.listTasks` directly through
- * the same real `useHostQuery` primitive those components use internally,
- * WITHOUT their auth gate — now to keep this file testing only what THIS
- * change owns (whether the renderer ADMITS the user to a point where local,
- * disk-served content renders and is interactive), rather than because the
- * surfaces cannot do it themselves.
+ * LocalEpicsProbe bypasses component-specific auth gates to isolate
+ * renderer admission. See `use-cloud-epic-tasks-query.test.tsx` for the
+ * initial local query. An unverified session can still reach the cloud
+ * through the host's credential lease. Tab reconciliation waits for
+ * signed-in status before acting on an absence that would close tabs
+ * and delete settings.
  */
 
 const VALIDATION_URL = "http://localhost:5005/api/v3/user";
@@ -363,9 +326,7 @@ function buildMessengerFactory(
  * `gui-app/AGENTS.md` prescribes for "Host RPC" reads. It carries NO auth
  * gate of its own (unlike `useCloudEpicTasksQuery`/`EpicTabExistenceReconciler`
  * — see the file header). Mounted behind the REAL admission gate under test,
- * it stands in for "any surface that renders local, disk-served content" —
- * see the file header for why the app's actual epics-list surfaces cannot
- * serve this role today.
+ * it checks whether local content renders and responds to interaction.
  */
 function LocalEpicsProbe(): ReactNode {
   const client = useHostClient();
@@ -561,17 +522,8 @@ function mountHarness(opts: {
       queryClient.clear();
     },
   };
-  // Registered so `afterEach` can tear it down UNCONDITIONALLY.
-  //
-  // Each test also calls `harness.teardown()` on its final line, which is fine
-  // when the test passes and useless when it does not: an assertion failing
-  // earlier skips that line, leaving this test's `fetch` stub installed
-  // globally. The next test then runs against the previous test's network, and
-  // the first real red cascades into a run of unrelated ones - the suite
-  // becomes LEAST diagnostic exactly when it first has something to say.
-  //
-  // `teardown` is idempotent (`restore` reinstalls the captured original,
-  // `clear` on an emptied client is a no-op), so the tail calls can stay.
+  // Register idempotent teardown with afterEach so a failed assertion
+  // cannot leave the global fetch stub installed for the next test.
   activeHarnesses.push(harness);
   return harness;
 }

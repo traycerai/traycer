@@ -1,13 +1,5 @@
-/**
- * The focused copy keeps the person's document as written: every node and mark
- * kind, every text and child, in order. It drops only attributes no reader
- * takes, by kind. Chips keep the attributes the prompt box's node defines,
- * which is what a paste, an edit, a resend and a selection's clipboard twin
- * carry. So Copy, Edit, Reply-quote, Find and resend read the copy exactly as
- * they read the original, and none needs the original record. A select-and-copy
- * is synchronous and reads the chip twins in the DOM, so it could not fetch
- * anything on demand.
- */
+// Selection copy reads chip twins synchronously from the DOM, so the focused
+// copy must preserve the chip attributes without fetching the original.
 
 import { fireEvent } from "@testing-library/react";
 import { Editor, getSchema } from "@tiptap/core";
@@ -576,9 +568,6 @@ describe("focused-rich-text app actions parity", () => {
   });
 
   it("drops every schema and generated attribute not declared for a kind when stuffed with a marker", () => {
-    expect(FOCUSED_NODE_ATTRIBUTES).toBeDefined();
-    expect(FOCUSED_MENTION_ATTRIBUTES).toBeDefined();
-
     const generatedKey = `x${crypto.randomUUID()}`;
     const MARKER = "PRIVATE-STUFF";
     const stuffedBase = stuffedAttrs(MARKER, generatedKey);

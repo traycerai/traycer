@@ -1091,25 +1091,72 @@ describe("deciding whether a command is handed off", () => {
     expect(world.scheduler.commands).toEqual([]);
   });
 
-  it("tags a missing ancestor in a Windows job without authorizing a stop", async () => {
-    world.table = LIVE_CHAIN_MISSING_LINK;
-    world.inJob = true;
-    await expect(
-      handoffWindowsHostStop(
-        {
-          ...RESTART,
+  it.each([
+    ["missing-parent", LIVE_CHAIN_MISSING_LINK, "current"],
+    ["invalid-edge", LIVE_CHAIN_EQUAL_TIME, "current"],
+    ["caller-missing", [rowAt(HOST_PID, INIT_PID, true, 10)], "current"],
+    ["identity-unconfirmed", UNDER_HOST, "indeterminate"],
+    ["no-slot-row", NO_HOST, "current"],
+    ["slot-parent", INTERPRETER_PARENT, "indeterminate"],
+    ["slot-ancestor", INTERPRETER_PARENT, "current"],
+    ["scan-failed", "unreadable", "current"],
+  ] as const)(
+    "reports %s without authorizing a stop",
+    async (ancestryCause, table, identity) => {
+      world.table = table;
+      hostIdentity.verdict = identity;
+      hostGone.value = false;
+      world.inJob = true;
+      await expect(
+        handoffWindowsHostStop(
+          {
+            ...RESTART,
+            command: "host ensure",
+            args: ["host", "ensure", "--lifecycle-origin", "desktop"],
+          },
+          () => Promise.resolve(false),
+        ),
+      ).rejects.toMatchObject({
+        code: "E_SERVICE_CONTROL_FAILED",
+        details: {
+          reason: "windows-host-ancestry",
           command: "host ensure",
-          args: ["host", "ensure", "--lifecycle-origin", "desktop"],
+          ancestryCause,
+          job: "in-job",
         },
-        () => Promise.resolve(false),
-      ),
-    ).rejects.toMatchObject({
-      code: "E_SERVICE_CONTROL_FAILED",
-      details: { reason: "windows-host-ancestry" },
-    });
-    expect(world.scheduler.commands).toEqual([]);
-    expect(world.executed).toEqual([]);
-  });
+      });
+      expect(world.scheduler.commands).toEqual([]);
+      expect(world.executed).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["scan-timeout", { ...ok(""), exitCode: -1, timedOut: true }],
+    ["scan-empty", ok("  ")],
+    ["scan-invalid", ok("malformed output")],
+    ["scan-failed", { ...ok(""), exitCode: 1 }],
+  ] as const)(
+    "separates %s from a failed job probe",
+    async (ancestryCause, result) => {
+      hostGone.value = false;
+      world.probeFails = true;
+      runner.run = async (command, args) =>
+        command === "powershell.exe" ? result : world.run(command, args);
+      await expect(
+        handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+      ).rejects.toMatchObject({
+        code: "E_SERVICE_CONTROL_FAILED",
+        details: {
+          reason: "windows-host-ancestry",
+          command: "host restart",
+          ancestryCause,
+          job: "probe-failed",
+        },
+      });
+      expect(world.scheduler.commands).toEqual([]);
+      expect(world.executed).toEqual([]);
+    },
+  );
 
   it("does not probe an unrelated caller", async () => {
     world.table = BESIDE_HOST;

@@ -10,7 +10,6 @@ import {
   runHostUpdate,
   type HostUpdateOriginBindingArgs,
   type HostUpdateRunOutcome,
-  type LegacyHostUpdateResult,
 } from "../host/update-run";
 
 // `traycer host update [--version X] [--force]` - the THIN SHELL.
@@ -129,16 +128,10 @@ export function buildHostUpdateCommand(args: HostUpdateArgs): CommandFn {
       releasedReason: outcome.releasedReason,
       hasPostSwapError: outcome.legacy.serviceLifecycle.postSwapError !== null,
     });
-    // Version hold: nothing to do here. A DOWNGRADE's hold is written by the
-    // committer's post-swap observer inside `installHostDowngradeInSegment`
-    // (via `holdVersionOnSwapCommitted`), at the true successful-swap boundary
-    // UNDER the mutation lock and BEFORE the post-swap bookkeeping/health
-    // verification that may reject with the bytes already committed - so it
-    // survives that T6 failure and cannot be stomped by a racing post-return
-    // write. A FORWARD `host update` writes nothing: it installs a new instance
-    // whose `installId` no longer matches any held record, which the consulting
-    // gate treats as inert (the hold is set-only, never cleared - see
-    // `held-host-version`).
+    // Downgrades set the hold under lock at swap commit, before verification
+    // can fail. A later write could race another update. Never rewrite it
+    // here. A forward install changes `installId`,
+    // making the old hold inert without clearing it.
     // The activation arm can start installed bytes that never ran after a
     // sign-in. Borrowed apply legs remain inside this run's lifecycle lock;
     // this outer command owns the credential probe after that run returns.
@@ -172,14 +165,8 @@ function humanSummary(outcome: HostUpdateRunOutcome): string {
     return `host already at ${legacy.version} (no-op); the running host is ${outcome.foreignRuntimeVersion}, not a release build, so nothing was activated`;
   }
   if (outcome.releasedReason !== null) {
-    // Compared on the BASE reason (Q26, third site). The release reason may
-    // arrive as `<base>-stale-attempt-closed` when the decline also closed an
-    // interrupted attempt it would otherwise have stranded; the base decides
-    // what the operator is told, the suffix adds one clause. Without the
-    // strip, a successful no-op run exits 0 while printing "did not claim an
-    // attempt (nothing-to-do-stale-attempt-closed)" - a sentence that reads
-    // as a failure. The two `update-run.ts` arms and the GUI's arm set
-    // already strip; this was the last `===` against the raw string.
+    // The `-stale-attempt-closed` suffix adds cleanup detail without
+    // changing the base no-op verdict.
     const base = baseDispatchAckReason(outcome.releasedReason);
     const closedStale = base !== outcome.releasedReason;
     if (base === "nothing-to-do") {
@@ -187,11 +174,7 @@ function humanSummary(outcome: HostUpdateRunOutcome): string {
         ? `host already at ${legacy.version} (no-op); an interrupted update record was also cleaned up`
         : `host already at ${legacy.version} (no-op)`;
     }
-    // The RUNNING host, never the installed version (Q5 defect 3). "host stays
-    // at 1.4.3" named the bytes on disk and read as an assurance about the
-    // machine - which is how a box with nothing running reported itself as
-    // fine. A bound verb that declines over a stopped host does not reach
-    // here at all any more; it exits non-zero from the run.
+    // An installed version cannot tell the operator what is running.
     return `host update did not claim an attempt (${outcome.releasedReason}); ${runningState(outcome)}`;
   }
   // The activation arm's `no-live-host` reading: the target was already
@@ -199,8 +182,7 @@ function humanSummary(outcome: HostUpdateRunOutcome): string {
   // the host up. `previousVersion` equals `version` there because no running
   // version existed to name, so it has to be read BEFORE the equality test
   // below, which would otherwise report a run that revived a stopped host as
-  // having done nothing (the 2026-09-27 staging outage: "already at ...
-  // (no-op)" printed while the host it had just started was booting).
+  // having done nothing.
   //
   // Decided from the run's OWN fact, not from the version equality: a live
   // host publishing the catalog version under a record whose runtime stamp

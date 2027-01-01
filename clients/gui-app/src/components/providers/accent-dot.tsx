@@ -6,9 +6,7 @@ interface AccentDotProps {
   readonly profileId: string;
   readonly accentColor: string | null;
   readonly label: string | null;
-  /** `corner` floats bottom-right over a relatively-positioned provider icon
-   *  (the picker rail); `inline` sits in normal flow next to a label (the
-   *  profile dropdown's trigger and rows). */
+  /** The corner variant sits at the bottom right of the icon wrapper. */
   readonly variant: "corner" | "inline";
   readonly size: "compact" | "default";
   readonly className: string | undefined;

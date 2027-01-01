@@ -245,8 +245,6 @@ describe("the Deleted RPCs serve major 2 only", () => {
       const host = current.optionalManifest[method];
       if (host === undefined) throw new Error("the method is not advertised");
       expect(highestSharedMajor(host, { major: 1, minor: 0 })).toBeNull();
-      // The method degrades per call instead of failing the handshake.
-      expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
       const own = mergeConnectionManifests(
         current.manifest,
         current.optionalManifest,

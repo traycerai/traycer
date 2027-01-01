@@ -105,8 +105,7 @@ import {
 // started, the pending state remains visible in Doctor, and the next
 // restart (or the helper) retries the swap.
 //
-// `cli-lock` coverage (Host Update Layer Redesign Tech Plan, "Lifecycle
-// lock coverage"): a terminal restart must not enter another actor's
+// A terminal restart must not enter another actor's
 // apply/install/activation critical section and stop/kill the process
 // it just started - the whole marker-reconcile -> stop -> finalize ->
 // start sequence runs inside ONE lock acquisition.
@@ -128,22 +127,10 @@ import {
 //
 // ## Why this is a flag on THIS command rather than a check by the caller
 //
-// The classification and the action it authorizes must happen under ONE
-// acquisition of the contender lock. Desktop previously read the attempt record
-// itself, decided the record was not an active continuation, and only then
-// shelled this command - a snapshot, not a condition on the restart. A new
-// contender can park `preparing/activate` in the window between that read and
-// this command taking the lock, so the caller's "safe to restart" verdict was
-// already stale when it was acted on: the CLI would then classify the NEW
-// record as `stop-only`, stop the service, and report `restarted:false`,
-// leaving the host down with a continuation on disk. That is the stranding the
-// Desktop check existed to prevent, produced by the check itself.
-//
-// Deciding here closes the window by construction, because
-// `contenderContext.recoveryAction` is computed from the record under the same
-// lock that guards the stop/restart below. It also removes the second copy of
-// the policy: which phases are recoverable is `recoveryActionFor`'s call in
-// shared, and no caller re-derives it.
+// Use `contenderContext.recoveryAction` under the same lock as the restart.
+// A contender can park `preparing/activate` after a caller's preflight but
+// before lock acquisition. Stopping then could strand the host with a
+// continuation on disk. Shared `recoveryActionFor` owns the phase policy.
 //
 // ## A desktop request over a terminal-started host
 //
@@ -224,8 +211,8 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
         const stopOnly = contenderContext.recoveryAction === "stop-only";
         // Compared for EVERY stop-only record, deferred ones included: the
         // guidance rendered below describes this record, and a deferred park
-        // that matches the install must not be called stale (traycer#2208
-        // review). `null` is an unreadable install record; it acts as "not
+        // that matches the install must not be called stale. An unreadable
+        // install record (`null`) acts as "not
         // relaunchable" and reads as "unknown".
         const parkMatchesInstall = stopOnly
           ? await parkedActivationRelaunchable(
@@ -633,8 +620,7 @@ async function restartWithActuators(
   // `stopForRestart`, never `stop`: on a Desktop-managed machine a host whose
   // RPC endpoint is unreachable (or that outlived its own force-exit
   // watchdog) makes `stop` throw, and this command would exit before ever
-  // relaunching - the exact broken-host state report 2 asked `host restart`
-  // to repair. The restart half reports that as `forcedRecycle` instead, and
+  // relaunching. `stopForRestart` reports `forcedRecycle` instead, and
   // the relaunch below recycles the job rather than no-opping a kickstart
   // against a process that never left. A busy host still throws.
   const stopped = await actuators.stop();

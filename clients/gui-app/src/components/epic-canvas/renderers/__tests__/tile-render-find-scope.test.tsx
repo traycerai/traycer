@@ -51,8 +51,6 @@ vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
 }));
 
 const BASE_NODE = {
-  id: "node-1",
-  instanceId: "instance-1",
   name: "Node",
   hostId: "host-1",
 };
@@ -128,17 +126,11 @@ function readySnapshot(tileInstanceId: string): TileFindStateSnapshot {
 }
 
 function createReadyAdapter(tileInstanceId: string): TileFindAdapter {
-  const listeners = new Set<() => void>();
   return {
     tileInstanceId,
     tileKind: "spec",
     getSnapshot: () => readySnapshot(tileInstanceId),
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: () => () => undefined,
     search: () => undefined,
     next: () => undefined,
     previous: () => undefined,

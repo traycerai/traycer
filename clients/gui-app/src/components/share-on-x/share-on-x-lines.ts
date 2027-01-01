@@ -36,7 +36,6 @@ export interface ShareOnXLineSource {
   readonly write: (context: ShareOnXLineContext) => string;
 }
 
-/** Most agents a post names before it counts the rest. */
 const MAX_NAMED = 3;
 
 /** Fewest tokens a post quotes; below this the number undersells. */

@@ -257,10 +257,7 @@ describe("<ChatDockCompactStrip />", () => {
     expect(shimmerGlyph("background")).toBeNull();
   });
 
-  // Agents and background are one vocabulary and now one SHAPE: whatever a
-  // running chip draws, the other draws too. The word they used to print was
-  // the last thing that could differ between them, and it printed a different
-  // word on each.
+  // Working agents and background chips share a shape.
   it("gives a working agents chip and a working background chip the same shape", () => {
     renderStrip({
       chips: [
@@ -404,13 +401,8 @@ describe("<ChatDockCompactStrip />", () => {
     });
   });
 
-  // The Background chip has ONE glyph - the section's own chat-with-a-clock -
-  // in both states. It used to borrow the panel's per-kind icons and a neutral
-  // stack when they mixed, so the same chip was a bot, a clock, a terminal or
-  // a pile of layers depending on the panel's contents, and a reader scanning
-  // for "the background chip" had to know those to find it. Neither a per-kind
-  // icon nor `circle-pause` may come back: the state is the shimmer and the
-  // tone, and a held shell is said in the chip's sentence.
+  // Keep the chat-with-clock glyph for every background mix and state.
+  // Shimmer and tone signal activity. The sentence identifies a held shell.
   it("draws the section's own mark on a resting background chip", () => {
     renderStrip({
       chips: [unitChip("background")],
@@ -659,13 +651,8 @@ describe("<ChatDockCompactStrip />", () => {
     });
   });
 
-  // The bug this exists to catch (staging round 4): `AnimatePresence` +
-  // `popLayout` held an exiting pill in the document at its own opacity, and a
-  // section that returned before that exit had finished was revived as the
-  // SAME node - back in flow, stuck invisible, holding its width and pushing
-  // the pills after it off the composer's left edge. With no exit tracking, a
-  // removed pill leaves the tree in the commit that removes it, so there is
-  // nothing left to revive.
+  // Remove the pill immediately. Reviving a node mid-exit can leave it
+  // invisible but still taking space, pushing other pills out of view.
   it("removes a leaving pill from the DOM in the same commit, with no ghost left behind", () => {
     const chips = [unitChip("filesChanged"), unitChip("activeAgents")];
     const { rerender } = render(
@@ -758,13 +745,8 @@ describe("the strip's motion contract", () => {
   // across a wrap boundary would animate the position of the input itself -
   // the one element on screen whose response has to be instant.
   it("animates no layout anywhere in the strip", () => {
-    // Scoped to a motion element's OPENING TAG rather than to the whole file,
-    // because `layout` is an ordinary English word this file's prose uses. The
-    // previous spelling asked for `{` or end-of-line after the name, which
-    // `<m.span layout className="...">` - the way the prop is normally written
-    // - matched neither, so the one edit most likely to introduce it passed
-    // silently. `[^>]*` cannot cross out of the tag, so a mention in a comment
-    // below one is not a hit.
+    // Limit the match to the opening tag to ignore prose. Bare layout
+    // is valid JSX even without braces or a following line break.
     expect(source).not.toMatch(
       /<m\.[a-z]+[^>]*\blayout(?:Id|Root|Dependency)?\b/,
     );

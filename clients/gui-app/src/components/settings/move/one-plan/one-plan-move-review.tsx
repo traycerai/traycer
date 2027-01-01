@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/dialog";
 
 export function OnePlanMoveDialogFrame(props: {
+  readonly moving: boolean;
   readonly children: ReactNode;
   readonly onClose: () => void;
 }): ReactNode {
@@ -38,6 +39,7 @@ export function OnePlanMoveDialogFrame(props: {
       }}
     >
       <DialogContent
+        showCloseButton={!props.moving}
         layout="banded"
         className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,42rem,var(--safe-area-width))] has-data-move-review:max-h-[min(92dvh,var(--spacing-safe-dvh))] has-data-move-review:w-full has-data-move-review:sm:max-w-[min(37.5rem,var(--safe-area-width))] max-[28rem]:has-data-move-review:top-auto max-[28rem]:has-data-move-review:bottom-0 max-[28rem]:has-data-move-review:overflow-visible max-[28rem]:has-data-move-review:max-w-[var(--safe-area-width)] max-[28rem]:has-data-move-review:translate-y-0"
         data-testid="one-plan-move-dialog"

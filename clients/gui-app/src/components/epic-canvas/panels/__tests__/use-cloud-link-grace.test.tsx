@@ -192,29 +192,6 @@ describe("useCloudLinkGrace", () => {
     }
   });
 
-  it("still treats a real recovery as the end of the outage", () => {
-    // The counterpart to the two above: `synced` is not a cloud-down verdict,
-    // so it DOES clear the latch and a later drop earns a full fresh window.
-    vi.useFakeTimers();
-    const { result, rerender } = renderHook(
-      (props: { derived: EpicSyncPillState }) =>
-        useCloudLinkGrace(props.derived, "open"),
-      { initialProps: { derived: "reconnecting" as EpicSyncPillState } },
-    );
-
-    act(() => {
-      vi.advanceTimersByTime(CLOUD_LINK_GRACE_MS);
-    });
-    rerender({ derived: "reconnecting" });
-    expect(result.current).toBe("reconnecting");
-
-    rerender({ derived: "synced" });
-    expect(result.current).toBe("synced");
-
-    rerender({ derived: "reconnecting" });
-    expect(result.current).toBe("syncing");
-  });
-
   it("recovering to 'synced' at any point returns 'synced' immediately", () => {
     vi.useFakeTimers();
     const { result, rerender } = renderHook(

@@ -447,11 +447,7 @@ describe("downloadToFile resume and integrity policy", () => {
       // Not every truncation surfaces as a stream error: bun's fetch
       // reports some mid-body connection drops as a clean end-of-stream,
       // and a response without a usable length can end short on any
-      // runtime. Trusting `done` alone let a truncated transfer be reported
-      // as a finished download, so the size check failed terminally and
-      // took the partial with it - traycer#585's "downloaded 231 MB of
-      // 721 MB before failure". A short body must stay a retryable
-      // transfer failure that the next attempt resumes.
+      // runtime. Keep the partial so the next attempt can resume.
       const destPath = join(workDir, "short-clean-eof.tar.gz");
       const requests: Request[] = [];
       let call = 0;
@@ -568,8 +564,6 @@ describe("downloadToFile resume and integrity policy", () => {
       let call = 0;
       globalThis.fetch = vi.fn(async () => {
         call += 1;
-        // One byte per attempt, then a reset: never completes, and each
-        // attempt is a stall (no forward progress) after the first.
         return call === 1
           ? response(failingBody("abc", "reset"), 200, { etag: '"etag-1"' })
           : response(null, 500, {});
@@ -1337,10 +1331,6 @@ describe("a failing body cancellation cannot replace the HTTP status diagnosis",
   // `cancel()` rejects when the underlying connection has already errored -
   // exactly the condition a 5xx with an unread body arrives under - so this is
   // the reachable case, not a contrived one.
-  //
-  // The CLI keeps its own `cancelResponseBody` rather than importing the shared
-  // one; this pins that the copy honours the same non-throwing contract, since
-  // a same-named helper that can throw is worse than no helper at all.
   function bodyThatFailsToCancel(): ReadableStream<Uint8Array> {
     return new ReadableStream<Uint8Array>({
       start(controller) {

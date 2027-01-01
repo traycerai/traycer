@@ -39,7 +39,6 @@ interface TeamsAppChannelProps {
   readonly botName: string;
   /** Opens what the bot hears in Teams, once it is there. */
   readonly menu: ChannelRowMenu | null;
-  /** The bot's app may be changed or taken away. */
   readonly canEdit: boolean;
   /** The editor is saving. */
   readonly disabled: boolean;
@@ -281,7 +280,6 @@ function TeamsStanding(
   );
 }
 
-/** What can be done about a bot that is in Teams. */
 function TeamsMenu(
   props: TeamsAppChannelProps & {
     readonly app: ConnectedTeamsApp;

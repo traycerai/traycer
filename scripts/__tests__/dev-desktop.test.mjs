@@ -4,9 +4,6 @@ import { fileURLToPath } from "node:url";
 
 import devDesktop from "../dev-desktop.js";
 
-// `dev-desktop.js` lives at <repo>/scripts/dev-desktop.js; resolve repo
-// root once so the assertions can pin absolute paths inside the dev
-// orchestrator's CLI argv without having to spawn anything.
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -121,8 +118,7 @@ describe("dev-desktop concurrent stack entries", () => {
     );
     const electronEntry = entries.find((e) => e.name === "electron");
     const hostEntry = entries.find((e) => e.name === "host");
-    expect(electronEntry).toBeDefined();
-    expect(electronEntry.command).toBe(
+    expect(electronEntry?.command).toBe(
       "DEV_DESKTOP_SLOT='example-slot' PORT='19123' bun run --cwd clients/desktop dev",
     );
     expect(hostEntry?.command).toContain("/tmp/traycer/example-slot/host.log");

@@ -65,6 +65,26 @@ describe("a request in a chat's draft", () => {
     );
   });
 
+  it("also removes copied chips while keeping other requests and prose", () => {
+    const other = dashboardRequestBlocks({
+      epicId: "epic-1",
+      request: { ...request, requestId: "request-2" },
+      label: "Other",
+    });
+    const copy = {
+      ...after,
+      content: [
+        ...(blocks[0].content ?? []).slice(0, 1),
+        ...(after.content ?? []),
+      ],
+    };
+    const draft = doc([...blocks, copy, ...other]);
+
+    expect(withoutDashboardRequest(draft, "request-1", NOTE)).toEqual(
+      doc([after, ...other]),
+    );
+  });
+
   it("takes only the chip once the person has changed the words", () => {
     const [first, ...rest] = blocks;
     const edited: JsonContent = {

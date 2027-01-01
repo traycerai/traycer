@@ -27,7 +27,6 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
-/** What `row` shows after its receiver (`ListeningWords.beside`). */
 function besideReceiver(
   row: ConnectorPlaceRow,
   provider: PlacesProvider,
@@ -62,7 +61,6 @@ function besideCut(row: ConnectorPlaceRow, oneLine: boolean): BesideCut {
   return oneLine ? "alike" : "never";
 }
 
-/** Who set `row`'s level: "Set by Mia Chen". */
 function setterOf({ setBy }: ConnectorPlaceRow, names: boolean): string | null {
   if (setBy === null) return null;
   const who = names && setBy.you === true ? "you" : setBy.name;

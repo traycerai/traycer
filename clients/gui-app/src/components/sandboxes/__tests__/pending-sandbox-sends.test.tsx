@@ -6301,6 +6301,16 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
   });
 
+  const OCCUPIED_CHAT_DOC = {
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text: "keep my newer draft" }],
+      },
+    ],
+  };
+
   describe("refused by its woken sandbox", () => {
     const BOUND_REMEDIES = [
       "Choose a model",
@@ -6401,50 +6411,75 @@ describe("a message for an existing chat whose sandbox rests", () => {
       }
     });
 
-    it("Choose a model hands the message back to the chat's composer and opens its picker on Traycer", async () => {
-      const restoreLocks = await installLocksAndHydrateComposer();
-      const openForHarness = vi.fn<(harnessId: string) => void>();
-      const unregister = registerActiveModelPicker({
-        toggle: () => undefined,
-        openForHarness,
-        getSelectionSummary: () => null,
-      });
-      try {
-        seedRefused(CODEX_MISSING_FROM_HOST);
-        mountInChat();
-        const line = await refusalLine({ kind: "no-provider" });
-
-        fireEvent.click(
-          await within(line).findByRole("button", { name: "Choose a model" }),
-        );
-
-        expect(openForHarness).toHaveBeenCalledWith("traycer");
-        await waitFor(() => {
-          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    it.each(["chat", "drafts"])(
+      "Choose a model opens only the receiving chat picker after return to %s",
+      async (destination) => {
+        const restoreLocks = await installLocksAndHydrateComposer();
+        const openForHarness = vi.fn();
+        const unrelated = vi.fn();
+        const picker = {
+          toggle: () => undefined,
+          openForHarness,
+          getSurfaceKey: () => "chat:epic-1:existing-chat",
+          getSelectionSummary: () => null,
+        };
+        const unregister = registerActiveModelPicker(picker);
+        const unregisterOther = registerActiveModelPicker({
+          ...picker,
+          getSurfaceKey: () => "chat:epic-1:other",
+          openForHarness: unrelated,
         });
-        expect(
-          useComposerDraftStore.getState().drafts[
-            chatDraftKey(epic1Chat("existing-chat"))
-          ]?.content,
-        ).toEqual(MESSAGE_CONTENT);
-      } finally {
-        unregister();
-        restoreLocks();
-      }
-    });
+        let releaseHold: () => void = () => undefined;
+        try {
+          if (destination === "drafts") {
+            useComposerDraftStore
+              .getState()
+              .replaceDraft(
+                epic1Chat("existing-chat"),
+                OCCUPIED_CHAT_DOC,
+                null,
+              );
+            handoffHold.held = new Promise<void>((resolve) => {
+              releaseHold = resolve;
+            });
+          }
+          seedRefused(CODEX_MISSING_FROM_HOST);
+          mountInChat();
+          const line = await refusalLine({ kind: "no-provider" });
+          fireEvent.click(
+            await within(line).findByRole("button", { name: "Choose a model" }),
+          );
+          expect(unrelated).not.toHaveBeenCalled();
+          if (destination === "drafts") {
+            expect(openForHarness).not.toHaveBeenCalled();
+            releaseHold();
+            await screen.findByRole("button", { name: "Open draft" });
+            expect(openForHarness).not.toHaveBeenCalled();
+          } else {
+            await waitFor(() =>
+              expect(openForHarness).toHaveBeenCalledWith("traycer"),
+            );
+          }
+          expect(unrelated).not.toHaveBeenCalled();
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+          expect(
+            useComposerDraftStore.getState().drafts[
+              chatDraftKey(epic1Chat("existing-chat"))
+            ]?.content,
+          ).toEqual(
+            destination === "drafts" ? OCCUPIED_CHAT_DOC : MESSAGE_CONTENT,
+          );
+        } finally {
+          releaseHold();
+          unregisterOther();
+          unregister();
+          restoreLocks();
+        }
+      },
+    );
   });
 
   describe("cancelling while its sandbox rests", () => {
-    const OCCUPIED_CHAT_DOC = {
-      type: "doc" as const,
-      content: [
-        {
-          type: "paragraph" as const,
-          content: [{ type: "text" as const, text: "keep my newer draft" }],
-        },
-      ],
-    };
-
     function seedWaking(): void {
       seed({
         ...SEEDED,

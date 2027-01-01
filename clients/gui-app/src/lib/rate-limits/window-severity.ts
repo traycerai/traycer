@@ -32,14 +32,9 @@ export function rateLimitWindowSeverityBarClassName(
  * that changed color only while a bar happened to be drawn would make severity
  * a property of how wide the window is.
  *
- * Text uses the `-foreground` half of each status role and the bar uses the
- * base, which is the same split the rest of the app makes: the base is a fill
- * judged by area, the foreground is text judged by contrast and is verified
- * >=3:1 against every preset surface. Before the status tokens existed this
- * function hand-picked a shade per tier to clear 4.5:1 on a light canvas
- * (amber a step darker than the others, because yellow is the brightest); the
- * tokens carry that guarantee now, and they carry it in every preset rather
- * than in the default light one.
+ * Bars use base fills, judged by area. Warning and info text use foreground
+ * tokens for at least 3:1 contrast against preset surfaces. The limited
+ * tier uses the destructive token for both text and fill.
  */
 export function rateLimitWindowSeverityTextClassName(
   severity: RateLimitWindowSeverity,
@@ -56,10 +51,7 @@ export function rateLimitWindowSeverityTextClassName(
 
 /**
  * Shared with the status bar's degraded glyph, which sits inches from a
- * `running_low` percentage on the same row. Both now name the same token, so
- * the drift this constant existed to prevent - two ambers a shade apart,
- * reading as a rendering fault rather than as two ideas - is no longer
- * expressible; it stays as the one name both surfaces import.
+ * running_low percentage. Use the same token to avoid mismatched ambers.
  */
 export const RUNNING_LOW_TEXT_CLASS_NAME = "text-warning-foreground";
 

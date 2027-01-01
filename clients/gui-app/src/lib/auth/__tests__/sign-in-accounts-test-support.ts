@@ -38,8 +38,8 @@ export function accountsOn(
   const { runnerHost, auth } = harness;
   const validate = runnerHost.validateAuthTokenIdentity.bind(runnerHost);
   const userOfToken = new Map<string, string>();
-  runnerHost.validateAuthTokenIdentity = async (token) => {
-    const answer = await validate(token);
+  runnerHost.validateAuthTokenIdentity = async (token, signal) => {
+    const answer = await validate(token, signal);
     const userId = userOfToken.get(token);
     if (answer.kind !== "valid" || userId === undefined) return answer;
     return {

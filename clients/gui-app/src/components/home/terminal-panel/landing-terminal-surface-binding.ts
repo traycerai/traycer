@@ -16,19 +16,10 @@ import { selectHostFocusedRef } from "@/stores/tabs/selectors";
  * the start page for an epic tab (or any non-draft surface) is not a move. A
  * second ANCHORED start page taking focus is - the panel follows it.
  *
- * Moving the panel is not free: `createPortal` identifies a portal by its
- * container, so retargeting it unmounts and rebuilds the subtree, and the PTY
- * attachment is rebuilt with it. The retention guarantee is therefore exactly
- * `draft -> non-draft -> draft` (the common single-start-page case, and the one
- * the terminals-survive-a-tab-switch fix is about). Cycling between two
- * simultaneously anchored start pages - both sides of a split, or two retained
- * start-page header tabs - still rebuilds, because the one window-wide panel
- * cannot be in two containers at once.
- *
- * Widening it to draft -> draft needs a different mechanism than portal
- * retargeting (a stable neutral container the panel always lives in, moved by
- * layout rather than by re-parenting), which is deliberately not attempted
- * here.
+ * Changing the portal container remounts the panel and PTY attachment.
+ * A non-draft detour preserves the panel while its anchor remains.
+ * Switching between anchored drafts changes containers. Keeping the
+ * attachment would need a stable container across that switch.
  */
 export function resolveHostedLandingDraftId(args: {
   readonly focusedDraftId: string | null;
@@ -78,13 +69,8 @@ export function resolveHostedLandingDraftId(args: {
  * "does the landing surface own the keyboard" question, which is a property of
  * the tab layout rather than of any one pane.
  *
- * Read as "nothing else owns the keyboard", not as "a start page is focused".
- * The two differ where no top-level surface holds focus at all - an empty split
- * slot's chooser, or a window with no tabs yet - and there the panel shadows
- * nobody, which is also what it did before it started outliving activation.
- * Where a surface IS focused the rule is the focused ref, not mere membership
- * in the active item: in a draft|epic split with the epic side focused, the
- * `tab.*` chords belong to the epic canvas.
+ * With no focused surface the panel shadows nobody. Otherwise the focused
+ * ref decides, so an epic focused beside a draft keeps its own chords.
  */
 export function selectLandingTerminalSurfaceActive(
   state: TabsStoreState,

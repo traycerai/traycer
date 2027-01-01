@@ -2,11 +2,9 @@ import type { BrowserCdpResult } from "@traycer/protocol/host/browser/cdp-contra
 import type { BrowserCdpInputCommand } from "./browser-view-agent-focus";
 
 /**
- * A click the app makes itself: the right one a long press opens its menu with,
- * or the left one for a tap the window's touch kept out. Both halves carry the
- * reset count read before the press, so a reset between them refuses the
- * release, and a press that was not delivered is followed by no release.
- * `refusal` drops the press alone: one that was sent gets its release.
+ * Share the pre-press reset count so an intervening reset blocks release. The
+ * refusal callback applies only to the press. Send the release only if
+ * the press succeeded, even if the caller would now refuse a new press.
  */
 export async function dispatchPageClick(
   dispatch: (

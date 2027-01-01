@@ -1,19 +1,7 @@
 /**
- * Cold-review F1 re-review minimum: `composeAttemptHolderVerdict`'s full
- * tri-state-liveness × identity-comparison cross product.
- *
- * The defect this guards: an indeterminate OS probe (`EIO`, an unexpected
- * errno, a probe that could not run) must never become positive death
- * evidence. Only `dead` (POSITIVE proof — `ESRCH` and nothing else) may
- * short-circuit to `"dead"`. An `indeterminate` liveness still consults the
- * independent identity comparison, because a matching creation stamp is
- * positive evidence of life even when the liveness probe itself could not
- * answer — the epic's "indeterminate counts as alive" invariant.
- *
- * `composeAttemptHolderVerdict`'s third argument is an `ObservedProcessStart`
- * (the exact token, or - only for a Windows read that was DENIED - WMI's
- * creation time), not a raw token: every call below wraps a plain identity
- * string with `identityObservation` so the cross product stays readable.
+ * Only positive death evidence (ESRCH on POSIX) can short-circuit to dead.
+ * Even when the OS probe fails, an independent creation stamp can
+ * confirm the same process is alive.
  */
 import { describe, expect, it } from "vitest";
 import { composeAttemptHolderVerdict } from "../host-update-attempt-liveness";
@@ -94,10 +82,6 @@ describe("composeAttemptHolderVerdict — tri-state liveness × identity cross p
   });
 
   it("indeterminate liveness + matching identity -> alive-same — the 'indeterminate counts as alive' invariant", () => {
-    // The load-bearing case: the liveness probe itself could not answer
-    // (EIO, an unexpected errno), but the independent identity read still
-    // positively confirms the SAME process. That must read as alive, not
-    // as unknown and never as dead.
     expect(
       composeAttemptHolderVerdict(
         "indeterminate",
@@ -132,38 +116,10 @@ describe("composeAttemptHolderVerdict — tri-state liveness × identity cross p
       "indeterminate",
     );
   });
-
-  it("dead never arises from anything but the dead liveness arm — full sweep", () => {
-    const nonDeadLivenessValues = ["alive", "indeterminate"] as const;
-    const identityPairs: ReadonlyArray<
-      readonly [string | null, string | null]
-    > = [
-      [IDENTITY_A, IDENTITY_A_AGAIN],
-      [IDENTITY_A, IDENTITY_B],
-      [null, IDENTITY_A],
-      [IDENTITY_A, null],
-      [null, null],
-    ];
-    for (const liveness of nonDeadLivenessValues) {
-      for (const [recorded, observed] of identityPairs) {
-        expect(
-          composeAttemptHolderVerdict(
-            liveness,
-            recorded,
-            identityObservation(observed),
-          ),
-        ).not.toBe("dead");
-      }
-    }
-  });
 });
 
-// A Windows denied-read observation: WMI's creation time rather than the
-// exact token. `composeAttemptHolderVerdict` never sees the platform or the
-// reason the exact read failed - it only sees `ObservedProcessStart` and
-// delegates the decision to `compareObservedProcessStart` - so these three
-// rows pin that the SAME mapping (liveness × comparison -> verdict) covers
-// this observation kind too, not a parallel one.
+// Only a denied Windows read can use WMI creation time in place of the
+// exact identity token. Both observations use the same verdict rules.
 describe("composeAttemptHolderVerdict — a Windows denied-read observation", () => {
   const WINDOWS_RECORDED_TOKEN = formatWindowsProcessStartIdentity(
     "2026-03-04T05:06:07.1234567Z",

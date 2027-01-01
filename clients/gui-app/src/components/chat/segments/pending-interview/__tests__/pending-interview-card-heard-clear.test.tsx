@@ -1,9 +1,6 @@
 /**
- * The pending interview card in a desktop window that hears another window's
- * Clear local app state. Owner rulings: "All windows show the clear" and, for
- * unsent drafts, "Clear them in every window". The REAL card over the real
- * interview draft store, loaded as the window loads it and served by a main
- * process the clear runs in.
+ * Clearing local app state in another window must clear unsent drafts here.
+ * Exercise the real card and draft store through the desktop test bridge.
  */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";

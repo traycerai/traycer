@@ -68,12 +68,8 @@ export function openOneShotStreamTransport(params: {
     watchHostTokens: false,
   });
   if (wsStreamClient === null) {
-    // Two refusals map here: a remote target whose registry-published public
-    // key does not decode (a corrupt row), or the transport bearer gate
-    // finding no presentable credential (a null/released/empty lease - e.g.
-    // this delete racing a sign-out or a context handoff). Both mean the
-    // transport cannot be built RIGHT NOW; don't blame the key for what may
-    // be an auth-transition race.
+    // A build refusal can reflect an auth transition as well as a bad
+    // key or an incompatible host version.
     throw new Error(
       `Cannot open a one-shot stream to remote host ${params.target.hostId}: no valid public key or presentable credential`,
     );

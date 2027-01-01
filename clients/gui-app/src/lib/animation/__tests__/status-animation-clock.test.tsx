@@ -225,7 +225,6 @@ describe("subscribeStatusAnimation", () => {
       null,
     );
 
-    // Two subscribers, ONE timer - not one each.
     expect(vi.getTimerCount()).toBe(1);
 
     act(() => {
@@ -282,7 +281,6 @@ describe("subscribeStatusAnimation", () => {
     act(() => {
       vi.advanceTimersByTime(STATUS_ANIMATION_TICK_MS);
     });
-    // Continues from 160, not restarted at 80.
     expect(calls).toEqual([STATUS_ANIMATION_TICK_MS * 3]);
   });
 
@@ -379,7 +377,6 @@ describe("subscribeStatusAnimation", () => {
       null,
     );
 
-    // Registered, but the timer refuses to start while reduced motion matches.
     expect(vi.getTimerCount()).toBe(0);
 
     act(() => {
@@ -628,7 +625,6 @@ describe("useStatusAnimation", () => {
     act(() => {
       vi.advanceTimersByTime(STATUS_ANIMATION_TICK_MS);
     });
-    // The stale writer must never be called again.
     expect(firstWrites).toEqual([0]);
     expect(secondWrites).toEqual([0, STATUS_ANIMATION_TICK_MS]);
   });
@@ -701,15 +697,12 @@ describe("useStatusAnimation", () => {
       stub.fireChange();
     });
 
-    // The effect's cleanup ran: clear fired once with the element, and the
-    // timer stopped.
     expect(clearCalls).toEqual([probeElement]);
     expect(vi.getTimerCount()).toBe(0);
 
     act(() => {
       vi.advanceTimersByTime(STATUS_ANIMATION_TICK_MS * 3);
     });
-    // No further writes while reduced motion matches.
     expect(writes).toEqual([0, STATUS_ANIMATION_TICK_MS]);
 
     stub.setMatches(false);
@@ -752,7 +745,6 @@ describe("useStatusAnimation", () => {
         <Probe write={write} clear={clear} />
       </PaneVisibilityContext.Provider>,
     );
-    // Hidden from the start: nothing written, no timer.
     expect(writes).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
 
@@ -774,7 +766,6 @@ describe("useStatusAnimation", () => {
         <Probe write={write} clear={clear} />
       </PaneVisibilityContext.Provider>,
     );
-    // Hidden again: the element is cleared, the timer stops, no writes.
     expect(cleared).toEqual([screen.getByTestId("probe")]);
     expect(vi.getTimerCount()).toBe(0);
     act(() => {
@@ -808,7 +799,6 @@ describe("status animation clock on-screen gating", () => {
     expect(vi.getTimerCount()).toBe(0);
     advanceTicks(5);
     expect(calls).toEqual([TICK]);
-    // The logical clock froze with the timer.
     expect(statusAnimationElapsedMs()).toBe(TICK);
   });
 
@@ -933,7 +923,6 @@ describe("useStatusAnimation on-screen gating", () => {
     };
 
     const { rerender } = render(renderProbe(false, write, clear));
-    // Unselected from the start: nothing written for it.
     expect(writes).toEqual([]);
 
     rerender(renderProbe(true, write, clear));
@@ -948,7 +937,6 @@ describe("useStatusAnimation on-screen gating", () => {
     act(() => {
       vi.advanceTimersByTime(TICK * 4);
     });
-    // No ticks reach the deselected body while the shared clock moves on.
     expect(writes).toEqual([0, TICK]);
     expect(statusAnimationElapsedMs()).toBe(TICK * 5);
 
@@ -1006,11 +994,9 @@ describe("useStatusAnimation host element swap", () => {
     rerender(<SwapProbe tag="section" write={write} clear={clear} />);
     const newNode = screen.getByTestId("host");
     expect(newNode.tagName).toBe("SECTION");
-    // The old node was cleared and let go; the new one is observed.
     expect(cleared).toEqual([oldNode]);
     expect(io.observed.has(oldNode)).toBe(false);
     expect(io.observed.has(newNode)).toBe(true);
-    // One timer, not one per node.
     expect(vi.getTimerCount()).toBe(1);
 
     act(() => {
@@ -1102,7 +1088,6 @@ describe("useMeterStatusAnimation and multi-grid coexistence", () => {
     expect(defaultWrites).toEqual([40, 80, 120, 160, 200, 200]);
     expect(meterWrites).toEqual([0, 50, 100, 150, 200, 200]);
 
-    // Document hidden and desktop window off-screen pause and resume both grids together.
     setDocumentHidden(true);
     expect(vi.getTimerCount()).toBe(0);
     setDocumentHidden(false);
@@ -1125,13 +1110,11 @@ describe("useMeterStatusAnimation and multi-grid coexistence", () => {
     expect(defaultWrites).toHaveLength(6);
     expect(meterWrites.at(-1)).toBe(250);
 
-    // Meter grid still responds to IntersectionObserver after the default writer detached.
     io.report(sharedEl, false);
     expect(vi.getTimerCount()).toBe(0);
     io.report(sharedEl, true);
     expect(vi.getTimerCount()).toBe(1);
 
-    // Unmounting the meter probe drops the final ref and unobserves the element once.
     unmount();
     expect(meterCleared).toEqual([sharedEl]);
     expect(io.unobserveCalls).toEqual([sharedEl]);

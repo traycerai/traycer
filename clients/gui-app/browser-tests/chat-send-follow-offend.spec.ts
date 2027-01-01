@@ -298,9 +298,8 @@ function evidence(frames: readonly OfFrame[], log: readonly OfEvent[]): string {
   return lines.join("\n");
 }
 
-// coverage: the old code's off-the-end frame was occasional, not
-// deterministic; the fix's deterministic proof lives in the vitest files.
-// One run per reply shape is enough to keep the frame-reading instrumented.
+// One run per reply shape exercises frame capture. Timing varies here,
+// so deterministic coverage lives in Vitest.
 for (const [reply, runs] of [
   ["rich", 1],
   ["text", 1],

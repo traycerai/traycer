@@ -91,9 +91,8 @@ describe("rebasing the entry snapshot on an external write", () => {
 
   /**
    * The entry's own pick and the external writer's move can land on
-   * DIFFERENT arrangement fields, and each must survive on its own - a bug
-   * that collapsed both onto whichever wrote last would pass every other
-   * case here, since they all move at most one non-default field.
+   * different fields. A last-writer-wins rebase would lose one change
+   * and still pass the single-field cases.
    */
   const ownVersusTheirs: ReadonlyArray<{
     readonly name: string;
@@ -165,10 +164,7 @@ describe("rebasing the entry snapshot on an external write", () => {
     const rebased = rebaseLayoutSnapshot(entry, previous, next);
 
     expect(rebased.basePreset).toBe("compact");
-    // The picks are untouched by a density change, here as everywhere
-    // (L-133): the other writer switched the base, not the entry's own
-    // answers, and Compact drawing the model chip as bars already is what
-    // makes this pick invisible rather than what makes it gone.
+    // Compact also uses bars, so the retained override is invisible.
     expect(rebased.overrides).toEqual({ model: { style: "bars" } });
   });
 

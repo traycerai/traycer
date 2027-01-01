@@ -61,8 +61,6 @@ const state = vi.hoisted(() => ({
   notice: vi.fn(),
 }));
 
-// The no-menu open surfaces read the install probe; none of this suite's claims
-// depend on it, so it stays "still in flight".
 vi.mock("@/hooks/editor/use-editor-availability-query", () => ({
   useEditorAvailability: () => ({ data: state.installed }),
 }));
@@ -76,15 +74,9 @@ vi.mock("@/hooks/editor/use-finder-open-availability", () => ({
   useFinderOpenAvailability: () => false,
 }));
 
-// The tile re-provides its own `StreamRuntimeContext` for the host it is BOUND
-// to, so `git.subscribeStatus` cannot ride the window's effective host while
-// carrying the tile's host id as a param. `null` is that hook's FOLLOWING
-// answer, so the tile falls back to the ambient binding this suite supplies -
-// which is what every assertion here is about. Which transport a host resolves
-// to is a different question with its own suite:
-// `use-surface-host-stream-binding.test.tsx`.
-// The hook returns the value to PROVIDE: the ambient binding while following
-// (this suite's), the pin's own once built, null while pending. Following here.
+// The mock follows the ambient host. A pinned tile must use its own
+// status stream to avoid reading a different host under the tile ID. See
+// use-surface-host-stream-binding.test.tsx.
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => state.hostEntry,
 }));
@@ -132,10 +124,8 @@ vi.mock("@/hooks/use-refresh-spinner", () => ({
   useRefreshSpinner: () => ({ refreshing: false, trigger: vi.fn() }),
 }));
 
-// The tile dispatches `editor.openPaths` on its TAB client, not the app-wide
-// one - `editor.openPaths` resolves paths on the host it is sent to (D15). The
-// mocked hook ignores the client it is handed; what this repoint pins is that
-// the tile no longer imports the app-wide `useEditorOpen` at all.
+// editor.openPaths resolves paths on the tab host. This mock ignores the
+// client argument, so it cannot verify which client the tile passed.
 vi.mock("@/hooks/editor/use-editor-open-mutation", () => ({
   useEditorOpenForClient: () => ({ mutate: state.open, isPending: false }),
 }));
@@ -983,15 +973,8 @@ describe("<GitDiffTile /> image routing", () => {
     expect(state.editableCalls.at(-1)?.queryEnabled).toBe(false);
   });
 
-  // Live E2E found a real conflicted binary image falling
-  // through to the old generic BinaryPlaceholder instead of ImageDiffView.
-  // The host's bulk listChangedFiles numstat path has no MERGE_HEAD-aware
-  // fallback for unmerged paths (unlike its single-file getFileDiff path),
-  // so `isBinary: false` is the REAL shape a two-sided binary UU conflict
-  // can carry here - this pins the dispatch against that exact shape, not
-  // an idealized isBinary: true. The existing ImageDiffView-level Conflicted
-  // badge test doesn't cover this: it never exercises the GitChangedFile ->
-  // routing dispatch this test targets.
+  // Bulk numstat can report isBinary: false for a binary conflict.
+  // The host cannot reclassify it if the peer ref is unavailable.
   it("routes a conflicted image to ImageDiffView with the Conflicted badge even when isBinary is false", () => {
     const changed = changedFile({
       path: "assets/conflict.png",

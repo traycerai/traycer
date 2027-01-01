@@ -5,14 +5,6 @@ import {
   type SettlingRouter,
 } from "@/lib/router-settled";
 
-function deferred(): { readonly promise: Promise<void>; resolve(): void } {
-  let resolveDeferred = (): void => undefined;
-  const promise = new Promise<void>((resolve) => {
-    resolveDeferred = resolve;
-  });
-  return { promise, resolve: resolveDeferred };
-}
-
 function createPendingRouter(): SettlingRouter & {
   startLoad(): void;
   resolveLoad(): void;
@@ -44,8 +36,8 @@ describe("runWhenRouterSettled", () => {
     const router = createPendingRouter();
     const order: Array<string> = [];
     const failure = new Error("deferred task failed");
-    const secondLoadStarted = deferred();
-    const thirdTaskRan = deferred();
+    const secondLoadStarted = Promise.withResolvers<void>();
+    const thirdTaskRan = Promise.withResolvers<void>();
     const error = vi
       .spyOn(appLogger, "error")
       .mockImplementation(() => undefined);

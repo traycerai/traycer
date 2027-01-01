@@ -76,7 +76,6 @@ const mocks = vi.hoisted(() => ({
     data: undefined as ReadonlyArray<ModelOption> | undefined,
     isPending: false,
     error: null as Error | null,
-    enabled: [] as boolean[],
   },
 }));
 
@@ -95,8 +94,7 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
 
 // The cloud's Traycer catalog, `GET /api/traycer/models`.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
-  useSandboxTraycerModels: (enabled: boolean) => {
-    mocks.cloud.enabled.push(enabled);
+  useSandboxTraycerModels: () => {
     return {
       data: mocks.cloud.data,
       isPending: mocks.cloud.isPending,
@@ -329,6 +327,7 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
@@ -540,7 +539,6 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     mocks.cloud.data = CLOUD_MODELS;
     mocks.cloud.isPending = false;
     mocks.cloud.error = null;
-    mocks.cloud.enabled = [];
     useStagedSandboxStore.setState({ bySurface: {} });
     useComposerHarnessMemoryStore.getState().resetForTests();
   });
@@ -554,7 +552,7 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     useComposerHarnessMemoryStore.getState().resetForTests();
   });
 
-  // OBS 10: the Start page with a sandbox staged, on a host with Traycer off.
+  // Start page with a staged sandbox on a host with Traycer off.
   it("names a staged sandbox's Traycer model on the chip while the picker host refuses Traycer", async () => {
     useStagedSandboxStore.getState().stage(STAGED_SURFACE, STAGED_TARGET);
 
@@ -728,17 +726,30 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
         >
           <SurfaceActivityProvider active>
             <TooltipProvider delayDuration={0}>
-              <SandboxComposerPicker
-                hostId={SANDBOX_HOST_ID}
-                target="resting"
-                pick={TRAYCER_PICK}
-              />
+              <ComposerCallContext
+                value={{
+                  epicId: "epic-1",
+                  chatId: "existing-chat",
+                  hostId: SANDBOX_HOST_ID,
+                }}
+              >
+                <SandboxComposerPicker
+                  hostId={SANDBOX_HOST_ID}
+                  target="resting"
+                  pick={TRAYCER_PICK}
+                />
+              </ComposerCallContext>
             </TooltipProvider>
           </SurfaceActivityProvider>
         </AsleepSandboxContext>,
       );
       act(() => {
-        expect(openActiveModelPickerForHarness("traycer", null)).toBe(true);
+        expect(
+          openActiveModelPickerForHarness(
+            "traycer",
+            "chat:epic-1:existing-chat",
+          ),
+        ).toBe(true);
       });
       await screen.findByRole("textbox", { name: /^Search/ });
 

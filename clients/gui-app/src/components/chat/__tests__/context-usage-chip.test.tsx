@@ -417,10 +417,7 @@ describe("ContextUsageChip", () => {
     ).toBe("25%");
   });
 
-  // The chip mounted unconditionally, so Layout â¸ Chat â¸ Context usage's
-  // Shown switch had no reader. `useRegionShown` now gates it, with the same
-  // L-14 ghost exception every hideable region gets: the editor can still
-  // materialise it as a preview while pointing at the region.
+  // The editor can preview a hidden region with a ghost.
   it("renders nothing when contextUsage is hidden and no editor ghost is active", () => {
     useLayoutStore
       .getState()
@@ -752,12 +749,8 @@ describe("ContextUsageChip", () => {
     ).toContain("@max-[34rem]:hidden");
   });
 
-  // L-144. The chip had no right-click offer at rest or in a session, which
-  // made it the one pointable composer region a user could not reach its own
-  // verbs from. The `null` return above is the deliberate exception: a chip
-  // that draws nothing gets no trigger, which "renders nothing when usage is
-  // null" is now also the guard for - a wrapped null would leave a
-  // `display: contents` span behind.
+  // A chip that renders nothing must have no menu trigger. Wrapping
+  // a null result would leave a `display: contents` span behind.
   it("offers the region's quick verbs on right-click", async () => {
     render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
@@ -1145,10 +1138,7 @@ describe("ContextUsageChip indicator styles", () => {
   });
 
   it("draws the arc without a transition on the app's own Panel-animations switch", () => {
-    // The gap `AnimatedPinnedInteger` shipped with: it read the OS query and
-    // nothing else, so turning this switch off left the context number
-    // animating. `useMotionEnabled` is what closed it, and the arc is the one
-    // output of that gate a jsdom run can see.
+    // The arc exposes `useMotionEnabled`'s decision in jsdom.
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { style: "ring" });

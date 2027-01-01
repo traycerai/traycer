@@ -166,7 +166,7 @@ const WAITING_LABEL = "Waiting";
  * `WIDEST_RELATIVE_LABEL` while `waiting` draws the bar in place of a time
  * (whatever `createdAt` the queued row carries) and for any relative time, or
  * the day with the widest clock this device writes once a day-and-clock time
- * is drawn; on the bot's, whose times do not change, its own. With times
+ * is drawn. The bot side uses its current label. With times
  * hidden only the waiting bar draws a corner, in the room of the word it
  * stands for.
  */

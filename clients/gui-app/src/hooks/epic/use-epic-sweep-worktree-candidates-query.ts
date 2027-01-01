@@ -110,49 +110,19 @@ export interface EpicSweepWorktreeCandidatesResult {
 const EMPTY_ROWS: ReadonlyArray<EpicSweepWorktreeRow> = [];
 
 /**
- * Derives the Sweep rows for one Task from an ACT-TIME proof, not the cached
- * listing. The host serves resolved rows indefinitely with `forceRefresh:
- * false` (steady-state liveness is manual-refresh-owned), so a worktree that
- * was clean+Landed when last probed but was edited from an external terminal
- * since would still read "proven safe" from cache — and `worktree.deleteBatchByPath`
- * force-removes a dirty tree (its busy-check only covers Traycer-registered
- * owners). Every sweep is therefore re-proved: a cheap un-probed walk finds the
- * Task's paths, then ONE selection-mode `listAllForHost` with
- * `activityPaths` = those paths and `forceRefresh: true` re-derives the disk
- * facts (uncommitted count, branch) and merge proofs — bounded by the Task's
- * worktree count, never the fleet.
- *
- * Takes the SELECTED SET of Tasks, not one Task, so History's multi-select can
- * sweep in bulk. The returned rows are the amalgamation - every worktree owned
- * by any selected Task, listed once - and "shared" is judged against the whole
- * selection: a worktree owned by two Tasks is only shared while at least one of
- * its owners is unselected, so selecting both satisfies the constraint and the
- * row becomes an ordinary candidate.
- *
- * EVERY owned worktree is returned, classified: green + exclusive + not busy
- * rows default-checked, everything else unchecked with its reason (still
- * checkable except unverified rows; in-use is checkable-unchecked), so the
- * dialog shows the full worktree picture rather than a silently pre-filtered
- * subset.
- *
- * Known residual: PR facts are read non-blocking on the host, so the first
- * forced probe after an EXTERNAL merge can still serve the stale `open` fact
- * while the background `gh` re-probe lands — a just-landed row then starts
- * unchecked until the user refreshes or reopens the dialog. Staleness here
- * only ever under-claims, never false-greens.
- *
- * Cached rows are shown, and can be chosen, while that proof is in flight.
- * They never authorize a removal: a sweep runs `prove` before it removes
- * anything and compares the result with what the person agreed to. Pass `null`
- * (or an empty selection) while the dialog is closed to disable the query. The
- * host-side busy-check on `worktree.deleteBatchByPath` remains the authoritative
- * backstop.
- *
- * Sweep-candidate rows against a caller-resolved client. The proof (and the
- * sweep it authorises, whose host id is frozen from it) is per HOST: the
- * Epics list passes the app-wide client; the Epic panel's sweep action
- * passes the Epic session's, so an Epic projected from host A is never
- * offered - or swept of - host B's worktrees.
+ * Use the caller's host for both proof and removal. A session and the
+ * window can point to different machines. Null or empty selections disable
+ * the query. List owned paths first and force fresh disk and merge checks
+ * only for those paths. External edits can leave cached rows looking safe,
+ * and deletion can force-remove dirty trees. The host busy check covers
+ * registered owners only.
+ * Cached rows can be selected but removal needs fresh proof matching what
+ * the person accepted. The host still enforces its busy check.
+ * Show each owned path once. Only default-select eligible, idle paths whose
+ * owners are all selected. Rows still checking stay disabled. In-use paths
+ * become selectable once the holder lookup settles, even if the answer is
+ * unknown. An external merge may still appear open during
+ * background PR refresh. Refresh or reopen to pick up that change.
  */
 export function useEpicSweepWorktreeCandidatesForClient(
   client: HostClient<HostRpcRegistry> | null,
@@ -258,10 +228,8 @@ export function useEpicSweepWorktreeCandidatesForClient(
 }
 
 /**
- * The ONE place the candidates query's identity and fetch are written, so the
- * hook's observer and the click-time proof (`proveSweepCandidates`) can never
- * drift onto different keys - which is what lets the proof join a refresh
- * already in flight instead of racing it.
+ * Share the observer's key and fetch so confirmation can join a refresh
+ * already in flight.
  */
 function sweepCandidatesQueryOptions(
   queryClient: QueryClient,
@@ -365,14 +333,8 @@ async function readOwnedWorktrees(
 }
 
 /**
- * The forced proof a sweep runs, against the query CACHE.
- *
- * `fetchQuery` at `staleTime: 0` always fetches, and de-duplicates onto a
- * fetch already in flight for the same key - so a click during a refresh
- * waits for that refresh rather than starting a second walk. It also runs
- * with no observer at all, which is what lets the dialog be closed, or the
- * surface it sits on be left, while the proof is still answering. A failure is
- * toasted here and rethrown, so the sweep stops.
+ * Zero stale time forces a fresh read or joins the current one. fetchQuery
+ * can finish after unmount. Toast and rethrow failures to stop removal.
  */
 async function proveSweepCandidates(input: {
   readonly queryClient: QueryClient;

@@ -8,7 +8,6 @@ import {
 import type { ListRow } from "./skill-list-model";
 import { useViewerLock } from "./viewer-lock";
 
-/** Which of a table's rows are ticked, by their keys, and what ticks them. */
 export function useSkillTicks(input: {
   /** Those the table has, also under a folded heading. */
   readonly listed: readonly ListRow[];

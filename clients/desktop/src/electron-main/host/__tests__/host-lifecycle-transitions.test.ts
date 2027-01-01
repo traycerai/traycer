@@ -118,12 +118,7 @@ class FakeController implements HostLifecycleTransitionsController {
   /** Hook for order assertions against another spied-on call. */
   onRefreshCall: () => void = () => undefined;
 
-  /** Every barrier passed to `deferMutationsUntil`, in call order. */
-  readonly deferredBarriers: Promise<unknown>[] = [];
-
-  deferMutationsUntil(barrier: Promise<unknown>): void {
-    this.deferredBarriers.push(barrier);
-  }
+  deferMutationsUntil(_barrier: Promise<unknown>): void {}
 
   /**
    * `applyStaged("launch", false)` is the launch reconcile's step
@@ -345,12 +340,6 @@ function settle(): Promise<void> {
 function reasonOf(result: HostLifecycleSetResult): string | null {
   return result.kind === "stop-refused" || result.kind === "failed"
     ? result.reason
-    : null;
-}
-
-function messageOf(result: HostLifecycleSetResult): string | null {
-  return result.kind === "stop-refused" || result.kind === "failed"
-    ? result.message
     : null;
 }
 
@@ -1170,11 +1159,7 @@ describe("refreshDefinitionAfterWrite", () => {
     expect(Object.keys(payload).sort()).toEqual(["mode", "reason"]);
   });
 
-  // A real-time race against a fixed 250 ms timer can pass vacuously
-  // under load (the timer, not the code, decides the winner). `vi.waitFor`
-  // instead polls the actual fact - the setMode promise settled - so the test
-  // is red only when `applySetMode` genuinely blocks on the never-settling
-  // refresh, whatever the machine's load is.
+  // Poll for settlement so a short timer cannot decide the result under load.
   it("applySetMode resolves even when the refresh promise never settles", async () => {
     const harness = makeHarness("managed", POLL_MS);
     await harness.service.writeLaunchPresence();
@@ -1252,15 +1237,9 @@ describe("refreshDefinitionAfterWrite", () => {
 });
 
 // ---------------------------------------------------------------------------
-// A presence that never landed - a timed-out identity probe at
-// launch, or a failed write - is retried by `observe()` on every later tick
-// instead of being lost for the process's whole life. Mechanism, not just end
-// state: call counts on `store.writePresence` and the attempt-numbered log
-// lines `notePresenceFailure` produces.
-//
-// A short poll interval (real timers, like the existing "poll backstop"
-// test above) drives the ticks; `identitySequence` controls exactly which
-// call to `readOwnStartIdentity` fails and which succeeds.
+// After an identity or write failure, retry a missing launch presence on
+// each observation until the write succeeds.
+// Fire the record watcher explicitly to count writes and logged attempts.
 // ---------------------------------------------------------------------------
 describe("presence retry", () => {
   /** Answers `answers[call]`, repeating the last entry once exhausted. */
@@ -1435,11 +1414,8 @@ describe("presence retry", () => {
 });
 
 // ---------------------------------------------------------------------------
-// `observe()`'s change-detection keys on `rev` alone
-// (`read.rev !== this.presenceRev`). An external write that lands at the
-// SAME rev this desktop already published under - a different mode, at an
-// equal rev, from a co-writer racing the same bump - is invisible to that
-// check, so the stale presence verdict is never corrected.
+// The CLI and desktop can race to the same revision with different modes.
+// Comparing revisions alone would leave the losing verdict in effect.
 // ---------------------------------------------------------------------------
 describe("change detection keys on (rev, mode), not rev", () => {
   it("an equal-rev CLI write with a different mode republishes the presence", async () => {
@@ -1479,14 +1455,8 @@ describe("change detection keys on (rev, mode), not rev", () => {
 });
 
 // ---------------------------------------------------------------------------
-// A quit verdict's presence write that failed (a transient EPERM/rename
-// failure) must be retried by the NEXT observation, exactly like a launch
-// presence or a mode-change presence is (see the presence-retry tests above). Today `observe()`'s retry
-// branch (`presenceRev === null`) only fires when NOTHING has ever landed,
-// and its "external write" branch is gated on `quitVerdict === null` - so a
-// verdict write that fails while a PRIOR write already set `presenceRev`
-// (the common case: launch presence lands, then a quit verdict's write
-// fails) hits neither branch and is silently never retried.
+// A successful launch write must not mask a failed quit verdict.
+// The next observation must retry the outstanding verdict.
 // ---------------------------------------------------------------------------
 describe("a quit verdict whose write failed is retried", () => {
   it("a failed quit-verdict write is retried by the next observation", async () => {
@@ -1546,12 +1516,8 @@ describe("a quit verdict whose write failed is retried", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Every job the service runs - `setMode`, `writeQuitVerdict`,
-// `releaseQuitVerdict`, an observation tick - goes through the SAME strict
-// FIFO `serialize()` chain, so a `→ none` commit's `stopHost` await (which
-// can run for as long as the host takes to drain) blocks every quit-path
-// call submitted after it starts, even though none of them touch the host
-// the stop is acting on. The quit path must not wait behind it.
+// Keep the potentially slow host stop outside the serialized commit
+// so quit requests can proceed while the host drains.
 // ---------------------------------------------------------------------------
 describe("quit-path calls do not wait behind an in-flight none stop", () => {
   function sleep(ms: number): Promise<"blocked"> {
@@ -1955,13 +1921,8 @@ describe("getView surfaces admittedAs, and a foreground run pends a restart unde
 });
 
 // ---------------------------------------------------------------------------
-// The review's ruling: a `→ none` stop request against a host this desktop
-// never started under service control reports `not-service-run`, not a
-// failure - "the desktop leaves a host that a person started in a terminal
-// untouched" means there is nothing for `host stop` to withdraw, but this
-// desktop's OWN choice to no longer govern it must still commit. Before the
-// fix, `not-service-run` fell into the same bucket as a genuine `failed` stop
-// (see `stopNotCommitted`) and committed nothing.
+// Desktop has no service to stop for a terminal run. Leave it running
+// and commit the withdrawal of desktop control on not-service-run.
 // ---------------------------------------------------------------------------
 describe("→ none commits on a not-service-run stop (the review's ruling)", () => {
   it("commits none when the stop reports not-service-run", async () => {
@@ -1998,14 +1959,8 @@ describe("→ none commits on a not-service-run stop (the review's ruling)", () 
 });
 
 // ---------------------------------------------------------------------------
-// The review's ruling: "the ensure ladder finishes the update once the terminal
-// host is gone." `observe()` follows the live supervisor's `admittedAs` from
-// one observation to the next; when a `"foreground"` run (a person's own
-// terminal) is followed by anything else - the record removed, stale, or now
-// `"service"` - while the lanes are active, it runs the launch reconcile's
-// step (`controller.applyStaged("launch", false)`, `host apply
-// --respect-hold`, a no-op when nothing is staged) once, so a staged update
-// that was waiting behind the foreground run lands as soon as it ends.
+// A terminal host blocks staged updates. Once it ends, active lanes
+// retry applyStaged once with the launch policy to respect version holds.
 // ---------------------------------------------------------------------------
 describe("a terminal run ending applies a ready launch stage", () => {
   const RECORDED_PID = process.pid;

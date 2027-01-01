@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, holdFrames, nextFrames } from "./support/fixtures.ts";
 import { installFrameReader } from "./support/painted-frames.ts";
 
 declare global {
@@ -487,6 +487,55 @@ test("a restored empty conversation can open without measuring a message", async
   await expect(page.getByText("Sonnet", { exact: true })).toBeVisible();
 });
 
+test("Stop stays under the pointer while a narrow chat links its folder", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&inherit&running",
+  );
+  await page.addStyleTag({ content: "#root { width: 285px }" });
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  const folder = page.getByTestId("workspace-summary-trigger");
+  const stop = page.getByTestId("chat-stop-button");
+  await expect(folder).toBeVisible();
+  await expect(folder).toHaveAttribute("aria-busy", "true");
+  await expect(folder).toContainText("Linking folder");
+  await expect(stop).toBeVisible();
+  await expect(stop).toBeEnabled();
+  await installFrameReader(page);
+  const recording = await stop.evaluateHandle((button) => {
+    const start = button.getBoundingClientRect();
+    const x = start.x + start.width / 2;
+    const y = start.y + start.height / 2;
+    const frames: Array<{ dx: number; dy: number; hit: boolean }> = [];
+    const finish = window.__inEveryFrame((_, finalLayout) => {
+      if (!finalLayout) return;
+      const rect = button.getBoundingClientRect();
+      frames.push({
+        dx: rect.x - start.x,
+        dy: rect.y - start.y,
+        hit: button.contains(document.elementFromPoint(x, y)),
+      });
+    });
+    return { finish, frames };
+  });
+  await nextFrames(page, 2);
+  await page.evaluate(() => window.__restoreChat?.bindings());
+  await expect(folder).toContainText("project");
+  await expect(folder).toHaveAttribute("aria-busy", "false");
+  await nextFrames(page, 2);
+  const frames = await recording.evaluate(({ finish, frames }) => {
+    finish();
+    return frames;
+  });
+  expect(frames.length).toBeGreaterThan(1);
+  for (const { dx, dy, hit } of frames) {
+    expect(Math.max(Math.abs(dx), Math.abs(dy))).toBeLessThan(1);
+    expect(hit).toBe(true);
+  }
+});
+
 test("shows the draft while inherited folders still block Send", async ({
   page,
 }) => {
@@ -594,24 +643,6 @@ test("a foreign row neither receives the prefix nor holds the live chat", async 
     await page.evaluate(() => window.__restoreChat?.saved()),
   ).not.toContain("private prefix");
 });
-
-function holdFrames(page: Page) {
-  return page.evaluateHandle(() => {
-    const original = window.requestAnimationFrame;
-    let playing = false;
-    window.requestAnimationFrame = (callback) => {
-      function frame(time: number) {
-        if (playing) callback(time);
-        else original(frame);
-      }
-      return original(frame);
-    };
-    return () => {
-      window.requestAnimationFrame = original;
-      playing = true;
-    };
-  });
-}
 
 test("one undo removes words typed on either side of a layout wait", async ({
   page,
@@ -833,8 +864,22 @@ async function openWait(page: Page, extra: string) {
       extra,
   );
   await page.evaluate(() => document.fonts.ready);
-  await page.clock.runFor(160);
-  await page.evaluate(() => window.__mountTask?.());
+  if (!new URLSearchParams(extra).has("arm")) {
+    await page.clock.runFor(160);
+    return;
+  }
+
+  // The armed shell stays closed until its layout effect installs the opener.
+  for (let frame = 0; frame < 64; frame++) {
+    await page.clock.runFor(16);
+    const opened = await page.evaluate(() => {
+      if (!window.__mountTask) return false;
+      window.__mountTask();
+      return true;
+    });
+    if (opened) return;
+  }
+  throw new Error("The task opener was never installed");
 }
 
 async function waitFrame(page: Page, text: string) {
@@ -931,6 +976,7 @@ test("the task wait keeps a single still glyph with reduced motion", async ({
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
   await page.goto(fixture("task-column") + "?hold&recovery");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
   await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
   const task = page.getByText("Loading task…");
   await expect(task).toBeVisible();
@@ -1089,22 +1135,36 @@ test("a message sent while the first rows settle goes to the selected bot", asyn
   await expect(page.getByText("An earlier message")).toBeVisible();
 });
 
-async function freezeBeforeLayout(page: Page) {
+async function freezeBeforeLayout(
+  page: Page,
+  scene: "interview" | "background",
+) {
   // A retrying assertion must never wait through the very blank it checks.
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  const query =
+    scene === "interview"
+      ? "?restore&sibling&long&interview"
+      : "?restore&background&long&saved";
+  await page.goto(fixture("chat-unlabelled-closed") + query);
+  await page.evaluate(() => document.fonts.ready);
+
+  // React can schedule the sibling's snapshot timer after the clock stops.
+  // The background pane has no sibling and stays hidden until present().
+  const previous = page.getByText("The previous conversation");
+  for (let frame = 0; frame < 64; frame++) {
+    await page.clock.runFor(16);
+    if (!(await page.evaluate(() => window.__restoreChat !== undefined)))
+      continue;
+    if (scene === "background" || (await previous.isVisible())) return;
+  }
+  throw new Error(`The ${scene} chat did not finish mounting before restore`);
 }
 
 test("a prewarmed interview keeps a line while the card replaces the message box", async ({
   page,
 }) => {
-  await freezeBeforeLayout(page);
-  await page.goto(
-    fixture("chat-unlabelled-closed") + "?restore&sibling&long&interview",
-  );
-  await page.evaluate(() => document.fonts.ready);
-  await page.clock.runFor(160);
-  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await freezeBeforeLayout(page, "interview");
   await page.evaluate(() => window.__restoreChat?.arrive());
   await page.clock.runFor(400);
   await page
@@ -1122,12 +1182,7 @@ test("a prewarmed interview keeps a line while the card replaces the message box
 test("a restore that receives its snapshot off screen keeps a line until the rows are ready", async ({
   page,
 }) => {
-  await freezeBeforeLayout(page);
-  await page.goto(
-    fixture("chat-unlabelled-closed") + "?restore&background&long&saved",
-  );
-  await page.evaluate(() => document.fonts.ready);
-  await page.clock.runFor(160);
+  await freezeBeforeLayout(page, "background");
   await page.evaluate(() => window.__restoreChat?.arrive());
   await page.clock.runFor(400);
   await page.evaluate(() => window.__restoreChat?.present());

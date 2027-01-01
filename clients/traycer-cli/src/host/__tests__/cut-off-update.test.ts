@@ -9,8 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import type { PathLike } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   afterEach,
   beforeAll,
@@ -40,6 +39,12 @@ import {
   dropStageOfCutOffUpdate,
   restoreInstallOfCutOffUpdate,
 } from "../cut-off-update";
+
+const testHome = await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  return usePrivateHome();
+});
 
 // What happens around the restore: reads of one path refused a number of
 // times, as by a program that holds it for a moment, and something done once
@@ -102,7 +107,7 @@ const logger: ILogger = {
 };
 
 beforeAll(() => {
-  if (!homedir().startsWith(tmpdir())) {
+  if (!hostHomeDir(ENV).startsWith(testHome + sep)) {
     throw new Error("these tests move install folders: no temporary home");
   }
 });

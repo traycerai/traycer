@@ -27,20 +27,8 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { toast } from "sonner";
 
-// The commands that actually stand a host up, and nothing else.
-//
-// What used to be here was fiction on every line. `curl -fsSL
-// traycer.ai/install | sh` pipes an HTML page into a shell — that path 308s to
-// docs.traycer.ai/install, a Mintlify document, not a script — and
-// `traycer.ai/install.ps1` is a 404, so the Windows tab printed a command that
-// could only ever fail. Neither installer has ever existed: the CLI ships
-// through npm and Homebrew (`clients/traycer-cli/README.md`).
-//
-// The step it then skipped is the one that does the work. `traycer login` ONLY
-// authenticates — `commands/login.ts` says so in as many words, and refuses to
-// provision a host as a side effect of signing in — so a person who ran the old
-// three steps to the letter finished with no host, and this dialog watched for
-// a machine that was never going to arrive.
+// `traycer login` can authorize a running host. Follow it with
+// `traycer host ensure` to install and start the host if needed.
 //
 // `host ensure` rather than `host install`: it resolves the archive packaged
 // beside the CLI before the registry, so the host matches the CLI just
@@ -63,15 +51,8 @@ const HOST_ENSURE_COMMAND = "traycer host ensure";
 const ENROLLED_DURING_OPEN_SLACK_MS = 2 * 60_000;
 
 /**
- * Adding a host, as something you WATCH happen.
- *
- * The dialog used to end on a static paragraph — "Waiting for a new host to
- * come online…" — that always rendered and was never true, because nothing was
- * watching. The wait is real now and needs no sentence to say so: the registry
- * already polls every ~15s and this dialog already knows which hosts existed
- * when it opened, so the moment the new machine registers, the whole body is
- * replaced by that host's identity and a button to set it up. The arrival IS
- * the indicator; a spinner beside it only restated the header.
+ * Watch the registry while open. Once a new registration is identified,
+ * show the machine in place of the setup instructions.
  */
 export function AddHostDialog(): ReactNode {
   const open = useAddHostDialogStore((s) => s.open);
@@ -83,11 +64,8 @@ export function AddHostDialog(): ReactNode {
         if (!next) closeDialog();
       }}
     >
-      {/* Both halves, or neither works: `DialogContent`'s base class caps at
-          `sm:max-w-sm`, so a lone `w-[…]` is dead weight — the panel painted at
-          24rem while its grid track stretched to whatever the widest command
-          needed, and every row rendered outside the box. Same pairing as the
-          other wide dialogs (chat-fork). */}
+      {/* Pair `w-[…]` with `sm:max-w-[…]` so `DialogContent`'s base
+          `sm:max-w-sm` does not cap the panel at 24rem. */}
       <DialogContent
         className="flex w-[min(92vw,30rem)] flex-col sm:max-w-[min(92vw,30rem)]"
         data-testid="add-host-dialog"
@@ -103,33 +81,13 @@ function AddHostDialogBody(): ReactNode {
   const knownHostIds = useAddHostDialogStore((s) => s.knownHostIds);
   const closeDialog = useAddHostDialogStore((s) => s.closeDialog);
 
-  // The arrival: a host that was NOT in the last COMPLETE picture of the
-  // account and has finished enrolling.
-  //
-  // Two rules, each carrying a false claim this dialog used to make:
-  //
-  // "Complete picture", not "open-time snapshot". The union is only whole
-  // when both source lists have answered cleanly, and the click that opened
-  // this dialog can land while one of them is failed or still in flight. A
-  // snapshot taken then is missing every host the absent list would have
-  // contributed, so a later successful retry made those PRE-EXISTING hosts
-  // look new, and the banner named one of them as the machine that just
-  // connected. The baseline therefore waits for the first clean read after
-  // opening (`null` until then — the watcher keeps watching, claiming
-  // nothing); the body remounts per open, so it resets with the dialog.
-  //
-  // `registered`, not `registered && connectable`. Requiring a dialable route
-  // strands a machine that registers before its relay leg is up: this dialog
-  // would spin on "Watching for a new host…" over a host that is already in
-  // the account. Registration is the enrollment claim; the route is a
-  // separate fact the banner copy states honestly either way.
-  //
-  // And a third rule the first two conspire to need: enrollment can BEAT the
-  // deferred baseline. Waiting for a clean read is what stops pre-existing
-  // hosts from being announced, but a fast machine can finish enrolling
-  // inside that same window and land in the baseline — swallowed forever by
-  // set membership. The registry's `createdAt` breaks the tie: a baseline
-  // host enrolled after this dialog opened is the arrival being watched for.
+  // Reset the baseline on each open. Use the known hosts if both lists
+  // succeeded, or wait for the first complete read so a retry includes
+  // hosts hidden by a failed list. Check arrivals against that baseline.
+  // - `openSnapshot` excludes hosts already visible when the dialog opened;
+  // - `registered` suffices without `connectable` (relay route may lag);
+  // - `createdAt` admits recent enrollments within the clock skew allowance
+  //   even if they beat a deferred baseline.
   const listsSettled = !scope.isLoading && !scope.listsFailed;
   const [baseline, setBaseline] = useState<readonly string[] | null>(() =>
     listsSettled ? knownHostIds : null,
@@ -341,10 +299,7 @@ function StepNote(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function CommandBlock(props: { readonly command: string }): ReactNode {
-  // The hook, not a hand-rolled writeText + timeout: it withholds the success
-  // check when the write rejects (denied permission, insecure context) and
-  // clears its reset timer on unmount, both of which the inline version got
-  // wrong.
+  // Withholds success if `writeText` rejects and clears its timer on unmount.
   const clipboard = useClipboardCopy({
     resetMs: 1600,
     onSuccess: null,

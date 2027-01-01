@@ -7,18 +7,7 @@ import {
 } from "@traycer/protocol/framework/index";
 import { isIdempotencyKeyReuseConflict } from "@/lib/host/idempotency-key-reuse-conflict";
 
-/**
- * `HostRpcError`'s own constructor type, not a widened stand-in.
- *
- * `RpcErrorCode` rather than `string` because that is what the error carries
- * (`rpc-types.ts`): by the time one of these reaches the predicate, the
- * transport has ALREADY narrowed an unrecognised wire code to `RPC_ERROR` at
- * the four `isRpcErrorCode` sites. So "a host sent a code this client does not
- * know" is not representable here and must not be faked by loosening the
- * fixture - it is the pre-code-host case, and it is covered by the
- * `code: "RPC_ERROR"` cases below, which is exactly the value such a host's
- * code arrives as.
- */
+// Keep RpcErrorCode because transport maps unknown codes to RPC_ERROR.
 function hostError(input: {
   readonly code: RpcErrorCode;
   readonly message: string;

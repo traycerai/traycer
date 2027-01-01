@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 
-/** A Linear Connect started from a bot's Channels, over the real return. */
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";

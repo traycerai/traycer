@@ -16,13 +16,6 @@ vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
 // dispatched against a real `HostClient` from `buildOverviewHostFixture` over
 // an in-memory messenger - not mocked calls - so this exercises the genuine
 // wiring, not a stand-in for it.
-//
-// The existing `host-update-banner.test.tsx` renders WITHOUT a host binding at
-// all, so `useHostBinding()` resolves `null` and every one of its 3 test files
-// / 68 tests takes the UNBOUND arm exclusively. None of them touch
-// `BoundHostUpdateBanner`, `OperationContent`, `describeUpdateOperation`, or
-// `LocalHostRestartFlow`'s cooperative arm - this file is what actually
-// exercises that code.
 interface HostBindingFixture {
   readonly directory: {
     readonly getLocalEntry: () => HostDirectoryEntry | null;
@@ -840,14 +833,8 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
     expect(text).toMatch(/Updating host/);
   });
 
-  // `restarting`-while-disconnected ("reconnecting") is a projection-level
-  // rule (`connected` from `useReactiveHostReadiness`), already pinned
-  // directly against `projectFleetUpdateView` in subject D's table-driven
-  // suite - simulating "bound, resolvable host id, but no live route" through
-  // the REAL `HostClient` this file wires up would need deeper surgery on the
-  // client's connection state than the seam here exposes cleanly. Not
-  // re-covered here; the `restarting` (connected) case above already proves
-  // the live wiring reaches `phaseKind`'s connected branch.
+  // The restarting case covers a connected host. This fixture cannot easily
+  // model a missing route, so projectFleetUpdateView tests cover reconnecting.
 
   // 2. Determinate vs indeterminate progress.
   it("active with progress.percent: null renders the INDETERMINATE bar and no percentage text", async () => {
@@ -994,7 +981,7 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
   // 4. The modal, both ways - Force restart… only ARMS the shared flow.
   it("Force restart… does not restart on the first click - it opens a confirmation, and CANCEL leaves the banner and attempt intact", async () => {
     let restartCalls = 0;
-    const fixture = bindLocalHost({
+    bindLocalHost({
       "host.status": () =>
         attemptStatus(
           baseAttempt({
@@ -1008,7 +995,6 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
         return { outcome: "accepted" as const };
       },
     });
-    void fixture;
     renderBanner(undefined);
     await findPhaseText();
 
@@ -1058,17 +1044,8 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
   });
 
   // 5. The banner never blocks host controls.
-  //
-  // The ORIGINAL version of this
-  // test mounted two arbitrary sibling `<button>`s and asserted their
-  // `.disabled` property. That renders neither Restart, Diagnostics,
-  // Activate nor the overflow menu — none of the production controls the
-  // rule is actually about — so a regression that made the REAL Overview
-  // inert (or overlaid it) while these two fixture buttons stayed enabled
-  // would sail through green. Replaced with the real production composition:
-  // this computer's `HostOverviewPanel`, mounted beside the real banner
-  // against the SAME fixture, with its own Restart/Diagnostics/overflow
-  // controls checked directly.
+  // Mount HostOverviewPanel beside the banner on the same fixture to check
+  // its real Restart and Run doctor menu items.
   const ISOLATION_CASES: ReadonlyArray<{
     readonly name: string;
     readonly operation: HostStatusUpdateOperationV2 | null;

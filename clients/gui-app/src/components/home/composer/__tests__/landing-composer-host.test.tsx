@@ -309,7 +309,6 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
     await userEvent.keyboard("{Enter}");
     expect(mocks.submit).not.toHaveBeenCalled();
 
-    // Local host becomes ready & dialable and takes over serving.
     act(() => {
       authority.connectComputer("host-test");
       authority.succeedDial("host-test");

@@ -182,6 +182,8 @@ describe("doc-snapshot forwards seed and docGuid unchanged - the artifact-body t
 
 describe("doc-update translates to hostStateVectorBase64: null, always - this wire carries no vector", () => {
   it("translates the update and forces the vector to null, with the id mapped", () => {
+    // Forwards `docGuid` so the replica drops superseded-generation updates,
+    // and sets `null` rather than `""` so the dirty mark is not un-retired.
     expect(laneBodyTranslationOf(docUpdate())).toEqual({
       kind: "room-event",
       event: {
@@ -192,36 +194,6 @@ describe("doc-update translates to hostStateVectorBase64: null, always - this wi
         docGuid: "guid-update",
       },
     });
-  });
-
-  it("FORWARDS the doc guid, which is what lets the replica drop a superseded update", () => {
-    // `DocUpdateEvent.docGuid` is required and its own doc names the owner of
-    // the drop: "the replica - not the adapter - owns the drop", because
-    // leaving the guid off the event "would push a core replica invariant into
-    // every adapter, where it would be enforced three times and eventually
-    // only twice". Dropping it HERE was that prediction coming true - a
-    // delayed update from a generation a reseed had replaced reached
-    // `ArtifactBodyTier.applyUpdate` with nothing left to compare against, and
-    // `Y.applyUpdate` spliced two histories that share no ancestor.
-    const translated = laneBodyTranslationOf(docUpdate());
-    if (
-      translated.kind !== "room-event" ||
-      translated.event.kind !== "room-update"
-    ) {
-      throw new Error("expected a room-update event");
-    }
-    expect(translated.event.docGuid).toBe("guid-update");
-  });
-
-  it('the vector is explicitly null, not merely falsy - "" would silently un-retire the dirty mark', () => {
-    const translated = laneBodyTranslationOf(docUpdate());
-    if (
-      translated.kind !== "room-event" ||
-      translated.event.kind !== "room-update"
-    ) {
-      throw new Error("expected a room-update event");
-    }
-    expect(translated.event.hostStateVectorBase64).toBe(null);
   });
 });
 

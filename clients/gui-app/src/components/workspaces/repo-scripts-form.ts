@@ -1,10 +1,6 @@
 import type { OsScript } from "@traycer/protocol/host/index";
 
-/**
- * Pure helpers + types for the per-OS setup/teardown script form, shared by
- * worktree creation surfaces. The form UI lives in `repo-scripts-fields.tsx`;
- * this file is JSX-free so it can also be imported by non-component code.
- */
+/** Keep form helpers JSX-free so non-component code can import them. */
 
 export type OsForm = {
   readonly default: string;

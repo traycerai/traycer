@@ -244,12 +244,7 @@ function imageAttachmentLabelPlugin(): Plugin<ImageAttachmentLabelPluginState> {
     state: {
       init: (_config, state: EditorState): ImageAttachmentLabelPluginState =>
         buildImageAttachmentLabelPluginState(state.doc),
-      apply: (
-        tr,
-        prev,
-        _oldState,
-        newState,
-      ): ImageAttachmentLabelPluginState =>
+      apply: (tr, prev, _oldState, newState): ImageAttachmentLabelPluginState =>
         tr.docChanged
           ? buildImageAttachmentLabelPluginState(newState.doc)
           : prev,

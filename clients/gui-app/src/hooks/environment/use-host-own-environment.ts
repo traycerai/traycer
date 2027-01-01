@@ -19,7 +19,6 @@ export interface HostOwnEnvironment extends AddressedEnvironment {
   readonly retry: () => void;
 }
 
-/** {@link useHostOwnEnvironment}'s answer. */
 export interface HostPlacement extends HostOwnEnvironment {
   /**
    * A read that says where this host is placed failed: whether it is in an

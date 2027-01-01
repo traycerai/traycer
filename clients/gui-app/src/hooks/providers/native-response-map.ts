@@ -56,14 +56,8 @@ export class ProviderNativeRpcError extends HostRpcError {
   }) {
     super({
       code: "RPC_ERROR",
-      // `nativeErrorMessage`, not `detail ?? code`. The panels render
-      // `error.message` directly, so a protocol-valid `{ detail: null }` put
-      // the raw enum member on screen ("Native provider error:
-      // config_unreadable") and the friendly copy map was never consulted on
-      // the list path at all. Building the message here fixes every code at
-      // once rather than the one that happened to surface it, and
-      // `nativeErrorMessage` already prefers a non-blank trimmed `detail`, so
-      // a whitespace-only detail falls back too.
+      // Panels display error.message directly. Use friendly copy for null or
+      // blank detail to avoid falling back to the raw protocol code.
       message: nativeErrorMessage(args.code, args.detail),
       requestId: "native-error",
       method: args.method,

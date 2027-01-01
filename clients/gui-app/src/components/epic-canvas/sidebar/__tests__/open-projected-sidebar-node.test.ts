@@ -150,11 +150,9 @@ describe("openProjectedSidebarNodeInTabWhenAvailable", () => {
     expect(onCleanup).toHaveBeenCalledTimes(1);
     expect(onCleanup).toHaveBeenCalledWith(cancel);
 
-    // The subscription was torn down: a late projection no longer opens.
     store.setState(stateWithArtifact());
     expect(openNode).not.toHaveBeenCalled();
 
-    // And the timeout no longer fires onUnavailable after cancel.
     vi.advanceTimersByTime(30_000);
     expect(onUnavailable).not.toHaveBeenCalled();
   });

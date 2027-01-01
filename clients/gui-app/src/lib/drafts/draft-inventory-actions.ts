@@ -110,8 +110,7 @@ import {
  * `newChatHostByEpicId`). Those maps are written only by a MOUNTED composer or
  * modal, and this list exists precisely to act on rows whose surface is not
  * mounted - so the implicit route resolves nothing and the delete stops at the
- * local row while the host goes on listing it (C1, C2). It is the same
- * problem, and the same remedy, as `deleteLandingDraftThroughHost`.
+ * local row while the host goes on listing it.
  *
  * Deliberately React-free: navigation, clipboard, toasts and client resolution
  * live in `hooks/drafts/use-draft-inventory-actions.ts`, so the routing itself
@@ -227,9 +226,8 @@ export function openChatDraftRow(
         // The plain LIVE ref: `makeChatOpenTileRef`'s
         // published-copy branch needs `ownerUserId` / reachability from the
         // open-epic projector, which by construction does not exist for the
-        // closed epics this list names. Consequence accepted in the plan: an
-        // unreachable owner opens a live tile that reports its own
-        // reachability, not the published copy.
+        // closed epics this list names. An unreachable owner opens a live tile
+        // that reports its own reachability instead of a published copy.
         node: {
           id: row.chatId,
           instanceId: uuidv4(),
@@ -296,9 +294,7 @@ export function canDeleteLandingDraft(
  * locally, and a foreign row goes through the store's own `deleteDraft`: the
  * local mirror (and its tab) is gone at once, and the coordinator retracts
  * the cloud row through the placement host on the user's authority, retried
- * from the retirement receipt until that host answers. History used to keep
- * the mirror until the retract came back, which on a remote host is a visible
- * lag between the `Deleted` toast and the tab closing.
+ * from the retirement receipt until that host answers.
  */
 export function deleteLandingDraftRow(
   draft: LandingDraftTab,
@@ -449,6 +445,12 @@ function restoreLandingDraft(
     returnedSandbox: draft.returnedSandbox,
     // Undo restores the draft as it was, the machine it was opened for too.
     namedHostId: draft.namedHostId,
+    ...(draft.heldComputerId === undefined
+      ? {}
+      : { heldComputerId: draft.heldComputerId }),
+    ...(draft.computerChoice === undefined
+      ? {}
+      : { computerChoice: draft.computerChoice }),
     ...(draft.ruleHostId === undefined ? {} : { ruleHostId: draft.ruleHostId }),
     ...(draft.keptWorkspace === undefined
       ? {}
@@ -861,7 +863,7 @@ function settleComposerDelete(
  * `clearDraft` notifies the coordinator before it removes the entry, but that
  * routed delete resolves its host through `newChatHostByEpicId`, which only a
  * MOUNTED modal writes - so for the rows this list is made of it reaches
- * nothing and the host goes on listing the draft (C2). Hence the
+ * nothing and the host goes on listing the draft. Hence the
  * explicit request here, skipped only when the routed one has genuinely been
  * sent: the epic is bound AND that host's session is up. Deferring to the
  * session there is not just tidiness - a bare request cannot be ordered
@@ -952,6 +954,7 @@ function restoreNewChatDraft(
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
   if (patch.settings !== null) store.setSettings(epicId, patch.settings);
+  store.setAccountFollowsDefault(epicId, patch.accountFollowsDefault === true);
   restoreNewChatFolders(epicId, patch);
   if (patch.selection !== null) store.setSelection(epicId, patch.selection);
   store.setReturnedSandbox(epicId, patch.returnedSandbox ?? null);

@@ -60,11 +60,24 @@ function answeredOnCue<Answer>(answer: Answer): Promise<Answer> {
   });
 }
 
+const bulkMode = new URLSearchParams(window.location.search).has("bulk");
+let removeCalls = 0;
 let requestCounter = 0;
 const messenger = new MockHostMessenger<HostRpcRegistry>({
   registry: hostRpcRegistry,
   requestId: () => `version-menu-${String((requestCounter += 1))}`,
   handlers: {
+    "providers.list": () =>
+      Promise.resolve({ providers: [PROVIDER], native: null }),
+    "providers.removePackVersion": () => {
+      removeCalls += 1;
+      return answeredOnCue({
+        result:
+          removeCalls === 1
+            ? { ok: false, code: "deferred-locked", detail: null }
+            : { ok: false, code: "holder-reserved", detail: null },
+      });
+    },
     "providers.refreshPackDiscovery": () =>
       answeredOnCue({ result: { ok: true, outcome: "unchanged" } }),
     "providers.installPackVersion": () =>
@@ -118,7 +131,7 @@ function packVersion(
 // One row to download, the current one, and one to use.
 const PROVIDER: ProviderCliState = {
   ...providerState("claude-code", null),
-  packId: "claude-pack",
+  packId: bulkMode ? "claude" : "claude-pack",
   candidates: [
     {
       kind: "bundled",
@@ -131,14 +144,28 @@ const PROVIDER: ProviderCliState = {
   managedVersions: {
     autoDownload: false,
     pinnedVersion: null,
-    updateAvailable: null,
+    updateAvailable: bulkMode ? { version: "1.3.0" } : null,
     sharedWithProviders: [],
     totalSizeBytes: null,
-    available: [
-      packVersion("1.3.0", "absent", false),
-      packVersion("1.2.0", "installed", true),
-      packVersion("1.1.0", "installed", false),
-    ],
+    available: bulkMode
+      ? [
+          packVersion("1.3.0", "absent", false),
+          packVersion("1.2.4", "installed", false),
+          packVersion("1.2.3", "installed", false),
+          packVersion("1.2.2", "installed", false),
+          packVersion("1.2.1", "installed", false),
+          packVersion("1.2.0", "installed", true),
+          packVersion("1.1.0", "installed", false),
+          packVersion("1.0.9", "installed", false),
+          packVersion("1.0.8", "installed", false),
+          packVersion("1.0.7", "installed", false),
+          packVersion("1.0.6", "installed", false),
+        ]
+      : [
+          packVersion("1.3.0", "absent", false),
+          packVersion("1.2.0", "installed", true),
+          packVersion("1.1.0", "installed", false),
+        ],
   },
 };
 

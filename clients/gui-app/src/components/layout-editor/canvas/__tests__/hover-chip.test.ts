@@ -70,8 +70,6 @@ describe("the anchored path", () => {
 
 describe("the measured fallback", () => {
   beforeEach(() => {
-    // The test environment has no `CSS` object, which is the fallback's own
-    // trigger; stubbed anyway so the two paths are chosen the same way.
     vi.stubGlobal("CSS", { supports: () => false });
     chip = createHoverChip();
   });

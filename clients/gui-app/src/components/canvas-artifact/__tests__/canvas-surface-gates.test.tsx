@@ -688,9 +688,7 @@ describe("the frame's mode", () => {
   });
 });
 
-// The fullscreen board promotes the existing Canvas surface in place; there is
-// no separate dialog any more, so a test reads its `data-canvas-fullscreen`
-// marker instead of scoping to a dialog role.
+// Fullscreen promotes the existing Canvas surface in place.
 function canvasSurface(): HTMLElement {
   return screen.getByRole("application", { name: "Canvas" });
 }

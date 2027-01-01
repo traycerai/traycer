@@ -39,6 +39,7 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { AuthService } from "@/lib/auth/auth-service";
+import type { SignInEras } from "@/lib/auth/sign-in-moves";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
   SandboxCatalogue,
@@ -340,7 +341,11 @@ const hoisted_remoteSessionTestState = vi.hoisted(() => ({
 }));
 export const remoteSessionTestState = hoisted_remoteSessionTestState;
 const hoisted_poolChatRoutingTestState = vi.hoisted(() => ({
-  authority: null as SelectionAuthorityFixture | null,
+  wrapTile: null as ((content: ReactNode) => ReactNode) | null,
+  authority: null as Pick<
+    SelectionAuthorityFixture,
+    "snapshot" | "fleetComputers" | "hasLiveTransport"
+  > | null,
   sandboxSessionReady: false,
   enabled: false,
   namedHostClientsEnabled: false,
@@ -373,10 +378,11 @@ const hoisted_poolComposerActionsTestState = vi.hoisted(() => {
         Promise.resolve({ kind: "valid" as const }),
       // Nobody for the connector settings, which then read nothing.
       currentAuthEra: () => ({ identity: null, credentialGeneration: 1 }),
-      getRequestContextProvider: () => ({
+      getRequestContextProvider: (() => ({
         onChange: () => () => undefined,
         onBearerRotated: () => () => undefined,
-      }),
+        onSessionVerified: () => () => undefined,
+      })) satisfies SignInEras["getRequestContextProvider"],
       createSandbox:
         vi.fn<
           (input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>
@@ -4156,7 +4162,9 @@ export function chatTileProviders(
                   <PersonMembersContext.Provider
                     value={resolveTeamDirectoryPerson}
                   >
-                    {contentWithTestDirectory}
+                    {poolChatRoutingTestState.wrapTile?.(
+                      contentWithTestDirectory,
+                    ) ?? contentWithTestDirectory}
                   </PersonMembersContext.Provider>
                 </TabHostProvider>
               </TestEpicSessionWrapper>
@@ -4393,6 +4401,7 @@ export function installChatTileSuiteHooks(): void {
       },
     });
     environmentHostReadTestState.override = null;
+    poolChatRoutingTestState.wrapTile = null;
     poolChatRoutingTestState.authority = null;
     poolChatRoutingTestState.enabled = false;
     poolChatRoutingTestState.namedHostClientsEnabled = false;
@@ -4856,6 +4865,19 @@ export async function openChatOnComputer(
   directoryEnabled: boolean,
   chatOwner: string,
 ) {
+  const opened = mountChatOnComputer(pool, owner, directoryEnabled, chatOwner);
+  await advanceLegendListTime(0);
+  await opened.content("Computer copy", true);
+  pasteComputerDraft("kept words");
+  return opened;
+}
+
+export function mountChatOnComputer(
+  pool: boolean,
+  owner: "remote" | "local",
+  directoryEnabled: boolean,
+  chatOwner: string,
+) {
   poolChatRoutingTestState.enabled = pool;
   poolChatRoutingTestState.directoryEnabled = directoryEnabled;
   poolChatRoutingTestState.directoryConcluded = true;
@@ -4869,6 +4891,7 @@ export async function openChatOnComputer(
   useComposerDraftStore.setState({ drafts: {} });
   const authority = mountTestSelectionAuthority({
     hosts: [fleetHost(HOST_ID, owner)],
+    accountId: "owner-1",
     localHostId: owner === "local" ? HOST_ID : null,
     readyComputers: [HOST_ID],
     authenticatedSessions: true,
@@ -4879,7 +4902,6 @@ export async function openChatOnComputer(
     ...CHAT_ARTIFACT,
     ownerUserId: chatOwner,
   });
-  await advanceLegendListTime(0);
   const snapshot = (messageText: string, canAct: boolean) => {
     act(() => {
       const callbacks = chatHarness.callbacks();
@@ -4905,8 +4927,6 @@ export async function openChatOnComputer(
     snapshot(messageText, canAct);
     await settleLegendList();
   };
-  await content("Computer copy", true);
-  pasteComputerDraft("kept words");
   return { authority, content, view, snapshot };
 }
 

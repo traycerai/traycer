@@ -4,6 +4,7 @@
  * saved Settings tab, whether it owns the route or sits beside a task. The
  * real tab host draws the page, so a tab the app leaves stays mounted.
  */
+import { waitForRouterIdle } from "@/__tests__/wait-for-router-idle";
 import "@/components/settings/__tests__/appearance-empty-sections-test-mock";
 import {
   addTask,
@@ -191,7 +192,7 @@ async function replaceBeforeItLoads(
       undefined,
     );
     finishLoading();
-    await router.latestLoadPromise;
+    await waitForRouterIdle(router);
   });
   pageLoad.until = null;
 }
@@ -415,7 +416,7 @@ describe("the retired Layout page", () => {
       if (opens) {
         await act(async () => {
           navigateToLayoutArea(null);
-          await router.latestLoadPromise;
+          await waitForRouterIdle(router);
         });
         act(() => router.history.back());
         await pageIsGone();

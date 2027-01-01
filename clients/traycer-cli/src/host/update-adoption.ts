@@ -5,8 +5,6 @@ import {
   type ConsumedUpdateAdoption,
 } from "@traycer-clients/shared/host-update";
 
-// The CLI's view of the update-attempt adoption transport (Ticket 05, Ruling 1).
-//
 // ## Consume only — and that is enforced, not merely intended
 //
 // The implementation is shared (`shared/host-update/adoption-transport.ts`)
@@ -24,10 +22,8 @@ import {
 // here rather than from shared, and an importer-side assertion may not see
 // through that hop.
 //
-// The CLI never mints because it never holds a segment whose children need a
-// proof. If that ever changes — a first-class CLI claimant delegating to its own
-// child process — it is a deliberate gate extension with review, never an
-// addition to this adapter's exports.
+// The CLI consumes update-attempt proofs. Review the gate before letting
+// a CLI claimant mint one for a child.
 
 export type { ConsumedUpdateAdoption };
 export { UPDATE_ADOPTION_MAX_AGE_MS };

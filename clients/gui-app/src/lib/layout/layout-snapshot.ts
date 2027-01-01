@@ -4,21 +4,10 @@ import type { LayoutOverrides, LayoutValues } from "@/lib/layout/layout-values";
 import type { RegionId } from "@/lib/layout/region-id";
 
 /**
- * The whole layout as three fields, and the multi-region patch that writes it.
- *
- * Here rather than in the store because they are the MODEL's shapes: the diff,
- * the undo stack and the editor's session all take a snapshot in and give one
- * back, and none of them is about zustand. `LayoutStoreState` extends the
- * snapshot, so the store is still the one thing that holds a live one.
- */
-
-/**
- * Three fields rather than a slice per surface, because the editor's own
- * gestures are all three at once - a preset applies values and leaves the
- * arrangement alone, Discard restores a whole snapshot, and the change list
- * reads values against the last-applied preset and the arrangement against
- * the shipped one. Effective values are computed (`effectiveLayoutValues`)
- * rather than stored.
+ * The diff, editor and history share a store-independent snapshot.
+ * LayoutStoreState holds the live one. Discard restores all three fields.
+ * Presets leave arrangement alone, so compare it with shipped defaults
+ * and styles with the applied preset. Derive effective values on demand.
  */
 export interface LayoutSnapshot {
   readonly basePreset: LayoutPresetId;

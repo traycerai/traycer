@@ -182,12 +182,8 @@ describe("Ticket 02 final-review OSS enforcement", () => {
       true,
       ts.ScriptKind.TS,
     );
-    // Widened past the bare `.spawn(...)` property-access shape: a
-    // production spawn can equally arrive as a bare imported identifier
-    // (`spawn(...)`, `spawnSync(...)`, `execFile(...)`, `fork(...)`), and a
-    // detector that only matched the property-access form would silently
-    // stop covering an admission bypass the moment a call site switched
-    // shapes.
+    // Check both imported spawn functions and property calls so changing
+    // the import style cannot bypass admission checks.
     const SPAWN_LIKE_NAMES = new Set([
       "spawn",
       "spawnSync",
@@ -309,18 +305,11 @@ describe("Ticket 02 final-review OSS enforcement", () => {
       readFile(join(CLI_ROOT, "service", "platforms", "macos.ts"), "utf8"),
     ]);
 
-    // `end: null` slices to end-of-file (both functions below are the last
-    // export in their file) while still failing loudly - via `sliceFrom`'s
-    // own start-marker assertion - if the marker text is ever renamed or
-    // moved, rather than silently degrading to `.slice(-1)`'s
-    // last-character sliver the way a bare `indexOf` + single-arg `.slice`
-    // would on a missing marker.
     const retryLoop = sliceFrom(
       renameRetry,
       "export async function renameWithRetryPlan(",
       null,
     );
-    expect(retryLoop).toContain("plan.verifyBeforeAttempt");
     expectVerifierBeforeEvery(
       retryLoop,
       /await rename\(/,
@@ -359,7 +348,6 @@ describe("Ticket 02 final-review OSS enforcement", () => {
       "async function setLoginItemSettingsWithGuard(",
     );
     for (const body of [register, unregister]) {
-      expect(body).toMatch(/mutationAllowed|setLoginItemSettingsWithGuard/);
       expect(body).toMatch(/setLoginItemSettingsWithGuard\([^;]+revalidate/s);
     }
     expect(unregister).toMatch(/bootoutStaleAgent\([^;]+revalidate/);
@@ -424,9 +412,7 @@ describe("Ticket 02 final-review OSS enforcement", () => {
       "private async runCliRecoveryServiceCycle(",
       "// ---- respawn",
     );
-    const recoveryHelperClassifies =
-      recoveryHelper.includes("classifyMutationSubprocessError") ||
-      recoveryHelper.includes("classifyApplyLikeError");
+    expect(recoveryHelper).toContain("classifyMutationSubprocessError");
     const stagedApplyFailureHelper = sliceFrom(
       controller,
       "private async failedStagedApplyCommand(",
@@ -441,20 +427,15 @@ describe("Ticket 02 final-review OSS enforcement", () => {
         expect(body).toContain("failedStagedApplyCommand");
         expect(stagedApplyFailureHelper).toContain("classifyApplyLikeError");
       } else if (route === "activateInstalledCliOwned") {
-        // Was three inline CLI_LOCK_BUSY/HOST_UPDATE_ATTEMPT_ACTIVE/HOST_BUSY
-        // branches, then one inline call of the shared classifier table. It
-        // now runs the recovery routes' `runCliRecoveryServiceCycle` (for
-        // `--defer-if-parked`'s deferral), whose catch makes that same call,
-        // so the pin follows the call site into the helper.
+        // Activation delegates for --defer-if-parked. The recovery helper
+        // classifies failures in its catch.
         expect(body).toContain("runCliRecoveryServiceCycle");
-        expect(recoveryHelper).toContain("classifyMutationSubprocessError");
       } else {
         const usesCentralRecoveryClassifier =
           (route === "respawn" ||
             route === "recoverIfDown" ||
             route === "freePortAndRestart") &&
-          body.includes("runCliRecoveryServiceCycle") &&
-          recoveryHelperClassifies;
+          body.includes("runCliRecoveryServiceCycle");
         expect(
           body.includes("classifyMutationSubprocessError") ||
             body.includes("classifyApplyLikeError") ||
@@ -563,9 +544,6 @@ describe("Ticket 02 final-review OSS enforcement", () => {
       }
     }
 
-    // Verified against the actual tree with:
-    //   grep -rl legacyMutationVerifier clients/traycer-cli/src
-    //   grep -rl renameWithRetryLegacy clients/traycer-cli/src
     expect(legacyMutationVerifierImporters.sort()).toEqual(
       [
         "host/host-log-rotation.ts", // its own local const of the same name

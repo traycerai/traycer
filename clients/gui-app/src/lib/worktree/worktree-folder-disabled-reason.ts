@@ -92,11 +92,9 @@ export function worktreeFolderRowBadge(
  * hint, the git-diff repo switcher). `null` means the row is not unavailable -
  * a setup state is not, since those rows stay selectable.
  *
- * Both call sites resolve pending themselves before asking (the palette filters
- * pending rows into a separate "Checking workspace…" hint, the switcher returns
- * "checking" ahead of this call), so a `checking` row folding in with `missing`
- * here is unreachable in practice and matches what this returned before the
- * ladder moved to `clients/shared`.
+ * Both callers handle pending rows first. The terminal palette shows a
+ * checking hint and the git-diff switcher returns "checking", so neither
+ * relies on the "missing" fallback for a pending row.
  */
 export function formatWorktreeFolderDisabledReason(
   row: WorktreeBindingSelectorRowV12,

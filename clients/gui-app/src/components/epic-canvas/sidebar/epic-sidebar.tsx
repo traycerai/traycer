@@ -1,3 +1,5 @@
+import type { ArtifactPageScope } from "@/stores/epics/artifact-index/artifact-page-session";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import {
   type ArtifactPageAnswer,
@@ -40,15 +42,6 @@ import {
   WaitingBotsRail,
   BotsRailCount,
 } from "@/components/task-bots/task-panel/task-rail-bodies";
-/**
- * This is the main orchestrator that composes extracted sub-components:
- * - epic-sidebar-header.tsx: header with collapse/drag
- * - epic-sidebar-chat-tree.tsx: chat panel tree
- * - epic-sidebar-artifact-tree.tsx: artifact panel tree
- * - epic-sidebar-context-menu.tsx: right-click menu
- * - epic-terminal-sidebar.tsx: raw terminals (pre-extracted)
- * - epic-sidebar-footer.tsx: footer placeholder
- */
 import { useDroppable } from "@dnd-kit/core";
 import {
   leftPanelIdForRailRegion,
@@ -119,6 +112,7 @@ import {
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { artifactFolderKeysIn } from "@/components/epic-canvas/sidebar/artifact-tree-rows";
 import { SharingPanel } from "@/components/epic-canvas/panels/epic-sharing/panel";
+import { useTaskPanelDrawerClose } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import {
   useNewTaskHandoff,
   useTaskAwaitingFirstSession,
@@ -275,6 +269,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Fragment,
+  createContext,
   type RefObject,
   use,
   useEffect,
@@ -461,15 +456,6 @@ function resolveFileTreeWorkspaceRoot(
  * - is the body's job once it is mounted for that host + workspace
  * (`epic-sidebar-file-tree.tsx`).
  *
- * Two requests cannot be served and are dropped, leaving the panel where it
- * was rather than pointed at something that does not exist:
- * - the file's host is pinned yet the panel still resolves elsewhere - a pin
- *   is a preference, and one whose host cannot serve (dead, or since
- *   deregistered so the fleet guard cleared it) resolves to `effective`;
- * - the file's root is not among the browsable roots this host offers - a
- *   synthesized out-of-root workspace (`workspaceFileRefFromAbsoluteFilePath`)
- *   or a binding since removed.
- *
  * `setSelection` is called without a one-shot guard on purpose: it is
  * idempotent on a same-value write, and the "pinned yet unresolved" check is
  * what terminates the dead-host case - so a StrictMode re-run of the effect,
@@ -610,7 +596,7 @@ function WaitingBotAdd(props: LeftPanelHeaderSlotProps) {
   return <BotsRailAdd {...props} disabled />;
 }
 
-/** The Bots header's filter: whose threads, and archived bots. */
+/** The Bots header keeps the view menu and the filter together while loading. */
 function BotsPanelActions(props: LeftPanelHeaderSlotProps) {
   return <BotsRailFilter epicId={props.epicId} tabId={props.tabId} />;
 }
@@ -1153,7 +1139,6 @@ function useLeftPanelBodyDropCue(
  * header's chevron opens its section again.
  */
 const SECTION_SPLIT_GROUP_ID = "epic-left-panel-sections";
-/** Old `minSize="2rem"` floor, now enforced by the custom handle. */
 const SECTION_MIN_PX = 32;
 
 function StackedPanelSections(props: {
@@ -1258,17 +1243,17 @@ function StackedPanelSections(props: {
 function useArtifactOpening(epicId: string) {
   const handoff = useNewTaskHandoff(epicId);
   const handle = useMaybeOpenEpicHandle();
-  const showEmptyOpening = useMaybeEpicStore(
+  const live = useMaybeEpicStore(
     (state) =>
-      handoff !== null &&
-      handle?.epicId === epicId &&
-      handle.hostId === handoff.hostId &&
       state.poolTaskStatus !== "replace" &&
       !state.accessLost &&
       state.epicDeleted === null,
     false,
   );
-  return { hasHandoff: handoff !== null, showEmptyOpening };
+  const session = live && handle?.epicId === epicId ? handle : null;
+  const showEmptyOpening =
+    handoff !== null && session !== null && session.hostId === handoff.hostId;
+  return { hasHandoff: handoff !== null, showEmptyOpening, session };
 }
 
 function useDrawsProjectedArtifacts(showEmptyOpening: boolean): boolean {
@@ -1423,10 +1408,28 @@ function canAnswer(connection: string) {
   return connection === "connecting" || connection === "open";
 }
 
+/** Whether the panel is in use already: it showed an empty list, or a create started from it. */
+function hasShownArtifactPanel(index: SidebarIndexTree) {
+  return (
+    index.tree.rootTotal === 0 ||
+    index.pendingCreates.size > 0 ||
+    index.outstandingCreateCount > 0
+  );
+}
+
 function useFirstPageReport(index: SidebarIndexTree | null) {
   const [presented, setPresented] = useState<
     SidebarIndexTree["session"] | null
   >(null);
+  // The loading header has no Add control, and taking the control away cancels
+  // the open that a create there still owes. So a used panel never returns to
+  // loading when its first row arrives.
+  if (
+    index !== null &&
+    presented !== index.session &&
+    hasShownArtifactPanel(index)
+  )
+    setPresented(index.session);
   const [unavailable, setUnavailable] = useState<
     SidebarIndexTree["session"] | null
   >(null);
@@ -1461,10 +1464,65 @@ function needsFirstRows(index: SidebarIndexTree, showEmptyOpening: boolean) {
   );
 }
 
+const OpeningRootContext = createContext(false);
+
+function useOpeningPageScope(index: SidebarIndexTree | null, watch: boolean) {
+  // A reader can stay mounted across attachments, even in the same epoch.
+  // The host can also exhaust the first wait while the reader keeps loading.
+  const pages = watch ? index?.session.pages : undefined;
+  return useSyncExternalStore(
+    pages?.store.subscribe ?? noIndexSubscription,
+    () => {
+      const state = pages?.store.getState();
+      return state?.landingReadExhausted ? null : (state?.scope ?? null);
+    },
+  );
+}
+
+function awaitingRoot(
+  index: SidebarIndexTree,
+  scope: ArtifactPageScope | null,
+) {
+  return (
+    index.tree.rootTotal === null &&
+    index.tree.count === 0 &&
+    (index.paged === null || scope !== null)
+  );
+}
+
+// The first send can settle before the index answers. Keep the opening
+// presentation only while the same task and reader await their first total.
+function useOpeningRoot(
+  index: SidebarIndexTree | null,
+  session: OpenEpicStoreHandle | null,
+  opening: boolean,
+  canWait: boolean,
+): boolean {
+  const [first, setFirst] = useState<{
+    task: OpenEpicStoreHandle;
+    reader: SidebarIndexTree["session"];
+    scope: ArtifactPageScope | null;
+  } | null>(null);
+  const scope = useOpeningPageScope(index, opening || first !== null);
+  const pending =
+    index !== null && session !== null && awaitingRoot(index, scope) && canWait;
+  const retained =
+    pending &&
+    first?.task === session &&
+    first.reader === index.session &&
+    first.scope === scope;
+  if (pending && opening && !retained)
+    setFirst({ task: session, reader: index.session, scope });
+  else if (!retained && first !== null) setFirst(null);
+  return opening || retained;
+}
+
 function ArtifactSection(props: SectionProps) {
   const chatPending = useFirstChatPending(props.epicId, props.tabId);
   const index = useSidebarArtifactIndexTree();
-  const { hasHandoff, showEmptyOpening } = useArtifactOpening(props.epicId);
+  const { hasHandoff, showEmptyOpening, session } = useArtifactOpening(
+    props.epicId,
+  );
   const projected = useDrawsProjectedArtifacts(showEmptyOpening);
   const shown = useSnapshotShown();
   const { snapshotFetchError } = useSnapshotLoading();
@@ -1473,18 +1531,21 @@ function ArtifactSection(props: SectionProps) {
     useArtifactPagePending(index, projected) &&
     snapshotFetchError === null &&
     !unavailable;
+  const openingRoot = useOpeningRoot(index, session, showEmptyOpening, canWait);
   if (index !== null) {
     const waitingForRows =
-      !props.collapsed && !presented && needsFirstRows(index, showEmptyOpening);
+      !props.collapsed && !presented && needsFirstRows(index, openingRoot);
     const waiting = waitingForRows && canWait;
     return (
       <FirstArtifactPageContext value={waiting ? report : null}>
-        <PanelSection
-          {...props}
-          waiting={chatPending || waiting}
-          page={pageAnswer(waitingForRows, canWait)}
-          measure
-        />
+        <OpeningRootContext value={openingRoot}>
+          <PanelSection
+            {...props}
+            waiting={chatPending || waiting}
+            page={pageAnswer(waitingForRows, canWait)}
+            measure
+          />
+        </OpeningRootContext>
       </FirstArtifactPageContext>
     );
   }
@@ -1695,7 +1756,7 @@ function ArtifactsPanelBody(props: LeftPanelBodyProps) {
   if (index === null && !projected && snapshotFetchError === null)
     return ARTIFACTS_PANEL_SKELETON;
   const indexAwaitingFirstTotal =
-    showEmptyOpening &&
+    (showEmptyOpening || use(OpeningRootContext)) &&
     index !== null &&
     index.tree.rootTotal === null &&
     index.tree.count === 0;
@@ -1854,15 +1915,9 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
     pin.latchOnFirstUse();
     selection.setSelectedWorkspacePath(workspacePath);
   };
-  // The picker is OUTSIDE the selection branch, and that is load-bearing
-  // rather than cosmetic: its popover carries `WorktreePickerHostSection`, so
-  // while it lived in the `else` arm the empty state removed the only control
-  // that could change the host - and pinning this panel to a host that cannot
-  // answer resolves NO workspace roots, which lands exactly there. The pin is
-  // persisted, so that was a dead end that survived reloads. The git-diff
-  // panel had the identical shape; `NewTerminalPickerBody` never did, and it
-  // is the model here - host section first, unconditionally, whatever the body
-  // below it turns out to be.
+  // Keep the host picker reachable even when there are no roots. A pin
+  // to an unavailable host survives reloads, so the user must be able to
+  // switch hosts from the failure state.
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 px-2 pb-1.5 pt-0.5">
@@ -1922,6 +1977,7 @@ function fileTreePanelBody(input: {
   if (selection.failure !== null) {
     return (
       <FileTreeWorkspacesUnavailable
+        hostId={input.resolvedHostId}
         failure={selection.failure}
         hostName={input.resolvedHostName}
         onRetry={selection.retry}
@@ -1953,7 +2009,14 @@ function fileTreePanelBody(input: {
 }
 
 function SharingPanelBody(props: LeftPanelBodyProps) {
-  return <SharingPanel epicId={props.epicId} />;
+  // The phone's drawer shows this body whatever the tab's column does.
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  return (
+    <SharingPanel
+      epicId={props.epicId}
+      sidebarTabId={inDrawer ? null : props.tabId}
+    />
+  );
 }
 
 // The active tile's display title: an artifact's under its kind; a chat falls
@@ -2826,6 +2889,7 @@ function SidebarBulkDeleteButton(props: {
     selection.setDeletePending(true);
     try {
       const snapshot = pressed.artifacts;
+      const artifactDeleteView = pressed.artifactDeleteView?.id ?? null;
       const openIdsByRoot = openArtifactsByDeleteRoot(tabId, snapshot, ids);
       const cards = new Map(
         [...openIdsByRoot].map(([root, openIds]) => [
@@ -2878,6 +2942,7 @@ function SidebarBulkDeleteButton(props: {
             const { deleted } = await deleteArtifact.mutateAsync({
               epicId,
               artifactId,
+              artifactDeleteView,
             });
             if (!deleted) throw new Error("Deletion was refused.");
             const { markArtifactSelfDeleted } = useEpicCanvasStore.getState();

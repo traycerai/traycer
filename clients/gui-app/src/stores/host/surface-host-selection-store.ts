@@ -198,12 +198,7 @@ export type FollowingSurfaceResetListener = (input: {
 
 const followingSurfaceResetListeners = new Set<FollowingSurfaceResetListener>();
 
-/**
- * G4 reset-dependent-state hook point. Phase 1 registers consumers that
- * clear host-dependent UI (worktree, folder, branch) when a *following*
- * surface re-points. Additive: nothing calls `notifyEffectiveHostChanged`
- * until derivation actually moves.
- */
+/** Register a reset listener for surfaces that follow the effective host. */
 export function subscribeFollowingSurfaceReset(
   listener: FollowingSurfaceResetListener,
 ): () => void {
@@ -213,10 +208,7 @@ export function subscribeFollowingSurfaceReset(
   };
 }
 
-/**
- * Invoke after `effective` changes. The redesign is the first caller. Pinned
- * instances ignore this — they keep their pin.
- */
+/** Notify after the effective host changes. Pinned surfaces keep their pick. */
 export function notifyEffectiveHostChanged(
   previousEffectiveHostId: string | null,
   nextEffectiveHostId: string | null,
@@ -237,12 +229,9 @@ interface SurfaceHostSelectionStoreState {
    * Carries a selection from one surface key to another, and clears the
    * source.
    *
-   * For a surface whose KEY can change under a stable surface - today only the
-   * browser composer, whose tab identity rotates when a duplicated tab claims
-   * the same id. The tab that rotates is the ORIGINAL, so without this its own
-   * placement is dropped on the floor at the moment of the collision, while the
-   * duplicate inherits the old key and reads a pin it never chose. Clearing the
-   * source is therefore half the fix, not tidiness.
+   * When a duplicate claims the browser tab ID, the original tab rotates
+   * its ID. Move the composer's pin with the original and clear the old key
+   * so the duplicate cannot inherit it.
    *
    * Refuses to overwrite a selection already at `toKey`: that is a decision
    * made under the new identity and outranks one carried from the old one.
@@ -258,10 +247,8 @@ interface SurfaceHostSelectionStoreState {
     resolvedHostId: string,
   ) => void;
   /**
-   * Deliberate deregistration clears pins; mere death never does. The pair is
-   * the whole product rule: a host that went offline is coming back, so the
-   * pin waits for it, while a host removed from the account is not, so a pin
-   * naming it is a pointer to nothing.
+   * On deregistration clear pins except those for window composers.
+   * Keep pins while a host is offline because it may return.
    *
    * Every surface pinned to `hostId` is cleared, not just the caller's - the
    * host left the account for all of them at once. A window's composer keeps
@@ -305,19 +292,9 @@ interface PersistedSurfaceSelections {
  * A storage view that writes only the pins this instance CHANGED, as set and
  * delete operations against what is stored, instead of the whole map.
  *
- * WHY. Every window runs its own instance of this store, and they all persist
- * to one account-scoped record - the whole `selections` map, every time. A
- * window only knows the pins it hydrated with, so the second window to write
- * erased the first window's newer pin, and the loss only became visible after
- * the first window reloaded and its composer or sidebar silently followed
- * `effective` instead of the host the user had chosen. Per-window surface keys
- * do not help: distinct keys still share one stored object.
- *
- * A UNION IS NOT THE FIX, and this is the part worth reading before
- * simplifying. Unpin and `clearPinsForHost` are expressed as ABSENCE - the key
- * is gone from the writer's map - so merging by union alone would resurrect
- * every pin the user just cleared, turning a lost-write bug into an
- * undeletable one.
+ * Windows share one account record even when their keys differ. Writing a
+ * whole stale map can erase another window's pin. Unpinning removes a key,
+ * so a union can restore a pin another window cleared.
  *
  * So the rule is three-way, with this instance's PREVIOUS map as the base.
  * Only keys that CHANGED against that base are written - added, updated, or
@@ -365,19 +342,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
           inner.setItem(name, value),
         );
       }
-      // ONLY THE KEYS THIS INSTANCE ACTUALLY CHANGED are written; the rest of
-      // `own` is stale hydrated state and must assert nothing.
-      //
-      // Writing `own` wholesale was an earlier version's bug, and it was the
-      // mirror of the one this rule exists to fix: two windows hydrate pin
-      // `x`, window B unpins it and persists the deletion, and then ANY
-      // unrelated write from window A - which still carries `x` in memory -
-      // republished it. So an explicit return-to-following was undone by
-      // ordinary activity in another window.
-      //
-      // A key equal in `base` and `own` was not touched between these two
-      // writes, so this instance has no opinion about it and whatever storage
-      // holds - including its absence - stands.
+      // Leave unchanged keys to storage, including deletions by other windows.
       const changes: PreferencePinChange[] = [];
       for (const surfaceKey of Object.keys(own)) {
         if (own[surfaceKey] !== base[surfaceKey]) {

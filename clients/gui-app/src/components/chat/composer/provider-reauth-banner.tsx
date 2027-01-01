@@ -2,7 +2,14 @@ import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { useProvidersLoginOwnership } from "@/hooks/providers/use-providers-login-ownership";
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   canonicalEnvOverrideKey,
   chooseEnvOverrideRow,
@@ -14,7 +21,11 @@ import {
   type ProviderLoginCapability,
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
-import type { ProviderReauthReason } from "./use-provider-reauth-gate";
+import { ClaudeSignInOnReturn } from "./claude-sign-in-on-return";
+import type {
+  ChatLoginEvent,
+  ProviderReauthReason,
+} from "./use-provider-reauth-gate";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -141,6 +152,7 @@ const BANNER_HEADER_ICON = (
 );
 
 interface ProviderReauthBannerProps {
+  readonly onAttempt?: (event: ChatLoginEvent) => void;
   readonly providerId: ProviderId;
   /**
    * Live provider state from the composer's tab-scoped re-auth gate
@@ -308,14 +320,9 @@ function BannerRefreshButton() {
   );
 }
 
-// The reconnect methods to offer a signed-out (web-login) provider. `canOauth`
-// requires a local host (the sign-in loopback runs on the host's machine) plus
-// a declared OAuth login argv - non-null, empty included, see the note at the
-// check itself; `envVars` are the credential vars the
-// paste form can write (an API key / OAuth token) via `providers.setEnvOverride`,
-// which works on any host. Both are reconnect affordances - distinct from a
-// *rejected* credential, which never reaches here (it surfaces as a generic error
-// row; API-key-only providers like Cursor have no capability and no banner).
+// Reconnect signed-out providers. Rejected credentials surface as errors.
+// Headless OAuth needs a local host for loopback unless the provider marks
+// login remote-safe. The paste form can set credential overrides on any host.
 function deriveLoginOptions(
   state: ProviderCliState | null,
   isLocalHost: boolean,
@@ -349,17 +356,8 @@ function deriveLoginOptions(
   // this surface and the two gate helpers, so they cannot answer differently
   // for the same provider.
   const canTerminalLogin = providerSupportsTerminalLogin(loginCapability);
-  // A headless login needs a non-null argv - and ONLY non-null. `[]` used to
-  // be rejected here too, on the reasoning that the host would spawn the bare
-  // binary under piped stdio, which for an interactive-TUI CLI opens no
-  // browser and hangs this banner on "Waiting for browser sign-in…". That
-  // reasoning no longer covers the empty case: the ACP-authenticate providers
-  // spawn a server and drive the ACP `authenticate` method, needing no
-  // subcommand, so `[]` is their real sign-in (antigravity). The host gates
-  // that on its own table and answers an actually-inert argv with an error -
-  // guessing here instead stripped the OAuth option from the banner of the one
-  // provider it was meant to serve. (The terminal row above has no such
-  // constraint - a TUI is what it is for.)
+  // ACP providers can authenticate through their server without a
+  // subcommand, so [] is valid. The host rejects an unusable argv.
   const oauthApplies =
     !canTerminalLogin &&
     oauthArgs !== null &&
@@ -438,6 +436,7 @@ function deriveBlockedSignIn(
  * login/refresh mutations target the host that ran (and will re-run) the turn.
  */
 export function ProviderReauthBanner({
+  onAttempt,
   providerId,
   state,
   reason,
@@ -464,9 +463,6 @@ export function ProviderReauthBanner({
       null,
     [directory.data, tabHostId],
   );
-  // OAuth runs a localhost loopback on the host's machine, so the reconnect
-  // button is only offered when the tab's host is local; remote hosts fall
-  // through to the "reconnect from the CLI" stub.
   const isLocalHost = tabEntry?.kind === "local";
   // TAB-bound, not scope-bound — which is why this cannot go through
   // `useScopedHostBinding` (it takes a `HostScope`; there is none here). Listed
@@ -528,7 +524,16 @@ export function ProviderReauthBanner({
 
   return (
     <HostRuntimeContext.Provider value={scopedBinding}>
+      {providerId === "claude-code" &&
+      tabEntry?.transportDialability === "dialable" ? (
+        <ClaudeSignInOnReturn
+          key={tabHostId}
+          hostId={tabHostId}
+          client={scopedBinding.hostClient}
+        />
+      ) : null}
       <ReauthBannerInner
+        onAttempt={onAttempt}
         providerId={providerId}
         state={state}
         isLocalHost={isLocalHost}
@@ -546,6 +551,7 @@ export function ProviderReauthBanner({
 }
 
 function ReauthBannerInner({
+  onAttempt,
   providerId,
   state,
   isLocalHost,
@@ -554,6 +560,7 @@ function ReauthBannerInner({
   viewTabId,
   keyCustody,
 }: {
+  readonly onAttempt: ProviderReauthBannerProps["onAttempt"];
   readonly providerId: ProviderId;
   readonly state: ProviderCliState | null;
   readonly isLocalHost: boolean;
@@ -613,6 +620,7 @@ function ReauthBannerInner({
       <span className="text-foreground/90">{message}</span>
       {canOauth ? (
         <OAuthReauthForm
+          onAttempt={onAttempt}
           providerId={providerId}
           providerLabel={providerLabel}
           loginCapability={state?.loginCapability ?? null}
@@ -713,17 +721,18 @@ function TerminalLoginRow({
  * Settings reauth panel use (`mode: "reauth"`, `existingProfileId: null` -
  * see that hook's doc comment for how it resolves this without a profile).
  * This gets keepalive, code-paste validation, and bounded auto-restart for
- * free; on success there is still no distinct "reconnected" state here -
- * the flow returns to `start` and the reauth gate's own live subscription
- * unmounts this banner, exactly like before code paste existed.
+ * free. On success the flow returns to `start` and the gate's live
+ * subscription unmounts the banner.
  */
 function OAuthReauthForm({
+  onAttempt,
   providerId,
   providerLabel,
   loginCapability,
   hostBlock,
   isLocalHost,
 }: {
+  readonly onAttempt: ProviderReauthBannerProps["onAttempt"];
   readonly providerId: ProviderId;
   readonly providerLabel: string;
   readonly loginCapability: ProviderLoginCapability | null;
@@ -771,9 +780,19 @@ function OAuthReauthForm({
     // No section banner here (unlike the add-profile dialog) - a landed
     // `failed` state renders inline below instead.
     onFailed: noop,
+    onAmbientAuthenticated: () => onAttempt?.("authenticated"),
   });
 
+  useEffect(() => () => onAttempt?.("close"), [onAttempt]);
+  useEffect(() => {
+    if (flow.state.kind === "cancelled") onAttempt?.("close");
+    if (flow.state.kind === "failed" || flow.state.kind === "start")
+      onAttempt?.("ended");
+  }, [flow.state.kind, onAttempt]);
+
   const onAuthenticate = (): void => {
+    if (flow.busy) return;
+    onAttempt?.("start");
     flow.start({ label: null, shareSkillsAndPlugins: false });
   };
 
@@ -830,11 +849,7 @@ function OAuthReauthForm({
     );
   }
 
-  // "start" and "cancelled" both fall back to the Sign in button - a
-  // cancelled ambient reconnect reverts straight to it, same as before code
-  // paste existed. An ordinary "starting" keeps showing it too,
-  // pending/disabled, the same way the original single-mutation form did (no
-  // separate intermediate row).
+  // Cancel can bring this button back while the previous wait still refreshes the list.
   return (
     <div className="flex flex-col gap-2">
       <div>
@@ -842,7 +857,7 @@ function OAuthReauthForm({
           size="sm"
           variant="secondary"
           onClick={onAuthenticate}
-          disabled={flow.startPending}
+          disabled={flow.busy}
         >
           {flow.startPending ? <MutedAgentSpinner /> : null}
           Sign in
@@ -945,7 +960,7 @@ function OAuthWaitingDetails(props: {
             key={codePaste.attemptId}
             codePaste={codePaste}
             disabled={false}
-            visibleLabel={false}
+            intro={null}
           />
         </div>
       ) : null}

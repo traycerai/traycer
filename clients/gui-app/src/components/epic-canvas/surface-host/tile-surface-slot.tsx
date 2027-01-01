@@ -63,8 +63,8 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     props;
   const [slotElement, setSlotElement] = useState<HTMLDivElement | null>(null);
   const presentation = use(EpicSessionPresentationContext);
-  const readOnly =
-    presentation?.kind === "establishing" || presentation?.kind === "failed";
+  const establishing = presentation?.kind === "establishing";
+  const readOnly = establishing || presentation?.kind === "failed";
   const topLevelVisible = usePaneVisible();
   const topLevelFocused = use(PaneSurfaceActivityContext).focused;
   const isPaneFocusedNow = usePaneFocusProbe();
@@ -99,7 +99,12 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
         hostId: node.hostId,
       },
       placement: { epicId, viewTabId, paneId, hostId: node.hostId },
-      presentation: { topLevelVisible, topLevelFocused, readOnly },
+      presentation: {
+        topLevelVisible,
+        topLevelFocused,
+        readOnly,
+        ...(establishing ? { establishing } : {}),
+      },
       canvasActivity: { tabSelected, canvasPaneActive },
       paneActivation: { focusIntent: paneActivationFocusIntent },
     };
@@ -136,6 +141,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     topLevelVisible,
     topLevelFocused,
     readOnly,
+    establishing,
     tabSelected,
     canvasPaneActive,
     paneActivationFocusIntent,

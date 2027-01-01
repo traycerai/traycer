@@ -5,6 +5,7 @@ import {
   SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_PX,
   SIDE_STRIP_MIN_WIDTH_PX,
+  SIDE_STRIP_TITLE_ROW_DEFAULT_WIDTH_PX,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import {
   DEFAULT_TASK_LIST_GROUP_BY,
@@ -46,6 +47,8 @@ const DEFAULT_SECTION_WEIGHTS_BY_KEY: TaskListSectionWeightsByKey = {};
  */
 export interface SideTabStripState {
   readonly widthPx: number;
+  /** Whether the person set `widthPx`; until then the strip opens at its default. */
+  readonly resized: boolean;
   /**
    * The width the person gave the phone shell's sidebar, kept apart from the
    * desktop strip's: the phone shell fits it to the room it has.
@@ -164,6 +167,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
   persistRouted(
     (set) => ({
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
+      resized: false,
       mobileWidthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
       groupBy: DEFAULT_TASK_LIST_GROUP_BY,
@@ -171,7 +175,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       sectionOrderByGroup: DEFAULT_SECTION_ORDER_BY_GROUP,
       sectionWeightsByKey: DEFAULT_SECTION_WEIGHTS_BY_KEY,
       setWidthPx: (widthPx) => {
-        set({ widthPx: clampSideStripWidth(widthPx) });
+        set({ widthPx: clampSideStripWidth(widthPx), resized: true });
       },
       setMobileWidthPx: (widthPx) => {
         set({ mobileWidthPx: clampSideStripWidth(widthPx) });
@@ -232,7 +236,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
         });
       },
       resetWidth: () => {
-        set({ widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX });
+        set({ widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX, resized: false });
       },
       dragCollapsed: null,
       setDragCollapsed: (dragCollapsed) => {
@@ -244,6 +248,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         widthPx: state.widthPx,
+        resized: state.resized,
         mobileWidthPx: state.mobileWidthPx,
         collapsed: state.collapsed,
         groupBy: state.groupBy,
@@ -256,6 +261,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       // grouping into the store.
       merge: (persistedState, currentState) => {
         const widthPx = persistedField(persistedState, "widthPx");
+        const resized = persistedField(persistedState, "resized");
         const mobileWidthPx = persistedField(persistedState, "mobileWidthPx");
         const collapsed = persistedField(persistedState, "collapsed");
         return {
@@ -264,6 +270,12 @@ export const useSideTabStripStore = create<SideTabStripState>()(
             typeof widthPx === "number"
               ? clampSideStripWidth(widthPx)
               : SIDE_STRIP_DEFAULT_WIDTH_PX,
+          // A record from before `resized` holds the default until a resize.
+          resized:
+            typeof resized === "boolean"
+              ? resized
+              : typeof widthPx === "number" &&
+                widthPx !== SIDE_STRIP_DEFAULT_WIDTH_PX,
           mobileWidthPx:
             typeof mobileWidthPx === "number"
               ? clampSideStripWidth(mobileWidthPx)
@@ -296,5 +308,17 @@ installCrossWindowRehydrate(useSideTabStripStore, SIDE_TAB_STRIP_PERSIST_KEY);
 export function useSideStripCollapsed(): boolean {
   return useSideTabStripStore(
     (state) => state.dragCollapsed ?? state.collapsed,
+  );
+}
+
+/**
+ * The width the expanded desktop strip draws: the person's own, or until they
+ * set one the default for where the strip is.
+ */
+export function useSideStripWidthPx(ownsTitleBar: boolean): number {
+  return useSideTabStripStore((state) =>
+    ownsTitleBar && !state.resized
+      ? SIDE_STRIP_TITLE_ROW_DEFAULT_WIDTH_PX
+      : state.widthPx,
   );
 }

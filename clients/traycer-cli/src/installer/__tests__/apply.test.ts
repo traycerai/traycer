@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -67,12 +68,8 @@ const mocks = vi.hoisted(() => ({
   // sandboxRoot` - a direct reference there hits a TDZ `ReferenceError`,
   // so the live sandbox value has to live in this hoisted object instead.
   sandboxHome: "",
-  // Cross-mock ordering timeline for the `onWillCommitStaged` placement
-  // pins below: `assertHostNotBusy` and `createServiceInstallLifecycle`
-  // (whose construction is `applyHost`'s first commit-path step after the
-  // hook) both push into this SHARED array, alongside the hook itself, so
-  // a single assertion can pin the hook strictly between the busy check
-  // and the commit machinery.
+  // Share the timeline across mocks to place the hook between the busy
+  // check and lifecycle construction.
   callOrder: [] as string[],
   // Counts calls into the mocked `requireCliUpdateMutationCapability` below
   // - proof that a test went through the real `applyHostWithAttempt`
@@ -127,16 +124,16 @@ const dataRootMock = vi.hoisted(() => ({ movedRoot: null as string | null }));
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@traycer/protocol/config/data-root")>();
-  const { homedir } = await import("node:os");
+  const { homedir } = await import("node:os"); // home-use homedir fixture mocked install root
   return {
     ...actual,
     currentDataRootResolution: (): DataRootResolution => {
-      const bootstrapDir = actual.dataBootstrapDir(homedir());
+      const bootstrapDir = actual.dataBootstrapDir(homedir()); // home-use homedir fixture mocked bootstrap directory
       const movedRoot = dataRootMock.movedRoot;
       if (movedRoot === null) {
         return {
           kind: "default",
-          root: actual.defaultDataRoot(homedir()),
+          root: actual.defaultDataRoot(homedir()), // home-use homedir fixture mocked install root
           bootstrapDir,
         };
       }
@@ -464,6 +461,7 @@ async function writeStaged(
     executableSha256: null,
     ...overrides,
   };
+  writeRuntimeDependencies(stagedDir, record);
   await writeHostStagedRecordAt(stagedDir, record);
   return record;
 }
@@ -945,14 +943,7 @@ describe("applyHost", () => {
       // store on disk - so the target genuinely resolves to 1.2.0 (chatDb 8
       // from the fixed table) and the gate genuinely runs. The declared
       // storeFormats sidecar is the ONLY variable between the two tests.
-      //
-      // An earlier version of this test used installed "1.0.0" staged
-      // "1.2.0" (no runtimeVersion) to dodge reconcile's stale-or-equal
-      // deletion rule - and that fixture is an UPGRADE
-      // (`storeFloorApplicability` returns `target-not-older`), so neither
-      // gate ever ran. Deleting the sidecar entirely still passed. Reusing
-      // the adjacent refusal's fixture is what keeps this test in the
-      // branch its comment claims to cover.
+      // An upgrade would skip both gates and pass without the sidecar.
       await writeInstall("1.3.0-rc.4", {});
       await writeStaged("1.4.0", { runtimeVersion: "1.2.0" });
       writeFileSync(
@@ -1133,9 +1124,6 @@ describe("applyHost", () => {
 
   describe("onWillCommitStaged", () => {
     it("is called exactly once with the staged version, after the busy check and before the commit", async () => {
-      // Falsification: move the `onWillCommitStaged` call above the busy
-      // gate in `apply.ts` and "busy-check" would land AFTER "hook" in the
-      // order below instead of before it.
       await writeInstall("1.0.0", {});
       await writeStaged("2.0.0", {});
       const onWillCommitStaged = vi.fn(async (stagedVersion: string) => {
@@ -1462,7 +1450,6 @@ describe("applyHost", () => {
       }),
     ).rejects.toThrow("simulated stop failure");
 
-    // Pre-commit failure - stage intact, install intact (recovery table).
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
     const stored = await readHostInstallRecord(ENV);
     expect(stored?.version).toBe("1.0.0");
@@ -1487,13 +1474,8 @@ describe("applyHost", () => {
     );
   });
 
-  // Finding 10 (ticket-2 review round 1): `stage-reconcile.test.ts` already
-  // pins these two crash-boundary recoveries by calling `reconcileHostStage`
-  // directly - that proves the helper's own logic, but not that `applyHost`
-  // (the actual command entry point, which owns calling reconcile as its
-  // first step before touching anything else) genuinely wires it in and
-  // completes normally afterward. These two mirror those fixtures exactly,
-  // driven through `applyHost` end-to-end instead.
+  // Exercise reconciliation through applyHost. Restore the install before
+  // reading it and sweep stale trash even when the busy check refuses.
   it("recovers install/ from a target-missing install.old-* aside via its own pre-reconcile, then applies normally (crash window: a prior rename-aside never followed by its commit)", async () => {
     await writeInstall("1.0.0", {});
     await writeStaged("2.0.0", {});
@@ -1552,8 +1534,6 @@ describe("applyHost", () => {
     ).rejects.toMatchObject({ code: "E_HOST_BUSY" });
 
     expect(existsSync(staleTrash)).toBe(false);
-    // The busy refusal only swept trash litter - the live stage itself
-    // is untouched (recovery table: busy -> stage kept).
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
   });
 
@@ -1588,9 +1568,6 @@ describe("applyHost", () => {
 
   describe("expectedStagedVersion", () => {
     it("refuses a stage naming another version before the busy gate and the hook, consuming nothing", async () => {
-      // Falsification: move the version check below the busy gate and
-      // "busy-check" appears in the order; drop it and the outcome is
-      // `applied` for a version the caller never confirmed.
       await writeInstall("1.0.0", {});
       await writeStaged("2.1.0", {});
       const onWillCommitStaged = vi.fn(async () => undefined);
@@ -1772,14 +1749,8 @@ describe("applyHost", () => {
   });
 });
 
-// Ticket 03 acceptance: the barrier sequence pinned through `applyHost`
-// above must also hold through the REAL contender wrapper,
-// `host/update-mutation.ts`'s `applyHostWithAttempt` - not only the lower
-// installer. A new describe block (rather than folding this into
-// `describe("applyHost", ...)` above) keeps the four `onWillCommitStaged`
-// position pins in that suite untouched: this block adds one extra mock
-// (`../../host/update-contender`) that those pins never needed and must not
-// be coupled to.
+// Verify the same barriers through the real contender wrapper. Keep its
+// fake capability separate from the direct applyHost cases.
 describe("applyHostWithAttempt (through the real host/update-mutation wrapper)", () => {
   beforeEach(() => {
     sandboxRoot = mkdtempSync(join(tmpdir(), "traycer-apply-test-"));
@@ -1801,10 +1772,6 @@ describe("applyHostWithAttempt (through the real host/update-mutation wrapper)",
     rmSync(sandboxRoot, { recursive: true, force: true });
   });
 
-  // The capability itself carries no brand a plain object literal could
-  // forge in production (`UpdateMutationCapability`'s doc comment says so
-  // explicitly) - it is only usable here because the module-level mock
-  // above replaces the one function that would otherwise check it.
   const fakeCapability: UpdateMutationCapability = { hostHomeDir: "unused" };
   const fakeContenderOptions: WithCliUpdateContenderOptions = {
     environment: ENV,
@@ -1879,9 +1846,6 @@ describe("applyHostWithAttempt (through the real host/update-mutation wrapper)",
     // optional-chained `setHostStartAdoptionPublisher?.(...)` never runs.
     expect(mocks.verifyCapabilityCalls).toBeGreaterThan(0);
     expect(mocks.hostStartAdoptionPublisher).not.toBeNull();
-    // Falsification: call `applyHost` directly instead of
-    // `applyHostWithAttempt` and `verifyCapabilityCalls` stays 0 and the
-    // publisher stays null, while every other assertion above still passes.
   });
 
   it("denies the stop after onWillCommitStaged and never reaches beforeSwapCommit, even through the wrapper", async () => {
@@ -1917,14 +1881,8 @@ describe("applyHostWithAttempt (through the real host/update-mutation wrapper)",
 
     expect(onWillCommitStaged).toHaveBeenCalledTimes(1);
     expect(beforeSwapCommitCalled).toBe(false);
-    // Pre-commit failure - stage intact, install intact (recovery table),
-    // same as the existing `lifecycleBeforeSwapShouldThrow` seam's pin
-    // above, now proven through the real wrapper too.
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
     const stored = await readHostInstallRecord(ENV);
     expect(stored?.version).toBe("1.0.0");
-    // Falsification: move `beforeSwapCommit`'s await ahead of the stop (or
-    // swallow the stop's rejection) and `beforeSwapCommitCalled` flips to
-    // `true`.
   });
 });

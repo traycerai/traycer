@@ -18,7 +18,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { build, createServer, type TransformResult } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { reactCompilerPlugin } from "../react-compiler-plugin";
+import {
+  compilerPackages,
+  reactCompilerPlugin,
+} from "../react-compiler-plugin";
 
 // Each does what the real call does, unless a case makes the disk misbehave.
 vi.mock("node:fs", async (importOriginal) => {
@@ -59,13 +62,13 @@ const CONDITIONAL_HOOK = [
 
 let root: string;
 let cacheDir: string;
-let lockfile: string;
+let configFile: string;
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "react-compiler-plugin-")));
   cacheDir = join(root, "cache");
-  lockfile = join(root, "bun.lock");
-  writeFileSync(lockfile, "lockfile v1");
+  configFile = join(root, "vite.config.ts");
+  writeFileSync(configFile, "export default {}");
 });
 
 afterEach(() => {
@@ -90,7 +93,7 @@ async function compileAt(
       await reactCompilerPlugin({
         compilerOptions,
         cacheDir,
-        keyFiles: [lockfile],
+        keyFiles: [configFile],
       }),
     ],
     build: {
@@ -132,7 +135,7 @@ async function serveApp(folder: string | undefined): Promise<TransformResult> {
       await reactCompilerPlugin({
         compilerOptions: {},
         cacheDir: folder,
-        keyFiles: [lockfile],
+        keyFiles: [configFile],
       }),
     ],
   });
@@ -185,6 +188,55 @@ function markEntries(marker: string): void {
 }
 
 describe("reactCompilerPlugin's compiled-module cache", () => {
+  it("reaches the compiler and Babel through the installed plugins", () => {
+    const packages = compilerPackages(import.meta.filename);
+    for (const name of [
+      "@babel/core",
+      "@babel/generator",
+      "@babel/traverse",
+      "@babel/parser",
+      "@babel/types",
+      "babel-plugin-react-compiler",
+    ]) {
+      expect(
+        packages.some((id) => id.startsWith(name + "@")),
+        name,
+      ).toBe(true);
+    }
+  });
+
+  it("keys only on the dependencies resolved from each importer", () => {
+    const declare = (base: string, name: string, fields: object) => {
+      const dir = join(base, "node_modules", name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({ name, version: "1", ...fields }),
+      );
+      return dir;
+    };
+    const key = () => compilerPackages(join(root, "plugin.ts"));
+    const plugin = declare(root, "@rolldown/plugin-babel", {
+      peerDependencies: { compiler: "*" },
+    });
+    declare(root, "@vitejs/plugin-react", {
+      optionalDependencies: { absent: "*" },
+    });
+    expect(key).toThrow("Missing compiler dependency compiler");
+    const compiler = declare(plugin, "compiler", {
+      dependencies: { parser: "*" },
+    });
+    expect(key).toThrow("Missing compiler dependency parser");
+    declare(root, "parser", {});
+    const initial = key();
+    declare(root, "unrelated", {});
+    expect(key()).toEqual(initial);
+    declare(root, "parser", { version: "2" });
+    expect(key()).not.toEqual(initial);
+    declare(compiler, "parser", {});
+    expect(key()).toEqual(initial);
+  });
+
   it("compiles the module, stores it, and serves it again unchanged", async () => {
     const compiled = await compileApp(COMPONENT, {});
     expect(compiled).toContain("react/compiler-runtime");
@@ -217,7 +269,7 @@ describe("reactCompilerPlugin's compiled-module cache", () => {
     await compileApp(COMPONENT, {});
     markEntries("stale");
 
-    writeFileSync(lockfile, "lockfile v2");
+    writeFileSync(configFile, "export default { mode: 'test' }");
     expect(await compileApp(COMPONENT, {})).not.toContain("stale");
     expect(entries()).toHaveLength(2);
   });

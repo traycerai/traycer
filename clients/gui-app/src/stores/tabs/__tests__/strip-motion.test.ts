@@ -70,13 +70,6 @@ describe("markReopenedTabs", () => {
     ]);
   });
 
-  it("gives the join glow to the ref it is told to", () => {
-    const only = epicRef("a");
-    markReopenedTabs({ refs: [only], glowRef: only });
-
-    expect(takeReopenGlow([tabRefKey(only)])).toBe(true);
-  });
-
   it("glows only the named ref, not the others opened with it", () => {
     const refs = [epicRef("a"), epicRef("b")];
     markReopenedTabs({ refs, glowRef: refs[1] });

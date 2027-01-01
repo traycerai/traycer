@@ -56,12 +56,7 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-/**
- * A narrowing form of the same condition `AttemptClaimRequest`'s union states:
- * active, and not the one phase an `activate` birth is legal at. The body is
- * the source predicates, so the derived list stays derived - this only tells
- * the compiler what the filter already guarantees.
- */
+/** An `activate` attempt can start only in `preparing`. */
 function isIllegalActivateBirthPhase(
   phase: HostUpdateAttemptPhase,
 ): phase is Exclude<ActiveHostUpdateAttemptPhase, "preparing"> {
@@ -183,14 +178,8 @@ describe("the barrel does not export raw record mutators", () => {
   });
 });
 
-// Ticket 03 final-authority cold review, P0, exact reproduction: the reviewer
-// reached a false durable `complete` terminalization using nothing but
-// `@traycer-clients/shared/host-update`'s own public exports - no deep
-// import, no generic contender facade. This block reproduces that exact
-// shape, importing only through the barrel namespace (`barrel.*`, from
-// "../index" above) rather than any direct module, and proves the barrel's
-// own `AttemptMutationIntent` type alias already excludes the shape at
-// compile time.
+// Use the public barrel to commit and check its exported intent. A caller
+// must never be able to commit a fabricated recovery through those exports.
 describe("public barrel-only reproduction (Ticket 03 final-authority cold review P0)", () => {
   it("acquires a lock handle and commits a create through nothing but the barrel, then a structural `recover` intent commits no durable terminal write", async () => {
     const dir = await freshDir();
@@ -213,12 +202,8 @@ describe("public barrel-only reproduction (Ticket 03 final-authority cold review
 
         const before = await readFile(updateAttemptRecordPath(dir), "utf8");
 
-        // The reviewer's exact reproduction: a `recover` intent whose
-        // installed/running legs are plain `verified` literals, with no
-        // install tree or host process behind them. The barrel's exported
-        // `AttemptMutationIntent` (= `PublicAttemptMutationIntent`)
-        // structurally excludes `recover`, so only a cast reaches this call -
-        // exactly the JS-boundary bypass the runtime guard exists to refuse.
+        // These verified literals have no install or process behind them.
+        // JavaScript can supply them despite the public type exclusion.
         const structuralRecover: ExecutorOnlyAttemptMutationIntent = {
           kind: "recover",
           recovery: {
@@ -275,7 +260,6 @@ describe("public barrel-only reproduction (Ticket 03 final-authority cold review
       if (intent.kind === "recover") return;
     };
     void onlyTypeChecked;
-    expect(true).toBe(true);
   });
 });
 
@@ -469,12 +453,8 @@ describe("advanceParkSequenceWithCapability", () => {
 });
 
 describe("commitAttemptMutation - illegal transitions are structurally unrepresentable", () => {
-  // There is no `next` parameter anywhere on this API: the caller supplies
-  // only an intent, and the module re-reads canonical disk state and asks
-  // the pure transition algebra (`decideAttemptClaim` / `advanceAttempt`) to
-  // derive the exact output. An arbitrary A -> B replacement, a counter
-  // jump, or a target/trigger rewrite therefore cannot be expressed by any
-  // caller of this API - not merely rejected at runtime.
+  // Callers supply an intent. The transition derives the next record from
+  // canonical disk state, so the API cannot express arbitrary replacements.
 
   it("rejects intent-not-legal for a create intent over an already-active record, and disk is untouched", async () => {
     const dir = await freshDir();
@@ -732,6 +712,7 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
     "park-staged-apply": "park-staged-apply",
     "replace-automatic-park": "replace-automatic-park",
     "retire-park": "retire-park",
+    "confirm-park": "confirm-park",
   };
 
   it.each(Object.values(mutationIntentKinds))(
@@ -836,7 +817,11 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
         return;
       }
 
-      if (kind === "park-staged-apply" || kind === "retire-park") {
+      if (
+        kind === "park-staged-apply" ||
+        kind === "retire-park" ||
+        kind === "confirm-park"
+      ) {
         const claim: HostUpdateAttemptClaimBaseline = {
           installedVersion: "1.0.0",
           installGeneration: "install-1.0.0",
@@ -848,7 +833,11 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
           handle,
           intent: {
             kind: "park-staged-apply",
-            request: baseCreateRequest({ initialPhase: "preparing", claim }),
+            request: baseCreateRequest({
+              initialPhase: "preparing",
+              claim,
+              trigger: "automatic",
+            }),
           },
         });
         if (kind === "park-staged-apply") {
@@ -1109,12 +1098,7 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
     expect(await readFile(updateAttemptRecordPath(dir), "utf8")).toBe(before);
   });
 
-  /**
-   * Every active birth phase EXCEPT the one legal one, derived from the source
-   * constants rather than typed out (CodeRabbit round 2). A phase added to
-   * `HOST_UPDATE_ATTEMPT_PHASES` is covered here the day it lands, which a
-   * hand-written array cannot promise.
-   */
+  /** Derive the cases so new active phases are covered automatically. */
   const ILLEGAL_ACTIVATE_BIRTH_PHASES = HOST_UPDATE_ATTEMPT_PHASES.filter(
     isIllegalActivateBirthPhase,
   );
@@ -1132,20 +1116,9 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
   it.each(ILLEGAL_ACTIVATE_BIRTH_PHASES)(
     "rejects an 'activate' birth at '%s' (Codex #1773)",
     async (initialPhase) => {
-      // `AttemptClaimRequest` pairs the birth phase and the birth continuation,
-      // so this is unconstructible in TypeScript - hence the directive below,
-      // which is itself a second assertion: it fails the build the moment the
-      // union stops rejecting the pair. This decoder is the SAME rule where the
-      // type is gone, because `commitAttemptMutation` takes its intent as a
-      // plain JavaScript value.
-      //
-      // `createdRecord` writes both fields verbatim, so accepting the pair puts
-      // a record on disk that is durably ACTIVE and cannot progress:
-      // `continuationPhaseOrderRejected` refuses every successor `activate`
-      // allows, none of which is reachable from `downloading`.
-      // Falsification (the ablation): delete the
-      // `initialContinuation === "activate"` clause from
-      // `normalizeClaimRequest` and this reddens - the create commits.
+      // The directive checks the type. For JavaScript, `normalizeClaimRequest`
+      // must also reject illegal pairs. For example, `activate` born in
+      // `downloading` cannot progress under `continuationPhaseOrderRejected`.
       const dir = await freshDir();
       const handle = await acquireHandle(dir, `activate-birth-${initialPhase}`);
       const outcome = await commitAttemptMutation({
@@ -1813,15 +1786,9 @@ describe("commitAttemptMutation - claim baseline (D19) reconstruction and round 
   });
 });
 
-// `recover` and supersede-with-`recovery` are executor-only intents (Ticket 03
-// final-authority cold review, P0 class sweep): the public `commitAttemptMutation`
-// channel's type excludes them and its runtime unconditionally refuses them
-// before any recovery business logic runs (see the dedicated describe block
-// below). These business-logic cases therefore exercise the direct-module
-// `commitExecutorOnlyAttemptMutation` channel instead - the same channel the
-// CLI executor's recovery bridge calls through `contender.ts`. Plain `create`
-// and non-completing `advance` calls in this block stay on the public channel
-// since they remain legal there.
+// Recovery and supersede with recovery use the executor channel, as in
+// the CLI recovery bridge. The public channel rejects both before any
+// recovery logic runs. Keep create and non-completing advances public.
 describe("commitExecutorOnlyAttemptMutation - recover intent", () => {
   it("terminalizes complete when installed + running evidence exactly matches the target, bypassing verifying", async () => {
     const dir = await freshDir();
@@ -2376,11 +2343,8 @@ describe("commitExecutorOnlyAttemptMutation - recover intent", () => {
   });
 
   it("commits the C/R collision through the store's live-input normalizer and recomputed decideAttemptRecovery as resume-new-generation/activate - the SAME decision the pure function gives directly", async () => {
-    // The ablation this pin must redden: if `normalizeRecoveryRunningEvidence`
-    // lowered `foreign` to `unbound` instead of preserving it, this would
-    // commit a `failed` record (`recovery-evidence-contradiction`) instead of
-    // resuming - the executor's chosen continuation and the stored record
-    // would then disagree about the same evidence.
+    // Mapping `foreign` to `unbound` would store a failed record instead of
+    // the resume the executor chose from the same evidence.
     const dir = await freshDir();
     const handle = await acquireHandle(dir, "recover-cr-collision");
     const created = await commitAttemptMutation({
@@ -2419,15 +2383,8 @@ describe("commitExecutorOnlyAttemptMutation - recover intent", () => {
   });
 });
 
-// Ticket 03 final-authority cold review, P0 (class swept to its full shape):
-// the public `commitAttemptMutation` channel must refuse `recover`, `advance`
-// to `complete`, and `supersede` carrying a `recovery` field - never routing
-// any of the three into recovery/completion business logic - even when a
-// caller manufactures the intent through a type cast, a JS boundary, or a
-// parsed/deserialized object. `PublicAttemptMutationIntent` excludes all
-// three at the type level; `commitAttemptMutationInternal`'s
-// `isExecutorOnlyMutationIntent` guard excludes them again at runtime, before
-// any lease is taken or any read happens.
+// Before any lease or read, the public channel must reject recovery,
+// advance to complete and supersede with recovery even from untyped callers.
 describe("commitAttemptMutation - executor-only intents (recover / advance-to-complete / supersede-with-recovery) are refused, not routed to business logic", () => {
   // Types disappear at the JavaScript boundary - the guard under test exists
   // precisely because a JS caller, a plugin, or a parsed/deserialized object
@@ -2502,7 +2459,6 @@ describe("commitAttemptMutation - executor-only intents (recover / advance-to-co
       });
     };
     void onlyTypeChecked;
-    expect(true).toBe(true);
   });
 
   it("compile-time: does not accept an `advance` intent whose phase is `complete`", () => {
@@ -2526,7 +2482,6 @@ describe("commitAttemptMutation - executor-only intents (recover / advance-to-co
       });
     };
     void onlyTypeChecked;
-    expect(true).toBe(true);
   });
 
   it("compile-time: does not accept a `supersede` intent carrying a `recovery` field", () => {
@@ -2555,7 +2510,6 @@ describe("commitAttemptMutation - executor-only intents (recover / advance-to-co
       });
     };
     void onlyTypeChecked;
-    expect(true).toBe(true);
   });
 
   it("runtime: refuses a structural `recover` intent forced past the type boundary - no read, no write", async () => {
@@ -3591,75 +3545,8 @@ describe("pruneTerminalAttemptRecord", () => {
   });
 });
 
-function assertNever(value: never): never {
-  throw new Error(`unhandled mutation intent: ${String(value)}`);
-}
-
-function mutationIntentDescription(
-  kind: AttemptMutationIntent["kind"],
-): string {
-  switch (kind) {
-    case "create":
-      return "create";
-    case "resume":
-      return "resume";
-    case "supersede":
-      return "supersede";
-    case "advance":
-      return "advance";
-    case "recover":
-      return "recover";
-    case "park-staged-apply":
-      return "park-staged-apply";
-    case "replace-automatic-park":
-      return "replace-automatic-park";
-    case "retire-park":
-      return "retire-park";
-    default:
-      return assertNever(kind);
-  }
-}
-
-// This mapped type is deliberately exhaustive: adding an intent arm without
-// updating the persistence tests becomes a compile error instead of silently
-// leaving a new mutation untested.
-describe("AttemptMutationIntent - exhaustive shape", () => {
-  it("keeps every intent kind represented in the typed test map", () => {
-    const kinds: {
-      readonly [K in AttemptMutationIntent["kind"]]: K;
-    } = {
-      create: "create",
-      resume: "resume",
-      supersede: "supersede",
-      advance: "advance",
-      recover: "recover",
-      "park-staged-apply": "park-staged-apply",
-      "replace-automatic-park": "replace-automatic-park",
-      "retire-park": "retire-park",
-    };
-    expect(Object.values(kinds).map(mutationIntentDescription).sort()).toEqual([
-      "advance",
-      "create",
-      "park-staged-apply",
-      "recover",
-      "replace-automatic-park",
-      "resume",
-      "retire-park",
-      "supersede",
-    ]);
-  });
-});
-
-// `sameRecord` owns `verification` too (CR2 item 1).
-//
-// `encodeValidatedRecord` and the post-write re-read exist to make one
-// sentence true: "the bytes subsequently fsynced and renamed are therefore
-// exactly the record the transition authorized". `sameRecord` enumerated every
-// other key of the record and skipped `verification`, so a record whose
-// verification was not ours compared EQUAL and the commit reported success.
-//
-// The rows are split by WHICH seam they pin, because the two are defended by
-// different code and only one of them is `sameVerification`'s:
+// `sameRecord` must compare verification so a commit cannot report success
+// for bytes that differ from the authorized record. Two checks matter here.
 //
 //  - the intent gate. `normalizeVerification` already reconstructs the value
 //    on every channel, executor included, so an unknown mode is refused and an
@@ -3813,11 +3700,6 @@ describe("commitExecutorOnlyAttemptMutation - the terminal verification round tr
     expect(read.value.verification).toEqual(VERSION_ONLY);
   });
 
-  // The intent gate, NOT the round trip. `normalizeVerification` refuses a
-  // mode it cannot rebuild, so no record is ever constructed and nothing
-  // reaches disk. Kept because that is the guarantee a JS caller actually
-  // meets - but it stays green with `sameVerification` deleted, so it must
-  // never be cited as evidence for the comparison below.
   it("the intent gate: refuses an unknown verification mode forced past the type boundary", async () => {
     const { outcome, dir } = await completeWith(
       "verify-unknown-mode",

@@ -1,3 +1,5 @@
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { Extension, InputRule } from "@tiptap/core";
 import type { Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
@@ -9,6 +11,27 @@ import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import type { ChatComposerSubmitSource } from "@/lib/chats/resolve-steer-submit";
 import type { ComposerPickerStore } from "../../picker/composer-picker-store";
+
+// Capture before the picker or Markdown rules can act on a held key in
+// a freshly focused editor. Phone Return and Shift+Enter still write lines.
+export function guardComposerEnter(
+  event: ReactKeyboardEvent<HTMLElement>,
+): void {
+  if (event.key !== "Enter") return;
+  if (
+    !(event.target instanceof HTMLElement) ||
+    !event.target.closest("[data-composer-editor]")
+  )
+    return;
+  // A composing Enter can still insert a paragraph after propagation stops.
+  // ProseMirror interprets the resulting DOM change as another Enter.
+  if (isPlainEnter(event)) {
+    if (!event.repeat || event.shiftKey || event.altKey) return;
+    if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+}
 
 export interface ChatListKeymapOptions {
   readonly onSubmit: {
@@ -60,14 +83,9 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
         }
         if (handlePickerEnter(pickerStore)) return true;
         if (handleOpeningCodeFence(editor)) return true;
-        // On a phone the return key is the only way to break a line — there
-        // is no Shift to chord with — so Enter writes a newline and only the
-        // send button submits. A phone is a narrow viewport driven by a touch
-        // pointer, or the installed app: width alone is not enough, because
-        // zooming a desktop window under the breakpoint narrows it without
-        // taking its keyboard away. Read imperatively per keypress; the
-        // keymap is built once at editor creation and must not go stale
-        // across resizes.
+        // On a phone, plain Enter breaks the line so the soft keyboard
+        // needs no Shift key. Check the layout here so the keymap built
+        // at editor creation still works after a resize.
         if (enterInsertsNewline()) {
           return insertSoftNewline(editor);
         }
@@ -137,7 +155,7 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
  * device (the web app opened on a phone). A narrow window under a fine pointer
  * - a zoomed desktop app - keeps Enter-to-send.
  */
-function enterInsertsNewline(): boolean {
+export function enterInsertsNewline(): boolean {
   if (isPhoneLayoutOnly()) return true;
   return isMobileViewport() && isCoarsePointer();
 }

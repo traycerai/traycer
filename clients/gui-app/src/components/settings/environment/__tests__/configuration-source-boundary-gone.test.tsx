@@ -68,14 +68,6 @@ import {
 } from "./team-configuration-test-support";
 
 /**
- * NEW-154-6: a page whose team the environment list no longer carries. The
- * person was removed, or removed and invited back; either way the page used to
- * read "These settings are no longer available." with a blank trigger.
- * NEW-154-24: a viewer's one standing line, which the boundary gives every
- * cloud-read page at once.
- */
-
-/**
  * The surface moves are asserted as the COMMANDS they issue, not as a call to
  * the helper that issues them: which helper runs is the thing under test, so a
  * mock of it would pass whatever it was handed. `navigateToSettingsSection` is
@@ -432,11 +424,7 @@ function mountConfigurationPermissionBoundary(options: {
   return harness.queryClient;
 }
 
-/**
- * Mounts the boundary on `env-a` with the list the host answers. The list is
- * read again after `onListed`, so a removal is the same list changing under an
- * open page.
- */
+// Refresh the membership list while the boundary stays mounted on env-a.
 function mountBoundary(options: {
   readonly environments: () => readonly EnvironmentDescriptorV11[];
   readonly invitations: readonly EnvironmentInvitation[];
@@ -606,12 +594,10 @@ describe("a team the environment list no longer carries", () => {
       invitations: [INVITATION],
     });
 
-    expect(
-      await screen.findByText(
-        "You're invited to Acme. Accept to see and change its settings.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Review" })).toBeTruthy();
+    await screen.findByText(
+      "You're invited to Acme. Accept to see and change its settings.",
+    );
+    screen.getByRole("button", { name: "Review" });
     expect(
       screen.queryByText("These settings are no longer available."),
     ).toBeNull();
@@ -664,7 +650,7 @@ describe("a team the environment list no longer carries", () => {
         "You're invited to Acme. Accept to see and change its settings.",
       ),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Review" })).toBeTruthy();
+    screen.getByRole("button", { name: "Review" });
     expect(hoisted.toasts).toEqual([]);
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
@@ -684,29 +670,9 @@ describe("a team the environment list no longer carries", () => {
       asked += 1;
       throw new Error("down");
     });
-    // The page renders again IN PLACE, which is the only re-render this case
-    // can mean. Both ways of doing it through `view.rerender` measured
-    // something other than the effect:
-    //
-    // One shared element is skipped outright, because React bails out of a
-    // child whose element is the same object and no context it reads changed.
-    // The count then holds without the page having rendered at all.
-    //
-    // A FRESH element, measured HERE, tore the read's observers down and built
-    // new ones (`observerRemoved` to `obs=0` on both routes, then
-    // `observerAdded`), and a new observer on a stale entry refetches by
-    // design — `refetchOnMount`, and this harness sets no `staleTime`. A second
-    // request then arrived from the client's own queue, drained after the first
-    // settled (`HostRequestCoordinator.drain`, no `queryFn` in its stack).
-    // Both are requests nothing asked this page for, and whether they landed
-    // before the assertion was a race.
-    //
-    // That is what happened at THIS site, and not a property of the API: the
-    // `cannot reuse one entry's answer…` case below also rerenders with fresh
-    // elements, and its evidence survives them — a remount there would reset
-    // `answeredQuestion`, so its RED on the old code could not have failed the
-    // way it did. What differs between the two sites is not pinned down, which
-    // is the reason this case no longer depends on either shape.
+    // Here React can skip a reused element, while a fresh one can remount
+    // stale query observers and refetch independently of the effect. A queued
+    // request can then race the count. Other rerender sites may differ.
     //
     // Rendering from inside the mounted tree keeps the observer and the effect,
     // so the count below is evidence about the effect's dependencies — which is
@@ -721,9 +687,7 @@ describe("a team the environment list no longer carries", () => {
     // The list says the team is gone, but a read that failed is no answer
     // about an invitation: nothing is claimed, and the selection the person
     // made stays put.
-    expect(
-      await screen.findByText("These settings are no longer available."),
-    ).toBeTruthy();
+    await screen.findByText("These settings are no longer available.");
     expect(hoisted.toasts).toEqual([]);
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
@@ -782,10 +746,7 @@ describe("a team the environment list no longer carries", () => {
     );
   }
 
-  // Settings has three presentations, and each once had its own way of moving
-  // off Members: the overlay swapped its section, a background tab had its
-  // remembered path rewritten, and a surface owning the route had the route
-  // replaced. The same removal on each must now move none of them.
+  // Removal must leave Members in place across all three presentations.
   it.each([
     {
       presentation: "the overlay, which the person is looking at",
@@ -820,7 +781,6 @@ describe("a team the environment list no longer carries", () => {
     },
   );
 
-  // A page the selection still offers is left where it is.
   it("leaves the surface alone when the selection it lands on offers the page", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: "env-a" },
@@ -914,9 +874,7 @@ describe("a team the environment list no longer carries", () => {
       kind: "team",
       environmentId: "env-a",
     });
-    expect(
-      screen.getByText("These settings are no longer available."),
-    ).toBeTruthy();
+    screen.getByText("These settings are no longer available.");
 
     // The next membership answer asks again, and that read answers: the
     // invitation was there all along.
@@ -1117,9 +1075,7 @@ describe("a team the environment list no longer carries", () => {
           predicate: (query) => query.queryKey.includes("environment.list"),
         }),
       );
-      expect(
-        await screen.findByRole("button", { name: "Review" }),
-      ).toBeTruthy();
+      await screen.findByRole("button", { name: "Review" });
 
       act(() => {
         useAuthStore.setState({
@@ -1139,9 +1095,7 @@ describe("a team the environment list no longer carries", () => {
             ),
         ).toBe(true),
       );
-      expect(
-        await screen.findByText("These settings are no longer available."),
-      ).toBeTruthy();
+      await screen.findByText("These settings are no longer available.");
 
       expect(hoisted.toasts).toEqual([]);
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
@@ -1190,9 +1144,7 @@ describe("a team the environment list no longer carries", () => {
       </HeldValueHostRuntime>,
       { wrapper: harness.Wrapper },
     );
-    expect(
-      await screen.findByText("These settings are no longer available."),
-    ).toBeTruthy();
+    await screen.findByText("These settings are no longer available.");
 
     // The ask raised for the first membership answer has to have FAILED
     // before the next one arrives, or this case never exercises recovery from
@@ -1233,11 +1185,9 @@ describe("a team the environment list no longer carries", () => {
       invitations: [{ ...INVITATION, role: "viewer" }],
     });
 
-    expect(
-      await screen.findByText(
-        "You're invited to Acme. Accept to see its settings.",
-      ),
-    ).toBeTruthy();
+    await screen.findByText(
+      "You're invited to Acme. Accept to see its settings.",
+    );
     expect(screen.queryByText(/and change its settings/)).toBeNull();
   });
 
@@ -1271,9 +1221,7 @@ describe("a team the environment list no longer carries", () => {
       { wrapper: harness.Wrapper },
     );
 
-    expect(
-      await screen.findByText("Couldn't read these settings."),
-    ).toBeTruthy();
+    await screen.findByText("Couldn't read these settings.");
     expect(screen.queryByText(/You're no longer in/)).toBeNull();
   });
 });
@@ -1317,7 +1265,7 @@ describe("the name a picked configuration is called", () => {
       environments: [PERSONAL, team("editor")],
       invitations: [],
     });
-    expect(await screen.findByText("Acme/none")).toBeTruthy();
+    await screen.findByText("Acme/none");
   });
 
   it("names a team that has only invited the person by the invitation", async () => {
@@ -1325,12 +1273,12 @@ describe("the name a picked configuration is called", () => {
       environments: [PERSONAL],
       invitations: [INVITATION],
     });
-    expect(await screen.findByText("none/Acme")).toBeTruthy();
+    await screen.findByText("none/Acme");
   });
 
   it("names nothing for an id neither the list nor an invitation knows", async () => {
     await mountLabel({ environments: [PERSONAL], invitations: [] });
-    expect(await screen.findByText("none/none")).toBeTruthy();
+    await screen.findByText("none/none");
   });
 });
 
@@ -1458,7 +1406,7 @@ describe("configuration access after the team-computer lift", () => {
       expect(editor.getAttribute("contenteditable")).toBe("true");
       expect(editor.hasAttribute("aria-readonly")).toBe(false);
     });
-    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    screen.getByRole("button", { name: "Save" });
     failEnvironmentList.current = true;
     await act(async () => {
       await queryClient.invalidateQueries({
@@ -1533,9 +1481,7 @@ describe("configuration access while this computer's owner is being read", () =>
 
     const probe = await screen.findByTestId("configuration-permission-probe");
     expect(probe.getAttribute("data-can-edit")).toBe("false");
-    expect(
-      screen.getByText("You can see Personal's settings but not change them."),
-    ).toBeTruthy();
+    screen.getByText("You can see Personal's settings but not change them.");
   });
 
   it("keeps Personal read-only after a cold registry failure", async () => {

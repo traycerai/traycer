@@ -482,16 +482,12 @@ export function onBrowserPrimaryProfileDelta(
 
 /**
  * Runs a deliberate whole-jar change without it echoing back to the host as a
- * delta: ticket 08's "forget all browser logins". A `clearStorageData()` fires
- * a removal for every cookie there is, and those deltas would reach the host
- * after it had already shredded the slice - re-creating an entry for the
- * identity just forgotten.
+ * delta. A bulk `clearStorageData()` can trigger per-cookie removal events.
+ * Echoing them after the host erased the slice would recreate an entry for the
+ * forgotten identity.
  *
- * The whole jar is the only granularity this comes in. A per-domain form
- * existed for the host-driven evict, which universal-sign-in ticket 08 retired
- * along with the frame that drove it; the local "clear cookies for this site"
- * deliberately does NOT suppress, because its removals are exactly the delta
- * that tells the host the slice is empty.
+ * Local site clears must still send removals so the host knows the slice
+ * is empty.
  */
 export async function suppressAllBrowserPrimaryProfileDeltas<T>(
   action: () => Promise<T>,
@@ -501,10 +497,8 @@ export async function suppressAllBrowserPrimaryProfileDeltas<T>(
 }
 
 /**
- * The observed-sign-in applier is about to write these keys into the DURABLE
- * jar (universal-sign-in ticket 08). Their insert events belong to the
- * applier, not to this machine's browsing, so the observer must not read them
- * as the desktop taking the key back.
+ * Attribute durable jar inserts to the observed-sign-in applier so the
+ * observer does not treat them as local browsing reclaiming those keys.
  *
  * A no-op when that jar has never been materialised this run - there is no
  * observer, and therefore no insert to attribute either way. The applier never

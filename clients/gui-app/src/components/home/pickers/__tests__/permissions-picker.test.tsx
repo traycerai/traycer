@@ -288,8 +288,6 @@ describe("<PermissionsPicker /> - Auto's Experimental badge and label", () => {
     expect(within(autoItem).queryByText(/Reviewed by/)).toBeNull();
     expect(within(autoItem).queryByText(/Sonnet 5/)).toBeNull();
     expect(within(autoItem).queryByText(/uses credits/)).toBeNull();
-    // The old component's own hook: this testid no longer exists anywhere in
-    // the tree, not just off the Auto row.
     expect(screen.queryByTestId("permission-option-meta")).toBeNull();
   });
 

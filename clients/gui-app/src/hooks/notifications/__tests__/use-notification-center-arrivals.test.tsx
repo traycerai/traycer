@@ -41,10 +41,7 @@ describe("computeLiveArrivalKeys mixed-plane ordering", () => {
     const previous = entries("host:a@10", "cloud:x@9");
     const current = entries("host:a@10", "cloud:new@11", "cloud:x@9");
 
-    // Pre-fix: the previous front is `host:a` at global index 0, so the cloud
-    // arrival at index 1 failed `index < 0` and was read as paginated history
-    // - the "N new" affordance never appeared for ANY cloud arrival once a
-    // single local row was loaded.
+    // Local rows precede cloud rows even when the cloud arrival is newer.
     expect(computeLiveArrivalKeys(previous, current)).toEqual(["cloud:new@11"]);
   });
 
@@ -88,9 +85,6 @@ describe("computeLiveArrivalKeys", () => {
     // notification lands. The positional reference is not lost when that
     // happens: `host:b@50` is still on screen and still sits behind anything
     // that arrived, so it is the boundary the departed front used to be.
-    //
-    // This asserted `[]` before, which silently swallowed the "N new"
-    // affordance for genuine arrivals whenever a snapshot removed the front.
     expect(
       computeLiveArrivalKeys(
         entries("host:old-front@100", "host:b@50"),

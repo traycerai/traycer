@@ -8,21 +8,17 @@ import {
 } from "../sentry-repeat-gate";
 import { config } from "../../config";
 
-// The runner used to report EVERY thrown command error to Sentry, before
-// `toCliError` had classified it. Three expected outcomes - an expired token,
-// a missing `TRAYCER_EPIC_ID` and the host-busy restart refusal - produced
-// 214k events in one billing period on their own.
-//
-// Classification now runs first: an expected code leaves a breadcrumb, and
-// everything else is still captured. What must NOT change is what the caller
-// sees - the local log line, the NDJSON error envelope and the exit code are
-// the command's answer and are independent of whether we told Sentry.
-//
-// A non-expected code is also gated per-machine-per-window by
-// sentry-repeat-gate.ts (see that module's own test file for the gate's
-// logic); this file mocks the gate itself so every case here exercises
-// runner.ts's wiring to it - `getClient()`, the decision branch, and the
-// arguments passed through - without touching a real ledger file.
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// Classify before reporting. Expected errors leave a breadcrumb.
+// Mock the per-machine repeat gate for unexpected errors within each
+// reporting window to check runner decisions and arguments
+// without touching the ledger. Reporting must never change the local log,
+// NDJSON error result or exit code.
 
 interface Breadcrumb {
   readonly category: string;
@@ -302,13 +298,8 @@ describe("runner Sentry capture", () => {
     expect(process.exitCode).toBe(4);
   });
 
-  // `cli upgrade` declining a backwards move the caller explicitly asked
-  // for is a user-controlled refusal the person resolves by re-running with
-  // `--allow-downgrade` - the same kind of outcome as its host twin
-  // E_HOST_UPDATE_NOT_NEWER, which is already classified expected. A code
-  // absent from `EXPECTED_CLI_ERROR_CODES` is captured by default, so
-  // mirroring the host error's code, message and details without its
-  // classification would have sent an ordinary refusal to Sentry.
+  // Like host updates, CLI downgrades need --allow-downgrade. Unlisted
+  // codes default to capture, so both refusals need explicit classification.
   it("does not capture the cli-upgrade downgrade refusal, which is a user-controlled outcome", async () => {
     const { CLI_ERROR_CODES, CliError } = await import("../errors");
 
@@ -353,15 +344,8 @@ describe("runner Sentry capture", () => {
     );
   });
 
-  // The rest of the updater's user-controlled refusals, swept once against
-  // the same classifier. Each reports a state of the install or of the
-  // request - a version the rolling feed never had, no recorded install, a
-  // package manager that owns the binary, another updater already holding the
-  // work, a bookkeeping write the next run finishes - and each is resolved by
-  // the person, from the message. None of them means the feed or the installer
-  // failed, which is the only thing this set exists to let through, so none of
-  // them may consume a Sentry event. Pinned over the group because they differ
-  // in what they tell the caller and not in how the runner answers.
+  // Leave a breadcrumb for refusals about the install or request.
+  // Feed and installer failures still need capture.
   it.each([
     {
       key: "CLI_UPGRADE_TARGET_UNAVAILABLE" as const,
@@ -421,21 +405,40 @@ describe("runner Sentry capture", () => {
       expect(terminal?.status).toBe("error");
       const reported = terminal?.error as Record<string, unknown>;
       expect(reported.code).toBe(expected);
-      // The remedy the person acts on is in the message, so it has to reach
-      // the caller intact even though nothing was reported.
       expect(reported.message).toBe(message);
       expect(process.exitCode).toBe(1);
     },
   );
 
-  // The near miss of that sweep, pinned so the next one does not repeat it.
-  // This code reads like a user-controlled outcome - the update DID land, and
-  // only the attempt record's completion write was refused - but the arm that
-  // raises it carries two refusal kinds under one code, and
-  // `durability-unverified` means the record's medium is broken (a symlinked
-  // path, a roundtrip mismatch). So the code as a whole is a machine fault
-  // and has to keep reaching Sentry. Quieting the other half means giving the
-  // two kinds two codes, not adding this one to the expected set.
+  it("reports only the verification codes and measurements alongside the repeat count", async () => {
+    const { CLI_ERROR_CODES, CliError } = await import("../errors");
+    const verification = {
+      rpcStep: "closed-after-connect",
+      diagnosis: "host-rpc-unreachable",
+      observations: 2,
+      longestGapMs: 500,
+    } as const;
+    const err = new CliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
+      message: "Could not confirm the running host.",
+      details: { refusal: "private" },
+      verification,
+      exitCode: 1,
+    });
+    await runThrowing(err);
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(err, {
+      extra: { repeatsSinceLastReport: 0, ...verification },
+    });
+    expect(terminalEnvelope()?.error).toEqual({
+      code: err.code,
+      message: err.message,
+      details: err.details,
+    });
+  });
+
+  // The update succeeded, but the shared completion error can mean a broken
+  // record medium (symlink or roundtrip mismatch). Keep capturing both
+  // outcomes while they share a code.
   it("captures the not-concluded update record, which can mean the record's medium is broken", async () => {
     const { CLI_ERROR_CODES, CliError } = await import("../errors");
     const err = new CliError({
@@ -452,7 +455,6 @@ describe("runner Sentry capture", () => {
       extra: { repeatsSinceLastReport: 0 },
     });
     expect(sentryMocks.addBreadcrumb).not.toHaveBeenCalled();
-    // The caller still gets the full answer; capture is a separate decision.
     const reported = terminalEnvelope()?.error as Record<string, unknown>;
     expect(reported.code).toBe("E_HOST_UPDATE_RECORD_NOT_CONCLUDED");
     expect(process.exitCode).toBe(1);
@@ -476,14 +478,8 @@ describe("runner Sentry capture", () => {
     expect(crumb.data.code).toBe("E_HOST_BUSY");
   });
 
-  // Both codes report a state of the connection the command has already told
-  // the user about (see `mapHostRpcError` in host-rpc.ts), not a CLI defect,
-  // so neither may reach `Sentry.captureException`. What they differ in is
-  // what they tell a caller about the request - whether it can simply be sent
-  // again, or may already have been carried out - and not in how the runner
-  // reports them, so the runner's contract is pinned once over both: no
-  // capture, one breadcrumb naming the code, the code and the message on the
-  // NDJSON envelope, and the exit code the error carries.
+  // Both are expected connection outcomes. Their messages distinguish a safe
+  // retry from a request that may already have taken effect.
   it.each([
     {
       key: "HOST_UNREACHABLE" as const,
@@ -557,6 +553,85 @@ describe("runner Sentry capture", () => {
       "E_UNEXPECTED",
     );
   });
+
+  it.each([
+    ["267009", "running"],
+    ["0", "zero"],
+    ["-2147020576", "refused"],
+    ["0x800710E0", "refused"],
+    [null, "unavailable"],
+    ["private command --argument", "other"],
+  ] as const)(
+    "reports only fixed Windows start fields for %s",
+    async (lastResult, kind) => {
+      const { WindowsStartEvidenceTimeout } =
+        await import("../../service/windows-start-evidence");
+      const err = new WindowsStartEvidenceTimeout(
+        "private task",
+        lastResult,
+        15_000,
+      );
+      await runThrowing(err);
+      expect(sentryMocks.captureException).toHaveBeenCalledWith(err, {
+        extra: { repeatsSinceLastReport: 0 },
+        tags: {
+          windows_start_result: kind,
+          windows_start_evidence: "none",
+          windows_start_grant: "absent",
+          windows_start_retry: "none",
+          windows_start_readiness: "unchecked",
+        },
+      });
+    },
+  );
+
+  it.each([
+    { override: {}, valid: true },
+    { override: { command: "host ensure --user Alice" }, valid: false },
+    { override: { ancestryCause: "C:\\Users\\Alice" }, valid: false },
+    { override: { job: "shell.exe" }, valid: false },
+  ])(
+    "reports only closed Windows handoff tags ($override)",
+    async ({ override, valid }) => {
+      const { CLI_ERROR_CODES, CliError } = await import("../errors");
+      const err = new CliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message: "Run the command from a terminal outside Traycer.",
+        details: {
+          reason: "windows-host-ancestry",
+          command: "host ensure",
+          ancestryCause: "missing-parent",
+          job: "in-job",
+          ...override,
+        },
+        exitCode: 1,
+      });
+      repeatGateMocks.recordCliFailureForSentry.mockResolvedValue({
+        kind: "report",
+        repeatsSinceLastReport: 114,
+      });
+      await runThrowing(err);
+      expect(repeatGateMocks.recordCliFailureForSentry).toHaveBeenCalledWith(
+        config.environment,
+        cliSentryRepeatKey(err.code, err, err.message),
+        defaultRepeatGateIo,
+      );
+      const extra = { repeatsSinceLastReport: 114 };
+      expect(sentryMocks.captureException).toHaveBeenCalledWith(
+        err,
+        valid
+          ? {
+              extra,
+              tags: {
+                windows_handoff_command: "host ensure",
+                windows_handoff_cause: "missing-parent",
+                windows_handoff_job: "in-job",
+              },
+            }
+          : { extra },
+      );
+    },
+  );
 
   it("tags a host-start acknowledgement timeout with its closed-set evidence", async () => {
     const { SpawnAcknowledgementTimeoutError } =
@@ -686,13 +761,8 @@ describe("runner Sentry capture", () => {
     );
   });
 
-  // This pins only the NDJSON envelope's order relative to the gate.
-  // `runtime.logger.error("CLI command failed", ...)` cannot be pinned the
-  // same way without mocking a production module: `createCliLogger`
-  // (../logger.ts) writes error lines through `appendFileSync` to a log
-  // file, not to stdout/stderr, so nothing this suite already spies on
-  // observes it - and this suite deliberately mocks only `@sentry/node` and
-  // `../sentry-repeat-gate`, not `../logger` or `node:fs`.
+  // Only NDJSON ordering is observable here. The file logger uses
+  // appendFileSync, and neither it nor the filesystem is mocked.
   it("emits the error envelope before consulting the repeat gate", async () => {
     const { CLI_ERROR_CODES, CliError } = await import("../errors");
     const err = new CliError({

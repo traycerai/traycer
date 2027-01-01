@@ -144,7 +144,6 @@ const caseMocks = vi.hoisted(() => ({
   byDirectory: new Map<string, CaseMock>(),
 }));
 
-// The mock of the case under test; test bodies read and arm it.
 let filesystemMock: CaseMock;
 
 vi.mock("node:fs/promises", async (importOriginal) => {

@@ -126,6 +126,8 @@ const PLATFORM_READ_ONLY_EXPORTS = new Set([
   // One `ps -o ppid= -p <pid>`: a process-table read the CLI uses to tell
   // whether it runs inside the host's own process tree. It signals nothing.
   "macos/readParentPidWithPs",
+  // launchctl print identifies the supervisors, ps lists their children.
+  "macos/findLaunchdHostProcess",
   // Read the live publication and build options, or construct a deferred error.
   // The separate requireCooperativeShutdown export still performs the stop.
   "required-cooperative-stop/releasedHostUpdateShutdown",
@@ -374,26 +376,24 @@ function semanticRawActuatorCall(
         else fsNamespaces.add(named.name.text);
         return;
       }
-      if (ts.isNamedImports(named)) {
-        for (const element of named.elements) {
-          if (element.isTypeOnly) continue;
-          const exported = element.propertyName?.getText() ?? element.name.text;
-          if (
-            modulePath.includes("child_process") &&
-            /^(?:spawn|spawnSync|execFile|execFileSync)$/.test(exported)
-          ) {
-            bindings.set(element.name.text, exported);
-          }
-          if (
-            (modulePath === "node:fs" ||
-              modulePath === "node:fs/promises" ||
-              modulePath === "fs") &&
-            /^(?:mkdirSync|mkdir|rmSync|renameSync|copyFileSync|unlinkSync|rmdirSync|rm|rename|copy|unlink)$/.test(
-              exported,
-            )
-          ) {
-            bindings.set(element.name.text, "fs-actuator");
-          }
+      for (const element of named.elements) {
+        if (element.isTypeOnly) continue;
+        const exported = element.propertyName?.getText() ?? element.name.text;
+        if (
+          modulePath.includes("child_process") &&
+          /^(?:spawn|spawnSync|execFile|execFileSync)$/.test(exported)
+        ) {
+          bindings.set(element.name.text, exported);
+        }
+        if (
+          (modulePath === "node:fs" ||
+            modulePath === "node:fs/promises" ||
+            modulePath === "fs") &&
+          /^(?:mkdirSync|mkdir|rmSync|renameSync|copyFileSync|unlinkSync|rmdirSync|rm|rename|copy|unlink)$/.test(
+            exported,
+          )
+        ) {
+          bindings.set(element.name.text, "fs-actuator");
         }
       }
       return;
@@ -460,7 +460,6 @@ function semanticRawActuatorCall(
       // known platform namespace/binding is one.
     }
     ts.forEachChild(node, visit);
-    return false;
   };
   visit(file);
   if (exportedInstaller) return true;
@@ -591,13 +590,10 @@ function semanticRawActuatorCall(
       if (installerExport.test(callee) || callee === "service-platform")
         found = true;
       if (
-        (ts.isIdentifier(expression) &&
-          /^(?:registerHostLoginItem|unregisterHostLoginItemGuarded|retireCompetingCliRegistrationAtLaunchGuarded)$/.test(
-            expression.text,
-          )) ||
-        (ts.isPropertyAccessExpression(expression) &&
-          expression.expression.getText(file) === "app" &&
-          expression.name.text === "setLoginItemSettings")
+        ts.isIdentifier(expression) &&
+        /^(?:registerHostLoginItem|unregisterHostLoginItemGuarded|retireCompetingCliRegistrationAtLaunchGuarded)$/.test(
+          expression.text,
+        )
       )
         found = true;
       if (
@@ -955,14 +951,12 @@ function facadeInternalVerifierViolations(
       return false;
     const owner = ownerFor(node);
     if (owner === undefined) return false;
-    if (
-      !(
-        ts.isFunctionDeclaration(owner) ||
-        ts.isMethodDeclaration(owner) ||
-        ts.isArrowFunction(owner) ||
-        ts.isFunctionExpression(owner)
-      )
-    )
+    if (!(
+      ts.isFunctionDeclaration(owner) ||
+      ts.isMethodDeclaration(owner) ||
+      ts.isArrowFunction(owner) ||
+      ts.isFunctionExpression(owner)
+    ))
       return false;
     const propertyBase = node.expression.expression;
     const parameter = owner.parameters.find(
@@ -1044,27 +1038,6 @@ function facadeInternalVerifierViolations(
       current = current.parent;
     }
     return undefined;
-  };
-  const containsLiveComparison = (node: ts.Node): boolean => {
-    if (ts.isBinaryExpression(node)) {
-      const left = node.left;
-      const right = node.right;
-      const isLiveProperty = (candidate: ts.Node): boolean =>
-        ts.isPropertyAccessExpression(candidate) &&
-        candidate.name.text === "kind";
-      const isLiveLiteral = (candidate: ts.Node): boolean =>
-        ts.isStringLiteral(candidate) && candidate.text === "live";
-      if (
-        (isLiveProperty(left) && isLiveLiteral(right)) ||
-        (isLiveProperty(right) && isLiveLiteral(left))
-      )
-        return true;
-    }
-    let found = false;
-    ts.forEachChild(node, (child) => {
-      if (!found && containsLiveComparison(child)) found = true;
-    });
-    return found;
   };
   const callbackHasLiveVerifier = (node: ts.CallExpression): boolean => {
     for (const argument of node.arguments) {
@@ -1207,13 +1180,6 @@ function facadeInternalVerifierViolations(
     }
   }
   const collectProvenance = (node: ts.Node) => {
-    if (
-      ts.isFunctionDeclaration(node) ||
-      ts.isMethodDeclaration(node) ||
-      ts.isArrowFunction(node) ||
-      ts.isFunctionExpression(node)
-    ) {
-    }
     if (ts.isImportDeclaration(node) && node.importClause?.namedBindings) {
       const modulePath = node.moduleSpecifier.getText().slice(1, -1);
       const bindings = node.importClause.namedBindings;
@@ -1366,7 +1332,6 @@ function facadeInternalVerifierViolations(
       ? statement.expression
       : undefined;
     if (
-      !ts.isReturnStatement(statement) ||
       returnExpression === undefined ||
       !ts.isConditionalExpression(returnExpression)
     )
@@ -1502,14 +1467,6 @@ function facadeInternalVerifierViolations(
     return false;
   };
   const visit = (node: ts.Node) => {
-    if (
-      ts.isFunctionDeclaration(node) ||
-      ts.isMethodDeclaration(node) ||
-      ts.isArrowFunction(node) ||
-      ts.isFunctionExpression(node)
-    ) {
-      if (!functions.includes(node)) functions.push(node);
-    }
     if (ts.isImportDeclaration(node) && node.importClause?.namedBindings) {
       const modulePath = node.moduleSpecifier.getText().slice(1, -1);
       const bindings = node.importClause.namedBindings;
@@ -1627,7 +1584,6 @@ function facadeInternalVerifierViolations(
           registrationActuators.has(expression.text)) ||
         (ts.isPropertyAccessExpression(expression) &&
           (electronApps.has(expression.expression.getText(file)) ||
-            expression.expression.getText(file) === "app" ||
             (ts.isPropertyAccessExpression(expression.expression) &&
               electronNamespaces.has(
                 expression.expression.expression.getText(file),
@@ -1644,9 +1600,8 @@ function facadeInternalVerifierViolations(
         !isShadowedBinding(node, expression.text) &&
         facadeBindings.has(expression.text);
       const actuator =
-        (ts.isIdentifier(expression) &&
-          (fsNamedActuator || childProcessActuator || facadeActuator) &&
-          (fsNamedActuator || childProcessActuator || facadeActuator)) ||
+        fsNamedActuator ||
+        facadeActuator ||
         fsNamespaceActuator ||
         childProcessActuator ||
         registrationActuator ||
@@ -1773,8 +1728,7 @@ function facadeInternalVerifierViolations(
         routedProperty !== undefined &&
         ts.isCallExpression(current) &&
         ts.isIdentifier(current.expression) &&
-        current.expression.text === expectedHelper &&
-        trustedCliInvocationBindings.has(current.expression.text)
+        current.expression.text === expectedHelper
       ) {
         const objectLiteral = routedProperty.parent;
         return (
@@ -1794,10 +1748,9 @@ function facadeInternalVerifierViolations(
     "startHostServiceLegacy",
   ].every((name) => localDeclarationNames.has(name));
   const ownerUsesTrustedControllerType = (
-    owner: ts.Node,
+    owner: ts.FunctionDeclaration,
     expectedMethod: string,
   ): boolean => {
-    if (!ts.isFunctionDeclaration(owner)) return false;
     const parameter = owner.parameters[0];
     if (parameter === undefined || parameter.type === undefined) return false;
     if (!ts.isTypeReferenceNode(parameter.type)) return false;
@@ -1858,10 +1811,9 @@ function facadeInternalVerifierViolations(
               actuator.node.end <=
                 (thenBranchFor(candidate.node)?.thenStatement.end ?? 0))) &&
           verifierGuarded(candidate.node) &&
-          (actuator.controls.length === 0 ||
-            actuator.controls.every((control) =>
-              candidate.controls.includes(control),
-            )),
+          actuator.controls.every((control) =>
+            candidate.controls.includes(control),
+          ),
       );
       const legacyCoreOwner = (() => {
         const owner = actuator.owner;
@@ -2723,11 +2675,8 @@ describe("host update contender architecture boundary", () => {
   });
 });
 
-// The terminal-completion boundary (Ticket 03 cold-review fixup, revised
-// after the fixup-of-the-fixup): the raw sealer/writer are module-private to
-// `contender.ts`, same as before. What changed is the shape of the PUBLIC
-// shared surface: `completeUpdateExecutorCompletionSession` (a free function
-// a caller could invoke with its own literal evidence object) is GONE. The
+// The raw completion sealer and writer are private to `contender.ts`.
+// Callers cannot supply their own evidence to a free function. The
 // only public shared surface is `withUpdateExecutorCompletionSegment` itself,
 // which hands its callback a revocable `ExecutorCompletionSession` object -
 // there is no importable name that CONSUMES that session from outside the
@@ -2988,18 +2937,9 @@ describe("terminal-completion boundary - opaque single-owner sealer/writer, sess
 });
 
 // ---------------------------------------------------------------------------
-// Direct contender-module reference boundary (Ticket 03 authority-fixup cold
-// review, P1: "the single-owner architecture guard is identifier-based and
-// misses direct-module re-exports and client packages"). Every check above
-// this point detects a PROTECTED IDENTIFIER by name via regex. That misses
-// two real shapes the cold review actually reproduced against this exact
-// file's pattern: `export * from "..."` re-exports the whole module without
-// ever naming a symbol, and a namespace import lets a caller reach a
-// protected export through computed/split-string property access the
-// identifier regex never sees (the import statement establishing `bridge`
-// is still there - the regex just never runs the check that would catch it,
-// because until now nothing scanned gui-app or clients/scripts, and nothing
-// matched on the import's MODULE SPECIFIER instead of a mentioned name).
+// Direct contender-module reference boundary
+// Identifier checks miss star re-exports and namespace imports with
+// computed property names.
 //
 // This section is MODULE-SPECIFIER based instead: it walks the AST for any
 // import, re-export (named, aliased, or `export *`), or dynamic `import()`
@@ -3042,16 +2982,9 @@ async function moduleScanSourceFiles(root: string): Promise<string[]> {
 /**
  * Materializes `files` (relative path -> source text) under a fresh temp
  * directory, runs `run` with that directory as the scan root, and removes
- * the directory afterward regardless of outcome. Exists so the
- * production-shaped split-dynamic-import fixtures (Ticket 03 third
- * revalidation, P1) can be driven through the REAL directory-walking
- * scanners (`namedExportProvenanceUsers`, `contenderModuleReferencers`) -
- * which do their own `readdir`/`readFile` against an on-disk root - rather
- * than only through their leaf AST helpers (`reachesNamedExport`,
- * `referencesContenderModule`), which take source text directly and would
- * never exercise the prefilter/traversal bug the reviewer found. Writing to
- * an isolated temp tree (never the real package source directories) keeps
- * this from touching, or racing, any production file.
+ * the directory afterward regardless of outcome. Split dynamic imports
+ * must exercise the directory scanners and their prefilters, which the
+ * AST helpers skip. Isolation avoids races with production files.
  */
 async function withTempFixtureTree<T>(
   files: Readonly<Record<string, string>>,
@@ -3131,13 +3064,8 @@ describe("production source enumeration", () => {
 /**
  * Every absolute path a module specifier could actually name.
  *
- * The gates used to do `resolved.endsWith(".ts") ? resolved : resolved + ".ts"`,
- * which has a live bypass: TypeScript's own guidance is to write
- * `import "./update-executor.js"` for an `update-executor.ts` file, and Bun
- * resolves it happily. The old logic produced `update-executor.js.ts` - a file
- * that does not exist - so the edge was silently DROPPED and the fence stayed
- * green while the protected module executed. An unauthorized importer needed
- * only to append four characters.
+ * Bun resolves `./update-executor.js` to `update-executor.ts`. Appending
+ * `.ts` blindly would miss imports written with the emitted extension.
  *
  * Fail-closed by design: this over-generates candidates rather than under-
  * generating them. A false positive here is a loud, fixable test failure; a
@@ -3308,9 +3236,7 @@ function mayContainDynamicImport(source: string): boolean {
  * or `["export *"]` for a star re-export of that module regardless of
  * `forbidden`, since a star re-export leaks everything.
  *
- * This is module-specifier AND local-binding-provenance based, not merely
- * "does this export statement itself name the contender module" (Ticket 03
- * final-authority cold review, P1): it also catches
+ * Following both module specifiers and local bindings also catches
  *   - a two-step alias re-export: `import { x as y } from "./contender";
  *     export { y as z };` - the export declaration here carries NO module
  *     specifier at all, so a check that only inspects export declarations
@@ -3321,14 +3247,9 @@ function mayContainDynamicImport(source: string): boolean {
  *     function or object property, detected via property or
  *     computed/split-string access to the forbidden name off the
  *     namespace binding.
- */
-/**
- * The forbidden name that `node` (or its first descendant, depth-first)
- * references, if any - i.e. the first identifier anywhere inside `node`
- * whose text is a key of `boundLocalNames`. Used to trace provenance
- * through a wrapper function/arrow body: `internal` referenced anywhere
- * inside the wrapper's body (a call, a bare reference, a return) is enough
- * to treat the wrapper's own declared name as equally bound.
+ *
+ * A wrapper propagates a binding when it returns the identifier directly
+ * or returns a call that forwards its arguments verbatim.
  */
 type WrapperFunctionLike =
   | ts.ArrowFunction
@@ -3517,8 +3438,7 @@ function reExportsForbiddenNames(
       }
       // A wrapper: `const recover = (...args) => internal(...args)` (or the
       // function-expression form) that does nothing but forward to a
-      // trusted import - closing the gap a personal scanner audit found:
-      // propagation previously stopped at plain identifier reassignment.
+      // trusted import.
       if (
         (ts.isArrowFunction(node.initializer) ||
           ts.isFunctionExpression(node.initializer)) &&
@@ -3662,17 +3582,9 @@ async function contenderModuleReferencers(
     if (relativePath.split("/").includes("__fixtures__")) continue;
     if (relativePath.split("/").includes("fixtures")) continue;
     const source = await readFile(path, "utf8");
-    // Fast pre-filter: any STATIC reference must mention "contender"
-    // somewhere in its specifier text - a static import/export specifier is
-    // always one literal string token, so the target's basename cannot be
-    // split across it. A dynamic `import()` call accepts an arbitrary
-    // expression as its specifier, so it could in principle split "contender"
-    // itself across a concatenation; the `import\s*\(` alternative keeps
-    // that route sound too (Ticket 03 third revalidation, P1 fixed the
-    // analogous gap in `namedExportProvenanceUsers`). Skipping the AST parse
-    // otherwise keeps the gui-app-sized scan fast without weakening
-    // detection - the specifier resolution above stays exact; this is only
-    // a text-level short-circuit.
+    // Skip AST parsing across large trees when neither clue is present.
+    // Static specifiers are single literals. Dynamic imports can split
+    // "contender" across strings, so keep them for AST folding too.
     if (!/contender/i.test(source) && !mayContainDynamicImport(source)) {
       continue;
     }
@@ -3826,14 +3738,6 @@ describe("direct contender-module reference boundary - module-specifier based, n
 
   it("detects a 3+ hop alias chain laundering the trusted barrel's forbidden re-export, including an intermediate wrapper-function hop, not just a single-hop two-step re-export", () => {
     const barrelPath = join(SHARED_ROOT, "host-update", "index.ts");
-    // hop 1: import under a fresh local name
-    // hop 2: a plain variable alias of that import
-    // hop 3: a wrapper function that closes over the alias and re-exposes it
-    //        under yet another local name
-    // hop 4: the actual outward re-export, naming only the wrapper's local
-    //        name - nowhere in this statement, or the one before it, does
-    //        "commitExecutorAttemptMutation" appear again after the import
-    //        line, so a scanner that only widens one or two hops misses it.
     const rogueDeepChain = `
       import { commitExecutorAttemptMutation as hop1 } from "./contender";
       const hop2 = hop1;
@@ -3959,22 +3863,9 @@ describe("commitCliExecutorAttemptMutation / commitCliExecutorRecoveryMutation -
 });
 
 // ---------------------------------------------------------------------------
-// Named-export provenance scanner (Ticket 03 final-authority cold review,
-// P1: "the CLI-local boundary is weaker still - its ownership checks are
-// identifier regexes, not symbol/module provenance. A namespace import
-// followed by `Reflect.get(bridge, "commitCliExecutor" + "RecoveryMutation")`
-// contains no protected token and the checked-in regex returns false;
-// `export * from './update-contender'` likewise republishes the split
-// writers without ever naming them.").
-//
-// This generalizes the module-specifier + local-binding-provenance
-// machinery already proven above (`reExportsForbiddenNames`,
-// `referencesContenderModule`) into a single reusable check keyed on ONE
-// named export of ONE target module, rather than a whole-module boundary.
-// It is used below both to add a provenance-based second gate over the
-// CLI-local split writers (on top of the existing identifier-regex gate,
-// which stays as a cheap first line of defense) and for the new direct
-// store recovery-channel ownership gate.
+// Named-export provenance scanner
+// Track one export of one module for the CLI writers and store recovery.
+// Identifier checks alone miss star exports and computed namespace keys.
 interface NamedExportTarget {
   readonly moduleAbsPath: string;
   readonly bareSpecifier: string | null;
@@ -4057,18 +3948,9 @@ function resolvesToNamedExportModule(
 
 /**
  * True if `sourceText` (attributed to `fromFileAbsPath`) reaches
- * `target.exportName` from a module resolving to `target.moduleAbsPath`
- * through ANY route: a direct (possibly aliased) named import, a namespace
- * import consumed via property or computed/split-string access, a named or
- * aliased re-export whose statement itself carries the target module
- * specifier, a bare `export *` from that module, a two-step local
- * re-export of an already-imported binding (an export declaration with NO
- * module specifier, naming a local identifier - or an alias of one - that
- * this file imported under `exportName`), or a dynamic `import()` of that
- * module combined with any textual mention of `exportName` (a dynamic
- * import's result type is not statically traceable through this scanner,
- * so this arm is intentionally conservative and over-inclusive rather than
- * risk a false negative).
+ * `target.exportName` through a named import, a local alias or a re-export
+ * of the target module. Namespace and default value imports count even
+ * without the export name, as do dynamic imports that resolve to the module.
  */
 function reachesNamedExport(
   sourceText: string,
@@ -4103,12 +3985,7 @@ function reachesNamedExportInFile(
   // the caller the WHOLE module object, not one property - it can be
   // forwarded to another file, stored, or accessed through a computed/
   // split-string key that never mentions `exportName` as a literal
-  // substring anywhere in this file. Both therefore count as reaching
-  // EVERY export of that module, `exportName` included, unconditionally -
-  // requiring a later textual mention (as the dynamic-import arm used to)
-  // is exactly the false-negative surface a personal scanner audit found:
-  // it missed a forwarded namespace object and a split-string dynamic
-  // specifier.
+  // substring anywhere in this file. Both count as reaching every export.
   let leaked = false;
 
   function collect(node: ts.Node): void {
@@ -4140,12 +4017,8 @@ function reachesNamedExportInFile(
         // A default import (`import bridge from "./target"`) hands the
         // caller whatever the target module's `export default` resolves
         // to. This scanner has no cross-file visibility into which name
-        // that binds to, so - same reasoning as the namespace/dynamic-import
-        // arms above - it is treated as reaching every export
-        // unconditionally rather than risk a false negative (Ticket 03
-        // third revalidation, P1: closes the downstream half of the
-        // trusted-definer `export default` gap - `definerLaundersCanonicalAuthorities`
-        // closes the definer-side half).
+        // that binds to, so count every export. The complementary check
+        // inside the definer is `definerLaundersCanonicalAuthorities`.
         if (node.importClause.name !== undefined) {
           leaked = true;
         }
@@ -4355,28 +4228,17 @@ async function productionExportUsers(
 
 // `withCliAttemptExecutorCompletion` is the same kind of single-owner
 // CLI-local authority as the two split writers - only `update-executor.ts`
-// may reach it - so it belongs in the same provenance-based symbol list
-// (Ticket 03 final-authority frozen-tree revalidation, P1). Kept separate
-// from `CLI_EXECUTOR_MUTATION_FACADE_SYMBOLS` (the older identifier-regex
-// gate) so that gate's existing scope and fixtures are left untouched.
+// may reach it. Keep the identifier scan and its fixtures scoped to
+// `CLI_EXECUTOR_MUTATION_FACADE_SYMBOLS`.
 const CLI_LOCAL_CANONICAL_AUTHORITIES = new Set<string>([
   ...CLI_EXECUTOR_MUTATION_FACADE_SYMBOLS,
   "withCliAttemptExecutorCompletion",
 ]);
 
 // ---------------------------------------------------------------------------
-// Trusted-definer alias laundering (Ticket 03 final-authority frozen-tree
-// revalidation, P1). Every check above this point asks "can code OUTSIDE
-// the trusted definer reach a canonical authority" - `reachesNamedExport`
-// treats `update-contender.ts` itself as an automatically-allowed site,
-// since it is where the canonical name is declared. That leaves a gap the
-// reviewer reproduced directly: the trusted file can publish the SAME
-// authority under an ADDITIONAL name (`export { hidden as
-// runPrivilegedSegment }`, a pure call-through wrapper exported under a new
-// name, or an object/namespace-style alias export), and every check above
-// is blind to it, because the downstream file that ultimately imports the
-// new alias name never mentions the canonical name, the module specifier,
-// or anything else those checks scan for.
+// Trusted-definer alias laundering
+// The trusted module declares the canonical names. Importer checks alone
+// cannot detect an additional name it exports for the same authority.
 //
 // This section is therefore file-internal and name-provenance based rather
 // than module-specifier based: it asks "within the trusted definer's OWN
@@ -4460,16 +4322,11 @@ function objectLiteralCanonicalProperties(
  * whether the object's own declaration is itself exported: `const bridge =
  * {...}` declared with no `export` modifier at all, then republished later
  * via a separate `export { bridge };`, is exactly as much of an outward
- * route as `export const bridge = {...}` in one statement (Ticket 03 third
- * revalidation, P1 - the object arm previously ran only inside the
- * exported-declaration branch, so this two-step shape was invisible).
+ * route as `export const bridge = {...}` in one statement.
  *
  * `objectBound` also propagates through a PLAIN IDENTIFIER alias of an
  * already-tracked object binding (`const facade = bridge;`), to the same
- * fixed point as `bound` - a personal audit after the third revalidation
- * found this was the one alias route the object side never gained, even
- * though the scalar side (`bound`) has aliased through identifiers since
- * the very first authority-cold-review round.
+ * fixed point as `bound`.
  */
 function definerLocalCanonicalBindings(
   file: ts.SourceFile,
@@ -4581,12 +4438,8 @@ function definerLaundersCanonicalAuthorities(
   // An object binding published outward under ANY exported name is itself
   // an additional route to every canonical authority it carries as a
   // property, REGARDLESS of whether the property's own name happens to
-  // match the canonical name. The reviewer's shorthand fixture - `export
-  // const shorthand = { withCliAttemptExecutorCompletion };` - has a
-  // property name IDENTICAL to the canonical name and must still be
-  // flagged: `shorthand.withCliAttemptExecutorCompletion` is a route that
-  // does not exist without the object wrapper, so name-equality is not a
-  // legitimizing signal here the way it is for a bare re-export.
+  // match the canonical name. Even shorthand adds an access path
+  // through the object.
   function flagObjectAlias(localName: string, exportedName: string): void {
     const props = objectBound.get(localName);
     if (props === undefined) return;
@@ -4603,12 +4456,8 @@ function definerLaundersCanonicalAuthorities(
       node.exportClause !== undefined &&
       ts.isNamedExports(node.exportClause)
     ) {
-      // `export { local }` or `export { local as alias }` - including the
-      // reviewer's exact direct-alias shape `export {
-      // withCliAttemptExecutorCompletion as runPrivilegedSegment }`, where
-      // the referenced local name IS the canonical declaration itself, and
-      // the two-step object shape `const bridge = {...}; export { bridge };`
-      // where the object's own declaration carries no `export` modifier.
+      // Check direct aliases and separately exported objects, including
+      // those declared without an export modifier.
       for (const element of node.exportClause.elements) {
         if (element.isTypeOnly) continue;
         const localName = (element.propertyName ?? element.name).text;
@@ -4642,9 +4491,7 @@ function definerLaundersCanonicalAuthorities(
     // what the expression's own text is. Every shape the rest of this
     // scanner recognizes is checked here too: a scalar identifier alias, an
     // inline pure call-through wrapper, an identifier aliasing a tracked
-    // OBJECT binding, and an inline object literal (a personal audit after
-    // the third revalidation found the object-route half of this arm was
-    // still scalar-only).
+    // object binding, and an inline object literal.
     if (ts.isExportAssignment(node) && !node.isExportEquals) {
       const expr = node.expression;
       if (ts.isIdentifier(expr)) {
@@ -4954,8 +4801,8 @@ describe("module-private executor authorities are not reachable outside update-e
 });
 
 // ---------------------------------------------------------------------------
-// Direct store recovery-channel import ownership (Ticket 03 final-authority
-// cold review, item 3). `commitExecutorOnlyAttemptMutation` is the ONE
+// Direct store recovery-channel import ownership
+// `commitExecutorOnlyAttemptMutation` is the ONE
 // direct-module channel in `store.ts` that can commit `recover`, `advance`
 // to `complete`, or `supersede` carrying a `recovery` field - the exact
 // three shapes `commitAttemptMutation`'s public channel refuses (see

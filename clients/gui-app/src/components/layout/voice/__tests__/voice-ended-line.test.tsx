@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { VoiceOutcomeLine } from "../voice-ended-line";
 
-// The OS handoff and the shell are external boundaries; the lines are real.
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
   useRunnerHost: () => ({ openMicrophoneSettings: () => Promise.resolve() }),

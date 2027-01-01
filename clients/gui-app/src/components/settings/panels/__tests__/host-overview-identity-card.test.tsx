@@ -1,13 +1,9 @@
-// The Overview re-provides a scoped STREAM binding beside its unary one (for
-// the Data & migration group), and the real hook reads `useAuthService` -
-// which this suite deliberately does not stand up. `null` keeps the panel on
-// the ambient stream, the arrangement every assertion below already assumed.
+// Use the ambient stream. The real scoped hook requires useAuthService.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
 
-// Same boundary as the sibling Overview suites: mock `useHostScope` and
-// `@/lib/host`'s `useHostBinding` rather than standing up a host runtime.
+// Stub scope and binding to avoid starting a host runtime.
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
@@ -242,19 +238,12 @@ describe("<HostSettingsPanel /> Overview identity card — rename affordance and
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel(undefined);
 
-    // Waiting on the NAME rather than the button itself: the pencil renders
-    // immediately but stays disabled (`!loaded`) until `host.identity.get`
-    // answers, and a click on a disabled control is a no-op jsdom silently
-    // absorbs rather than surfaces as a failure.
+    // Wait for the name because the pencil appears before identity loads.
+    // jsdom silently ignores clicks while it is disabled.
     await screen.findByText("Studio Mac");
     fireEvent.click(screen.getByRole("button", { name: "Edit name" }));
 
-    // IN PLACE, not a new row: the input replaces the `<h2>` rather than
-    // opening an editor band beneath it (`useInlineRename`, the same hook the
-    // tab strips use). Both halves are asserted, because the old editor also
-    // put an input on screen — what makes this the fixed behaviour is that the
-    // heading is GONE while it is up, so the card does not grow and shove
-    // everything below it down as you reach for it.
+    // Replace the heading to avoid pushing content down with a new row.
     const input = await screen.findByTestId<HTMLInputElement>(
       "host-overview-name-input",
     );
@@ -278,8 +267,6 @@ describe("<HostSettingsPanel /> Overview identity card — rename affordance and
     renderPanel(undefined);
 
     await screen.findByText("Studio Mac");
-    // Pinned as ABSENT rather than left un-asserted: a reader who remembers
-    // this row would otherwise assume it moved rather than went.
     expect(screen.queryByTestId("host-overview-endpoint")).toBeNull();
   });
 });
@@ -335,7 +322,6 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
     expect(chip.getAttribute("data-count")).toBe("1");
     expect(chip.getAttribute("data-live")).toBe("true");
     expect(chip.textContent).toBe("1 agent");
-    expect(chip.textContent).not.toMatch(/session/i);
   });
 
   it("shows Busy when an older host reports only a session count", async () => {
@@ -398,9 +384,7 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel(undefined);
 
-    // The identity card mounts before `host.status` answers — "not yet
-    // known" and "known zero" are different facts, and rendering the chip
-    // here would be claiming an answer the host has not given.
+    // Before host.status answers, the count is unknown.
     await screen.findByText("Studio Mac");
     expect(screen.queryByTestId("host-active-sessions")).toBeNull();
 
@@ -475,10 +459,7 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
       });
     });
 
-    // Prove the invalidation actually matched and a refetch is in flight
-    // (gated on refetchGate) - otherwise a wrong query key would leave the
-    // initial render on screen and the retained-content assertion below
-    // would pass vacuously.
+    // Confirm a refetch started. A wrong key would also leave old data.
     await waitFor(() => {
       expect(statusCalls).toBe(2);
     });
@@ -572,19 +553,9 @@ describe("<HostSettingsPanel /> Overview identity card actions", () => {
   });
 });
 
-/**
- * A rejected `host.identity.get`, and the button it puts in the pencil's place.
- *
- * The state under test is the one BETWEEN the two reads. `failed` used to be
- * `identityQuery.isError`, and TanStack returns a query with no data behind it
- * to `pending` the moment a refetch starts (`fetchState` clears `error`) — so
- * the arm holding the retry button unmounted on the click that started the
- * retry, and the disabled pencil flickered in for the length of the read. The
- * three tests below pin the whole cycle rather than only the fix: the in-flight
- * window, and BOTH settled exits, because the counter the fix reads
- * (`errorUpdateCount`) never resets and "does the button then latch forever" is
- * the first thing that has to be answered.
- */
+// Refetch clears the error and returns a query without data to pending.
+// Keep Retry mounted while it runs. errorUpdateCount persists, so check
+// both settled outcomes.
 describe("<HostSettingsPanel /> Overview identity card — the failed-name retry", () => {
   /** A fixture whose identity read fails, then parks until the test releases it. */
   function buildRetryFixture(second: {
@@ -620,11 +591,7 @@ describe("<HostSettingsPanel /> Overview identity card — the failed-name retry
     renderPanel(undefined);
   }
 
-  /**
-   * The native `disabled` property, not `toBeDisabled()`: jest-dom's matchers
-   * are not wired into this suite, so the matcher would be undefined rather
-   * than failing informatively.
-   */
+  // Use native disabled because jest-dom matchers are unavailable.
   function isDisabled(element: HTMLElement): boolean {
     return element instanceof HTMLButtonElement && element.disabled;
   }
@@ -640,9 +607,7 @@ describe("<HostSettingsPanel /> Overview identity card — the failed-name retry
     mountRetryPanel(fixture);
 
     const retry = await screen.findByTestId("host-overview-retry-identity");
-    // Idle: worded, pressable, and NOT spinning. The spinner's absence here is
-    // what makes its presence below evidence of the retry rather than of the
-    // button simply always carrying one.
+    // An idle spinner would make the later spinner check meaningless.
     expect(retry.textContent).toBe("Retry name");
     expect(isDisabled(retry)).toBe(false);
     expect(
@@ -651,16 +616,12 @@ describe("<HostSettingsPanel /> Overview identity card — the failed-name retry
 
     fireEvent.click(retry);
 
-    // The whole point of the fix, and an equality rather than a tolerance: the
-    // SAME button is still on screen, now spinning. `findBy` would pass on a
-    // remount too, so the node identity is asserted directly.
+    // Check identity because findBy alone would accept a remount.
     expect(
       await screen.findByTestId("host-overview-retry-identity-spinner"),
     ).toBeTruthy();
     expect(screen.getByTestId("host-overview-retry-identity")).toBe(retry);
     expect(isDisabled(retry)).toBe(true);
-    // The regression itself: the arm used to swap for the pencil, which is a
-    // different affordance for a different job and is disabled while it shows.
     expect(screen.queryByRole("button", { name: "Edit name" })).toBeNull();
     expect(calls()).toBe(2);
 
@@ -681,10 +642,7 @@ describe("<HostSettingsPanel /> Overview identity card — the failed-name retry
 
     fireEvent.click(await screen.findByTestId("host-overview-retry-identity"));
 
-    // `errorUpdateCount` never returns to zero, so this is the assertion that
-    // says the fix reads it as one half of a conjunction and not on its own:
-    // a settled identity retires the retry arm however many times it failed
-    // before.
+    // Success retires Retry despite the retained error count.
     const pencil = await screen.findByRole("button", { name: "Edit name" });
     expect(isDisabled(pencil)).toBe(false);
     expect(screen.queryByTestId("host-overview-retry-identity")).toBeNull();
@@ -699,8 +657,7 @@ describe("<HostSettingsPanel /> Overview identity card — the failed-name retry
 
     fireEvent.click(await screen.findByTestId("host-overview-retry-identity"));
 
-    // Settling in error a second time has to release the spinner, or the fix
-    // would have traded a flicker for a permanently busy control.
+    // Another failure must release the spinner.
     await waitFor(() => {
       expect(calls()).toBe(2);
       expect(

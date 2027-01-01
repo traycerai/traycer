@@ -17,7 +17,6 @@ import {
 } from "@/stores/comments/anchored-draft-store";
 import {
   followInsertedIds,
-  noteServedRevision,
   showBoardFiles,
 } from "@/lib/comments/board-file-order";
 import { openingIn, watchReader } from "@/lib/comments/comment-editor-registry";
@@ -31,6 +30,7 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { useHtmlCommentedSurface } from "./canvas-commented-surface";
+import { commentedElementGuard } from "./commented-element-now";
 import { commentedOnPage, useCommentedInPage } from "./commented-in-page";
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
@@ -87,11 +87,9 @@ import {
 } from "./canvas-annotation-action";
 
 /**
- * The selection owners whose pane has focus, each with the tile it is in. Every
- * one of them hears each Escape, and of those it is for, the one that made the
- * window's selection is the one to clear it. Each owner is in it only while its
- * Escape listener is attached with its pane focused: the listener's effect
- * removes it when the pane loses focus and when the provider unmounts.
+ * When several views in a focused pane hear Escape, defer to the eligible
+ * selection owner unless a raised surface owns the key. Track each tile
+ * while its pane is focused and its listener is attached.
  */
 const focusedSelectionOwners = new Map<symbol, string | null>();
 
@@ -640,7 +638,6 @@ export function CanvasSelectionProvider(
             ? current
             : null;
         if (!yieldOpenDraft(epicId, kept !== null)) return;
-        // The comment is on this spot now, so no element stays picked for it.
         dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
         const rect = { ...point.canvas, width: 0, height: 0 };
@@ -743,7 +740,9 @@ export function CanvasSelectionProvider(
           }}
           sendToChat={{
             scope,
+            revisions,
             frameFor: (path) => registry.get(path).frame,
+            guardOf: (draft) => commentedElementGuard(registry, draft),
             authorityFor: (path) =>
               canvasSourceAuthority(registry.get(path).source),
           }}
@@ -773,7 +772,7 @@ export function CanvasSelectionProvider(
             ? source.manifest.files[source.entryPath]
             : undefined;
         if (served !== undefined)
-          noteServedRevision({ artifactId, boardPath: path }, served.sha256);
+          revisions.noteServed({ artifactId, boardPath: path }, served.sha256);
         registry.update(path, { source });
         parent?.onSource?.(path, source);
       },
@@ -834,7 +833,13 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
-        registry.setCrashed(path, status === "crashed");
+        // A board without its page can't carry a failed comment's pin.
+        if (
+          status === "ready" ||
+          status === "unavailable" ||
+          status === "crashed"
+        )
+          registry.setCrashed(path, status !== "ready");
         const bridge = registry.get(path).bridge;
         registry.update(path, {
           readyDocument:
@@ -1125,6 +1130,7 @@ export function CanvasSelectionProvider(
                 key={`${errorAttachment.path}:${errorAttachment.error.message}:${errorAttachment.error.stack}`}
                 scope={scope}
                 captureRect={() => null}
+                onSend={null}
                 record={() => ({
                   kind: "browser-annotation",
                   annotationId: crypto.randomUUID(),

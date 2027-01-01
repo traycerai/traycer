@@ -13,15 +13,8 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => ({ data: undefined }),
 }));
 
-/**
- * `useFallbackModelLabels` alone - see `fallback-grace-card.test.tsx`'s
- * identical double for the full rationale and `fallback-model-labels.test.tsx`
- * for the resolver's own rules. This row never renders a model at all (see
- * `fallback-retry-row.tsx`: "Retrying on {providerLabel} · {profileLabel}",
- * no `identity.model`), so there is nothing here for the override to prove -
- * this double exists only so the real `useFallbackModelLabels` doesn't reach
- * for a `QueryClientProvider` this file has no reason to stand up.
- */
+// This row displays no model. Stub label lookup to avoid requiring a
+// QueryClientProvider.
 vi.mock(
   "@/components/chat/fallback/fallback-identity",
   async (importOriginal) => {
@@ -75,7 +68,6 @@ describe("FallbackRetryRow", () => {
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(row.textContent).toMatch(/Retrying on Claude Code · failed01/);
     expect(row.textContent).toMatch(/attempt 2 of 4/);
-    // Falsification: read pending.targetTuple in fallback-retry-row.tsx and THIS assertion must go red.
     expect(row.textContent).not.toMatch(/Codex/);
     expect(row.textContent).not.toMatch(/target01/);
     expect(row.textContent).not.toMatch(BANNED_VOCABULARY);

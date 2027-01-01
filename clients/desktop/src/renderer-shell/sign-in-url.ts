@@ -41,11 +41,6 @@ function rendererSignInBaseUrl(): string {
 // dev run sharing a scheme.
 export const DESKTOP_REDIRECT_URI = `${rendererProtocolScheme()}://auth/callback`;
 
-/**
- * Compose the desktop sign-in URL by appending the deep-link redirect to the
- * source-controlled Cloud UI base URL (`DESKTOP_SIGN_IN_BASE_URL`, from
- * `config`). `environment` decides which deployment we're pointed at.
- */
 export function composeDesktopSignInUrl(redirectUri: string): string {
   const signInBaseUrl = rendererSignInBaseUrl();
   const separator = signInBaseUrl.includes("?") ? "&" : "?";

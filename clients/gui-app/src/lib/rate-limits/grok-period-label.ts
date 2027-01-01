@@ -13,14 +13,9 @@ import { namedCadenceForDuration } from "@/lib/rate-limits/window-duration-caden
  *    reach the user.
  * 3. **The duration as a plain count**, when there is one and the type meant
  *    nothing: `14d` still tells the user more than the generic noun.
- * 4. **A neutral word.** Never the raw token: `100% USAGE_PERIOD_TYPE_WEEKLY`
- *    is what shipped before this, and it is not English.
+ * 4. **A neutral word.** Never display the raw token.
  *
- * The cadence gate on step 1 is what keeps the table alive. A calendar month is
- * 28–31 days, so a duration trusted unconditionally would render a monthly
- * period as `31d` in January and `28d` in February — a label that changes month
- * to month for a cadence that does not, with the table entry that knows the
- * right word never consulted.
+ * A month spans 28–31 days. Use its cadence name so the label stays stable.
  *
  * **All three vocabularies are the caller's**, because the two surfaces asking
  * this question have different room for the answer: the strip says `wk` and

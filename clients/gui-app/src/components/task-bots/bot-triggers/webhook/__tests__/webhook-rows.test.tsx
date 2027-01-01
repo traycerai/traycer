@@ -317,7 +317,7 @@ describe("a webhook's text", () => {
       await leave(user, row);
 
       const question = await screen.findByTestId("confirm-destructive-dialog");
-      expect(within(question).getByText("Discard changes?")).not.toBeNull();
+      within(question).getByText("Discard changes?");
       await user.click(
         within(question).getByRole("button", { name: "Keep editing" }),
       );
@@ -531,6 +531,78 @@ describe("copying", () => {
     expect(everythingHeld()).not.toContain(WEBHOOK_KEY_VALUE);
   });
 
+  it("shows a held key copy, ignores another press, and asks again after Copied", async () => {
+    const server = serverWith([ALERTS]);
+    const user = open(server);
+    const row = await openRow(user, "Alerts");
+    await settled();
+    const first = hold(server, "webhooks.key.reveal");
+    const copy = within(row).getByRole("button", { name: "Copy key" });
+    const address = within(row).getByRole("button", {
+      name: "Copy address",
+    });
+    const copying = (): boolean =>
+      within(row)
+        .getAllByRole("status")
+        .some((status) => status.textContent === "Copying key");
+
+    await user.click(copy);
+
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(copy);
+    expect(address.getAttribute("aria-disabled")).toBeNull();
+    expect(address.querySelector('[aria-hidden="true"]')).toBeNull();
+    await waitFor(() => expect(copying()).toBe(true));
+    expect(within(row).queryByText("Copied", { exact: true })).toBeNull();
+    expect(opsOf(server, "webhooks.key.reveal")).toHaveLength(1);
+    fireEvent.click(copy);
+    expect(opsOf(server, "webhooks.key.reveal")).toHaveLength(1);
+
+    first.resolve();
+    await within(row).findByText("Key copied");
+    expect((await navigator.clipboard.readText()) === WEBHOOK_KEY_VALUE).toBe(
+      true,
+    );
+
+    const second = hold(server, "webhooks.key.reveal");
+    await user.click(copy);
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    expect(copy.getAttribute("aria-label")).toBe("Copy key");
+    await waitFor(() => expect(copying()).toBe(true));
+    expect(opsOf(server, "webhooks.key.reveal")).toHaveLength(2);
+    second.resolve();
+    await within(row).findByText("Key copied");
+  });
+
+  it("clears a held key copy when the server fails", async () => {
+    const server = serverWith([ALERTS]);
+    const user = open(server);
+    const row = await openRow(user, "Alerts");
+    await settled();
+    const gate = hold(server, "webhooks.key.reveal");
+    const copy = within(row).getByRole("button", { name: "Copy key" });
+    const copying = (): boolean =>
+      within(row)
+        .getAllByRole("status")
+        .some((status) => status.textContent === "Copying key");
+
+    await user.click(copy);
+
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    await waitFor(() => expect(copying()).toBe(true));
+    server.state.webhooks.failures["webhooks.key.reveal"] = {
+      kind: "unavailable",
+    };
+    gate.resolve();
+
+    await waitFor(() =>
+      expect(announced(row)).toBe("Couldn’t copy · no connection"),
+    );
+    expect(copy.getAttribute("aria-disabled")).toBeNull();
+    expect(copy.getAttribute("aria-label")).toBe("Copy key");
+    expect(within(row).queryByText("Copied", { exact: true })).toBeNull();
+  });
+
   it("says Couldn’t copy when the clipboard refuses", async () => {
     const user = open(serverWith([ALERTS]));
     const row = await openRow(user, "Alerts");
@@ -615,7 +687,7 @@ describe("copying an example request", () => {
       open(serverWith([{ ...ALERTS, keyKind: "tool", keyHint: null }])),
     );
 
-    expect(screen.getByRole("menuitem", { name: "Key" })).toBeTruthy();
+    screen.getByRole("menuitem", { name: "Key" });
     expect(
       screen.queryByRole("menuitem", { name: "Copy example request" }),
     ).toBeNull();
@@ -633,8 +705,8 @@ describe("who sees what", () => {
     const row = await rowNamed("Alerts");
     await waitFor(() => expect(within(row).queryByRole("switch")).toBeNull());
     expect(row.textContent).toContain("No requests yet");
-    expect(within(row).getByText("What to do")).not.toBeNull();
-    expect(within(row).getByText(ALERTS.instruction)).not.toBeNull();
+    within(row).getByText("What to do");
+    within(row).getByText(ALERTS.instruction);
     expect(within(row).queryAllByRole("button")).toHaveLength(0);
     expect(within(row).queryAllByRole("textbox")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
@@ -651,7 +723,7 @@ describe("who sees what", () => {
     await waitFor(() =>
       expect(screen.queryByText("Couldn't load Triggers.")).toBeNull(),
     );
-    expect(await rowNamed("Alerts")).not.toBeNull();
+    await rowNamed("Alerts");
   });
 
   it("keeps the other services and offers no Webhook on a server without webhooks", async () => {
@@ -667,9 +739,7 @@ describe("who sees what", () => {
     );
 
     const list = screen.getByRole("list", { name: "Services" });
-    expect(
-      within(list).getByRole("button", { name: "GitHub (acme-org)" }),
-    ).not.toBeNull();
+    within(list).getByRole("button", { name: "GitHub (acme-org)" });
     expect(within(list).queryByText("Webhook")).toBeNull();
     await settled();
     expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
@@ -837,8 +907,6 @@ describe("opened at a webhook", () => {
       bindingId: ALERTS_ID,
     });
 
-    expect(
-      await screen.findByRole("region", { name: "Alerts: recent requests" }),
-    ).not.toBeNull();
+    await screen.findByRole("region", { name: "Alerts: recent requests" });
   });
 });

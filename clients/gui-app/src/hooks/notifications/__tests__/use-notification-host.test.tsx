@@ -1,8 +1,6 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 
 interface HookState {
@@ -30,13 +28,8 @@ vi.mock("@/hooks/host/use-notifications-serving-host-entry", () => ({
 // Keyed off the entry it is given, so a test can prove the returned client
 // tracks the SERVING entry rather than being conjured independently of it.
 const useHostClientForMock = vi.hoisted(() =>
-  vi.fn(
-    (target: HostDirectoryEntry | null): HostClient<HostRpcRegistry> | null =>
-      target === null
-        ? null
-        : Object.assign({} as HostClient<HostRpcRegistry>, {
-            __stubForHostId: target.hostId,
-          }),
+  vi.fn((target: HostDirectoryEntry | null) =>
+    target === null ? null : { __stubForHostId: target.hostId },
   ),
 );
 
@@ -60,12 +53,8 @@ describe("useNotificationResolveHost", () => {
   });
 
   it("returns a non-null client on a relay-only shell once the serving entry resolves to the bound host - the bug this fix closes", () => {
-    // Before the fix, `useNotificationResolveHost` read the local entry directly,
-    // which is permanently null on a relay-only shell (Capacitor mobile /
-    // web). The streams were live but every mutation against them was inert
-    // because `useHostClientFor` was handed a null target. Here the serving
-    // entry hook (already routed through the fallback rule) hands back the
-    // BOUND host's entry, and the client must be built from exactly that.
+    // Relay-only shells have no local entry. Mutations need the bound host
+    // that serves their notification streams.
     const boundEntry: HostDirectoryEntry = {
       ...mockLocalHostEntry,
       hostId: "host-bound",
@@ -93,7 +82,6 @@ describe("useNotificationResolveHost", () => {
     const { result } = renderHook(() => useNotificationResolveHost());
 
     expect(result.current.hostId).toBe("mock-local");
-    expect(result.current.hostId).not.toBe("some-other-active-host");
   });
 
   it("returns a null hostId and a null client when there is no serving entry", () => {

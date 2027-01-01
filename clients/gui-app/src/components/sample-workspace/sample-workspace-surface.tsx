@@ -52,9 +52,7 @@ export function SampleWorkspaceSurface({ tabId }: { readonly tabId: string }) {
   }, [tabId]);
   return (
     <div className="flex h-full min-h-0 flex-col" data-sample-workspace>
-      {/* The sample notice: the third half of the amber signal with the
-          Customizing tab and the frame (design craft 2.3). Not dimmed, for the
-          same reason the tab is not. */}
+      {/* Keep the amber notice undimmed like the Customizing tab and frame. */}
       <div
         data-sample-notice
         className="flex h-7 shrink-0 items-center justify-between gap-3 border-b border-warning-foreground/40 bg-warning-foreground/14 px-3 text-ui-xs font-medium text-warning-foreground"

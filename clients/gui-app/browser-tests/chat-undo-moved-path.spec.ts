@@ -107,12 +107,14 @@ for (const [name, size] of SIZES) {
     }
 
     await toast.getByRole("button", { name: "Show details" }).click();
+    const details = page
+      .locator("[data-sonner-toast]")
+      .filter({ hasText: "Restore details" });
+    await expect(details.getByText(`skipped: ${MOVED_PATH}`)).toBeVisible();
     await expect(
-      page
-        .locator("[data-sonner-toast]")
-        .filter({ hasText: "Restore details" }),
-    ).toContainText(
-      `skipped: ${MOVED_PATH} (this path now leads to a different file than the one that was edited)`,
-    );
+      details.getByText(
+        "this path now leads to a different file than the one that was edited",
+      ),
+    ).toBeVisible();
   });
 }

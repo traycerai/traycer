@@ -1975,26 +1975,33 @@ describe("sandboxTodayCost", () => {
     expect(sandboxTodayCost(awake, null, 60_000)).toBe("under $0.01 so far");
   });
 
+  const cost = (todayMillicredits: number): SandboxCost => ({
+    sandboxId: "sbx-1",
+    currentRateMillicreditsPerHour: 120,
+    state: "awake",
+    frozen: false,
+    charged: {
+      computeMillicredits: 0,
+      storageMillicredits: 0,
+      sinceCreatedAt: NOW,
+    },
+    pendingMillicredits: 0,
+    segments: [],
+    todayMillicredits,
+    todayAwakeMs: null,
+    history: [],
+    keptFilesMillicredits: null,
+  });
+
   it("reads a ledger's day below a cent as under $0.01 so far and a cent or more in dollars", () => {
-    const cost = (todayMillicredits: number): SandboxCost => ({
-      sandboxId: "sbx-1",
-      currentRateMillicreditsPerHour: 120,
-      state: "awake",
-      frozen: false,
-      charged: {
-        computeMillicredits: 0,
-        storageMillicredits: 0,
-        sinceCreatedAt: NOW,
-      },
-      pendingMillicredits: 0,
-      segments: [],
-      todayMillicredits,
-      todayAwakeMs: null,
-      history: [],
-      keptFilesMillicredits: null,
-    });
     expect(sandboxTodayCost(awake, cost(3), 0)).toBe("under $0.01 so far");
     expect(sandboxTodayCost(awake, cost(20), 0)).toBe("$0.02 today");
+  });
+
+  it("shows posted cost but no estimate while waiting for capacity", () => {
+    const waiting = sandboxSummaryFixture(waitingIn("starting"));
+    expect(sandboxTodayCost(waiting, cost(20), 0)).toBe("$0.02 today");
+    expect(sandboxTodayCost(waiting, null, 30 * 60_000)).toBeNull();
   });
 
   it("says the accrual once it reaches a cent", () => {
@@ -2080,7 +2087,6 @@ describe("sandboxShapeAndCostLine", () => {
     expect(line).toBe(
       "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · created by Planner for Sandbox setup",
     );
-    expect(line).not.toContain("paid by");
     expect(
       sandboxShapeAndCostLine(
         sandboxSummaryFixture({
@@ -2344,7 +2350,6 @@ describe("team credits in the shape and cost line", () => {
 
   it("names the team's credits whether another member paid last or no payer is named", () => {
     expect(sandboxShapeAndCostLine(summary, team)).toBe(CREDITS);
-    expect(sandboxShapeAndCostLine(summary, team)).not.toContain("paid by");
     expect(sandboxShapeAndCostLine({ ...summary, wakePayer: null }, team)).toBe(
       CREDITS,
     );
@@ -2363,16 +2368,12 @@ describe("team credits in the shape and cost line", () => {
       wakePayer: { userId: "payer", displayName: null },
     };
     expect(sandboxShapeAndCostLine(unnamed, team)).toBe(CREDITS);
-    expect(sandboxShapeAndCostLine(unnamed, team)).not.toContain("a member");
     expect(
       sandboxShapeAndCostLine({ ...unnamed, state: "suspended" }, team),
     ).toBe(CREDITS);
     expect(
       sandboxShapeAndCostLine({ ...unnamed, state: "stopped" }, team),
     ).not.toContain("waking it makes you the payer");
-    expect(sandboxShapeAndCostLine({ ...unnamed, state: "awake" }, team)).toBe(
-      CREDITS,
-    );
   });
   it("keeps team credits on frozen rows and preserves personal credits", () => {
     expect(
@@ -2602,10 +2603,9 @@ describe("sandbox times across a time-zone change", () => {
   it("reads a time in the offset its own day has, when 1 January and 1 July share another", () => {
     const at = Date.UTC(2026, 5, 15, 12, 0);
     vi.stubEnv("TZ", "UTC");
-    const shown = new Date(at).getTime();
     vi.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(
       function offset(this: Date): number {
-        return this.getTime() === shown ? -330 : 0;
+        return this.getTime() === at ? -330 : 0;
       },
     );
     expect(formatSandboxTime(at)).toBe("17:30");

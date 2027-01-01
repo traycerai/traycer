@@ -36,24 +36,13 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
  * other "nothing to show for this host" case - a normal host-capability
  * gap, not an error.
  *
- * This section moved out of the HOST group and into ACCOUNT.
- * `settings-sections.ts` states the rule the groups encode - "if it varies
- * by host it sits under the picker" - and usage stopped varying by host the
- * moment the dashboard gained its own All-hosts default: what it reports is
- * the ACCOUNT's spend, with the host as one filter inside the page rather
- * than as the page's scope. Leaving it under the sidebar's host picker would
- * have put two competing host scopes on one screen, with the outer one
- * unable to describe the number the inner one produced.
+ * Usage belongs under Account. Cloud usage defaults to all hosts for the
+ * selected owner. Keep its filter separate from the sidebar picker so
+ * the two never compete.
  *
  * Account reads use the serving peer independently of the sidebar picker.
  * A team computer can read an attached task, but its credential cannot
  * represent a member's account. Use the person's cloud session instead.
- *
- * `useAccountHostScope` stays, but only as the NAME DIRECTORY: `scope.hosts` is the
- * merged directory-plus-registry host model, which is what turns the host
- * ids in the summary into names for the filter and the by-host breakdown. No
- * client, no gating, no status - none of which this section's scope depends
- * on.
  */
 export function UsageSettingsPanel(): ReactNode {
   const { client, activeHostId, viaPool, cloudAuthorized, needsPool } =
@@ -91,17 +80,9 @@ export function UsageSettingsPanel(): ReactNode {
   return (
     <SettingsPanelShell
       title="Usage"
-      // Scope-neutral by design. The read's actual scope is a property of
-      // the RESPONSE plus the in-page host filter, not of the section's
-      // placement: `servedBy: "cloud"` spans every device on the account
-      // (narrowed only if the reader picks a host), while `"local"` is this
-      // machine only. A static "on this host" was therefore a standing false
-      // claim for every cloud-served read, and nothing corrected it - the
-      // corrective note `servedByScopeNote` renders under the headline is
-      // deliberately `null` only for an unfiltered cloud read, where the
-      // account-wide total is exactly what the reader expects. Leaving that
-      // helper as the one place scope is asserted keeps a single source of
-      // truth for it.
+      // Leave host scope to `servedByScopeNote`. Cloud totals span the
+      // selected owner's hosts unless filtered. Local totals cover only
+      // the computer serving the request.
       description="Token and cost usage across agents."
       fillHeight
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
@@ -266,20 +247,9 @@ const EMPTY_HOST_NAMES: ReadonlyMap<string, string> = new Map();
  * What an `unverified` session sees instead of the dashboard, on a host that
  * cannot serve it locally.
  *
- * Originally this cohort saw it unconditionally: `host.usage.summary` was
- * served by whichever reader the HOST picked (the protocol says so, via
- * `servedBy`) and the client had no selector to ask for the local one, so a
- * session whose cloud verdict authn could not confirm would otherwise read
- * account-wide usage through the retained local-host credential. Withholding
- * the whole panel, rather than just its initial fetch, also covers the manual
- * Retry and the window/metric changes that refetch. That comment then closed
- * with "a negotiated local-only selector could give this cohort the genuinely
- * local reads back" - `@2.0` is that selector, so the notice is now the
- * NEGATIVE branch of an admission rather than the whole cohort's answer.
- *
- * It still says "reads account-wide data", and that is still true of what is
- * being withheld here: this branch is reached only when the host cannot be
- * asked for anything narrower.
+ * Without the local-only selector introduced in `@2.0`, an unverified session
+ * could read account usage through a retained host credential. Withhold the
+ * whole panel so Retry and filter changes cannot refetch either.
  */
 function UsageUnverifiedNotice(): ReactNode {
   return (
@@ -291,12 +261,7 @@ function UsageUnverifiedNotice(): ReactNode {
   );
 }
 
-/**
- * Same anatomy as `HostScopeGate`'s internal `HostScopeNotice` (icon chip +
- * title + detail, `role="status"` since this is an idle capability gap, not
- * an error) so it reads as one honest-state vocabulary across Settings
- * rather than a bespoke banner.
- */
+/** Use status for a capability gap, which is an idle state. */
 function UsageNotice(props: {
   readonly title: string;
   readonly detail: string;

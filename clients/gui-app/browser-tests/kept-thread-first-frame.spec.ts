@@ -39,6 +39,7 @@ interface PaintedFrame {
   /** The transcript was on screen: selected, not held, not transparent. */
   readonly shown: boolean;
   readonly fromEnd: number;
+  readonly lastRowUp: number | null;
   readonly mode: string | null;
   /** The watched row's top below the transcript's top; null when unmounted. */
   readonly rowTop: number | null;
@@ -226,6 +227,7 @@ async function framesOfReturn(
             paint.opacity === 1 &&
             !paint.held,
           fromEnd: view === null ? -1 : view.fromEnd,
+          lastRowUp: view === null ? null : view.lastRowUp,
           mode: view === null ? null : view.mode,
           rowTop: view === null ? null : probe.rowTop(rowKey),
           clientHeight: view === null ? 0 : view.clientHeight,
@@ -269,6 +271,30 @@ function expectAtTheEnd(frames: readonly PaintedFrame[]): void {
   expect(wrong, "every painted frame is at the end").toEqual([]);
 }
 
+/**
+ * For a change of text size, by the last row: the list can hold empty space
+ * under it for a frame while it takes in the rows' new heights, which adds to
+ * `fromEnd` and which no one sees.
+ */
+function expectLastRowAtRest(
+  frames: ReadonlyArray<{
+    readonly fromEnd: number;
+    readonly lastRowUp: number | null;
+  }>,
+): void {
+  const rest = frames[frames.length - 1];
+  expect(rest.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+  expect(
+    frames.filter(
+      ({ lastRowUp }) =>
+        lastRowUp === null ||
+        rest.lastRowUp === null ||
+        Math.abs(lastRowUp - rest.lastRowUp) > STRICT_BOTTOM_PX,
+    ),
+    `every painted frame has the last row ${String(rest.lastRowUp)}px up`,
+  ).toEqual([]);
+}
+
 function expectReadingHeld(
   frames: readonly PaintedFrame[],
   reading: Reading,
@@ -295,6 +321,7 @@ interface KeyboardFrame {
   /** The browser's own animation clock in this frame. */
   readonly at: number;
   readonly fromEnd: number;
+  readonly lastRowUp: number | null;
   /** Of the two lines that fade (`putEvenFades`), or none. */
   readonly opacities: readonly number[];
 }
@@ -476,7 +503,8 @@ for (const device of DEVICES) {
       expect(color, "the theme changed").not.toBe(before.color);
       const size = (before.size * CHOSEN_TEXT_SIZE) / before.appSize;
       const frames = await framesOfReturn(page, { rowKey: "", marker: "" });
-      expectAtTheEnd(frames);
+      expect(frames.filter(({ mode }) => mode !== "following-end")).toEqual([]);
+      expectLastRowAtRest(frames);
       expect(
         frames.filter(
           (frame) =>
@@ -520,10 +548,7 @@ for (const device of DEVICES) {
       await showByKey(page, "short");
       await chooseLook(page, "dark", CHOSEN_TEXT_SIZE);
       const frames = await framesByKeyboard(page);
-      expect(
-        frames.filter(({ fromEnd }) => fromEnd > STRICT_BOTTOM_PX),
-        "every painted frame is at the end",
-      ).toEqual([]);
+      expectLastRowAtRest(frames);
     });
 
     for (const { when, ms, run } of EVEN_FADES) {
@@ -731,9 +756,11 @@ async function framesByKeyboard(page: Page): Promise<readonly KeyboardFrame[]> {
           resolve([...frames.values()]);
           return;
         }
+        const view = probe.view();
         frames.set(frame, {
           at: Number(document.timeline.currentTime),
-          fromEnd: probe.view()?.fromEnd ?? Number.POSITIVE_INFINITY,
+          fromEnd: view?.fromEnd ?? Number.POSITIVE_INFINITY,
+          lastRowUp: view?.lastRowUp ?? null,
           opacities: (window.__evenFades ?? []).map((line) =>
             Number(getComputedStyle(line).opacity),
           ),

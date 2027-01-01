@@ -325,7 +325,6 @@ describe("composer isolation from per-token dock churn", () => {
       rerender(<ChatLowerInteractionSurfaces {...props(TURN_IDLE, token)} />);
     }
 
-    // Composer subtree rendered exactly once across all "tokens".
     expect(composerRenderCount).toBe(1);
   });
 

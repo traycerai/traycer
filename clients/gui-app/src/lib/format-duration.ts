@@ -16,17 +16,9 @@ export function formatStopwatch(totalSeconds: number): string {
  * Format an elapsed duration for the "Worked for Nm Xs" footer and the
  * background card's "No reply · Ns" line.
  *
- * Named distinctly from the dictation-bar's `formatElapsed` (M:SS stopwatch
- * format) so an unqualified import never picks the wrong formatter.
- *
- * - Non-finite / negative inputs (clock skew, replay anomalies) → "<1s",
- *   visually distinct from a sub-1s real-fast turn (which reads "<1s" too -
- *   acceptable since both convey "negligible duration" without the misleading
- *   "0s" rounding from `Math.round`).
- * - 1ms..999ms → "<1s".
- * - 1s..59s → "Ns".
- * - 1m..59m → "Nm Xs".
- * - 1h+    → "Nh Nm Xs".
+ * Use the shared clock formatter for whole seconds, distinct from the
+ * dictation stopwatch. Subsecond turns, negative durations from clock
+ * skew and non-finite values display "<1s" to avoid a misleading zero.
  */
 export function formatWorkedFor(ms: number): string {
   if (!Number.isFinite(ms) || ms < 1000) return "<1s";

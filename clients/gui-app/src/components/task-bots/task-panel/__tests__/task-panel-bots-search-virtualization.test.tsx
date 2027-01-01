@@ -96,7 +96,6 @@ function putBots(count: number): void {
   });
 }
 
-/** `count` bots titled "Conductor 0000", "Conductor 0001", … as the task's chats. */
 function putConductorBots(count: number): void {
   const bots = Array.from({ length: count }, (_, index) =>
     chatProjection(conductorId(index), {

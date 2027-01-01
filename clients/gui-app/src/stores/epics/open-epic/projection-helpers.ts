@@ -543,23 +543,16 @@ export function chatRecordsSlice(
       currentUserId,
       answeredForViewer,
     );
-    const existing = byId[projected.id];
-    if (currentUserId !== null && Object.hasOwn(byId, projected.id)) {
-      if (
-        existing.userId === currentUserId &&
-        projected.userId?.startsWith("env_")
-      )
-        continue;
-      if (
-        projected.userId === currentUserId &&
-        existing.userId?.startsWith("env_")
-      ) {
-        byId[projected.id] = projected;
-        continue;
-      }
+    if (!Object.hasOwn(byId, projected.id)) {
+      allIds.push(projected.id);
+    } else if (
+      currentUserId !== null &&
+      byId[projected.id].userId === currentUserId &&
+      projected.userId?.startsWith("env_")
+    ) {
+      continue;
     }
     byId[projected.id] = projected;
-    allIds.push(projected.id);
   }
   return { byId, allIds: allIds.length === 0 ? EMPTY_ARRAY : allIds };
 }

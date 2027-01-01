@@ -21,11 +21,9 @@
  * re-attaches, unless newer messages exist beyond it. There is no separate
  * "live" rendering path that could disagree with the replayed one.
  *
- * SEEKING HAS A KEYBOARD PATH, and not only for accessibility: pointer seeking
- * needs a laid-out track (`getBoundingClientRect`), which jsdom does not
- * provide, so the arrow-key path is also the one an integrated test can drive
- * against the real store. All the positional math lives in
- * `lib/comm-graph/comm-graph-transport.ts` where it can be tested on numbers.
+ * Arrow keys make seeking accessible and let integrated tests drive the
+ * real store in jsdom, where pointer seeking lacks track geometry.
+ * See `lib/comm-graph/comm-graph-transport.ts` for the positional math.
  */
 import {
   memo,
@@ -75,10 +73,8 @@ import {
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 
 /**
- * How far from a tick the pointer may be and still be on it, in pixels. A tick
- * is one pixel wide, which nobody can hold a pointer on; this is the reach the
- * per-tick tooltips never had, and it is small enough that the gap between two
- * separate ticks still reads as a gap.
+ * Allow a few pixels around one-pixel ticks so they are easy to hit
+ * while gaps between separated ticks still register as gaps.
  */
 const MARKER_HOVER_REACH_PX = 4;
 
@@ -86,9 +82,8 @@ const MARKER_HOVER_REACH_PX = 4;
  * How long the pointer rests on the track before the first label appears. The
  * app's own tooltip delay (`TooltipProvider`'s default), spelled again here
  * because the label below is opened by the track and not by Radix's hover, so
- * nothing else would apply it. Paid once per visit to the track: after it, the
- * label follows the pointer from tick to tick with no further wait, which is
- * what Radix's skip-delay gave the per-tick tooltips.
+ * nothing else would apply it. Pay once per track visit, then move the
+ * label between ticks without another wait.
  */
 const MARKER_HOVER_DELAY_MS = 500;
 
@@ -480,10 +475,6 @@ interface CommGraphTransportTrackProps {
 }
 
 /**
- * The scrubber itself. Split out so the bar stays a layout shell and the track's
- * one real subtlety - what it means when there is nothing to scrub - lives in
- * one place.
- *
  * THE TWO TRACKS ARE TWO COMPONENTS, so that everything the scrubbing track
  * holds - the pointer it is hovering, the delay it has paid, the timer paying
  * it - is dropped with it. The log can empty while a label is armed (a
@@ -594,15 +585,14 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
 
   const handlePointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
-      if (dragPointerRef.current !== null) return;
+      if (event.button !== 0 || dragPointerRef.current !== null) return;
       const pointer = pointerOnTrack(event.clientX);
       if (pointer === null) return;
       // Capture so a drag that leaves the track keeps scrubbing instead of
       // stopping wherever the pointer crossed the edge.
       event.currentTarget.setPointerCapture(event.pointerId);
       dragPointerRef.current = event.pointerId;
-      // A drag carries no label. It never did: with the pointer captured the
-      // ticks stopped receiving it, so none of their tooltips could open.
+      // Hide the label during a drag while the track holds pointer capture.
       setHoverPointer(null);
       onDragStart();
       onSeekToFraction(pointer.fraction);
@@ -707,7 +697,6 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       onPointerLeave={endHover}
       onKeyDown={handleKeyDown}
     >
-      {/* Elapsed fill: everything the graph is currently showing. */}
       <div
         aria-hidden
         data-testid="comm-graph-transport-elapsed"
@@ -803,10 +792,8 @@ function markerUnderPointer(
 /**
  * THE ONE LABEL THE TRACK HAS.
  *
- * Every tick used to carry its own Radix tooltip. This is the only one now,
- * and it exists only while a tick is hovered: an invisible anchor on the
- * hovered tick's spot, with a label that is simply open. The track decides
- * when (see `MARKER_HOVER_DELAY_MS`) and which tick; Radix only places it.
+ * Anchor the shared label at the hovered tick. The track owns timing
+ * and tick selection. Radix handles placement.
  *
  * NO ENTRY ANIMATION, on purpose. A label opened this way mounts as
  * `instant-open`, which the tooltip's entry classes do not match. For a label
@@ -839,15 +826,10 @@ function CommGraphMarkerHover(props: {
 /**
  * THE TICKS, AND NOTHING ELSE.
  *
- * ONE BARE ELEMENT PER TICK. Each used to be wrapped in its own Radix
- * tooltip, which is about ten components and a click handler per tick - and a
- * row landing moves every tick, because the track it is a fraction of just
- * grew. So while an epic's history was still arriving, every row that landed
- * reconciled a tooltip for every row already there: a few thousand rows became
- * a few hundred thousand component instances, the main thread stopped
- * answering, and the heap grew by gigabytes faster than it could be collected.
- * A tick is now the one element that is actually drawn, and the label is the
- * track's business - see `CommGraphMarkerHover`.
+ * Use a bare element for each tick. Each arriving row can reposition
+ * every tick. Reconciling a Radix tooltip per tick at a few thousand
+ * rows stalled the main thread and grew the heap by gigabytes.
+ * See `CommGraphMarkerHover` for the shared label.
  *
  * `pointer-events-none` so that a tick is never what the pointer is over: the
  * track resolves the hovered tick from the pointer's position, and nothing
@@ -1015,47 +997,14 @@ function FirstFit(props: {
 /**
  * WHICH MOMENT A DETACHED GRAPH IS SHOWING.
  *
- * It used to be a chip over the office floor - `Paused at 14:32:07` in the
- * top-left corner, the last read-only sentence drawn over the drawing, and
- * removed with the rest of them ("no more hidden labels or
- * anything left now, right?").
+ * A replayed floor can look live. The playhead gives position, the
+ * play/pause button gives state, and this readout gives the cursor time.
+ * Show no time while live or while the first message time is unknown.
  *
- * The reading itself is worth keeping, because nothing else says it: a floor
- * scrubbed back to an hour ago is pixel-identical to a live one, and the
- * playhead gives a position without a time. So it moved to the scrubber, where
- * a media player puts it and where it costs a canvas nothing - the same value
- * the chip read (the cursor's time), in the bar that owns the cursor.
- *
- * NO "PAUSED AT" / "REPLAYING" PREFIX any more. The chip carried one because it
- * stood alone over a floor; here it sits a few pixels from the play/pause
- * button, which is already showing which of the two this is.
- *
- * NOTHING WHILE LIVE - not the current time, which would be a clock, and not a
- * dash holding the space. Live has no cursor to report, and the Live badge
- * beside it says so. Nothing either while the first message is asked for and
- * its time is not known yet.
- *
- * BUT IT HOLDS ITS FOOTPRINT WHILE LIVE, which is a different question and one
- * the chip never had to answer. This sits in the bar beside a track that has
- * what is left of the row, so a readout that mounts on the first seek TAKES
- * ITS WIDTH OUT OF THE TRACK - and the first seek is a pointer-down ON that
- * track. The playhead would land some seventy pixels left of the finger that
- * placed it, every marker would slide with it, and the next `pointermove`
- * would measure a narrower rect and resolve the same screen position to a
- * different row. So the width is reserved by an invisible time and the reading
- * is laid over it: the footprint is a CONSTANT, and nothing moves when a
- * cursor appears. It is the constant of the whole time, also where only a
- * shorter form of it is drawn.
- *
- * AND THE RESERVATION IS EXACT, because the clock it reserves for cannot vary
- * in width. Two earlier attempts reserved a MEASURED width - the newest row's
- * time, then the longest of twenty-four hourly probes - and both were
- * approximations dressed as guarantees: a locale's `9:05:09 AM` is a character
- * shorter than its `12:05:09 PM`, and once that was handled by character
- * count, `AM` and `PM` are still two different widths in a proportional face
- * at the same length. A reservation you have to measure is one that is wrong
- * somewhere you did not probe. {@link TRANSPORT_TIME_FORMAT} removes the
- * variance instead of chasing it - see there.
+ * Reserve the full clock width invisibly before the first pointer-down.
+ * Otherwise showing the time would shrink the track under the pointer,
+ * shift the playhead and markers, and map the same position to a different
+ * row on the next move. See {@link TRANSPORT_TIME_FORMAT}.
  */
 function CommGraphCursorTime(props: {
   readonly cursorMs: number | null;
@@ -1120,23 +1069,12 @@ function CommGraphCursorTime(props: {
  * instant - which is what lets the readout above reserve its room exactly
  * rather than approximately.
  *
- * Every field is two digits and the hour cycle is `h23`, so the output is
- * digits and separators and NOTHING ELSE: no day period, so no `AM` against
- * `PM`; no one-digit hour against a two-digit one. `tabular-nums` on the
- * element gives every digit the same advance, and a locale's separators do not
- * change with the time, so the string is the same width whenever it is read.
- * `comm-graph-transport-bar-cost.test.ts` pins both halves of that - one
- * length across the whole day, and not a letter in it.
+ * Two-digit `h23` fields avoid variable hour widths and day periods.
+ * `tabular-nums` keeps digit widths equal while the locale chooses field
+ * order and separators. This keeps the reservation stable all day.
  *
- * The locale still chooses the separators and the field order; what is fixed
- * is the SHAPE. A 12-hour locale reads 14:32:07 here rather than 2:32:07 PM,
- * which is the price of the guarantee and a fair one under a scrubber, where
- * the neighbouring speed is `tabular-nums` for the same reason.
- *
- * ONE formatter for the readout and the marker labels alike - two clocks in
- * one bar disagreeing about how to write an instant is its own defect, and
- * constructing an `Intl.DateTimeFormat` is expensive enough to hoist out of a
- * function the readout calls on every step.
+ * Share the formatter between readout and marker labels for consistency
+ * and avoid constructing an expensive formatter on each playback step.
  */
 const TRANSPORT_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",

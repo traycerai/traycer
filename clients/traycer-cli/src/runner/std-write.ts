@@ -1,48 +1,14 @@
-// Every byte this CLI writes to stdout/stderr goes through here, so that
-// `flushStdio()` can guarantee it actually reached the OS before the process
-// exits.
+// Desktop reads CLI output through pipes. Writes can be asynchronous, and
+// process.exit() can discard buffered bytes even on success, truncating the
+// final NDJSON line when it exceeds the pipe's capacity.
 //
-// Why this exists: `process.stdout.write` is ASYNCHRONOUS whenever stdout is
-// a pipe, which is every Desktop invocation (`execFile` / `spawn` in
-// desktop/src/electron-main/cli/traycer-cli.ts). The runner and the script
-// entrypoint both `process.exit()` immediately after emitting their terminal
-// NDJSON line, and `process.exit` tears the process down WITHOUT draining the
-// stream buffer. Only what the kernel pipe buffer accepted synchronously
-// (65,536 bytes on macOS and Linux) was ever delivered - the remainder was
-// discarded and the process still exited 0. Desktop then read a truncated,
-// unparseable JSON line and reported "traycer-cli emitted no terminal result
-// line for: <args>", with no coded envelope to diagnose from.
+// Track each write's completion callback and await both stream tails in
+// flushStdio() before exiting. On Bun an empty write's callback can run
+// before earlier writes finish, and writableLength can be zero with bytes
+// outstanding. A drain event requires a write that returned false.
 //
-// This is a payload-size cliff, not a code regression: `host available --json
-// --include-pre-releases` emits its whole listing on ONE line, and that line
-// crossed 64 KiB when host 1.1.8 was published (2026-07-25), breaking the
-// Settings -> Host "Include release candidates" row with no change on either
-// side. Stable-only is at ~22 KiB and grows ~2.4 KiB per release, so the
-// same cliff is ahead for the default listing too.
-//
-// Two "obvious" flushes that DO NOT work - both measured against bun, the
-// runtime of this CLI's tree and dev paths, writing 70,000 bytes to a pipe.
-// (The released binary is a Node SEA built by `build:sea`.) Both delivered
-// exactly 65,536:
-//
-//   - `process.stdout.write("", cb)` as a flush sentinel after the real
-//     write: bun fires that callback immediately rather than behind the
-//     preceding write, so the process still exits mid-flush.
-//   - awaiting `"drain"` / testing `writableLength`: `drain` only fires after
-//     a write returns false, and bun reports `writableLength === 0` with
-//     bytes still outstanding.
-//
-// What does work, and what this module relies on, is the per-write completion
-// callback (`stream.write(chunk, cb)`) - verified end-to-end on both bun and
-// node at 500 KB. Because a sentinel write cannot be trusted to queue behind
-// earlier ones, each write's own callback is captured and chained, and
-// `flushStdio()` awaits the accumulated tail rather than probing the stream.
-//
-// Queued writes go through `process.stdout` / `process.stderr` rather than a
-// raw `fs.writeSync(1, ...)`: that keeps the stream the rest of the codebase
-// (and its tests) observes as the single output seam. The one exception is
-// `writeStdoutSync` below, for the supervisor whose exit cannot await a
-// flush - it still lives here so the seam stays one module.
+// Use process.stdout and process.stderr so callers and tests observe the
+// same streams. Keep the supervisor's synchronous exception here too.
 
 import { writeSync } from "node:fs";
 
@@ -56,18 +22,9 @@ const FLUSH_TIMEOUT_MS = 10_000;
 const MAX_SYNC_WRITE_RETRIES = 1_000;
 
 /**
- * SYNCHRONOUS stdout, for the one caller whose exit cannot await a flush.
- *
- * Everything else in this module queues and relies on `flushStdio()` before
- * exit. `traycer host start` cannot: its exit is a bare `process.exit` by
- * design (see runner/exit.ts on why the supervisor does not route through the
- * terminator), so anything still queued is simply lost. Its fast paths - the
- * incumbent-declined and invalid-probe branches - exit within milliseconds of
- * writing the banner or the `--json` lifecycle event, which is exactly the
- * output an operator or an automation consumer is waiting on.
- *
- * Deliberately lives here rather than in the caller: this module's whole
- * premise is that every byte this CLI writes to stdout goes through one seam.
+ * `traycer host start` exits directly (see runner/exit.ts) without awaiting
+ * flushStdio(). Try the banner or JSON event synchronously so a quick exit
+ * cannot leave it queued.
  */
 export function writeStdoutSync(chunk: Buffer): void {
   let written = 0;
@@ -103,16 +60,9 @@ const guardedStreams = new WeakSet<NodeJS.WriteStream>();
 const stdoutReaderClosedController = new AbortController();
 
 /**
- * Aborts once stdout's reader has closed the pipe (`traycer host logs
- * --follow | head -20`).
- *
- * The guard below keeps that EPIPE from crashing the process, which also
- * removes the only thing that used to END a command that streams until
- * interrupted: before the guard, the unhandled error reached the fatal
- * handler. A streaming command passes this signal into the cleanup path its
- * own interrupt takes and exits 0. A one-shot command ignores it and
- * finishes with its own code - a process-wide exit here would cut `host
- * update` mid-swap over a reader that merely stopped listening.
+ * On stdout EPIPE, `host logs --follow` runs interrupt cleanup and exits 0.
+ * One-shot commands keep their own exit code so a reader disconnect cannot
+ * interrupt `host update` mid-swap.
  */
 export function stdoutReaderClosed(): AbortSignal {
   return stdoutReaderClosedController.signal;
@@ -130,24 +80,13 @@ function noteWriteError(
 }
 
 /**
- * Keeps a reader that has gone away from killing the CLI.
+ * Even when the write callback settles, EPIPE also emits an `error` event
+ * that would be fatal without a listener. Absorb EPIPE and rethrow other
+ * errors only when this guard is the sole listener. A relocated command
+ * installs its own handler to survive a closed PTY.
  *
- * The write callbacks below settle on EPIPE, but the stream ALSO emits
- * `error`, and an `error` event with no listener is thrown as an uncaught
- * exception: `traycer ... | head -1`, or a desktop that stopped reading the
- * child, crashed the CLI with exit 1 and a fatal Sentry event
- * (TRAYCER-CLI-25) over a closed pipe that is not a CLI fault. Only EPIPE is
- * absorbed - a listener's presence would otherwise swallow every other stream
- * error too, so anything else is rethrown to reach the uncaught-exception
- * path exactly as it did before the listener existed. "Exactly as before"
- * includes another listener owning the error: a relocated host-stopping
- * command installs its own `error` handler on these streams to outlive the
- * closed PTY (`acknowledgeRelocationEntry`), and EventEmitter calls every
- * listener, so this one only rethrows when it is the sole listener left.
- * The guard is PREPENDED so it runs first: Node removes a `once` listener
- * before invoking it, so a guard that ran after one would see the count
- * already dropped and rethrow an error that was handled. Running first, every
- * other listener, `once` included, is still counted.
+ * Prepend the guard so it counts even `once` listeners. Node removes them
+ * before invoking them, so a later guard could rethrow a handled error.
  */
 function ignoreClosedReader(stream: NodeJS.WriteStream): void {
   if (guardedStreams.has(stream)) return;
@@ -157,22 +96,15 @@ function ignoreClosedReader(stream: NodeJS.WriteStream): void {
       noteWriteError(stream, error);
       return;
     }
-    // Another listener has taken responsibility for the error; the stream
-    // would not have been unhandled without this one, so do not make it so.
     if (stream.listenerCount("error") > 1) return;
     throw error;
   });
 }
 
 /**
- * Installs the closed-reader guard on stdout and stderr. Called once at
- * process entry (`index.ts`, beside the process failure handlers) before any
- * command runs, NOT on the first write through this module: several writers
- * bypass this seam - the maintenance-lease protocol frames
- * (`process.stdout.write`), worktree-delete's relayed output, every
- * `console.error` / `console.warn` - and a lazily attached guard left each of
- * them crashing on EPIPE whenever nothing had written through here first.
- * Idempotent.
+ * Install once at process entry, before writers that bypass this module
+ * (maintenance-lease frames, relayed output and console calls) can hit
+ * EPIPE. Repeated installation is safe.
  */
 export function installStdioErrorGuards(): void {
   ignoreClosedReader(process.stdout);

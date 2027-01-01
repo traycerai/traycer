@@ -56,6 +56,7 @@ import {
   sessionReads,
   sessionRequester,
 } from "./index-lane-session-reads";
+import { createSavedRecords, savedArtifact } from "./saved-records";
 
 const EPIC_ID = "epic-canvas-tile";
 const TAB_ID = "tab-canvas-tile";
@@ -141,9 +142,8 @@ vi.mock(
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
-vi.mock("@/lib/epic-selectors", () => ({
-  // Drawn while the index is withheld, before the task reselects.
-  useArtifactById: () => null,
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifactBodyLease: (artifactId: string | null) => {
     mocks.leases.push(artifactId);
   },
@@ -413,6 +413,41 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     mocks.sessionClient = null;
   });
 
+  it("keeps one mounted editor from the task's saved records to its index", async () => {
+    rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), AT_DESIGNS));
+    const saved = createSavedRecords({
+      ...savedArtifact("canvas", HEAD_ONE),
+      id: CANVAS.id,
+    });
+    render(
+      <rig.Wrapper>
+        <WhenSessionOpen>
+          <TabHostContext.Provider value="host-tile">
+            <saved.OpensOnSavedRecords>
+              <ObjectArtifactTile node={CANVAS} epicId={EPIC_ID} />
+            </saved.OpensOnSavedRecords>
+          </TabHostContext.Provider>
+        </WhenSessionOpen>
+      </rig.Wrapper>,
+    );
+    await screen.findByTestId("canvas-editor");
+    expect(boardSource(A_PATH).treePath).toBe("report");
+
+    rig.lane.mode = "queued";
+    act(() => saved.attachIndex());
+    expect(boardSource(A_PATH).treePath).toBe("report");
+    act(() => {
+      rig.lane.mode = "sync";
+      rig.lane.flush();
+    });
+
+    await waitFor(() =>
+      expect(boardSource(A_PATH).treePath).toBe("plan/designs/flow"),
+    );
+    expect(mocks.editorMounts).toBe(1);
+    expect(mocks.editorUnmounts).toBe(0);
+  });
+
   it("offers sign-in while a named canvas has no boards to show", async () => {
     const computer = localHostCredential(mockLocalHostEntry.hostId);
     rig.lane.upsert(placement(null, AT_DESIGNS));
@@ -626,13 +661,10 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
       );
     });
 
-    it("cancels a held read and reads under a new reader when the authority changes with the same head", async () => {
+    it("hands out no bytes of a held read and reads under a new reader when the authority changes with the same head", async () => {
       const first = await showBoards();
       const held = holdReadsOf(SHA_A);
-      const late = read(first, SHA_A).then(
-        () => null,
-        (error: unknown) => error,
-      );
+      const late = read(first, SHA_A);
       await held.received;
 
       act(() => {
@@ -641,11 +673,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
       });
       held.open();
 
-      const cancelled = await late;
-      expect(cancelled).toBeInstanceOf(Error);
-      expect(cancelled instanceof Error ? cancelled.name : null).toBe(
-        "AbortError",
-      );
+      expect(await late).toEqual({ unavailable: "failed" });
       const next = boardSource(A_PATH);
       expect(next.readSpan).not.toBe(first.readSpan);
       expect(deliveredBytes(await read(next, SHA_A))).toEqual(
@@ -654,22 +682,35 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
       expect(readsOf(SHA_A)).toHaveLength(2);
     });
 
-    it("shows no boards for content that is unavailable after an authority change, whatever was shown before", async () => {
-      await showBoards();
+    it("keeps its boards when another authority first answers without content, then reads them through that one", async () => {
+      const first = await showBoards();
+      const editor = screen.getByTestId("canvas-editor");
       act(() => {
         rig.lane.upsert(placement(null, AT_DESIGNS));
       });
       expect(screen.queryByTestId("canvas-editor")).not.toBeNull();
 
-      act(() => {
+      await act(async () => {
         rig.lane.changeAuthorityEpoch("epoch-2");
         rig.serveCurrentEpoch();
+        await Promise.resolve();
       });
+      expect(screen.getByTestId("canvas-editor")).toBe(editor);
 
-      expect(
-        await screen.findByText("Its content can't be shown here yet."),
-      ).toBeTruthy();
-      expect(screen.queryByTestId("canvas-editor")).toBeNull();
+      act(() => {
+        rig.lane.upsert(
+          placement(
+            confirmedHead({ [A_PATH]: SHA_A, [B_PATH]: SHA_B }, 2),
+            AT_DESIGNS,
+          ),
+        );
+      });
+      expect(screen.getByTestId("canvas-editor")).toBe(editor);
+      const next = boardSource(A_PATH);
+      expect(next.readSpan).not.toBe(first.readSpan);
+      expect(deliveredBytes(await read(next, SHA_A))).toEqual(
+        FIRST_BOARD_BYTES,
+      );
     });
   });
 

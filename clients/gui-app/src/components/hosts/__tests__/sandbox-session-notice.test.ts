@@ -6,12 +6,6 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSessionNotice } from "@/components/hosts/sandbox-card-model";
 
-/**
- * The notice a sandbox card shows about the person's paused session: the retry
- * of a wake that never answered, what a restart or a stop cost the session,
- * and, from a week ahead, the day a suspended session is lost.
- */
-
 const NOW = 1_791_460_800_000;
 const DAY = 24 * 60 * 60 * 1000;
 

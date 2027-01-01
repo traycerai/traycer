@@ -5,6 +5,7 @@ import {
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { runningTurn } from "./chat-tile-reindex-host";
 import { QUESTION } from "./chat-interview-fixture";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
@@ -58,7 +59,13 @@ import {
   bindStartupKeysToChat,
   bindStartupKeysToAccount,
 } from "@/lib/composer/startup-keys";
-import { useLayoutEffect, useEffect, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useEffect,
+  useReducer,
+  useState,
+  type ReactNode,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -163,7 +170,7 @@ interface UnlabelledClosedDriver {
   /** The same computer offers the migration's methods. */
   readonly runsCurrent: () => void;
   readonly sent: () => ReadonlyArray<string>;
-  /** The host's answer to an undo of this chat's edits. */
+  /** The host's answer to one more undo of this chat's edits. */
   readonly restoreCompleted: (
     results: ReadonlyArray<RestoreResultEntry>,
   ) => void;
@@ -298,8 +305,12 @@ if (options.has("typed")) {
 const PROFILE_ID = options.has("personal") ? "personal-account" : null;
 const actions: unknown[] = [];
 const sentFrames: string[] = [];
+let undos = 0;
 /** When the transcript's message was written. */
 const SENT_AT = Date.UTC(2026, 11, 4, 9, 30);
+const activeTurn = options.has("running")
+  ? runningTurn("turn-1", "message-1", SENT_AT)
+  : null;
 
 let stream: ChatStreamCallbacks | null = null;
 let currentChatRole: ChatRoleFact = { kind: "pending" };
@@ -436,10 +447,10 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
       accessVerdict: currentAccessVerdict,
       publication: currentPublication,
       queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      turnInProgress: false,
-      sendWouldQueue: false,
-      activeTurn: null,
+      runStatus: activeTurn ? "running" : "idle",
+      turnInProgress: activeTurn !== null,
+      sendWouldQueue: activeTurn !== null,
+      activeTurn,
       pendingApprovals: [],
       pendingInterviews: [],
       worktreeBinding: options.has("inherit")
@@ -961,7 +972,7 @@ const returnOtherNode = {
 // A second bot is selected for the first time after the task has already
 // received its messages. Only the selected chat has ever had a tile.
 function SiblingSwitch() {
-  const [selected, select] = useState(false);
+  const [selected, select] = useReducer((chosen: boolean) => !chosen, false);
   const current = selected
     ? node
     : { ...node, id: OTHER_ID, instanceId: "other-tile" };
@@ -975,7 +986,7 @@ function SiblingSwitch() {
       <button
         type="button"
         className="absolute top-0 left-0 z-50"
-        onClick={() => select(true)}
+        onClick={select}
       >
         Switch bot
       </button>
@@ -1566,7 +1577,7 @@ window.__unlabelledClosed = {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       checkpointId: "checkpoint-1",
-      finishedAt: SENT_AT,
+      finishedAt: SENT_AT + ++undos,
       results: [...results],
     });
   },

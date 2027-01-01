@@ -26,7 +26,11 @@ import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
-import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
+import {
+  useMaybeEpicStore,
+  useEpicStore,
+  useMaybeEpicStoreWhen,
+} from "@/hooks/use-epic-store";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { censusOf, type TaskChatCensus } from "@/lib/bots-in-tasks";
 import {
@@ -35,6 +39,11 @@ import {
 } from "@/lib/agent-activity";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import {
+  makeSelectPanelFrontTile,
+  type PanelTileSource,
+} from "@/stores/task-bots/panel-front-tile";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   EMPTY_PROJECTED_SLICES,
@@ -246,15 +255,22 @@ function sharedTaskDerivation<T>(
   return result;
 }
 
-/** The open task's chats, as rows. */
 export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
-  const chats = useMaybeEpicStore(
+  return useTaskChatRowsWhen(true);
+}
+
+export function useTaskChatRowsWhen(
+  enabled: boolean,
+): ReadonlyArray<TaskChatRow> {
+  const chats = useMaybeEpicStoreWhen(
     (state) => state.chats,
     EMPTY_PROJECTED_SLICES.chats,
+    enabled,
   );
-  const starters = useMaybeEpicStore(
+  const starters = useMaybeEpicStoreWhen(
     (state) => state.chatRecordStarters,
     EMPTY_CHAT_RECORD_STARTERS,
+    enabled,
   );
   return useMemo(() => taskChatRows(chats, starters), [chats, starters]);
 }
@@ -402,9 +418,8 @@ export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
 /**
  * The classic per-chat failure of each of a task's chats that is not
  * archived, each read under its own host; a chat with no host is not read.
- * Keyed by `chatFailureKey`. Every reader of a task's bots reads the failure
- * of a chat that is not archived alone: a bot, a thread and a worker each
- * leave an archived chat out with what is under it.
+ * Keyed by `chatFailureKey`. Only the chat's own archive state excludes
+ * it here. A worker's failure can keep its archived starter visible.
  */
 export function useTaskChatFailures(
   taskId: string,
@@ -545,6 +560,14 @@ export function useOpenTaskBotSummaries(
   });
 }
 
+export function useOpenTaskCensus() {
+  return useTaskCensusWhen(true);
+}
+
+export function useTaskCensusWhen(enabled: boolean) {
+  return useMaybeEpicStoreWhen(taskChatCensus, EMPTY_TASK_CENSUS, enabled);
+}
+
 function useBotSummariesFrom(
   caches: SummaryCaches,
   epicId: string,
@@ -556,7 +579,7 @@ function useBotSummariesFrom(
   },
 ): ReadonlyArray<TaskBotSummary> {
   const { activity, failures, rows, needsYou } = input;
-  const census = useMaybeEpicStore(taskChatCensus, EMPTY_TASK_CENSUS);
+  const census = useOpenTaskCensus();
   return useMemo(
     () =>
       sharedTaskDerivation(
@@ -655,8 +678,12 @@ export function useOpenTaskAgentsOutsideBots(
 export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
-  const rows = useOpenTaskChatRows();
-  const { uncheckedChatIds } = useOpenTaskHoldings();
+  const rows = useTaskChatRowsWhen(enabled);
+  const uncheckedChatIds = useMaybeEpicStoreWhen(
+    uncheckedTaskChatIds,
+    NO_CHAT_IDS,
+    enabled,
+  );
   return useMemo(
     () =>
       enabled
@@ -715,7 +742,6 @@ function usePanelCanvasScreen(): CanvasScreen {
   return useLiveScreen ? fallback : inherited;
 }
 
-/** The tiles on screen when `screen` draws `canvas`, each with its pane. */
 function tilesInFront(
   canvas: EpicCanvasState,
   secondarySlot: MobileSecondaryTile | undefined,
@@ -794,6 +820,15 @@ export function useChatInFrontOnCanvas(
   });
 }
 
+function usePanelTileSource(tabId: string): PanelTileSource {
+  const screen = usePanelCanvasScreen();
+  const target = useContext(MobileTileOpenTargetContext);
+  if (screen === "panes") return "panes";
+  return screen === "two-tiles" && target?.tabId === tabId
+    ? target.slot
+    : "primary";
+}
+
 /**
  * The id of the one of `chats` shown by the tab in front of the canvas's active
  * pane, as {@link useChatInFrontOnCanvas} tells chats apart, or `null` when
@@ -818,6 +853,16 @@ export function useChatInActivePane(
     if (shown === null) return null;
     return chats.find((chat) => sameChatIdentity(shown, chat))?.id ?? null;
   });
+}
+
+export function useActivePanelTile(tabId: string) {
+  const source = usePanelTileSource(tabId);
+  const select = useMemo(
+    () => makeSelectPanelFrontTile(tabId, source),
+    [tabId, source],
+  );
+  const active = useEpicCanvasStore(select);
+  return { active, source };
 }
 
 /** The chat whose tab from the task's bots pane is on screen, if any. */

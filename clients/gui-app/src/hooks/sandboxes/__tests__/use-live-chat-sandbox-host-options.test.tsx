@@ -629,11 +629,9 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
     act(() => chat.rerender(tree()));
 
     await waitFor(() => {
-      expect(
-        screen.getByText(
-          /test-box is stopped · starts from a cold boot when you type/,
-        ),
-      ).toBeTruthy();
+      screen.getByText(
+        /test-box is stopped · starts from a cold boot when you type/,
+      );
       expect(
         screen.getByTestId("settings-host-switcher-status").textContent,
       ).toBe("Stopped");
@@ -644,12 +642,8 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
 
   it("discards an initial in-flight awake registry answer after the lifecycle edge", async () => {
     const { binding, fetchRegisteredHosts, queryClient, tree } = setup();
-    let finishInitial: (answer: HostListResponse) => void = () => {
-      throw new Error("initial registry read has not started");
-    };
-    const initialAnswer = new Promise<HostListResponse>((resolve) => {
-      finishInitial = resolve;
-    });
+    const { promise: initialAnswer, resolve: finishInitial } =
+      Promise.withResolvers<HostListResponse>();
     fetchRegisteredHosts
       .mockReturnValueOnce(initialAnswer)
       .mockResolvedValue(registry("stopped"));

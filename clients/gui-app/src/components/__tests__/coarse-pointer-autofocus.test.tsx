@@ -195,7 +195,6 @@ describe("settings theme preset picker", () => {
     expect(document.activeElement).not.toBe(
       screen.getByLabelText("Search theme presets"),
     );
-    // Focus stayed on the still-mounted popover trigger, not on the body.
     expect(document.activeElement).toBe(trigger);
   });
 

@@ -1,7 +1,3 @@
-/**
- * Round-trip parse tests for git schemas.
- * Each top-level schema is parsed twice to ensure idempotency and stability.
- */
 import { describe, it, expect } from "vitest";
 import {
   gitChangedFileSchema,

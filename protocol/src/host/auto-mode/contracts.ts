@@ -7,8 +7,7 @@
  * - `providers.setAutoJudge` - the per-provider judge switch.
  * - `autoJudge.get` / `autoJudge.set` - the host's judge selection.
  * - `autoPolicy.get` / `autoPolicy.set` - the account policy, proxied.
- * - `autoJudge.listRecent` - the fifth auto-mode method beside those four: the
- *   recent-decisions log, read-only and host-scoped.
+ * - `autoJudge.listRecent` - the host's read-only log of recent decisions.
  *
  * `autoJudge.get` / `autoJudge.set` also carry a `1.1` line, and it exists
  * because `1.0` is RELEASED (the `host-v1.3.2-staging.39` pin already
@@ -73,7 +72,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 /**
  * Which classifier decides an `auto`-mode approval for one provider.
  *
- * `"traycer"` is the default everywhere (plan decision 3): one consistent
+ * `"traycer"` is the default everywhere for a consistent
  * policy out of the box, with the provider's own classifier as an opt-in. Only
  * a harness whose catalog row carries `nativeAutoJudge: true` gets the switch
  * at all - a choice with one real option is not a choice - and the host still
@@ -224,7 +223,6 @@ export type AutoJudgeGetRequest = z.infer<typeof autoJudgeGetRequestSchema>;
 export const autoJudgeGetResponseSchemaV10 = lazySchema(() =>
   z.object({
     selection: autoJudgeSelectionSchemaPreEffort.nullable(),
-    // Widened in place while 1.0 was unreleased, like autoPolicy.get.readState.
     // Older hosts omit these fields; readers preserve their existing copy then.
     effective: autoJudgeEffectiveSchemaV10.nullable().optional(),
     blocked: autoJudgeBlockedSchemaV10.nullable().optional(),
@@ -762,9 +760,6 @@ export const AUTO_JUDGE_RECENT_LIMIT_MAX = 200;
 export const AUTO_JUDGE_RECENT_INPUT_SUMMARY_MAX_CHARS = 200;
 
 /**
- * Clamp a requested page size into
- * [`AUTO_JUDGE_RECENT_LIMIT_MIN`, `AUTO_JUDGE_RECENT_LIMIT_MAX`].
- *
  * The request schema accepts any integer, so an out-of-range ask is served
  * rather than refused. A client asking for "everything" gets everything the
  * ring holds. A zero or negative ask still gets the newest entry, because the
@@ -941,15 +936,9 @@ export const autoPolicyGetResponseSchema = lazySchema(() =>
     /**
      * See {@link autoPolicyReadStateSchema}.
      *
-     * `.optional()`, not required and not `.default("fresh")`, because this
-     * property was added to `1.0` IN PLACE - the line is unreleased, so it takes
-     * no minor of its own, and the consequence of that is that nothing on the
-     * wire distinguishes a host whose resolver fills this field from one that
-     * predates it. The negotiated version is `1.0` either way, so the READER has
-     * to spell the fallback (`autoPolicyReadStateFor` in the GUI), exactly as
-     * `ProviderCliState.autoJudge` makes its reader spell `?? "traycer"`. The
-     * fallback is `fresh`: it reproduces the panel's behaviour before the field
-     * existed, which is the only behaviour an older host can support.
+     * Hosts negotiating 1.0 may omit readState. Keep it optional without a
+     * schema default. The GUI reader (`autoPolicyReadStateFor`) supplies
+     * `fresh` to preserve the behavior older hosts support.
      */
     readState: autoPolicyReadStateSchema.optional(),
     /**

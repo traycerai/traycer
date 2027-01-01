@@ -16,13 +16,8 @@ import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-host
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 
 interface HostSectionProps {
-  /**
-   * The account's hosts, from `useHostOptions` — the same merged list Settings
-   * and the usage popover read. This section used to take raw directory
-   * entries, which is why a host you own but cannot dial right now was absent
-   * here and present there: the picker in the composer said the machine did not
-   * exist, the picker in Settings said it was offline.
-   */
+  // Use the merged useHostOptions list shared with Settings and usage.
+  // Raw directory entries can omit owned hosts that are unreachable.
   readonly hosts: readonly HostScopeOption[];
   readonly activeHostId: string | null;
   readonly onSelect: (hostId: string) => boolean | void;
@@ -130,11 +125,8 @@ export function WorkspaceHostSwitcher(
  * panel, terminal creation, file tree, the fork dialogs). What a click
  * writes is `intent`: `bind` rebinds the window; `pin` writes a surface pin.
  *
- * It is the same `HostSwitcher` the Settings rail and the usage popover mount —
- * one row of chrome that names the current host and opens the list — rather
- * than a flat list of every host inline. The flat list was fine at one host and
- * became the whole top of the panel at four, pushing the Folders section it
- * heads below the fold on exactly the accounts that own several machines.
+ * The shared HostSwitcher leaves space for Folders even on accounts with
+ * several machines.
  *
  * What stays local to this surface is its framing: the "Host" heading that
  * pairs with "Folders" below it.

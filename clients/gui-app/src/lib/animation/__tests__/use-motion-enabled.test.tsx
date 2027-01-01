@@ -15,13 +15,8 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
-/**
- * The three gates this hook exists to combine, each proved to flip the answer
- * ON ITS OWN - which is what "no second source of truth" has to mean here.
- * The middle one, the app's own "Panel animations" switch, is the case that
- * had no coverage anywhere: `motion/react`'s `useReducedMotion` cannot see it,
- * which is why the context-usage number still animated with it off.
- */
+// Check each gate independently. The OS motion query cannot see the
+// app's Panel animations switch.
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 

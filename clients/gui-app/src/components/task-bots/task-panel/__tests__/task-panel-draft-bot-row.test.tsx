@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { OrganizationBotOrderFixture } from "@/__tests__/organization-bot-order-fixtures";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   EPIC_ID,
   HOST,
@@ -160,6 +161,60 @@ afterEach(() => {
 });
 
 describe("a New bot tab's row in the Bots list", () => {
+  it("keeps workers out of a draft row when Show workers is on", async () => {
+    mountPanel([]);
+    const draft = await createDraft({});
+    openDraftTab(draft);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const workers = [
+      chatProjection("draft-child-worker", {
+        title: "Draft child worker",
+        userId: OWNER,
+        hostId: HOST,
+        chatKind: "agent",
+        parentId: draft.chatId,
+        createdAt: 2,
+        updatedAt: 2,
+      }),
+      chatProjection("listed-bot-worker", {
+        title: "Listed bot worker",
+        userId: OWNER,
+        hostId: HOST,
+        chatKind: "agent",
+        parentId: "own-first",
+        createdAt: 3,
+        updatedAt: 3,
+      }),
+    ];
+    act(() => {
+      const { chats, artifacts } = handle.store.getState();
+      const next = {
+        allIds: [...chats.allIds, ...workers.map((worker) => worker.id)],
+        byId: {
+          ...chats.byId,
+          ...Object.fromEntries(workers.map((worker) => [worker.id, worker])),
+        },
+      };
+      handle.store.setState({
+        chats: next,
+        tree: projectTreeSlice(artifacts, next),
+      });
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("task-panel-bots-filter"));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show workers" }),
+    );
+
+    expect(draftRow()).toBeTruthy();
+    expect(
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id")),
+    ).toEqual(["listed-bot-worker"]);
+  });
+
   it("stands after the person's own bots with no order served, counted, until its tab closes", async () => {
     mountPanel([]);
     const draft = await createDraft({});
@@ -171,7 +226,12 @@ describe("a New bot tab's row in the Bots list", () => {
       draft.chatId,
       "teammate",
     ]);
-    expect(draftRow().textContent).toContain("New bot");
+    expect(
+      within(draftRow()).getByRole("button", {
+        name: "New bot",
+        description: "",
+      }).localName,
+    ).toBe("button");
     expect(draftRow().textContent).toContain("Draft");
     expect(botCount()).toBe("4");
 

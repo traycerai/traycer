@@ -487,15 +487,9 @@ function foldEnrichedWorktrees(
 
 /**
  * The enrichment overlay, read from the TanStack Query CACHE rather than the live
- * results of the currently-requested window. This is the fix for the
- * oscillation: deriving the overlay from only the current window meant a row that
- * enriched to a filtered-out tier lost its overlay entry the instant it left the
- * window, reverted to "pending" (which a tier filter keeps), and re-entered - a
- * self-sustaining 66↔70 flip on the debounce cadence. Reading the cache instead
- * makes the overlay MONOTONIC: an enriched entry survives leaving the window (its
- * query stays cached under `gcTime`), so a dropped row STAYS dropped and the
- * filtered set reaches a fixed point. It also hydrates INSTANTLY on remount from a
- * warm cache, fixing the "second open regresses every row to Checking…" symptom.
+ * results of the current window. A cached row keeps its tier when it
+ * leaves the window, so filtering can still use its classification.
+ * Remounts also reuse warm data.
  *
  * Subscribes to the QueryCache via `useSyncExternalStore` (compiler-clean external
  * store). `getSnapshot` returns a cached fold and only recomputes when a cache
@@ -534,11 +528,8 @@ export function useCachedWorktreeEnrichment(
         // Within `updated`, only DATA-bearing actions can change the fold:
         // `success` (a fetch landing or `setQueryData`) and `setState` (raw
         // state replacement). Fetch-starts, invalidation marks, errors, and
-        // pause/continue all fire `updated` too - during a convergence pass
-        // that is 2+ events per probe across the whole fleet, and each one
-        // used to force a fresh fold identity and a full list re-render (the
-        // 100-450ms main-thread blocks the perf log calls
-        // `main_thread_block`).
+        // pause/continue also fire updated. Folding each event would force
+        // repeated full-list renders during a sweep.
         if (
           event.type === "updated" &&
           event.action.type !== "success" &&
@@ -599,15 +590,9 @@ export function useCachedWorktreeEnrichment(
  * The reported on-screen set is debounced into `requestedPaths` (trailing edge),
  * so a fast scroll spins up one batch of per-path queries per settle window, not
  * one per frame; the number of concurrent queries is bounded by the viewport,
- * never the whole list. `useHostQueries` over that window is purely the FETCH
- * DRIVER (mount observers → cold/stale paths fetch, warm paths no-op).
- *
- * The `enrichedByPath` overlay, however, is read from the CACHE via
- * {@link useCachedWorktreeEnrichment}, NOT from the live results - so it persists
- * as rows leave the window and never oscillates under a tier filter. `erroredPaths`
- * stays derived from the live window results (index-aligned with `requestedPaths`):
- * a settled-error path has no cached data, and an errored row that scrolls out and
- * back simply retries.
+ * never the whole list. The cache holds enrichment across viewport
+ * changes (see {@link useCachedWorktreeEnrichment}). Error indicators can
+ * also include failures from the background sweep.
  *
  * The rows the user never scrolls to are NOT left pending: a background sweep
  * walks `worktreePaths` (the full base listing) and imperatively warms the
@@ -677,15 +662,9 @@ export function useWorktreeActivityEnrichment(
     (paths: readonly string[]) => {
       latestVisibleRef.current = { scopeToken, paths };
       // Clear-and-re-arm on EVERY report (true trailing debounce), never gate on
-      // "a timer is already pending". The gate variant wedged permanently when
-      // React StrictMode's mount setup→cleanup→setup cycle ran the unmount
-      // cleanup between two reports on the SAME (surviving) hook instance: the
-      // cleanup killed the pending timer, the ref still held its id, and every
-      // later report early-returned - no commit ever happened again, so a warm
-      // second open never enriched anything (cold first opens escaped only
-      // because the list mounts seconds after the body there). Re-arming makes
-      // that state unreachable: the worst a stale id can do is clear a dead
-      // timer.
+      // a pending timer. The ref survives StrictMode cleanup. If it held
+      // a cancelled timer's id, a guard could block every later update.
+      // Clearing an expired timer is harmless.
       if (debounceRef.current !== null)
         window.clearTimeout(debounceRef.current);
       debounceRef.current = window.setTimeout(() => {
@@ -829,8 +808,6 @@ export function useWorktreeActivityEnrichment(
   const enrichedByPath = useCachedWorktreeEnrichment(queryClient, hostId);
 
   // ---- Warm-open restore (persisted last-known tiers) ----------------------
-  // The query cache is renderer-memory only, so an app relaunch used to open
-  // the panel fully cold: every row at "Checking…" until its probe resolved.
   // The last run's snapshot (see worktrees-enrichment-persistence.ts) is
   // seeded back into the per-path queries on the first open per host - keyed
   // by the PASSED hostId (the same scope the cache fold reads), so last-known

@@ -30,7 +30,11 @@ import "@xyflow/react/dist/style.css";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
-import { useEpicAgentActivityTiers } from "@/lib/epic-selectors";
+import {
+  liveEpicTitleFromHandle,
+  useEpicAgentActivityTiers,
+} from "@/lib/epic-selectors";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type {
   CommGraphEvent,
   CommGraphHostState,
@@ -556,7 +560,12 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
           getNodes: () =>
             findRuntime.getNodes().map((node) => ({
               id: node.id,
-              name: node.data.name,
+              name:
+                node.data.variant === "peer-task"
+                  ? (liveEpicTitleFromHandle(
+                      getOpenEpicRegistry().peek(node.data.peerEpicId),
+                    ) ?? node.data.name)
+                  : node.data.name,
             })),
           showMatches: (nodeIds, requestId) => {
             setSearchHighlight({ nodeIds, requestId });
@@ -707,8 +716,6 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
   );
 
   return (
-    // The canvas fills the tile: the timeline lives in the epic sidebar now, so
-    // the only thing sharing this row is the edge click-through.
     <CommGraphBody data-history-gesture-owner="">
       <CommGraphNoticeFrame notice={notice}>
         <div
@@ -742,10 +749,8 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             // and writes `pointerEvents: 'none'` on `.react-flow__node` when it is
             // false. With `elementsSelectable={false}` and `draggable: false` and
             // no `onNodeClick`, every node was pointer-inert in a real browser -
-            // the node's own <button> never saw a click at all. jsdom does not
-            // implement CSS pointer-events, so `fireEvent.click` on that button
-            // passed the whole time. Deleting this prop silently breaks the
-            // feature again; the node-wrapper test is what guards it.
+            // the button never saw a click. jsdom fireEvent skips CSS hit
+            // testing, so keep the node-wrapper test.
             onNodeClick={handleNodeClick}
             // REQUIRED, like `onNodeClick`: without it every edge <g> is
             // pointer-inert - see `commGraphEdgeInteraction`, which builds this

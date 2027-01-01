@@ -1,16 +1,7 @@
 /**
- * A named body's grant follows the body's proof, whoever shows it.
- *
- * A body no window shows must not keep the sync pill on "Reconnecting…". The
- * registry counts a room as reconnecting while its display no longer matches
- * the room's proof, for every known artifact, shown or not. So a room with no
- * holder has to settle itself: either its display is the proof again, or the
- * worker's grant is gone and so is the display.
- *
- * Every case runs the real store, the real in-process worker and fake lane
- * streams. The linger runs on a fake clock. Every refusal is the worker's own:
- * another client present on the body lane pins its room, and leaving lifts the
- * pin.
+ * Even a hidden room keeps the pill reconnecting if its display and proof
+ * disagree. Restore matching proof or release the grant and display. A peer
+ * on the body lane pins the room until it leaves. Use a fake clock for linger.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -305,7 +296,6 @@ function completionTargetGuid(call: WorkerCall): string | null {
   return request.completion?.target.docGuid ?? null;
 }
 
-/** What the store, the pill and the worker boundary show for one body. */
 function describeBody(rig: Rig, artifactId: string): string {
   const ends = rig
     .callsOf(artifactId, ["body/release", "body/demote"])
@@ -351,7 +341,6 @@ interface Rig {
     authorityEpoch: string,
     docGuid: string,
   ): Promise<Y.Doc>;
-  /** A person types into the shown body. */
   type(artifactId: string, text: string): Promise<void>;
   /** What the host's copy of a document reads after the lanes' writes land on it. */
   hostCopyAfterWrites(artifactId: string, docGuid: string, host: Y.Doc): string;
@@ -360,7 +349,6 @@ interface Rig {
    * body lane is refused as stale, the records lane replaces its authority.
    */
   rotate(): Promise<void>;
-  /** Another client enters or leaves the body's lane. */
   peerEnters(artifactId: string, authorityEpoch: string): Promise<void>;
   peerLeaves(artifactId: string, authorityEpoch: string): Promise<void>;
   /** Hold the next `body/materialize` for this artifact at the boundary. */
@@ -740,7 +728,6 @@ describe("a named body no window shows", () => {
     }
   });
 
-  /** T open, S shown then left, both served at `E1`. */
   async function rigWithLeftTab(): Promise<{
     rig: Rig;
     releaseS: () => void;

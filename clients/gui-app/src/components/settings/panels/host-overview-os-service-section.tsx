@@ -11,27 +11,9 @@ import { SETTINGS_ROW_STACK } from "@/components/settings/settings-row-layout";
 import { cn } from "@/lib/utils";
 
 /**
- * The OS service registration, restored — and for every host, not just the one
- * on this desk.
- *
- * Re-register and Deregister used to be local-CLI-bridge calls, which is why
- * they vanished when the Overview replaced the bridge page for all hosts:
- * there was no way to ask a remote machine. `host.service.*` is that way. It
- * matters most for a headless box, where the alternative to this section is an
- * SSH session.
- *
- * The two buttons are NOT symmetric and are not presented as such. Registering
- * leaves a supervised host running. Deregistering stops the host and does not
- * bring it back — on a remote machine that is a one-way door out of the UI, so
- * it is destructive-styled and confirmed, with copy that says so plainly.
- *
- * PURELY PRESENTATIONAL, and that is load-bearing rather than tidy. Two callers
- * drive this from genuinely different places — the Overview over
- * `host.service.*`, the recovery console over the local CLI bridge, which is the
- * only one that can answer when there is no host process to ask. Holding the
- * RPC hooks in here would have forced the console to keep its own copy of the
- * section, which is exactly the duplication that let the offline surface drift
- * a full redesign behind the online one.
+ * Keep RPC hooks in Overview's host.service.* adapter. Confirm
+ * deregistration because stopping a supervised remote host can cut off
+ * access from the app. A foreground run is left alone.
  */
 export interface OsServiceSectionProps {
   readonly hostName: string;
@@ -165,11 +147,8 @@ export function OsServiceRegisterButton(props: {
         disabled={confirms.anyPending || blocked !== null}
         aria-describedby={blocked === null ? undefined : reasonId}
         data-testid="host-overview-service-register"
-        // Confirmed, always: on macOS this bootouts the running job before
-        // bootstrapping it again - a host restart wearing repair clothes -
-        // and it does so WITHOUT the busy-session refusal the restart flow
-        // gets, so the dialog is where the open-session fact is put in
-        // front of the person about to end them.
+        // Always confirm. Re-registering on macOS can replace the running
+        // job without a busy check. Warn about open work here.
         onClick={confirms.askRegister}
       >
         {section.registerPending ? (

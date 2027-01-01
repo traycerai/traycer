@@ -17,7 +17,7 @@ import type {
   DesktopAuthSessionSnapshot,
 } from "@/lib/windows/types";
 
-/**
+/*
  * Cross-window auth-projection bridge for the desktop windows bridge.
  *
  * This is the explicit persistence-boundary path for raw bearer material
@@ -30,19 +30,16 @@ import type {
  * Behavior:
  *
  *   - Outbound (this window → bridge): subscribes to
- *     `auth.onSessionSnapshotChange` and projects each snapshot into
- *     `bridge.authSession.set(...)`. Same-user refresh and signed-out
- *     transitions are forwarded so sibling windows stay in sync.
+ *     `auth.onSessionSnapshotChange`. Forward verified changes through
+ *     `bridge.authSession.set` and handle local restoration separately.
  *   - Inbound (bridge → this window): subscribes to
  *     `bridge.authSession.onChange` and forwards each inbound snapshot to
  *     `auth.ingestProjectedSessionSnapshot(...)`. The auth service
  *     re-validates the bearer through AuthnV3 before minting a fresh
  *     `RequestContext`, then writes only `status / profile / contextMetadata`
  *     into the public store.
- *
- * The component renders its `children` so it can sit transparently inside
- * the host-runtime children tree.
  */
+
 /**
  * How often, while main holds this window's session as the local computer
  * only, the window hands it over again. Main fetches its signing keys at most

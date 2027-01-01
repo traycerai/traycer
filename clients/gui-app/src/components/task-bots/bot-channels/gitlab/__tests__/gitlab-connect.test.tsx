@@ -43,10 +43,8 @@ import { GITLAB_EVENTS } from "./gitlab-test-support";
 
 /** Whether the bot's computer has said which environment it is in. */
 const computer = vi.hoisted(() => ({ placed: true }));
-/** Whether the environments can be read. */
 const environmentList = { fails: false };
 
-// No computer runs here, so what it says is each test's to choose.
 vi.mock("@/hooks/environment/use-host-own-environment", () => ({
   useHostOwnEnvironment: () => ({
     environmentId: computer.placed ? "env-a" : null,
@@ -147,12 +145,10 @@ async function setup({ startsForBot, role, onConnect, afterApproval }: Setup) {
     },
   });
 
-  /** Opens one bot's settings; answers how to close them. */
   function open(bot: ConnectorBotKey) {
     return openOn(bot, EDITABLE.hostId);
   }
 
-  /** The same for a bot whose computer is `hostId`. */
   function openOn(bot: ConnectorBotKey, hostId: string) {
     const view = render(
       <HarnessTree
@@ -166,7 +162,6 @@ async function setup({ startsForBot, role, onConnect, afterApproval }: Setup) {
     return () => view.unmount();
   }
 
-  /** The browser comes back from the approval it was opened for. */
   function approve(): void {
     const attemptId = wire.prepares()[0]?.attemptId;
     if (typeof attemptId !== "string") throw new Error("no attempt prepared");

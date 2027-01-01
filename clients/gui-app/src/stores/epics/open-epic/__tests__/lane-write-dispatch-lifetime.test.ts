@@ -1435,7 +1435,6 @@ async function queueSessionBehindBlocker() {
     commandId,
     marks,
     calls: host.messenger.calls,
-    /** Answers the blocker. */
     release: async () => {
       host.release();
       await blocker;
@@ -1782,7 +1781,6 @@ function answeringFirst(
   };
 }
 
-/** A host whose first write is answered as {@link answeringFirst} says. */
 function openFailingMessenger(
   first: HostRpcError | Promise<{ updated: true; committedSeq: null }>,
 ) {

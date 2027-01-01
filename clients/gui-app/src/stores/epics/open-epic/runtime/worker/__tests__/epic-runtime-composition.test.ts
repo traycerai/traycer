@@ -1,15 +1,9 @@
 /**
  * The composition's stream factories, driven END TO END through the real proxy.
  *
- * Nothing here fakes the proxy. A wrapper built by `buildProxiedStreamFactories`
- * subscribes on the worker's `IStreamClient`, that open crosses the real
- * `createStreamProxyHost`, and the assertion is on what the RECORDING CLIENT -
- * standing in for the socket, the one thing a suite cannot have - actually saw.
- *
- * That chain is the claim worth pinning. The three wrappers all declare
- * `wsStreamClient: IStreamClient<HostStreamRpcRegistry>`, so the proxy is
- * type-substitutable for the real client; whether it is BEHAVIOURALLY
- * substitutable is what these tests answer.
+ * Drive `buildProxiedStreamFactories` through the worker client and
+ * `createStreamProxyHost` to a recording socket client. The shared interface
+ * alone cannot prove that subscriptions and callbacks cross the bridge.
  */
 import { describe, expect, it } from "vitest";
 import { createWorkerStreamClient } from "@traycer-clients/shared/replica-runtime/worker/worker-stream-client";
@@ -23,7 +17,6 @@ import {
 import { buildProxiedStreamFactories } from "../epic-runtime-composition";
 import { absentLaneUnaries } from "../../../test-support/absent-lane-unaries";
 
-/** Worker client -> real proxy host -> recording socket. No stub between. */
 function proxied() {
   const recording = createRecordingStreamClient();
   const rejected: string[] = [];
@@ -76,8 +69,7 @@ describe("buildProxiedStreamFactories", () => {
       seedOfferProvider: () => null,
     });
 
-    // One client per lane, all multiplexed over ONE proxied client - not three
-    // proxy hosts and not three dials.
+    // All three lanes share one proxied client.
     expect(recording.opened().map((session) => session.method)).toEqual([
       "epic.state.subscribe",
       "epic.status.subscribe",
@@ -124,8 +116,6 @@ describe("buildProxiedStreamFactories", () => {
 
     recording.opened()[0]?.emitStatus("open", null);
 
-    // Correlation the whole way back: main's session -> proxy host -> bridge
-    // event -> the worker's session -> the wrapper's callback.
     expect(statuses).toContain("open");
     expect(rejected).toEqual([]);
   });

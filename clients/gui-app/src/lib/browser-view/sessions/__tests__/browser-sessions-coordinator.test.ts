@@ -118,14 +118,12 @@ function buildRuntime(
   };
 }
 
-/** The one client a single-acquire transport harness minted, or a thrown assertion. */
 function soleClient(clients: readonly FakeStreamClient[]): FakeStreamClient {
   const client = clients.at(0);
   if (client === undefined) throw new Error("expected a minted stream client");
   return client;
 }
 
-/** The one session a single-transport harness opened, or a thrown assertion. */
 function soleSession(client: FakeStreamClient): FakeStreamSession {
   const session = client.sessions.at(0);
   if (session === undefined) throw new Error("expected a subscribed session");
@@ -187,8 +185,6 @@ describe("browser sessions coordinator registry", () => {
     const second = acquire({ scope, openTransport: harness.openTransport });
 
     expect(first.key).toBe(second.key);
-    // A second consumer on the same key joins the existing coordinator - it
-    // never opens a transport of its own.
     expect(harness.clients).toHaveLength(1);
     expect(harness.clients[0]?.subscribes).toHaveLength(1);
 
@@ -472,7 +468,6 @@ describe("browser sessions coordinator registry", () => {
     if (secondClient === undefined) throw new Error("expected a second client");
     soleSession(secondClient).emitFatal(BROWSER_SESSIONS_WINDOW_CAP_MESSAGE);
 
-    // Neither refusal opened anything: no third transport was minted.
     expect(harness.clients).toHaveLength(2);
     expect(browserSessionsCoordinatorState(first.key)?.lifecycle).toBe(
       "failed",
@@ -846,7 +841,6 @@ describe("browser sessions coordinator registry", () => {
 
     // Relative, never absolute: the counter is module-scoped, so its values
     // carry across every test in this file.
-    expect(disposedGenerations).not.toContain(replacementGeneration);
     expect(replacementGeneration).toBeGreaterThan(
       Math.max(...disposedGenerations),
     );
@@ -1392,7 +1386,7 @@ describe("browser sessions coordinator registry", () => {
     if (state === null) throw new Error("expected coordinator state");
 
     const movePromise = state.moveTab("tab-1");
-    expect(sentFrameOfKind(session, "moveTab")).toBeDefined();
+    sentFrameOfKind(session, "moveTab");
 
     session.emitStatus("closed");
 
@@ -1535,7 +1529,6 @@ describe("browser sessions coordinator registry", () => {
 
       const sendPromise = request.send();
       const sentFrame = sentFrameOfKind(session, "openTab");
-      expect(sentFrame).toBeDefined();
 
       session.emit(
         {
@@ -1746,7 +1739,7 @@ describe("browser sessions coordinator registry", () => {
 
       const request = state.prepareOpenTab("https://example.com", shown);
       const sendPromise = request.send();
-      expect(sentFrameOfKind(session, "openTab")).toBeDefined();
+      sentFrameOfKind(session, "openTab");
 
       session.emitStatus("closed");
 

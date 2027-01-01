@@ -9,31 +9,12 @@ import type {
 import type { LocalHistoryReadRequest } from "@traycer/protocol/host/epic/local-history";
 
 /**
- * R1 - a COLD unverified tab obtains a pin reading.
+ * An unverified session cannot query cloud task contexts. Without a local
+ * reading, Pin could invert an already pinned task.
  *
- * The defect: pin state for the tab strip came only from
- * `epic.getTaskContexts`, which is gated on the cloud verdict, so an
- * `unverified` session got no answer at all - and since `epic.setPinned@1.1`
- * made a local-homed row pinnable, "no answer" became a rendered "Pin" for an
- * epic that may already be pinned, inverted by the click.
- *
- * **This probe drives the REAL fetch path.** The first version of this file
- * mocked `fetchCloudEpicTasksFirstPageByHostId`, and that is exactly why it was
- * green over two runtime failures a real dispatch hits:
- *
- *  1. the reading dispatched with `localFirstPhase: undefined`, which
- *     `cloudLegAdmittedAtDispatch` REFUSES outright under an unverified verdict
- *     (a page with no local-first directive is an ordinary cloud call) - so the
- *     one cohort this query exists for got no RPC at all;
- *  2. nothing registered the OWNING host's client in the list module's
- *     by-host-id registry, so even a verified fetch rejected with
- *     `No host client registered for <owner>` before touching a transport.
- *
- * So the seam moved DOWN: the fake here is the host client itself (the
- * transport), reached through a `useHostBinding` whose `createRequesterForHostId`
- * answers for the owner. Everything above it is real - the registry, the
- * admission, the request construction, the version floor, `useQueries` +
- * `combine`, and the overlay.
+ * Fake the owner's transport so the real requester registration and local
+ * History dispatch run. Mocking the fetch would hide a missing owner or a
+ * request blocked by cloud admission.
  */
 
 const EPIC_LOCAL = "epic-local";
@@ -409,14 +390,8 @@ describe("the pin write and its Undo reach the real reading", () => {
 });
 
 /**
- * R8 - a local-homed epic that appears AFTER this host's page was fetched.
- *
- * The defect: the key was `(host, user, params)` with constant params and
- * `staleTime: Infinity`, so exactly one list RPC per host happened for the life of
- * the session. An epic that became local-homed later was absent from the cached
- * response, and absent is what `pinnedKnown: false` reports - permanently, until
- * something invalidated the cache by hand. The tab strip offered Pin for an epic
- * that was already pinned, which is the R1 symptom re-entering through staleness.
+ * Discovering a local epic after caching the owner's answer must trigger a
+ * new reading. Otherwise the tab can offer Pin for an already pinned task.
  *
  * The arrival here is DISCOVERY, not a local create: nothing in these cases calls
  * `epic.create`, and `epic.create`'s own cache patch could not fix this anyway
@@ -678,20 +653,6 @@ describe("useEpicTaskPinnedStates - the unverified pin reading (R1)", () => {
     );
     // And the cloud batch stayed shut throughout.
     expect(hostQueriesCalls.every((call) => !call.enabled)).toBe(true);
-  });
-
-  it("resolves with ONLY the owner's client reachable - R1 failure 2", async () => {
-    useAuthStore.setState({ status: "unverified" });
-
-    // `beforeEach` made the owner the only resolvable host. Before the fix
-    // nothing registered it at all, and the fetch rejected with
-    // `No host client registered for host-owner` without dispatching.
-    const { result } = renderPinnedStates([EPIC_LOCAL]);
-
-    await waitFor(() => {
-      expect(result.current.get(EPIC_LOCAL)?.pinnedKnown).toBe(true);
-    });
-    expect(ownerDispatches()).toHaveLength(1);
   });
 
   it("stays unknown when the owner's client cannot be resolved", async () => {

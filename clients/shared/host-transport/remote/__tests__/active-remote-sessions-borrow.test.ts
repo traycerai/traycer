@@ -26,14 +26,9 @@ const BORROW_TEST_POLICY: RemoteSessionAcquirePolicy = {
   proactiveWakeEligible: true,
 };
 
-// `tryAcquireReadyRemoteSession` / `hasBorrowableRemoteSession` (Ticket 06):
-// the narrow, non-lingering-extending surface a fleet-status poller gets. The
-// whole point is a property of the SIGNATURE, not merely the body: fleet
-// observation must create zero sessions, prolong zero sessions, and never
-// extend the keep-warm linger. Same fake-`IRemoteSession` test-double strategy
-// as `active-remote-sessions.test.ts` - this is pure timer/map logic with no
-// I/O, so fake timers are the right (and only) tool; they would be the WRONG
-// one if this ever touched real filesystem or network I/O, which it does not.
+// Fleet status cannot create sessions through the borrow API. A borrow must
+// neither prolong a session nor extend its owner's linger window.
+// Fake timers fit this cache logic because the session double performs no I/O.
 
 interface FakeSession extends IRemoteSession<
   VersionedRpcRegistry,
@@ -118,11 +113,7 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 afterEach(() => {
-  // Every entry this suite creates is module-scoped state
-  // (`active-remote-sessions.ts`'s `entriesByKey` is a single shared map), so
-  // a test that leaves an entry lingering or held would otherwise bleed into
-  // the next one. Retiring closes/marks everything outstanding before the
-  // fake-timer teardown below.
+  // Retire entries in the shared map before restoring real timers.
   retireAllRemoteSessions();
   vi.useRealTimers();
 });
@@ -172,10 +163,8 @@ describe("tryAcquireReadyRemoteSession", () => {
     // T + Δ: the poller gives its borrow back, long after the owner released.
     borrow.release();
 
-    // If someone later folds borrows into `refCount`, release() above would
-    // (re-)arm the linger at T + Δ instead, and this assertion goes red: at
-    // T + LINGER the session would still be open (torn down only at
-    // T + Δ + LINGER instead).
+    // Counting borrows as owners would restart linger here and keep the
+    // session open past the original deadline.
     vi.advanceTimersByTime(
       REMOTE_SESSION_LINGER_MS - DELTA_WELL_UNDER_THE_WINDOW - 1,
     );
@@ -222,12 +211,8 @@ describe("tryAcquireReadyRemoteSession", () => {
 
     // The sign-out path, firing while the borrow is still outstanding.
     retireAllRemoteSessions();
-    // The AUTH BOUNDARY's sweep force-closes even a held entry, and drops it
-    // from the map in the same pass. This is deliberately NOT the "mark it and
-    // wait for the release" rule `closeSupersededIdentities` follows: a holder
-    // there is a render on its way out, whereas a holder here is an open tab
-    // that keeps holding - and what it can still SEND over an already-attached
-    // socket is the whole point of the boundary. See `retireAllRemoteSessions`.
+    // Sign-out must close even held sockets immediately. Unlike ordinary
+    // supersession, waiting for an open tab could allow unauthorized sends.
     expect(session.closeCalls).toBe(1);
     expect(session.isClosed()).toBe(true);
     // Dropped from the map entirely - so this 0 is a cache MISS, not a reading
@@ -244,12 +229,8 @@ describe("tryAcquireReadyRemoteSession", () => {
     ).rejects.toThrow(/superseded/);
     expect(session.sendUnary).not.toHaveBeenCalled();
 
-    // The successor is built BEFORE the stale give-backs, which is the whole
-    // point: against an ABSENT entry a release that had stopped decrementing
-    // altogether reads identically to one that balances, so the assertion
-    // would hold either way and prove neither. With a live same-key entry in
-    // place, a stale handle that resolved its target by KEY rather than by its
-    // captured reference underflows this successor to -1 and is caught.
+    // Install a same-key successor before stale releases. A lookup by key
+    // would underflow its counter, while a missing entry always reads zero.
     const successorSession = fakeSession();
     successorSession.ready = true;
     const successor = acquireRemoteSession(
@@ -258,10 +239,7 @@ describe("tryAcquireReadyRemoteSession", () => {
       () => successorSession,
     );
 
-    // Positive control for the instrument itself, on this exact key: witness
-    // the counter move 0 -> 1 -> 0 before relying on it to stay at 0. Without
-    // it, a helper that answered 0 for this identity under all conditions
-    // would satisfy every assertion below.
+    // Prove the counter can move on this key before relying on a zero.
     expect(remoteSessionBorrowCountForTest(identity)).toBe(0);
     const successorBorrow = tryAcquireReadyRemoteSession(identity.hostId);
     if (successorBorrow === null) throw new Error("expected a borrow");
@@ -293,9 +271,7 @@ describe("tryAcquireReadyRemoteSession", () => {
     successor.close();
   });
 
-  // The positive control for (4)'s supersession refusal. Without it, a
-  // `sendUnary` that rejected unconditionally would pass that assertion and
-  // silently break every real status poll.
+  // Guard against a send that rejects every status poll, even before dispatch.
   it("(4b) an UNsuperseded borrow still dispatches to the underlying session", async () => {
     const identity = freshIdentity();
     const session = fakeSession();
@@ -320,12 +296,8 @@ describe("tryAcquireReadyRemoteSession", () => {
     owner.close();
   });
 
-  // (4) covers supersession observed BEFORE the send. This is the window it
-  // cannot see: the pre-send check is a snapshot, so a retirement that lands
-  // while the unary is in flight has already passed that guard, and the retired
-  // session's response is handed back — where the status reader timestamps it
-  // as a fresh current observation. That is the same stale-value-as-live
-  // outcome (4) exists to prevent, arriving by the one path it does not watch.
+  // Recheck at resolution or the status reader can timestamp a retired
+  // session's response as current.
   it("(4c) refuses a response that RESOLVED after the identity was superseded mid-flight", async () => {
     const identity = freshIdentity();
     const session = fakeSession();
@@ -342,12 +314,8 @@ describe("tryAcquireReadyRemoteSession", () => {
     // Hold the unary open so supersession lands strictly between the pre-send
     // check and the resolution, which is the ordering the bug needs.
     //
-    // Assigned directly rather than via `mockImplementationOnce`: `FakeSession`
-    // types `sendUnary` as the plain call signature, so the mock API is not
-    // visible on it and only vitest's runtime would have accepted that - a
-    // green test the type-checker rejects. The settle handle lives on an object
-    // because a bare `let` assigned inside this callback narrows to `never` at
-    // the read below.
+    // FakeSession exposes only the plain sendUnary signature. Keep settle on
+    // an object because assignment inside the callback cannot narrow a local.
     const gate: { settle: (() => void) | null } = { settle: null };
     session.sendUnary = vi.fn(
       () =>
@@ -380,10 +348,7 @@ describe("tryAcquireReadyRemoteSession", () => {
     owner.close();
   });
 
-  // The positive control for (4c), and the one that matters most: the
-  // post-resolution recheck must not reject responses that were never
-  // superseded. Without this, a recheck that always threw would satisfy (4c)
-  // and break every real status poll.
+  // The resolution check must also allow a response that stayed current.
   it("(4d) a response that resolves while still current is returned unchanged", async () => {
     const identity = freshIdentity();
     const session = fakeSession();

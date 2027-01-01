@@ -35,12 +35,8 @@ import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-regis
  * Terminal decision returned by the renderer to the Electron main process
  * after the quit-intercept modal resolves.
  *
- * `userCancelled` abandons the quit and leaves the app running. It exists
- * because the other two both quit, and the modal's termination guarantee used
- * to be "waiting always ends" - which stopped being true once a dirty session
- * could be retained across a host re-point with no transport to sync through
- * (F10). Without a third verb the only way out of that state is "Quit and
- * discard", i.e. destroying the work the retention exists to preserve.
+ * A dirty session retained after a host change can lack a transport
+ * and never sync. userCancelled lets the user stay without losing edits.
  */
 type QuitDecision = "proceed" | "userConfirmedDiscard" | "userCancelled";
 
@@ -399,10 +395,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     <Dialog
       open
       onOpenChange={(next) => {
-        // Escape, the close button and an overlay dismissal all land here.
-        // They now abandon the quit instead of being swallowed: refusing every
-        // close was correct only while both available decisions quit the app,
-        // and `userCancelled` is what retires that premise.
+        // Escape, the close button and overlay dismissal all cancel quit.
         if (!next) {
           handleCancel();
         }
@@ -411,27 +404,9 @@ export function QuitInterceptBridge(): null | React.ReactElement {
       <DialogContent
         data-testid="quit-intercept-dialog"
         onOpenAutoFocus={(event) => {
-          // Radix's `FocusScope` focuses the first tabbable descendant, and in
-          // this footer that is "Quit and discard". Measured in the browser
-          // regression before this existed:
-          //
-          //   FOCUS_ON_OPEN = quit-intercept-discard
-          //   TAB_ORDER     = discard > cancel > wait > close-x
-          //
-          // This dialog opens in response to a KEYBOARD gesture (Cmd+Q), so
-          // the hand that summoned it is already on the keys: one Enter or
-          // Space destroyed every unsynced edit, retained buffers included. A
-          // destructive confirmation must not default to its destructive
-          // control, and adding a safe exit does not help a keyboard user if
-          // the focused control is still the unsafe one.
-          //
-          // DO NOT DELETE THIS AS REDUNDANT once the footer's order is read.
-          // The footer has since been reordered - but only its two
-          // non-destructive controls, to put the acting safe action rightmost.
-          // "Quit and discard" is deliberately still FIRST in DOM order, so the
-          // first tabbable descendant is still the destructive one and this
-          // handler is the only thing standing between Cmd+Q and data loss. The
-          // reorder made it more load-bearing, not less.
+          // Radix would focus the first tabbable control, Quit and discard.
+          // It stays first so the safe action appears on the right. Focus
+          // Cancel so Enter or Space after Cmd+Q cannot discard edits.
           const cancel = cancelButtonRef.current;
           // Fail safe: with nothing to move focus to, let Radix's own default
           // run rather than preventing it and leaving focus outside the trap.
@@ -442,13 +417,8 @@ export function QuitInterceptBridge(): null | React.ReactElement {
       >
         <DialogHeader>
           {/*
-            Not "Saving - please wait", which this said until the retained
-            buffer arrived and made it false twice over: nothing may be saving
-            (a buffer retained across a host re-point has no transport at all,
-            so it can never sync), and the user is no longer required to wait
-            (`userCancelled` is a real exit). Wording follows the rest of the
-            unsynced-edits family - `unsynced-close-dialog` and
-            `unsynced-epic-move-dialog` both open "You have unsynced changes".
+            A retained buffer may have no transport. Avoid promising that
+            work is being saved or telling users they must wait.
           */}
           <DialogTitle>You have unsynced changes.</DialogTitle>
           <DialogDescription>
@@ -480,28 +450,15 @@ export function QuitInterceptBridge(): null | React.ReactElement {
             affordance from Cancel because the two mean opposite things about
             the quit: Wait keeps it pending, Cancel abandons it.
 
-            `ghost`, and ranked below Cancel, because "keeps it pending" is not
-            an outcome on the path that matters: a RETAINED buffer never drains,
-            so the gate above holds open for ever by construction and waiting
-            resolves nothing. This control used to carry `variant="default"` -
-            the strongest weight in the footer on the one action that cannot
-            complete.
+            Give Wait less weight than Cancel because a retained buffer
+            without a transport cannot drain.
           */}
           <Button variant="ghost" data-testid="quit-intercept-wait">
             Wait
           </Button>
           {/*
-            Unconditional, and not a function of whether anything can still
-            sync: a quit confirmation should always let the user not quit. Its
-            absence is what made every other exit from this dialog destructive.
-
-            Primary weight and last in DOM order - so it paints rightmost on
-            `sm:` - because it is the only non-destructive action that acts.
-            That is where this dialog family already puts the safe action:
-            `unsynced-close-dialog` and `unsynced-epic-move-dialog` both order
-            [destructive, safe] for exactly this reason, and
-            `ui/confirm-destructive-dialog.tsx:69-98` reserves the same slot for
-            the action its dialog is asking about.
+            Always offer Cancel. It is the safe action that ends the quit
+            attempt, so keep it primary and rightmost on sm: screens.
           */}
           <Button
             ref={cancelButtonRef}

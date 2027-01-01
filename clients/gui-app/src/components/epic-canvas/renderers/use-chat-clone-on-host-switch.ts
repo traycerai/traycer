@@ -70,11 +70,8 @@ import {
 } from "@/stores/auth/auth-store";
 
 /**
- * Lifted out of `chat-tile.tsx` so the host it targets is
- * reachable by a test. The defect this module exists to keep fixed is a
- * TIMING one - the clone resolves settings asynchronously before it creates -
- * and it is only observable by driving the hook across that window, which is
- * impossible while it is a private function inside a 2,800-line tile.
+ * Test the hook across asynchronous settings resolution. The active host
+ * can change before creation, but the clone must keep its chosen target.
  */
 export interface UseChatCloneOnHostSwitchArgs {
   readonly epicId: string;

@@ -28,9 +28,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * learn that it exists, and waiting for it to appear deadlocks: the scroll is
  * what drives hydration and the scroll is what is being held back.
  *
- * A `message` target is the fourth, and it fails for a different reason worth
- * stating separately, because "a message id is a row id" holds often enough to
- * look like a rule. It is one only for USER records. An assistant record is
+ * A `message` target can use a message id as a row id only for user
+ * records. An assistant record is
  * projected into TURN-KEYED rows (`assistant:<turnKey>`, and one per slice when
  * the turn is split), and keeps its durable id only as the rendered model's
  * `persistentMessageId` - so the id-as-row-id lookup silently misses, and the
@@ -118,10 +117,8 @@ export const transcriptRowLocatorSchema = lazySchema(() =>
      * Misses (`null`) for a block persisted before receipts existed; the caller
      * degrades to the tile it already opened.
      *
-     * A bot's send names its channel post the same way (`botSendReceipt`,
-     * Tracy Bots T94): a post's message id finds the `traycer_reply`,
-     * `traycer_ask` or `traycer_announce` call in the bot's session that
-     * wrote it.
+     * `botSendReceipt` links a channel post's message id to the bot's
+     * `traycer_reply`, `traycer_ask` or `traycer_announce` call.
      */
     z.object({ kind: z.literal("receipt"), messageId: z.string() }),
     /**
@@ -224,10 +221,8 @@ function sentMessageBlockId(
 }
 
 /**
- * Whether a bot send's receipt names a channel post: a send posted in Slack
- * (S4b) does not. Read through `unknown`: a receipt from before `slack`
- * existed reaches a caller holding unparsed blocks without the key, and it
- * names a channel post.
+ * Slack sends do not name channel posts. Read through `unknown` because
+ * unparsed legacy receipts omit `slack`, which also means a channel post.
  */
 function namesChannelPost(receipt: BotSendReceipt): boolean {
   const slack: unknown = receipt.slack;

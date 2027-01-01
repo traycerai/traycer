@@ -197,7 +197,7 @@ const runner = new RowsRunner({
     if (url.endsWith("/settings-summary")) {
       return { status: 200, text: JSON.stringify(SETTINGS_SUMMARY) };
     }
-    if (url.endsWith("/mcp-servers")) {
+    if (new URL(url).pathname.endsWith("/mcp-servers")) {
       return { status: 200, text: JSON.stringify(ENVIRONMENT_SERVERS) };
     }
     return null;

@@ -106,13 +106,11 @@ function row(overrides: Partial<SandboxSummary>): SandboxSummary {
   });
 }
 
-/** Lists the sandbox's host record among the account's hosts. */
 function listSandboxHost(team: { id: string; name: string } | null): void {
   world.directory = [mockLocalHostEntry, sandboxHostEntry(SANDBOX_HOST, team)];
   world.options = null;
 }
 
-/** The app root's request host beside the real Settings. */
 function renderWithSettings(harness: TeamPageHarness): void {
   renderSettings(harness, <SandboxPageRequestHost />);
 }
@@ -127,12 +125,10 @@ function renderAlone(harness: TeamPageHarness): void {
   );
 }
 
-/** How often a configuration's hosts were asked for. */
 function memberReads(harness: TeamPageHarness): number {
   return harness.paramsOf("environment.host.list").length;
 }
 
-/** How often the sandbox's own machine was asked where its settings live. */
 function machineReads(harness: TeamPageHarness): number {
   return harness.messenger.calls.filter(
     ({ method, authority }) =>
@@ -145,7 +141,6 @@ function dialog(): HTMLElement | null {
   return screen.queryByTestId("sandbox-page-dialog");
 }
 
-/** The open dialog once it is headed `title`. */
 function findDialog(title: string): Promise<HTMLElement> {
   return screen.findByRole("dialog", { name: title }, { timeout: 5_000 });
 }

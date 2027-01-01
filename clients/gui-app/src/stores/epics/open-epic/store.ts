@@ -1,3 +1,4 @@
+import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
   artifactDestinationLags,
   oldestArtifactCopy,
@@ -96,6 +97,7 @@ import type {
   ChatRecordRemovalReasonV112,
   ChatRecordSummaryV116,
   CompatibleChatRecordSummary,
+  ChatRecordWatermark,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_CHAT_RECORD_HEADS,
@@ -120,6 +122,7 @@ import { EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES } from "./chat-record-initia
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
   EMPTY_EVICTED_CHAT_IDS,
+  type AdmittedChatEviction,
   evictedChatIdsOfSnapshot,
   type ChatRecordEvictionRow,
   type ChatRecordEvictionWatermarks,
@@ -441,10 +444,6 @@ export interface OpenEpicStoreOptions {
   readonly readDocumentStreamMinor?: () => number | null;
   /** Production's host-pinned requester; omitted by stores that never write. */
   readonly commandRequester?: HostRequester<HostRpcRegistry> | null;
-  // `streamClientFactory`, `laneSelection`, `onAuthError` and
-  // `commandRequester` are gone: all four were inputs to a runtime this store
-  // no longer constructs. The worker's composition root takes their
-  // equivalents, and the session provider is what hands them over.
 }
 
 /**
@@ -770,22 +769,10 @@ export interface OpenEpicState {
   /** Documents whose held edits are waiting for a computer to read its records. */
   readonly heldForRecordsByArtifactId: Readonly<Partial<Record<string, true>>>;
   /**
-   * Per-artifact-room HOST-side sync state, mirrored from the current
-   * `epic.subscribe@1.1` `dirtySnapshot` and later `artifactRoomDirty`
-   * deltas: `true` means the host holds work for that room its cloud
-   * connection has not acknowledged.
-   *
-   * Deliberately separate from `artifactRooms` (availability) - artifact rooms
-   * are local-first, so a room stays `ready` and editable across a cloud drop
-   * while accumulating unsynced bodies. Once `hasDirtySnapshotForOpenCycle`
-   * is true, a room absent from this record is clean; before that snapshot,
-   * the entire record is unknown rather than implicitly clean.
-   *
-   * Also distinct from the `dirtyWatermark*` fields below, which track the
-   * RENDERER's local replica against the host. This is the leg further down
-   * the chain - host against cloud - and it is the one that was missing when
-   * the sync pill claimed "All changes synced" over bodies that existed
-   * nowhere but the host's SQLite.
+   * Per-room host-to-cloud sync state is separate from room availability
+   * and local edits awaiting the host. The status lane reports aggregate
+   * dirtiness in `rootDirty` and leaves this map empty, so a missing entry
+   * cannot establish that a particular room is clean.
    */
   readonly artifactRoomDirtyByArtifactRoomId: Readonly<Record<string, boolean>>;
   /**
@@ -855,9 +842,7 @@ export interface OpenEpicState {
   /**
    * Whether this session has local (WAL) protection - `@1.6`.
    *
-   * `null` means the host did not say, which is `unknown`: an unarmed session
-   * used to be indistinguishable from an armed one, so the ONLY reading that
-   * closes that hole is that silence is not protection.
+   * A null answer is unknown and cannot establish protection.
    */
   readonly localProtection: EpicLocalProtection | null;
   /**
@@ -963,6 +948,7 @@ export interface OpenEpicState {
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
   readonly writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[];
+  readonly artifactDeleteView: EpicRuntimeProjection["artifactDeleteView"];
   /**
    * This device's renames, status changes and moves on a task whose artifact
    * rows come from the index lane, for the tree and the pinned readers to
@@ -1177,7 +1163,7 @@ export interface OpenEpicState {
    * the worker, then reconcile evictions and references against the latest
    * state. A worker projection can arrive synchronously during dispatch.
    */
-  applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => void;
+  applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => boolean;
   /**
    * Applies `host.chatRecords.subscribe` deltas, in order and as one change -
    * the push half of the same record table
@@ -1230,6 +1216,7 @@ export interface OpenEpicState {
   applyChatRowsReadById: (
     rows: readonly ChatRecordSummaryV116[],
     ended: readonly ChatRowIdentity[],
+    outdated: ReadonlySet<string> | undefined,
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
@@ -1249,11 +1236,7 @@ export interface OpenEpicState {
    * honest - a park releases the session, and the show that
    * follows re-reads instead of replaying the pre-park answer.
    *
-   * The hooks used to carry this alongside the fence and compare the two at
-   * apply. That check is gone: with the generation in the key it could not
-   * fire, and a guard that cannot fire is not a second mechanism, only a claim
-   * a later reader would trust. Module-monotonic; never reused across
-   * generations.
+   * Module-monotonic and never reused across generations.
    */
   ingestFenceIdentity: number;
   /**
@@ -1990,13 +1973,8 @@ export interface OpenEpicStoreHandle {
    */
   isClean: () => boolean;
   /**
-   * Ids of the artifact rooms currently materialized as live `Y.Doc`s.
-   *
-   * A test seam, and a necessary one: whether a room is hot or cold is the
-   * entire point of the cold cache, but it is deliberately invisible through
-   * the normal read path - `getArtifactFragment` materializes on demand, so
-   * reading a fragment to check is the one thing that destroys the property
-   * being checked.
+   * Resident Y.Doc keys for tests. Inspect the main-thread documents
+   * without acquiring or warming a body.
    */
   hotArtifactRoomIdsForTests: () => ReadonlyArray<string>;
 }
@@ -2126,13 +2104,13 @@ function chatRecordEvictionsPatch(
   current: OpenEpicState,
   rows: readonly ChatRecordEvictionRow[],
   watermarks: ChatRecordEvictionWatermarks,
-  admission: "standalone" | "already-admitted",
+  retained: ReadonlyMap<string, AdmittedChatEviction> | null,
 ): Partial<OpenEpicState> {
   const next = evictedChatIdsOfSnapshot(
     current.evictedChatIds,
     rows,
     watermarks,
-    admission,
+    retained,
   );
   return next === current.evictedChatIds ? {} : { evictedChatIds: next };
 }
@@ -2249,10 +2227,6 @@ export function createOpenEpicStore(
    */
   const grantedRecords = new Map<string, ArtifactRecord>();
 
-  /**
-   * Whether a refused held body may be asked for again: not once its record
-   * is deleted, and not while the record has not answered.
-   */
   function mayRetryHeldBody(record: ArtifactRecord): boolean {
     return record.state !== "deleted" && record.state !== "pending";
   }
@@ -2404,10 +2378,7 @@ export function createOpenEpicStore(
    * chance to prove otherwise - from the instant the call is POSTED. A
    * synchronous cap-eviction check racing the round trip must see this window
    * too, or it reads a session mid-edit as `isDirty: false` and disposes it,
-   * discarding an edit that was never durably held anywhere else (the
-   * previous `isClean()` transport clause covered this by accident, by
-   * refusing to evict ANY session with a non-`open` transport; the data-loss
-   * gate that replaced it does not, so this has to cover it directly).
+   * discarding an edit that was never durably held anywhere else.
    *
    * Keyed by the GENERATION, not the `docKey` string, because a `docKey` is
    * reused across a replacement: a string-keyed count would let a stale
@@ -2487,11 +2458,8 @@ export function createOpenEpicStore(
   /**
    * One bridge call, answering `null` when the session has been torn down.
    *
-   * Every member below had a falsy no-op answer before the relocation - a
-   * refusal, empty bytes, `false` - because an operation against a torn-down
-   * replica has always been a no-op rather than an error. Across the bridge
-   * that same teardown arrives as a REJECTION, so each caller maps it back to
-   * the answer its own contract already promised.
+   * The bridge rejects on teardown. Each caller maps null to its own
+   * no-op result.
    *
    * Narrowed on the error TYPE, never a blanket catch: a decode failure or a
    * worker that threw is a real fault, and swallowing it as "the session
@@ -2507,22 +2475,8 @@ export function createOpenEpicStore(
       throw cause;
     }
   };
-  /**
-   * The last binding epoch main acted on, so an advance is detectable.
-   *
-   * Separate from the store's `bindingVersion` (which is the same number, for
-   * React remounts) because this fires BEFORE `setState` and must not depend
-   * on the store existing yet.
-   */
 
-  /**
-   * Disposal is a MAIN-side fact now.
-   *
-   * `isDisposed()` used to ask the runtime. Asking a worker whether it is
-   * disposed is asking a thread that may not be there to answer, and the
-   * question is really about this session's own lifetime - which this side
-   * owns.
-   */
+  /** Main owns session lifetime because the worker may already be gone. */
   let disposed = false;
   let unsubscribeAuthUserId: (() => void) | null = null;
   let unsubscribeArtifactRecords: (() => void) | null = null;
@@ -2645,16 +2599,6 @@ export function createOpenEpicStore(
   }
 
   /**
-   * Publishes that arrived before the store existed.
-   *
-   * Unreachable today - the runtime projects nothing until `start()`, which
-   * runs last - but HELD rather than dropped, because dropping one would
-   * desynchronise the sinks from the store silently: a sink's own `read()`
-   * would carry a value no subscriber ever saw, and every later change gate
-   * would compare against it.
-   */
-
-  /**
    * Doc keys the projection currently calls `ready`, each with the ready
    * artifacts filed under it.
    *
@@ -2689,21 +2633,10 @@ export function createOpenEpicStore(
   }
 
   /**
-   * Release main's copy of any body whose room is no longer `ready`
-   * and rebind a resident lane body when its document GUID changes.
-   *
-   * Main holds the live docs; the worker holds the replicas they are copies
-   * of. When the worker destroys a replica - a reset after a fresh root
-   * snapshot, a room leaving `ready`, a viewer downgrade discarding unsent
-   * edits - main's copy becomes a document nothing will ever settle, and a
-   * re-acquire REVIVES it rather than materializing the new replica. That is
-   * how a discarded offline edit came back after a reconnect.
-   *
-   * Keyed on AVAILABILITY rather than on `bindingEpoch`, which was the obvious
-   * signal and the wrong one: the epoch advances on every room SEED
-   * (`epic-bodies-replica.ts:281`), so acting on it dropped every live body
-   * each time any room was seeded. A ready room's own GUID identifies a
-   * replacement without disturbing the siblings that still match.
+   * Release main's copy when its room leaves ready. After a reset or a
+   * viewer downgrade the worker can discard a replica. Reacquiring the old
+   * copy would revive discarded edits. Use readiness because bindingEpoch
+   * can advance on any seed and would drop unrelated resident bodies.
    *
    * Entries are forgotten WITHOUT a demote: there is nothing on the far side to
    * settle into, and a demote would sit pending on a `not-held`. What `forget`
@@ -2786,13 +2719,6 @@ export function createOpenEpicStore(
       /**
        * The two ways this wait ends without a body, both PUSHED rather than
        * noticed: the holder let go, or the session tore down.
-       *
-       * This used to be an `isReleased()` test inside the subscription below,
-       * which could only fire if some later store notification happened to
-       * arrive - and releasing drops the demand, which is exactly when no seed,
-       * and therefore no notification, ever comes. The doc on
-       * `ArtifactBodyResidentLease.resident` promised this rejection and it
-       * could not happen.
        */
       const abandon = (): void => {
         unsubscribe?.();
@@ -2879,12 +2805,8 @@ export function createOpenEpicStore(
         if (released) return;
         released = true;
         grantedRelease?.();
-        // SETTLED here, not noticed later. Releasing drops the demand, so the
-        // seed that would have woken the residency wait is exactly what is no
-        // longer coming - which made the documented "rejects when the holder
-        // releases before residency lands" unreachable for the one ordering it
-        // was written for: release AFTER an `awaiting-seed` grant. (Release
-        // BEFORE the grant resolves was already handled above.)
+        // Release removes demand. Settle now because an awaiting-seed grant
+        // may never receive another notification.
         abandonResidency?.();
       },
       resident,
@@ -2941,18 +2863,6 @@ export function createOpenEpicStore(
       : { ...patch, commentThreads: { byArtifactId } };
   }
 
-  /**
-   * The one write into zustand, and now the PROJECTION HANDLER's apply.
-   *
-   * `bindingEpoch` is translated here rather than published under its final
-   * name, because the translation IS the seam: the runtime reports that a live
-   * binding was invalidated, and only this side knows the consequence is a
-   * React remount.
-   *
-   * No batching here, and deliberately: the WORKER batches, publishing one
-   * coalesced slice per commit. Re-batching here would be a second window over
-   * an already-windowed stream.
-   */
   function reconcileBodyAuthority(
     patch: Partial<EpicRuntimeProjection>,
     current: OpenEpicState,
@@ -3018,12 +2928,9 @@ export function createOpenEpicStore(
       let value = before;
       if (revoked) value = "lost";
       else if (room.readOnlyByArtifactId?.[id] === true) {
-        if (
-          !(
-            before === "writable" &&
-            options.isDisplayedMovePending?.(id) === true
-          )
-        )
+        if (!(
+          before === "writable" && options.isDisplayedMovePending?.(id) === true
+        ))
           value = "lost";
       } else if (
         next.permissionRole !== null &&
@@ -3264,28 +3171,19 @@ export function createOpenEpicStore(
       pageAttachment.handle.notice(notice.frame);
   }
 
+  /**
+   * Map bindingEpoch to bindingVersion here because main owns React remounts.
+   * The worker already batches each commit. Another batch would add latency.
+   */
   function applyProjection(
     patch: Partial<Omit<EpicRuntimeProjection, "snapshotAppliedAt">>,
     revision: number,
   ): void {
     const api = storeApi;
     if (api === null) {
-      // UNREACHABLE, and thrown rather than assumed away.
-      //
-      // This had been a BUFFER, which was correct under the old topology: the
-      // runtime was constructed inside this store, so its construction-time
-      // publishes really could land before `create()` had assigned `storeApi`.
-      // After the relocation there is no such caller. `applyProjection` has
-      // exactly two: this file's own projection handler, which the CALLER
-      // wires only after `createOpenEpicStore` returns, and nothing else -
-      // and `storeApi` is assigned inside the zustand initializer, which
-      // `create()` runs synchronously long before that return.
-      //
-      // A buffer for a window with no writer is worse than nothing: it reads
-      // as evidence the state occurs, and its contents would sit in a drawer
-      // nobody flushes. If a future wiring re-creates a pre-attach caller,
-      // this fails AT that call site rather than silently swallowing the
-      // first projection of the session.
+      // The zustand initializer assigns storeApi synchronously before the
+      // caller attaches the projection handler. Fail here if that order ever
+      // changes because no one would drain a buffered first projection.
       throw new Error(
         "[open-epic] projection applied before the store attached",
       );
@@ -3365,22 +3263,7 @@ export function createOpenEpicStore(
     });
     // The outcome belongs to this projection even if a subscriber disposed
     // the handle while it was being published.
-    if (projected.writeCommands !== undefined) {
-      const previouslyExpired = new Set(
-        current.writeCommands
-          .filter((command) => isUnconfirmedWriteExpiry(command.resolution))
-          .map((command) => command.commandId),
-      );
-      if (
-        projected.writeCommands.some(
-          (command) =>
-            isUnconfirmedWriteExpiry(command.resolution) &&
-            !previouslyExpired.has(command.commandId),
-        )
-      ) {
-        toastIndeterminateHostWrite();
-      }
-    }
+    reportWriteCommandOutcomes(current.writeCommands, projected.writeCommands);
     // Zustand notifies synchronously and a subscriber may dispose this store
     // before setState returns. Its port has then released every holder.
     if (isDisposed()) return;
@@ -3394,6 +3277,36 @@ export function createOpenEpicStore(
     }
     reconcileProjectedBodyRooms(projected, current.accessLost);
     followLaneWrites(projected);
+  }
+
+  function reportWriteCommandOutcomes(
+    previous: OpenEpicState["writeCommands"],
+    next: OpenEpicState["writeCommands"] | undefined,
+  ): void {
+    if (next === undefined) return;
+    const previousById = new Map(
+      previous.map((command) => [command.commandId, command]),
+    );
+    for (const command of next) {
+      if (
+        command.intent.kind === "delete-artifact" &&
+        command.state === "committed" &&
+        previousById.get(command.commandId)?.state !== "committed"
+      ) {
+        Analytics.getInstance().track(AnalyticsEvent.ArtifactDeleted, null);
+      }
+    }
+    if (
+      next.some(
+        (command) =>
+          isUnconfirmedWriteExpiry(command.resolution) &&
+          !isUnconfirmedWriteExpiry(
+            previousById.get(command.commandId)?.resolution ?? null,
+          ),
+      )
+    ) {
+      toastIndeterminateHostWrite();
+    }
   }
 
   /** Brings this device's lane writes up to a projection that has landed. */
@@ -3573,28 +3486,13 @@ export function createOpenEpicStore(
     groups: readonly (readonly string[])[],
   ): void {
     for (const keys of groups) {
-      // No empty-group guard: `aliasGroupsOf` returns only groups of two or
-      // more, so destructuring types `first` as `string` and a `=== undefined`
-      // check is a condition with no overlap - which `no-unnecessary-condition`
-      // rejects. The bound lives at the producer, and this is the reader that
-      // depends on it.
+      // aliasGroupsOf guarantees at least two keys per group.
       const [first, ...rest] = keys;
       const representative: unknown = Reflect.get(patch, first);
       for (const key of rest) Reflect.set(patch, key, representative);
     }
   }
 
-  /**
-   * The relocated runtime, reached through the bridge.
-   *
-   * This store no longer CONSTRUCTS a runtime. The composition root moved into
-   * the worker (`install-epic-runtime-core.ts`), so what is left here is the
-   * binding the session provider spawned: `call` for the four ask-shaped
-   * members, `command` for the fifteen fire-and-forget ones, and the two
-   * lifetime members. Everything below that used to read `runtime.*`
-   * synchronously either became one of those, moved to the main-side body
-   * plane, or is answered from the projection.
-   */
   const runtime = options.runtime;
 
   /**
@@ -6484,11 +6382,6 @@ export function createOpenEpicStore(
     return answer?.seed ?? null;
   }
 
-  /**
-   * What the server says `docGuid`, the document it serves now, took in of the
-   * documents in `sessions`. Nothing when it does not say so in time, and then
-   * every held edit is placed again.
-   */
   const recordsHeldCounts = new Map<string, number>();
   const activeRecordsWaits = new Set<RecordsWait>();
 
@@ -7178,8 +7071,7 @@ export function createOpenEpicStore(
     // A lane-level transport refusal does NOT reach this caller as loss.
     // The worker first applies the update to its tier; that tier marks the
     // room dirty and either sends or queues the bytes, then answers `sent`
-    // because it accepted ownership. That is the lane-arm proof the old
-    // "next cycle regardless" comment was missing.
+    // because it accepted ownership.
     //
     // `dropped` is different: the worker held no replica, so main's live doc
     // is the only proven holder. A non-teardown handler rejection is the
@@ -7242,14 +7134,8 @@ export function createOpenEpicStore(
         // session closed".
         if (cause instanceof BridgeDisposedError) return;
         markBodyUpdateRefused(docKey, dispatchedGeneration);
-        // LOGGED, not rethrown. Rethrowing from inside a `.catch` returns a
-        // freshly rejected promise, and this chain is `void`ed - so the
-        // rethrow did not reach the console the comment above promised, it
-        // became an unhandled rejection. In this app it does not even
-        // surface: `vitest.config.ts` ignores them under test and a
-        // process-level handler swallows them at runtime. And because this
-        // fires on EVERY local Yjs update, one broken worker handler
-        // produced one per edit for as long as the person kept typing.
+        // Log the fault here. No caller is guaranteed to await each edit's
+        // dispatch, so rethrowing could leave an unhandled rejection per edit.
         reportBodyUpdateFailure(docKey, cause);
       })
       .finally(() => {
@@ -7583,8 +7469,6 @@ export function createOpenEpicStore(
     // re-materialize", and a second number beside the first is how one
     // silently becomes the other.
     lingerMs: ARTIFACT_BODY_LEASE_POLICY.cooldownMs,
-    // Same source as the linger, and the same reason: the hot docs are here
-    // now, so the ceiling on how many of them exist is here too.
     maxHotDocs: ARTIFACT_BODY_LEASE_POLICY.maxMaterialized,
     // The availability map says this body's room is ready and the runtime
     // still has no bytes for it. The retry stays armed - the next projection
@@ -7616,14 +7500,7 @@ export function createOpenEpicStore(
         /** The chats this person's own confirmed deletes named, as the worker's table keeps them. */
         const confirmedDeletedChatKeys = new Set<string>();
         const mainThreadOwnerChatWatermarks = new Map<string, number>();
-        let mainThreadEvictedByKey = new Map<
-          string,
-          {
-            readonly ownerUserId: string;
-            readonly chatId: string;
-            readonly rank: number;
-          }
-        >();
+        let mainThreadEvictedByKey = new Map<string, AdmittedChatEviction>();
         const syncAdmittedEvictedChatIds = (): void => {
           const next =
             mainThreadEvictedByKey.size === 0
@@ -7695,6 +7572,36 @@ export function createOpenEpicStore(
             (removedRank !== undefined && rank <= removedRank) ||
             (heldRank !== undefined && rank < heldRank)
           );
+        };
+        const takeRecordEvictions = (
+          rows: readonly (ChatRowIdentity & {
+            readonly evicted?: boolean | undefined;
+            readonly ownerEpoch: ChatRecordWatermark | null;
+          })[],
+        ): void => {
+          let changed = false;
+          for (const row of rows) {
+            if (row.evicted === undefined || row.ownerEpoch === null) continue;
+            const { ownerUserId, originHostId, chatId } = row;
+            const key = chatRecordKey(ownerUserId, originHostId, chatId);
+            const rank = chatRecordWatermarkRank(row.ownerEpoch);
+            if (
+              confirmedDeletedChatKeys.has(key) ||
+              isSupersededCopy(key, rank) ||
+              (evictionWatermarks.latestChatRank(ownerUserId, chatId) ?? rank) >
+                rank
+            ) {
+              continue;
+            }
+            if (row.evicted) {
+              const wasEvicted = mainThreadEvictedByKey.get(key)?.rank === rank;
+              mainThreadEvictedByKey.set(key, { ownerUserId, chatId, rank });
+              changed ||= !wasEvicted;
+            } else if (mainThreadEvictedByKey.delete(key)) {
+              changed = true;
+            }
+          }
+          if (changed) syncAdmittedEvictedChatIds();
         };
         const mainThreadRowsPatch = <
           TRow extends Pick<
@@ -7880,13 +7787,17 @@ export function createOpenEpicStore(
           const modes = chatRecordBatch(
             current.chatRecordInitialPermissionModes,
           );
+          let droppedEvictions = false;
           for (const { ownerUserId, originHostId, chatId } of ended) {
             const key = chatRecordKey(ownerUserId, originHostId, chatId);
             heads.write(key, undefined);
             starters.write(key, undefined);
             modes.write(key, undefined);
             mainThreadRowWatermarks.delete(key);
+            droppedEvictions =
+              mainThreadEvictedByKey.delete(key) || droppedEvictions;
           }
+          if (droppedEvictions) syncAdmittedEvictedChatIds();
           return {
             chatRecordHeads: heads.result(),
             chatRecordStarters: starters.result(),
@@ -7980,7 +7891,6 @@ export function createOpenEpicStore(
           chatRecordRefs: EMPTY_CHAT_RECORD_REFS,
           chatRecordInitialPermissionModes:
             EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
-          // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
@@ -8027,10 +7937,8 @@ export function createOpenEpicStore(
           wakeTransport: () => {
             // Ended covers BOTH exits: a disposed handle has nothing to wake,
             // and a detached one is frozen by contract ("takes no further
-            // input"). There is no dirty-session gate because there is
-            // nothing to trade: a
-            // wake keeps the replica, the queue and the snapshot exactly as
-            // they are, and only declines to sit out the backoff.
+            // input"). Waking reconnects the transport without replacing
+            // the replica or queue, so unsynced edits need no special gate.
             if (sessionEndedReason !== null) return;
             options.onWakeTransport();
           },
@@ -8056,19 +7964,25 @@ export function createOpenEpicStore(
            */
           enqueueWriteCommand: async (intent) => {
             const lane = beginLaneWrite(intent);
+            const deleteView = get().artifactDeleteView?.id;
+            const pressedIntent =
+              intent.kind === "delete-artifact" &&
+              intent.confirmedWitness === undefined &&
+              intent.artifactDeleteView === undefined &&
+              deleteView !== undefined
+                ? { ...intent, artifactDeleteView: deleteView }
+                : intent;
             if (lane === "refused") return null;
             try {
               const answer = await callOrNullOnTeardown(() =>
                 runtime.port.call(
                   "command/enqueue",
-                  { intent: lane?.intent ?? intent },
+                  { intent: lane?.intent ?? pressedIntent },
                   NO_TRANSFER,
                 ),
               );
-              // `null` is the queue's own REFUSAL, and a torn-down session is
-              // a refusal too - it minted no id and recorded nothing. Pre-flip
-              // this answered `null` for both; across the bridge the second
-              // arrives as a rejection, so it is mapped back.
+              // A refusal returns no command ID. Treat bridge teardown the
+              // same way because a pending call can lose its reply.
               const commandId =
                 answer?.outcome === "enqueued" ? answer.commandId : null;
               if (commandId === null) lane?.start.cancel();
@@ -8342,13 +8256,9 @@ export function createOpenEpicStore(
                 : Promise.resolve(record);
             const current = terminalCommand(get());
             if (current !== undefined) return finish(current);
-            // TOTAL, which it was not: this used to be a `resolve`-only
-            // promise, so every teardown route leaked it forever - the
-            // re-point's `replaceMounted`, the `isDirty`-only sibling gate,
-            // `retireIfDead`, and the retention path. `enqueueAndWait` never
-            // returned, and the sidebar's bulk delete awaits an `allSettled`
-            // whose `.finally` clears `deletePending`, so ONE unanswerable
-            // command disabled bulk delete for the life of the tab.
+            // Resolve, reject or follow a replacement when the session ends.
+            // A stranded wait would keep bulk delete from reaching the
+            // finally block that clears deletePending.
             if (sessionEndedReason !== null) {
               return (
                 commandWaiters.get(commandId)?.replacement ??
@@ -8420,12 +8330,7 @@ export function createOpenEpicStore(
           },
           applyChatRecordEvictions: (rows) => {
             writeStatePatch(
-              chatRecordEvictionsPatch(
-                get(),
-                rows,
-                evictionWatermarks,
-                "standalone",
-              ),
+              chatRecordEvictionsPatch(get(), rows, evictionWatermarks, null),
             );
           },
           applyChatRecordRefs: (
@@ -8455,10 +8360,34 @@ export function createOpenEpicStore(
             endMainThreadRevocations(rows, refsIssuedAtSeq);
             const coverage: string[] = [];
             const evictions: ChatRecordEvictionRow[] = [];
+            const evictionFence = { heldBack: false };
+            const retainedEvictions = new Map<string, AdmittedChatEviction>();
+            const keepEviction = (key: string): void => {
+              const held = mainThreadEvictedByKey.get(key);
+              if (held !== undefined) retainedEvictions.set(key, held);
+            };
             const metadata = mainThreadRowsPatch(current, rows, (row, key) => {
               refs.add(row, key);
-              if (row.evicted || current.evictedChatIds.has(row.chatId))
+              const { byKey } = current.chatRecordRefs;
+              const ref = Object.hasOwn(byKey, key) ? byKey[key] : undefined;
+              const changedAt =
+                ref !== undefined && ref.ownerEpoch === row.ownerEpoch
+                  ? (ref.evictionSeq ?? null)
+                  : null;
+              if (
+                changedAt !== null &&
+                refsIssuedAtSeq !== null &&
+                changedAt > refsIssuedAtSeq
+              ) {
+                evictionFence.heldBack ||=
+                  row.evicted !== mainThreadEvictedByKey.has(key);
+                keepEviction(key);
+              } else if (
+                row.evicted ||
+                current.evictedChatIds.has(row.chatId)
+              ) {
                 evictions.push(row);
+              }
               if (
                 isChatVisibleToUser(
                   row.origin,
@@ -8475,10 +8404,16 @@ export function createOpenEpicStore(
             });
             chatRecordListAnswerSequence.setState(snapshot.answerSequence);
             const { kept, ended } = snapshot;
+            const streamed = refs.streamedBesideList();
+            for (const row of [...kept, ...streamed]) {
+              keepEviction(
+                chatRecordKey(row.ownerUserId, row.originHostId, row.chatId),
+              );
+            }
             sendUnlistedRows({
               read: [],
               kept,
-              streamed: refs.streamedBesideList(),
+              streamed,
               ended,
             });
             sendChatRecords(rows, snapshot.issuedAtSeq);
@@ -8496,18 +8431,23 @@ export function createOpenEpicStore(
             );
             // One write, so the rows kept are never seen missing.
             const next = chatRecordRefsBesideList(listed, held, kept, ended);
+            const endedPatch = endedRowsPatch(ended);
+            for (const [key, entry] of retainedEvictions) {
+              if (mainThreadEvictedByKey.get(key) !== entry) {
+                retainedEvictions.delete(key);
+              }
+            }
             writeStatePatch({
-              ...endedRowsPatch(ended),
+              ...endedPatch,
               ...chatRecordEvictionsPatch(
                 applied,
-                applied.evictedChatIds === current.evictedChatIds
-                  ? evictions
-                  : rows,
+                evictions,
                 evictionWatermarks,
-                "already-admitted",
+                retainedEvictions,
               ),
               ...(next === held ? {} : { chatRecordRefs: next }),
             });
+            return !evictionFence.heldBack && streamed.length === 0;
           },
           applyChatRecordTouches: (patches) => {
             // No head plane to fold in, unlike the rows path above: a recency
@@ -8573,7 +8513,7 @@ export function createOpenEpicStore(
               isSupersededCopy(key, chatRecordWatermarkRank(ownerEpoch))
             );
           },
-          applyChatRowsReadById: (brought, ended) => {
+          applyChatRowsReadById: (brought, ended, outdated) => {
             const read = brought.filter((row) => !get().refusesChatRow(row));
             if (read.length === 0 && ended.length === 0) return;
             writeStatePatch(endedRowsPatch(ended));
@@ -8582,7 +8522,7 @@ export function createOpenEpicStore(
             writeStatePatch({
               ...mainThreadRowsPatch(current, read, null),
               chatRecordRefs: read.reduce(
-                (refs, { ownerEpoch, ...row }) =>
+                (refs, { ownerEpoch, evicted: _evicted, ...row }) =>
                   ownerEpoch === null
                     ? refs
                     : applyChatRecordRefUpsert(
@@ -8598,6 +8538,11 @@ export function createOpenEpicStore(
                 ),
               ),
             });
+            takeRecordEvictions(
+              outdated === undefined
+                ? read
+                : read.filter(({ chatId }) => !outdated.has(chatId)),
+            );
             sendUnlistedRows({ read, kept: [], streamed: [], ended });
           },
           applyConfirmedChatMutation: (mutation) => {
@@ -8651,7 +8596,9 @@ export function createOpenEpicStore(
               { kind: "upsert" }
             >["record"][] = [];
             const landRows = (): void => {
-              writeStatePatch(mainThreadRowsPatch(get(), rows.splice(0), null));
+              const arrived = rows.splice(0);
+              writeStatePatch(mainThreadRowsPatch(get(), arrived, null));
+              takeRecordEvictions(arrived);
             };
             for (const delta of deltas) {
               if (delta.kind === "upsert") {
@@ -8777,13 +8724,9 @@ export function createOpenEpicStore(
             for (const drain of bodyWriterDrains) drain();
             acknowledgedCommentDeletions.clear();
             endSession("disposed");
-            // BEFORE dropping the docs, and before the worker goes away: a
-            // linger is a bet that the user is coming back to this body, and
-            // at dispose that bet is already lost. Waiting it out would hold
-            // both sides' state for a full window after everything that could
-            // use it is gone - a sixty-second park wearing a UX feature's
-            // clothes. Ordering matters: `flushLingering` reads the docs it is
-            // settling, so it cannot run after `dropAll`.
+            // Flush before dropAll and worker disposal because demotion
+            // reads live docs. Cancel the timers now so they cannot fire
+            // against a disposed bridge.
             bodyLeases.flushLingering();
             namedBodies.discard("dispose", undefined);
             bodyDocs.dropAll();
@@ -8791,17 +8734,12 @@ export function createOpenEpicStore(
           },
 
           /**
-           * The eight metadata mutations, over `mutation/apply`.
+           * Metadata mutations over mutation/apply.
            *
            * Each narrows on its own literal `kind`, which is what lets the
            * answer be typed without an assertion - a generic dispatch over the
            * result union cannot be made to compile without one, at exactly the
            * point where a wrong-shaped answer would be bound to a kind.
-           *
-           * They became async because the replica is on another thread; every
-           * caller is a handler or a promise arm and none reads one during
-           * render, which was checked call site by call site before this
-           * landed.
            */
           beginRenameMutation: async (nodeId, nextTitle) => {
             // Marked BEFORE the stamp is sent: the worker republishes the
@@ -8911,12 +8849,8 @@ export function createOpenEpicStore(
             return docKey === null ? null : bodyDocs.awareness(docKey);
           },
           getArtifactBodyAvailability: (artifactId) =>
-            // Zero new payload: the runtime's own implementation was already a
-            // projection read - `sink.read().artifactRooms.stateByArtifactId[id]
-            // ?? "unavailable"` (`epic-bodies-replica.ts:411`). This is the same
-            // expression against the same slice, one layer up, so the value and
-            // its default are identical rather than merely equivalent. A retired
-            // room is ready there, and is not this document.
+            // A retired room can still read ready in the projection even
+            // though it belongs to a different document.
             servesRetiredRoom(artifactId)
               ? "unavailable"
               : (get().artifactRooms.stateByArtifactId[artifactId] ??
@@ -8944,10 +8878,7 @@ export function createOpenEpicStore(
             );
           },
           getArtifactBodyDocKey: (artifactId) => {
-            // The runtime's own rule, against projected inputs: the lanes arm
-            // keys the tier by artifact id, `@1` keys it by the artifact's
-            // ROOM. `artifactRoomId` is already projected (`types.ts:46`) with
-            // the same `length > 0` guard the doc read applies.
+            // Lanes use the artifact id. Otherwise require a nonempty room id.
             const state = get();
             if (state.installedArm === "lanes") return artifactId;
             if (!Object.hasOwn(state.artifacts.byId, artifactId)) return null;
@@ -8982,12 +8913,8 @@ export function createOpenEpicStore(
             // serve; the promise still carries the rejection to
             // `acquireResidentArtifactBodyLease`'s own callers.
             //
-            // A `BridgeCallError` or a `BridgeResponseMismatchError` is none of
-            // those - it is a real transport fault - and swallowing all of them
-            // alike made each one invisible. Same rule the lease bridge already
-            // applies to a body that answers byteless while its room reads
-            // ready: report it, because the failure it produces is a tile that
-            // never fills in, with nothing in any log.
+            // Report bridge faults separately from ordinary unavailability
+            // so a tile left empty by a transport failure has a diagnostic.
             lease.resident.catch((cause: unknown) => {
               if (cause instanceof ArtifactBodyUnavailableError) return;
               appLogger.warn("[epic] artifact body lease failed", {
@@ -9035,9 +8962,8 @@ export function createOpenEpicStore(
   // value in production and are not the same FACT: `options.userId` is the
   // identity persisted state is namespaced under, while the projector's
   // question is who is signed in right now - which is what the subscription
-  // below tracks. Pushing the option instead made a caller that namespaces by
-  // nothing (every test harness) start the worker with no viewer, and a null
-  // viewer hides nothing.
+  // below tracks. With a null viewer the document ownership filter
+  // cannot exclude other users' rows.
   runtime.currentUser(lastExternalViewer, externalViewerEpoch);
 
   // A record answered on the index lane reaches the writers' authority as a
@@ -9490,10 +9416,6 @@ export function createOpenEpicStore(
       },
     },
     projection: {
-      // A cheap envelope check, which the contract explicitly allows: both
-      // ends ship in one bundle graph, so this distinguishes a slice from a
-      // FOREIGN payload rather than re-validating a shape the compiler
-      // already agreed on.
       accept: (value) => (isProjectionPatch(value) ? value : null),
       apply: (value, revision) => {
         if (disposed) return;

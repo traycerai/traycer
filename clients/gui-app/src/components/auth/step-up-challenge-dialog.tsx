@@ -35,7 +35,6 @@ function dialogTitle(request: StepUpPromptRequest): string {
     : "Verify session sign-out";
 }
 
-/** What signing out everywhere does besides, or null. */
 function stopsSandboxesLine(
   request: StepUpPromptRequest,
   mayStopSandboxes: boolean,
@@ -170,7 +169,6 @@ function StepUpChallengeDialogActive(props: {
     submittedCode.read,
     submittedCode.clear,
   );
-  // Opens `sending`: the mount effect below sends the first code.
   const [challenge, setChallenge] = useState<ChallengeStatus>("sending");
   const [error, setError] = useState<string | null>(null);
   const challengeSent = challenge === "sent";

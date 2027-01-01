@@ -48,9 +48,6 @@ const mocks = vi.hoisted(() => {
   const resolvedWorkspace: {
     current: { readonly folders: readonly ResolvedFolder[] };
   } = { current: { folders: [] } };
-  // The bound host, movable. `HostClient.bind()` rebinds IN PLACE, so a swap
-  // moves what the client reports without moving the client - which is exactly
-  // the shape the rows arm has to notice.
   const activeHostId = { current: "host-home" };
   return {
     request,
@@ -93,8 +90,7 @@ const SUMMARY: WorktreeWorkspaceSummaryV15 = {
   presence: "present",
 };
 
-// ONE object for the lifetime of the suite, as in production: `bind()` mutates
-// the client rather than replacing it, so its identity is not a host signal.
+// Keep the same client object when the host id changes.
 const hostClient: MockHostClient = {
   getActiveHost: () => ({
     hostId: mocks.activeHostId.current,
@@ -313,13 +309,8 @@ describe("stacked rows refresh-on-mount", () => {
   });
 
   it("forces again for a host swapped underneath the same mount", async () => {
-    // A swap the surface never unmounts for: the user picks a different host
-    // while the launcher stays open. `bind()` rebinds in place, so neither the
-    // client object nor the folder list moves - the ONLY thing that moves is
-    // the bound host id. A latch keyed off the client would still be holding
-    // the previous host's key here and skip the new host entirely, leaving
-    // these rows rendering the old machine's branch labels with no Refresh
-    // button to correct them.
+    // Only the bound host id changes. A latch keyed by client identity would
+    // skip the new host and leave stale branch labels with no Refresh button.
     const { rerenderFresh } = renderControls("stacked");
     await waitFor(() => {
       expect(forcedRefreshCalls().length).toBe(1);

@@ -284,7 +284,6 @@ function firstPanel(
   return null;
 }
 
-/** The rail panel under the pointer, read off the region the tile names. */
 function pointedPanelId(target: EventTarget): RailPanelId | null {
   if (!(target instanceof Element)) return null;
   const named = target
@@ -337,11 +336,6 @@ function samplePanelDefinition(panelId: RailPanelId): LeftPanelDefinition {
   };
 }
 
-/**
- * Each panel's sample Body. The sample task has workers, which Bots lists,
- * artifacts, pull requests and comments; every other panel draws the
- * sidebar's own empty state for it.
- */
 const SAMPLE_PANEL_BODIES: Readonly<Record<RailPanelId, () => ReactNode>> = {
   bots: SampleAgentsBody,
   artifacts: SampleArtifactsBody,
@@ -541,7 +535,6 @@ function SampleTreeItem(props: {
   );
 }
 
-/** A Body for a panel the sample task has no rows for. */
 function sampleEmptyBody(panelId: RailPanelId): () => ReactNode {
   const definition = getLeftPanelDefinition(panelId);
   return function SamplePanelEmptyBody(): ReactNode {

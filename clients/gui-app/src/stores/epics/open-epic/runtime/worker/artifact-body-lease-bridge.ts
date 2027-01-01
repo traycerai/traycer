@@ -86,14 +86,9 @@ export interface HotBodyBudget {
   /**
    * A body doc just became resident. `bytes` is its ENCODED size.
    *
-   * `markDemoting` / `clearDemoting` used to sit here, to stop an eviction
-   * chooser picking a doc whose demote was already under way. They are gone
-   * because that chooser does not exist: the book never invents an LRU - it
-   * calls the TIER's walk - and post-flip the tier is cold-only while the
-   * main-side hot set is exactly this bridge's `entries`, each of them leased
-   * or already demoting. `demotingGeneration` on the entry already prevents
-   * the double post and the stale ack, so the pair was a second copy of that
-   * state with no reader.
+   * Main tracks hot docs while leased, lingering or awaiting a reply.
+   * The tier manages cold docs.
+   * `demotingGeneration` guards against duplicate posts and stale replies.
    */
   chargeHot(docKey: string, bytes: number): void;
   /**
@@ -112,10 +107,8 @@ export interface HotBodyBudget {
  *
  * `"awaiting-seed"` deliberately echoes `LeaseGrant`'s member of the same name
  * in the runtime, because it is the same fact one layer out: the demand is
- * held and it is the demand that makes the seed arrive. That member existed
- * before the relocation and the bridge's two-outcome answer is what lost it -
- * on the lane arm the lease IS the subscribe, so "no bytes yet" was answered by
- * releasing, which closed the subscription that would have produced them.
+ * held. Releasing the last demand before the bytes arrive can close the
+ * subscription that would supply the seed.
  *
  * A holder must release an `"awaiting-seed"` grant exactly as it releases a
  * `"granted"` one. That is why both carry `docKey` and `release` and why a
@@ -142,9 +135,7 @@ export type ArtifactBodyGrant =
  * exists for. (Not unbounded: `enforceHotCap` runs on every install and caps
  * the hot population at `maxHotDocs`. Bounded is not the same as one.)
  *
- * Decided by whoever releases LAST, which is sound because an earlier return
- * from `entry.leases > 0` means no other holder is left - an editor still
- * holding the same body keeps it hot regardless of who else lets go.
+ * The last release decides retention. Any remaining lease keeps the doc hot.
  */
 export type ArtifactBodyRetention = "linger" | "immediate";
 
@@ -267,12 +258,7 @@ interface BodyEntry {
    * The LINGER: this doc's last lease is gone, but the doc is still live and
    * will stay live until this fires.
    *
-   * The hot doc's linger lives HERE because the hot doc lives here. Pre-flip
-   * the tier ran it, because the tier owned the hot doc; ownership moved to
-   * main, and the linger is part of that object's lifetime, so it moved with
-   * it. The tier's remaining cooldown governs its own COLD copy - a different
-   * object with its own memory story. One linger per object, each at its
-   * owner.
+   * Main owns the hot doc's timer. The tier times its cold copy separately.
    *
    * It covers BOTH lifecycles, which is what keeps it one timer rather than
    * two: at expiry the entry posts whichever of demote/release its identity
@@ -392,19 +378,14 @@ export function createArtifactBodyLeaseBridge(options: {
   /**
    * How long a doc stays live after its last lease.
    *
-   * Passed in from `ARTIFACT_BODY_LEASE_POLICY.cooldownMs` - the SAME value the
-   * tier's cooldown used - rather than restated here. The UX property is
-   * preserved at its original magnitude; a second number beside the first is
-   * how one silently becomes the other.
+   * Use `ARTIFACT_BODY_LEASE_POLICY.cooldownMs` to match the tier's cooldown.
    */
   readonly lingerMs: number;
   /**
    * The BACKSTOP ceiling on hot docs - not the reclaim mechanism, which is the
    * linger.
    *
-   * It moved here for the same reason the linger did: it bounds how many HOT
-   * docs can exist, and the hot docs are main's now. The tier's own copy of
-   * this cap governs its cold entries, which is a different population.
+   * Main limits hot docs separately from the tier's materialized replicas.
    *
    * A pinned (still-leased) doc is never evicted, so this can legitimately be
    * exceeded by editors genuinely in use - the tier says the same, and treats
@@ -490,14 +471,8 @@ export function createArtifactBodyLeaseBridge(options: {
   const vacatedReleaseRetries = new Map<string, RuntimeTimer>();
   let leaseSeq = 0;
 
-  // EVERY `const` this factory closes over belongs in the block above, before
-  // the `return`, and not beside the function that reads it. Function
-  // declarations hoist and these do not, so a `const` declared after the
-  // returned object literal is in its temporal dead zone for the entire life
-  // of the bridge - the factory returns before the declaration ever runs. It
-  // does not fail at construction; it throws a `ReferenceError` out of the
-  // first release that consults it. The two maps above were written next to
-  // their readers first, and that is how this was found.
+  // Initialize captured constants before returning. Unlike function
+  // declarations, later initializers never run and first use would throw.
 
   /**
    * Follow a key move, if this key was one. Identity for every other key.
@@ -580,22 +555,16 @@ export function createArtifactBodyLeaseBridge(options: {
     // instead, which is a different operation rather than a weaker demote.
     const docGuid = entry.docGuid;
     if (docGuid === null) {
-      // FORWARD-ONLY: it does not SETTLE, and for a long time this line read
-      // that as "nothing happens", which leaked every `@1` body on both sides
-      // - main's live `Y.Doc` and the worker's retained hold, for the life of
-      // the session.
-      //
+      // Forward-only bodies still require an acknowledged release to free
+      // the main doc and the worker's hold.
       // Settling returns BYTES and needs an identity to name what it is
       // returning them to. Releasing returns MEMORY and needs no identity at
       // all. A body has exactly one of the two lifecycles, decided by whether
       // its seed stated an identity; this is the other one, not a degenerate
       // case of the demote above.
       //
-      // No ack to wait for, so the entry is retired here rather than in a
-      // handler: there is no answer that could refuse, and nothing is at risk
-      // because no bytes are being handed over. The worker's release is
-      // idempotent for exactly the resend case the demote path needs an ack
-      // for.
+      // Wait for acceptance before retiring the entry. A remote collaborator
+      // can pin the room, so a refused release must be retried.
       //
       // NO BYTES are stranded by this arm, and that much is verified: on `@1`
       // main's copy is a relay MIRROR - every local edit is posted through
@@ -603,22 +572,10 @@ export function createArtifactBodyLeaseBridge(options: {
       // and the post, and `postMessage` FIFO puts all of them ahead of this
       // release. By the time this runs the tier already holds what main held.
       //
-      // But that answers the wrong half of the question, and this comment
-      // said so too confidently before the tests corrected it. Bytes are not
-      // the only reason a room must stay hot: a REMOTE COLLABORATOR pins it
-      // too, and unlike the demote path - where the tier can answer `pinned` -
-      // a release has no refusal channel, so nothing here can be told. A `@1`
-      // room with a peer present is therefore released while the tier still
-      // considers it pinned.
-      //
-      // KNOWN GAP, deliberately left visible rather than papered over: closing
-      // it means giving the release an answer (which makes it a call) or
-      // giving main the pin state another way, and that is a contract change
-      // rather than a fix to make in passing.
-      // CAPTURED, and compared for equality below - the demote path's fence,
-      // which this one only looked like it had. `demotingGeneration` is set on
-      // every release post and cleared on every ack, so a non-null test answers
-      // "some release is in flight", not "THIS release is". Release, re-acquire
+      // Compare the reply with the captured generation, as for demotion.
+      // A refusal leaves the generation pending for retry. A new release
+      // after re-acquisition sets a new generation, so a non-null check
+      // alone could accept a stale reply. Release, re-acquire
       // and release again before the first reply lands - consecutive hot-cap
       // evictions with a slow worker round trip will do it - and the first
       // reply finds the field repopulated by the SECOND lifecycle, passes, and
@@ -655,16 +612,9 @@ export function createArtifactBodyLeaseBridge(options: {
           // never a settled ack, so dropping here would drop a body the worker
           // may still hold.
           //
-          // But PENDING IS NOT PROGRESS, and the comment this replaces assumed
-          // it was: "the worker went away" is only one of the ways this
-          // rejects. `serve()` turns a worker-handler fault into an error
-          // reply, and a malformed reply fails parsing - both surface as a
-          // rejected call on a worker that is still very much alive, so no
-          // respawn happens and `resendUnacknowledgedDemotes` never runs. The
-          // entry would then sit with `demotingGeneration` set forever, which
-          // `enforceHotCap` reads as "already on its way out": excluded from
-          // the hot population it counts AND skipped as an eviction victim, so
-          // the charge is held by a doc nothing will ever retry.
+          // Handler faults and malformed replies also reject on live workers.
+          // Respawn cannot rescue those. The cap skips pending entries both
+          // when counting hot docs and when picking victims.
           //
           // Re-arming is the retry. It is safe for the died-mid-release case
           // too: the two mechanisms compose rather than compete - a respawn
@@ -756,18 +706,9 @@ export function createArtifactBodyLeaseBridge(options: {
           // happen is dropping it without a settled ack - and a rejection is
           // never a settled ack. Only whether to RETRY is discriminated below.
           //
-          // "The worker went away" is NOT the only way this rejects, which is
-          // what the previous version of this comment assumed when it left the
-          // recovery entirely to `resendUnacknowledgedDemotes`. That resend
-          // runs after a worker REPLACEMENT; a handler fault comes back as an
-          // error reply and a bad reply fails parsing, both on a live worker
-          // that is never replaced. The entry then keeps `demotingGeneration`
-          // set with nothing scheduled, and `enforceHotCap` treats that as
-          // already-leaving - it is neither counted in the hot population nor
-          // eligible as a victim - so the charge is held indefinitely.
-          //
-          // So arm the linger and let the retry come from there. See the
-          // release arm above for why the two recovery paths compose.
+          // A live worker can reject on handler faults or malformed replies.
+          // Retry through linger because respawn is not guaranteed and the
+          // cap skips pending entries. See the release arm for resend order.
           //
           // A rejection handler rather than a trailing `.catch`: a `.catch`
           // would also swallow a throw from the success arm above, where
@@ -782,28 +723,6 @@ export function createArtifactBodyLeaseBridge(options: {
       );
   }
 
-  /**
-   * The round trip, run ONCE per outstanding acquire however many holders
-   * coalesced onto it.
-   *
-   * It reads `inFlight`'s count at the moment the answer lands and installs
-   * that many leases in one step, then clears the record - so the transfer
-   * from "counted while in flight" to "counted on the entry" happens with no
-   * suspension point between the read and the install, and a release landing
-   * either side of it finds the count in exactly one place.
-   *
-   * Two edge cases, both decided here rather than left to a caller:
-   *
-   *   - EVERY HOLDER RELEASES WHILE THIS IS OUTSTANDING cannot happen, and it
-   *     is worth saying why rather than guarding for it: a holder has no
-   *     release closure until its own `acquire` promise resolves, and that
-   *     resolution is this function returning. There is no window in which a
-   *     holder both exists and can let go, so no zombie entry can be installed
-   *     for holders that have all left.
-   *   - A FAILED MATERIALIZE clears the record before rejecting, so every
-   *     coalesced holder's promise rejects and the NEXT acquire starts a fresh
-   *     call rather than awaiting a promise that will never resolve again.
-   */
   function requestBody(artifactId: string, sourceDocGuid: string | null) {
     const request = () =>
       options.bridge.call(
@@ -817,6 +736,13 @@ export function createArtifactBodyLeaseBridge(options: {
       : barrier.then(request);
   }
 
+  /**
+   * First acquires share one request. Two cases:
+   * (a) Transfer all waiting holders to the entry without yielding. None
+   *     can release before its own acquire resolves.
+   * (b) Clear a failed request before rejecting all holders so the next
+   *     acquire starts fresh.
+   */
   async function resolveAcquire(artifactId: string): Promise<InFlightOutcome> {
     const answer = await requestBody(artifactId, null).catch(
       (error: unknown) => {
@@ -836,20 +762,15 @@ export function createArtifactBodyLeaseBridge(options: {
     // release cannot land halfway through the transfer and decrement a count
     // that is about to be replaced.
     //
-    // The record is always there: the first statement of this function is an
-    // `await`, which suspends unconditionally, so the caller's `inFlight.set`
-    // has run by the time control reaches this line. The `1` is what a lone
-    // uncounted holder would need if a future edit ever put a synchronous
-    // return above that await - correct rather than clever, not a live case.
+    // Awaiting the answer gives the caller time to register `inFlight`.
+    // A lone holder needs one lease if no count is available.
     const acquire = inFlight.get(artifactId);
     const holders = acquire?.holders ?? 1;
     inFlight.delete(artifactId);
     if (answer.docKey !== artifactId || answer.update === null) {
       acquire?.retireDemotedBody?.();
     }
-    // THE DISCRIMINATOR, split. These two nulls used to be read as one
-    // meaning and they are two:
-    //
+    // Distinguish an absent body from retained demand:
     //   `docKey === null`               NOT HELD  - no body for this artifact
     //                                              on the installed arm, and
     //                                              the worker released.
@@ -857,9 +778,7 @@ export function createArtifactBodyLeaseBridge(options: {
     //                                              demand and bytes will exist
     //                                              later.
     //
-    // Collapsing them is the defect: on the lane arm the awaiting case is
-    // every cold open, and answering `unavailable` there left the tile with no
-    // release to hold and no reason to ask again.
+    // A cold lane open needs its release handle while awaiting the seed.
     if (answer.docKey === null) {
       return { kind: "unavailable", reason: `no body for ${artifactId}` };
     }
@@ -896,17 +815,8 @@ export function createArtifactBodyLeaseBridge(options: {
     }
     // A granted answer with no identity is FORWARD-ONLY, not unavailable.
     //
-    // This branch used to refuse, reasoning that a body which cannot be
-    // demoted would be "installed and stranded". That reasoning holds for the
-    // lanes arm, where every body states an identity - and it makes the `@1`
-    // arm unserviceable, because `@1` states none BY DESIGN and its bodies
-    // were never settled back even before the relocation: `settleColdState`
-    // already refuses without a recorded guid, so the demote path has always
-    // been unreachable there.
-    //
-    // Stranded is therefore `@1`'s normal state, not a hazard this side
-    // introduces. Refusing here would mean no `@1` body ever reaches an
-    // editor, which is the whole arm going dark.
+    // Without a guid the body uses release instead of cold settlement.
+    // Editors still need the relay mirror.
     return installAcquiredBody(
       {
         docKey,
@@ -995,11 +905,8 @@ export function createArtifactBodyLeaseBridge(options: {
       // COALESCED, and counted SYNCHRONOUSLY. A second acquire arriving while
       // the first one's `body/materialize` is still outstanding joins it here
       // rather than issuing its own, and - the load-bearing half - it is
-      // counted NOW, before any answer exists. Counting a holder only when its
-      // own answer resolves: four acquires were outstanding
-      // together, the first answer installed a hold of one, and that holder's
-      // release took the count to zero and posted `body/release` while three
-      // holders were still waiting.
+      // counted before the answer. Otherwise the first release could drop
+      // the worker's demand while other holders are still waiting.
       const outstanding = inFlight.get(artifactId);
       if (outstanding !== undefined) {
         outstanding.holders += 1;
@@ -1046,23 +953,13 @@ export function createArtifactBodyLeaseBridge(options: {
       if (entry === undefined) return;
       cancelLinger(entry);
       entries.delete(docKey);
-      // WHAT HAPPENS TO THE HOLD, which this method used to leave to nobody.
-      //
       // The main-side doc is gone - the caller drops it - but the worker's
       // demand for this body is NOT: `heldLeases` is released only by an
       // accepted settle or a `body/release`, and a room leaving `ready`
       // (`tier.invalidate`) discards the replica while keeping the lease, so
-      // the next snapshot re-materializes it. Deleting the entry and posting
-      // nothing therefore stranded that demand twice over:
-      //
-      //   - STILL HELD: the mounted editor's `release` closure found no entry
-      //     and returned, so the worker kept the demand (on the lane arm, the
-      //     subscription) after the tile unmounted - and nothing here asked
-      //     for the body again when its room came back, because
-      //     `retryAwaitingBodies` only walks `awaiting`. The tile sat on
-      //     "Reconnecting to this document…" until it was remounted.
-      //   - LINGERING (no holder left): nothing would ever post for it again,
-      //     so the demand stayed for the session.
+      // the next snapshot re-materializes it. Only awaiting entries get
+      // readiness retries. Dropping the entry alone would strand both
+      // mounted editors and the worker's demand, even after unmount.
       //
       // A held body therefore goes back to AWAITING with its lease count
       // whole, which is exactly the state a cold open is in: the demand is
@@ -1090,9 +987,8 @@ export function createArtifactBodyLeaseBridge(options: {
       options.budget.settleCold(docKey, 0);
     },
     flushLingering(): void {
-      // Snapshot first: `postLifecycleEnd` mutates `entries` for the
-      // forward-only arm (it retires the entry inline, having no ack to wait
-      // for), and mutating a Map mid-iteration skips entries.
+      // Snapshot lingering entries before posting either lifecycle call.
+      // Both release and demote wait for acknowledgement before retirement.
       const lingering: [string, BodyEntry][] = [];
       for (const pair of entries) {
         if (pair[1].lingerTimer !== null) lingering.push(pair);
@@ -1237,32 +1133,20 @@ export function createArtifactBodyLeaseBridge(options: {
         // have claimed the same key. Only this attempt's holder may install.
         if (stillAwaiting !== held) return;
         stillAwaiting.retrying = false;
-        // THE RETURNED KEY, not the captured one, and re-keyed BEFORE either
-        // outcome is handled rather than only on the granted one. On the `@1`
-        // arm a doc key is the ROOM id, and the legacy root projection can
-        // reassign this artifact to a different room while its
-        // materialization is awaiting a seed - so the answer can name a room
-        // this retry did not ask about. Installing under the captured key
-        // left `getArtifactFragment` reading the new key and finding nothing,
-        // so the mounted editor stayed blank, while the worker kept the new
-        // room's demand, observer and subscription alive behind an accounting
-        // entry nothing would ever release.
+        // If a retry returns a different key, move the demand before
+        // installing the body. Keeping the old key could leave the editor
+        // blank and the worker holding an untracked subscription.
         //
         // The reassignment does not wait for the new room to have bytes. A
         // non-null `docKey` beside `update: null` is the AWAITING answer, and
         // that answer's whole contract is that THE DEMAND IS RETAINED - under
-        // the key it just named. Handling the move only where bytes arrived
-        // left exactly the same leak on the byteless path: the entry stayed
-        // under the old key with no redirect, readiness kept targeting the
-        // old room, and the release posted `body/release` for a key the
-        // worker no longer held anything under.
+        // the key it just named. Redirect even without bytes so readiness
+        // and release reach the new room.
         const grantedKey = answer.docKey;
         const moved = grantedKey !== null && grantedKey !== docKey;
         const activeKey = moved ? grantedKey : docKey;
-        // NOT named `held`: that is this function's own parameter, captured
-        // when the retry was started, and this is the entry as it stands now
-        // - re-read after the await and possibly merged into another by the
-        // move above.
+        // Use the entry returned by the move. It may merge the captured
+        // holder into an existing entry at the new key.
         const activeAwaiting = moved
           ? adoptMovedAwaiting(docKey, grantedKey, stillAwaiting)
           : stillAwaiting;
@@ -1317,14 +1201,8 @@ export function createArtifactBodyLeaseBridge(options: {
           awaiting.set(activeKey, activeAwaiting);
         }
       },
-      // The rejection arm, which this call was the only one in this module
-      // without. The other three detached bridge calls here already take the
-      // two-argument form; this one took a fulfillment-only `.then`, so a
-      // worker-handler fault or a disposed bridge left `retrying` latched
-      // TRUE forever. Every later ready/seed push then took the
-      // `held.retrying` branch and set `retryRequested` for an in-flight call
-      // that no longer existed, and the mounted artifact awaited for the life
-      // of the session — a permanently blank tile from one transient failure.
+      // A handler fault or disposed bridge must unlatch the retry. Otherwise
+      // later seed pushes would wait forever on a call that already failed.
       () => {
         const stillAwaiting = awaiting.get(docKey);
         if (stillAwaiting !== held) return;
@@ -1364,11 +1242,8 @@ export function createArtifactBodyLeaseBridge(options: {
       awaiting.set(docKey, {
         artifactId,
         // `holders`, not 1. Every acquire that coalesced onto this one answer
-        // is a holder that owes a release, and starting at 1 is precisely the
-        // finding-11 under-count: the first release then took the entry to
-        // zero and posted `body/release`, dropping the worker's single demand -
-        // and on the lane arm that demand IS the subscription - while the other
-        // holders were still waiting to be told they had one.
+        // requires a release. Starting at one lets the first release end
+        // the shared subscription while other holders still need it.
         leases: holders,
         retrying: false,
         retryRequested: false,
@@ -1382,10 +1257,7 @@ export function createArtifactBodyLeaseBridge(options: {
    * Install a materialized body and record it as resident.
    *
    * Shared by the first `acquire` and by the retry that resolves an awaiting
-   * hold, because they differ only in the lease count they start at. Written as
-   * one function rather than two similar blocks: the pair that drifted here
-   * before was the revive, and the cost of that drift was a document dropped
-   * under a live grant.
+   * hold. Keep lease counts intact so a release cannot drop a live grant.
    */
   function installGranted(input: {
     readonly docKey: string;
@@ -1538,14 +1410,8 @@ export function createArtifactBodyLeaseBridge(options: {
    * The refusal is real rather than defensive: the last awaiting holder can
    * unmount AFTER the worker has materialized the room into a PINNED state - a
    * collaborator being present is enough - and `body/release` then honestly
-   * answers `{ released: false, reason: "pinned" }`. Reading that as done left
-   * the worker holding the body demand, its observer and its subscription for
-   * the rest of the session, for a body no tile is using and nothing would ask
-   * about again.
-   *
-   * The resident path already had this shape - a refused release re-arms the
-   * linger and looks again next window - so this is that same answer on the
-   * one arm that was missing it, not a new policy.
+   * answers `{ released: false, reason: "pinned" }`. Retry next window or
+   * the worker could retain the demand, observer and subscription indefinitely.
    */
   function postAwaitingRelease(docKey: string): void {
     void options.bridge.call("body/release", { docKey }, NO_TRANSFER).then(
@@ -1562,24 +1428,10 @@ export function createArtifactBodyLeaseBridge(options: {
         armAwaitingReleaseRetry(docKey);
       },
       (error: unknown) => {
-        // A REJECTION IS NOT A TEARDOWN, and reading it as one is the mistake
-        // `postDemote`'s rejection arm already recorded one screen up: "the
-        // worker went away" is only one of the ways this rejects. `serve()`
-        // turns a worker-handler fault into an error reply and a malformed
-        // reply fails parsing, and both surface as a rejected call on a worker
-        // that is still very much alive - so no respawn happens, and this side
-        // is the only thing that will ever ask again.
-        //
-        // The first version of this arm swallowed, on the reasoning that
-        // nothing here holds a doc so nothing can be stranded. That answered
-        // the wrong half: bytes are not what an awaiting release reclaims. The
-        // WORKER's body demand, its observer and its room subscription are,
-        // and those are held on the far side whatever this side is holding.
-        //
-        // One rejection is still terminal, and it is the one this round's
-        // fix made reachable: a DISPOSED bridge rejects every call
-        // immediately, so re-arming on it spins for the life of the tab
-        // while retaining the closed epic's state. See `worthAskingAgain`.
+        // Handler faults and malformed replies can leave a live worker
+        // holding demand, an observer and a subscription without a main doc.
+        // Retry unless the bridge is disposed. It would reject immediately
+        // and a retry loop would retain the closed task.
         if (!worthAskingAgain(error)) return;
         armAwaitingReleaseRetry(docKey);
       },

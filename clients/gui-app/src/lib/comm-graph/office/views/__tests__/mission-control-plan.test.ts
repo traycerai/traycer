@@ -1,9 +1,5 @@
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
-/**
- * Mission control plan: amphitheatre packing, growth, hosts, and the shared
- * layout invariants at the scales the fit estimates are quoted at.
- */
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
@@ -14,7 +10,6 @@ import {
   rasterizeSpriteMap,
 } from "@/lib/comm-graph/office/office-pixel-art";
 import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
-import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
   OFFICE_SIGN_FONT_PX,
@@ -91,11 +86,8 @@ const EMPTY_ACTIVITY: ReadonlyMap<string, number> = new Map();
 
 /**
  * Measured from `planMissionControl` on triage seed 1; not estimates.
- *
- * Re-measured for the medbay's two rows: the hall is two rows taller than it was
- * before it had a ward, so every fit the HEIGHT binds moved. The 309-agent
- * narrow fit is unchanged because width binds there, which is the check that
- * these are measurements and not three numbers nudged until green.
+ * The medbay adds two rows to the hall, changing height-limited fits.
+ * Width limits the 309-agent narrow fit.
  */
 const PINNED_FIT = {
   agents309: {
@@ -110,7 +102,6 @@ const PINNED_FIT = {
 
 interface Planned {
   readonly input: OfficePlanInput;
-  readonly partition: OfficePopulation;
   readonly layout: OfficeLayout;
 }
 
@@ -247,7 +238,6 @@ function consoleIndexOf(seatId: string): number | null {
   const prefix = "-/0/hall/";
   if (!seatId.startsWith(prefix)) return null;
   const raw = seatId.slice(prefix.length);
-  if (raw === "podium") return null;
   const index = Number.parseInt(raw, 10);
   if (!Number.isFinite(index)) return null;
   return index;
@@ -433,7 +423,6 @@ function planOffice(args: {
   readonly needsCapacity: ReadonlyArray<string>;
   readonly viewport: OfficeSize;
   readonly previousLayout: OfficeLayout | null;
-  readonly previousPartition: OfficePopulation | null;
 }): Planned {
   const partition = shownOfficePopulation({
     agents: args.agents,
@@ -453,7 +442,6 @@ function planOffice(args: {
   };
   return {
     input,
-    partition,
     layout: MISSION_CONTROL_VIEW.plan(input),
   };
 }
@@ -466,7 +454,6 @@ function planFresh(epic: OfficeTestEpic, viewport: OfficeSize): Planned {
     needsCapacity: EMPTY_NEEDS,
     viewport,
     previousLayout: null,
-    previousPartition: null,
   });
 }
 
@@ -484,7 +471,6 @@ function growPlan(request: {
     needsCapacity: request.arrivals,
     viewport: request.viewport,
     previousLayout: request.previous.layout,
-    previousPartition: request.previous.partition,
   });
 }
 
@@ -860,9 +846,6 @@ describe("planMissionControl", () => {
     // while seats keep the agent host the colour bands are drawn from.
     expect(floor.hostId).toBeNull();
 
-    // The plaques naming each host are gone - a simplification, not a bug -
-    // but the attribution they named is still carried on the seats/bands
-    // below, which is what the rest of this case still proves.
     expect(layout.signs.some((sign) => sign.kind === "host")).toBe(false);
 
     const consoleHostIds = new Set<string>();
@@ -870,9 +853,6 @@ describe("planMissionControl", () => {
       expect(seat.floorIndex).toBe(0);
       // Hosted seats keep the agent host; the floor does not. Unassigned
       // general reserves may be hostless, matching the mixed floor.
-      if (seat.hostId !== null) {
-        expect(seat.hostId).not.toBe(floor.hostId);
-      }
       if (seat.kind !== "console") continue;
       if (seat.hostId === null) continue;
       consoleHostIds.add(seat.hostId);
@@ -2001,24 +1981,9 @@ describe("mission-control cold-review findings", () => {
 });
 
 /**
- * Finding M3, amphitheatre half: a lead's plate used to be
- * `widthTiles: 1` at a single tile beside the lead's console, drawn at a
- * fixed face and centred on that one tile - so a twelve-character
- * `team-26-lead` reached several consoles either side and the next opaque
- * plate painted over it (`TEAM-3-LE│TEAM-4-LE…`, the live screenshot's own
- * `team-3-lead` vs `team-4-lead` pair). The fix (`tierRunAt` in
- * `mission-control-plan.ts`) hands each lead plate the team's own
- * contiguous run of consoles on its tier and declares `rungs: "name"`, so
- * `officeSignsToDraw` walks `officePlateRungs`'s ladder - the same ladder
- * the oblique views' pod plates already use - and drops the plate rather
- * than drawing it over the run next door.
- *
- * Case 1 pins the general property - no two resolved plates on one tier's
- * row overlap, and every plate stays inside its own run - on the
- * 309-agent triage population the live finding came from. Case 2 walks the
- * ladder itself on a synthetic tier of two-seat teams. The last case guards
- * the fix against leaking into the HQ board, the Lounge area sign and the
- * host signs, which this case does not touch.
+ * Lead plates use the name ladder within the team's contiguous tier run.
+ * Drop a plate if no rung fits, or it can cover a neighbouring console.
+ * HQ and Lounge signs have separate sizing rules.
  */
 describe("mission control plates: fixup 5 - plates fit their own arc segment and never overlap", () => {
   /**
@@ -2339,30 +2304,16 @@ describe("mission control plates: fixup 5 - plates fit their own arc segment and
     expect(area.tile.col).toBeGreaterThan(board.tile.col + board.widthTiles);
     expect(area.rungs).toBeUndefined();
 
-    // The bottom-left host name plaques are gone (a simplification) - host
-    // attribution is still carried on the seats and bands, never on a sign.
+    // Seats and colour bands carry host attribution.
     expect(layout.signs.some((sign) => sign.kind === "host")).toBe(false);
   });
 });
 
 /**
- * ONE HALL FOR EVERY HOST, and two things that
- * assumed otherwise.
- *
- * This view is the only one whose single storey serves the whole epic, and every
- * seat and room on it carries `hostId: null` because no host owns them. Two
- * separate pieces of code read that `null` as a host rather than as an absence:
- *
- * - the seat book's pool filtered every candidate on `seat.hostId !==
- *   owner.hostId`, so an agent at an attributed console could never be given a
- *   bed or a gallery chair - only unattributed agents could use the rooms, which
- *   is why the triage fixtures never caught it;
- * - and the plates were a flat two tiles, so the ward's counter had 51 pixels of
- *   a frontage that spans up to sixteen tiles.
- *
- * The fix for the first is the ORDER of the rule rather than the rule: a civic
- * want reads its own storey before its building, so the hall's seats serve
- * whoever is standing in the hall.
+ * Consoles keep host attribution, but all hosts share the hall's beds and
+ * gallery seats. Civic requests must check the storey before matching the
+ * building host or only unattributed agents could use those seats.
+ * Size the ward counter to the room frontage, which can span 16 tiles.
  */
 describe("mission-control cold review: one hall for every host", () => {
   const HOST_A = "host-a";

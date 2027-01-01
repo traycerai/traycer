@@ -63,8 +63,7 @@ export interface XtermHostControls {
  *
  * Each engine belongs to one tab instance. Two tab instances of the same host
  * session hold two separate engines, each driven by its own stream client, so
- * `sessionId` here is only retained for perf-mark correlation, not as the cache
- * key.
+ * the cache key is the tab instance ID.
  */
 export interface XtermHostEntry {
   readonly sessionId: string;
@@ -123,9 +122,7 @@ const PLAIN_TERMINAL_DISPOSE_DELAY_MS = 0;
  * canvases are disposed. Long enough to survive a tab switch, a pane split, the
  * StrictMode double mount and the reparent flows this registry already defers
  * ENGINE disposal for; short enough that the GPU memory is gone before a user
- * notices. A tunable starting value - it lives beside
- * {@link PLAIN_TERMINAL_DISPOSE_DELAY_MS} because it is the same kind of knob:
- * a grace on a teardown that a fast remount is expected to cancel.
+ * notices.
  */
 export const XTERM_CANVAS_DISPOSE_DELAY_MS = 5_000;
 
@@ -252,17 +249,9 @@ export function createXtermRendererController(
     // renderer and removes the addon's `<canvas>` layers from the container,
     // which is what actually releases their backing surfaces.
     //
-    // DEFERRED (the plan's second tier): that DOM renderer is LIVE, not idle.
-    // xterm pauses rendering on IntersectionObserver geometry only, and a
-    // retained terminal keeps its box under `visibility:hidden`, so a hidden
-    // session that is still streaming keeps running `DomRenderer.renderRows`
-    // and rebuilding each dirty row's spans. Concealing or detaching the inner
-    // xterm surface would pause it, but that trades a measured problem for an
-    // unmeasured one: un-pausing is asynchronous, so the restore would land a
-    // frame after `present()` installs the canvas renderer, exactly where the
-    // first-frame correctness this change already owes a browser check is
-    // weakest. Measure the hidden-stream CPU/heap first (a streaming shell
-    // hidden for a minute), then decide.
+    // visibility:hidden preserves geometry, so the DOM renderer still
+    // rebuilds dirty rows on hidden streams. Detaching it would make
+    // resume asynchronous and risk missing the first frame on restore.
     live.dispose();
   };
 
@@ -326,12 +315,11 @@ let followerInstalled = false;
 /**
  * Evict any kept-alive engine whose tab instance has left the
  * `TerminalSessionRegistry`. Live sessions keep their engine cached across
- * unmount (`releaseXtermHost(..., true)`) for the registry's release-linger
- * window - so the engine's true owner is the session handle, and this follower is what
+ * unmount with `keepAlive` during the registry's release grace period.
+ * The session handle owns the engine, so this follower
  * finally disposes the engine when the registry evicts that handle (session
- * exit, linger expiry, or a forced release). Only exited sessions release
- * their engine eagerly. The registry keys handles by `instanceId` too, so the
- * membership sets line up.
+ * exit, linger expiry, or a forced release). The registry also keys handles
+ * by `instanceId`, so the membership sets line up.
  */
 function installFollowerOnce(): void {
   if (followerInstalled) return;
@@ -380,9 +368,9 @@ export function acquireXtermHost(
  * session is still live" signal (a running terminal):
  * true keeps the engine cached for the next host so scrollback and cursor
  * state survive a split / tab-switch / reopen, with the follower disposing it
- * once the session registry evicts the matching handle; false (exited
- * sessions) disposes it now - the matching session handle is being torn down
- * too, so the next open rebuilds both and replays a fresh host snapshot.
+ * once the session registry evicts the matching handle. For an exited
+ * session the last release schedules disposal after the remount grace
+ * period. A later open can rebuild from a fresh host snapshot.
  *
  * `presented` is the releasing host's own answer to "am I still counting as a
  * presented mount?". Dropping it here settles the engine's renderer count in
@@ -484,10 +472,8 @@ export function rekeyXtermHost(
  * Revive the warm handle a CLOSED tab of this session left behind by
  * rekeying it (and its kept-alive xterm engine) to this tab's fresh instance
  * id. Closing a terminal tab keeps a running session's handle - and its live
- * `terminal.subscribe` stream - warm precisely so reopening reattaches
- * instantly, but a reopened tab mints a NEW instance id, so without adoption
- * the warm handle was unreachable forever: the reopen built a SECOND
- * subscription while the old one lingered as a zombie host-side subscriber.
+ * `terminal.subscribe` stream - warm. A reopened tab has a new instance
+ * ID, so adopt the handle to avoid a second subscription.
  * Adoption only touches lease-free entries, so a still-open second view of
  * the session (split) is never stolen.
  *

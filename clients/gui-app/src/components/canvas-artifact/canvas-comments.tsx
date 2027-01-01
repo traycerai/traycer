@@ -167,13 +167,10 @@ export function CanvasCommentAction(
 }
 
 /**
- * The board's text, or the text it last had while a newer one loads. A first
- * comment on an element writes the element's id into the board's file, and
- * the file is read again once the host reports it; until then the pins keep
- * drawing from the text they had. They are measured on the live frame, which
- * still has every element they mark, so they stay where they are instead of
- * vanishing for the reload. Only text read under the same authority
- * (`canvasSourceAuthority`) is kept.
+ * The first comment on an element can write its ID into the board file.
+ * Once the host reports the change and while the file
+ * reloads, keep the previous text so pins measured on the live frame
+ * stay visible. Never reuse text across a change of canvasSourceAuthority.
  */
 function useLastBoardText(
   text: string | null,
@@ -504,7 +501,6 @@ export function CanvasCommentPointPins(props: {
     readonly y: number;
     readonly zoom: number;
   };
-  /** The page's drawn items, by id. */
   readonly notes: ReadonlyMap<string, PlacedNote>;
   /** The page's boards, by path. */
   readonly boards: ReadonlyMap<string, PlacedBoard>;

@@ -259,7 +259,7 @@ describe("EnvironmentSelectedProfileLimits", () => {
       profileRowsById: rowsById,
     });
 
-    expect(screen.getByTestId("embedded-limits-prof-1")).toBeTruthy();
+    screen.getByTestId("embedded-limits-prof-1");
     expect(screen.queryByTestId("embedded-limits-prof-2")).toBeNull();
     expect(screen.queryByText(/Studio uses:/)).toBeNull();
     expect(reads.cards).toEqual([
@@ -289,7 +289,7 @@ describe("EnvironmentSelectedProfileLimits", () => {
     );
 
     expect(screen.queryByTestId("embedded-limits-prof-1")).toBeNull();
-    expect(screen.getByTestId("embedded-limits-prof-2")).toBeTruthy();
+    screen.getByTestId("embedded-limits-prof-2");
     expect(reads.cards.at(-1)).toEqual({
       embedded: true,
       profileId: "prof-2",
@@ -394,9 +394,7 @@ describe("EnvironmentSelectedProfileLimits", () => {
       </ConfigurationSourceContext.Provider>,
     );
 
-    expect(
-      screen.getByText("Couldn't read this host's providers."),
-    ).toBeTruthy();
+    screen.getByText("Couldn't read this host's providers.");
     expect(reads.cards).toEqual([]);
   });
 
@@ -467,7 +465,7 @@ describe("EnvironmentSelectedProfileLimits", () => {
       </ConfigurationSourceContext.Provider>,
     );
 
-    expect(screen.getByText("Can't reach Studio from here.")).toBeTruthy();
+    screen.getByText("Can't reach Studio from here.");
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(reads.cards).toEqual([]);
   });
@@ -500,7 +498,7 @@ describe("EnvironmentSelectedProfileLimits", () => {
       </ConfigurationSourceContext.Provider>,
     );
 
-    expect(screen.getByText("Can't reach Studio from here.")).toBeTruthy();
+    screen.getByText("Can't reach Studio from here.");
     const retry = screen.getByRole("button", { name: "Retry" });
     expect(retry).toHaveProperty("disabled", false);
     expect(reads.cards).toEqual([]);
@@ -571,9 +569,7 @@ describe("EnvironmentSelectedProfileLimits", () => {
       </ConfigurationSourceContext.Provider>,
     );
 
-    expect(
-      screen.getByText(/Rate limits need a host running Acme\./),
-    ).toBeTruthy();
+    screen.getByText(/Rate limits need a host running Acme\./);
     expect(reads.cards).toEqual([]);
   });
 });

@@ -307,12 +307,8 @@ function untouched(draft: LandingDraftTab): boolean {
 }
 
 /**
- * The only way a draft is made a new task, a draft just opened as well: only
- * while it is untouched, so a draft that already holds the person's work,
- * restored or resumed, is never turned into a fresh new task. A draft just
- * minted holds nothing and passes. Marks in one write, with the account
- * signed in and the composer's host now. A draft that is not marked is left
- * exactly as it is.
+ * When navigation claims a draft, leave any resumed work intact.
+ * Capture the signed-in account and composer host in the same write.
  */
 function markUntouchedDraft(draftId: string): void {
   const draft = useLandingDraftStore

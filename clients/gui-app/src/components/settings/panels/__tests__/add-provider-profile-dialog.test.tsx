@@ -191,10 +191,8 @@ describe("<AddProfileWaitingStep />", () => {
     }
   });
 
-  // Retitled: the absence of a device code used to BE the reason this did not
-  // auto-open, and that was the proxy that gave Kimi two consent tabs. The
-  // reason is now stated directly - Claude's CLI opens the browser itself - and
-  // `userCode` stays null only because Claude has no device code to show.
+  // Opening another tab when the CLI already opens one duplicates consent. A
+  // missing device code alone cannot tell us who opens the browser.
   it("does not auto-open on a local host when the child opens its own browser", () => {
     const onOpenExternalLink = vi.fn();
     render(

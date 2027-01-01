@@ -634,10 +634,8 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
   });
 
-  // GUARD, not a red test: it passes before and after the fix. Cancelling
-  // must only ever retire the end correction's own command; a wrong fix that
-  // cancels unconditionally would also kill a newer command (here standing in
-  // for a navigation) that replaced it.
+  // Cancellation must retire only the end correction's own command.
+  // A newer navigation may already have replaced it.
   it("guard: a wheel does not cancel a newer command that replaced the end correction", async () => {
     const { node, listRef, result } = mountHeldFollowing();
 
@@ -1948,18 +1946,6 @@ describe("useChatTimelineFollowLatch", () => {
   // point stale: the clamp's own relocation of the view then reads as
   // partial progress toward the end, and the real travel afterwards falls
   // short of what the stale, unabsorbed lift point demands.
-  //
-  // 1. A following reader at the end {1000, 1500, 500} drags to 900 and
-  //    lifts, unreported: departs, and the lift records momentum - target
-  //    content end 1500, lift point 900.
-  // 2. The viewport grows to 700 and the content to 1800, unobserved: the
-  //    browser clamps the view 900 -> 800 (`min(900, 1500-700)`).
-  // 3. First read at the clamp's own landing, {800, 1800, 700}: travelled
-  //    nowhere yet either way - the clamp relocated the lift point itself
-  //    (correct) or did not (mutant), and 800 is not past either reading of
-  //    it.
-  // 4. The fling continues to 850, no further growth: past the absorbed
-  //    lift point (800) - arrives. Past the stale one (900) - does not.
   describe("a lifted finger's momentum travelling across an unobserved viewport clamp", () => {
     function liftedWithMomentum() {
       const node = shim.makeNode({
@@ -2161,6 +2147,28 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
   });
 
+  it("accepts an instant key already at the content end under list padding", () => {
+    const node = shim.makeNode({
+      scrollTop: 490,
+      scrollHeight: 1100,
+      clientHeight: 500,
+    });
+    const onFollowIntentChange = vi.fn();
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(makeFakeListRef(node), false, true, {
+        ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+        onFollowIntentChange,
+      }),
+    );
+    result.current.noteReaderKeyAtEnd(500);
+    expect(onFollowIntentChange).not.toHaveBeenCalled();
+    shim.setGeometry(node, { scrollTop: 500 });
+    result.current.noteReaderKeyAtEnd(undefined);
+    expect(onFollowIntentChange).not.toHaveBeenCalled();
+    result.current.noteReaderKeyAtEnd(500);
+    expect(onFollowIntentChange.mock.calls).toEqual([[true]]);
+  });
+
   it("does not grant keyboard follow for a collapsed viewport", () => {
     const node = shim.makeNode({
       scrollTop: 1000,
@@ -2174,14 +2182,14 @@ describe("useChatTimelineFollowLatch", () => {
         onFollowIntentChange,
       }),
     );
-    result.current.noteReaderKeyAtEnd();
+    result.current.noteReaderKeyAtEnd(undefined);
     expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
     shim.setGeometry(node, {
       scrollTop: 500,
       scrollHeight: 1000,
       clientHeight: 500,
     });
-    result.current.noteReaderKeyAtEnd();
+    result.current.noteReaderKeyAtEnd(undefined);
     expect(onFollowIntentChange).toHaveBeenCalledWith(true);
   });
 
@@ -2770,8 +2778,6 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
-    // Absorbed and nothing grew: there is no departure to read, and the
-    // reader is still following.
     it("a wheel the end absorbed, with no growth, neither departs nor writes", () => {
       const { node, listRef, onFollowIntentChange } = followingAtStrictBottom();
 
@@ -3226,8 +3232,6 @@ describe("useChatTimelineFollowLatch", () => {
       expect(node.scrollTop).toBe(END - NOTCH_PX);
     });
 
-    // Control: a held reader the turn's end finds away from the strict
-    // bottom has nothing to follow into.
     it("control: a held reader away from the strict bottom stays detached when the turn ends", () => {
       const { node, onFollowIntentChange, result } = clampedOntoNewEnd();
       shim.setGeometry(node, { scrollTop: END - NOTCH_PX });
@@ -3239,8 +3243,6 @@ describe("useChatTimelineFollowLatch", () => {
   });
 
   describe("wheels sharing one arm across the turn's end", () => {
-    /** A following reader at the strict bottom with a wheel up already
-     *  dispatched; the turn runs. */
     function followingWithTurn() {
       const node = shim.makeNode({
         scrollTop: 1000,
@@ -3974,8 +3976,7 @@ describe("useChatTimelineFollowLatch", () => {
     place(body, { offset: 1000, height: 0 });
     const imageLayout = place(image, { offset: 1000, height: 300 });
     const paragraphLayout = place(paragraph, { offset: 1300, height: 200 });
-    // Not data rows: the list's end inset and a footer. Their tops move with
-    // any growth above them, a tail append included.
+    // The end inset and footer are outside the data rows.
     for (const [offset, height] of [
       [1500, 40],
       [1540, 60],
@@ -5495,11 +5496,8 @@ describe("useChatTimelineFollowLatch", () => {
       };
     }
 
-    // The nested scroller at its top owned the gesture and never moved the
-    // transcript, though its wheels went on past the growth (a trackpad's
-    // momentum): its `scrollend` ends the wait for a report and the arm its
-    // later wheels left, so the turn's rest follows them, and the tail's next
-    // growth with them.
+    // The nested scroller at its top owns the gesture. Trackpad momentum
+    // continues past the growth without moving the transcript.
     it("the turn's rest does not follow without proof after nested scrolling ends", () => {
       const { node, nested, listRef, onFollowIntentChange, result } =
         followingWithNestedScroller();
@@ -7200,15 +7198,6 @@ describe("useChatTimelineFollowLatch", () => {
   // its own delta, rather than snapping it onto the announcement's own `to`
   // (which would assert the view's whole offset as already accounted for
   // and swallow the earlier unobserved clamp).
-  //
-  // 1. Last read: {scrollTop: 70, scrollHeight: 90, clientHeight: 20} - end
-  //    70, a following reader at the end, touch step armed at 70.
-  // 2. The viewport grows to clientHeight: 30, unobserved - new end 60, so
-  //    the browser clamps the view 70 -> 60. Nothing has seen this yet.
-  // 3. The pad reset announces a range move {from: 60, fromEnd: 60, to: 40,
-  //    cause: "range"}; delta -20.
-  // 4. The tail regrows to scrollHeight: 80 before the first read.
-  // 5. The read: live is {scrollTop: 40, scrollHeight: 80, clientHeight: 30}.
   it("absorbs an unobserved viewport clamp that an announced range move's delta carries past it, observed by a native scroll report", () => {
     const node = shim.makeNode({
       scrollTop: 70,
@@ -7395,11 +7384,8 @@ describe("useChatTimelineFollowLatch", () => {
   // Armless: a mid-bounce read {scrollTop: 1100, scrollHeight: 1500,
   // clientHeight: 500} (end 1000, 100px into the rubber band) is itself
   // `restingScrollTop`-clamped to 1000 for the ledger, same as the settle's
-  // own resting value, so this shape cannot tell the guarded code from the
-  // unguarded code apart through the ledger alone - verified: mutating the
-  // guard away produces the identical `[]` here. It is still worth keeping
-  // as the "nothing happens" sanity case the resting-finger version below
-  // is contrasted against.
+  // own resting value. The ledger alone cannot distinguish whether
+  // the guard ran.
   it("is unmoved by an armless iOS bounce settling with no viewport change, observed by a native scroll report", () => {
     const node = shim.makeNode({
       scrollTop: 1100,
@@ -7453,16 +7439,12 @@ describe("useChatTimelineFollowLatch", () => {
   // `restingScrollTop`-clamped), so a 15px mid-bounce overscroll survives
   // into it untouched. With the guard present, nothing absorbs the bounce,
   // and a clean settle at the true end (1000) sits 15px from that raw step -
-  // read, correctly or not, as the finger having moved. That reading is an
-  // existing property of resting-finger handling through a bounce with no
-  // absorber at all, so it is what main does too, and this PR must not
-  // change it. Without the guard, the same arithmetic that would predict a
+  // read as finger movement. Without the guard, the arithmetic for a
   // viewport-growth clamp also predicts this settle's offset exactly (both
   // reduce to `min(rawOverscrolledStep, trueEnd)` when `clientHeight` is
   // unchanged), so the absorber wrongly fires and carries the step to
   // exactly where the settle landed - erasing the 15px and reading the
-  // bounce as weightless. Main and the fix must agree (both depart); only
-  // the mutant disagrees (no departure, and the correction it then runs).
+  // bounce as weightless.
   it("departs a resting finger through an iOS bounce settling with no viewport change, observed by a native scroll report", () => {
     const node = shim.makeNode({
       scrollTop: 1015,
@@ -7678,15 +7660,10 @@ describe("useChatTimelineFollowLatch", () => {
     expect(listRef.scrollToEnd).not.toHaveBeenCalled();
   });
 
-  // TLA+ modeling found that `gestureScrollLanded`'s old two-half predicate
-  // (up from the carried offset AND farther from the end) missed a real drag
-  // when an end pad the press began inside drops mid-press: the end's own
-  // drop shrinks "distance from end" out from under the reader, so a later
-  // drag that moves the view up could still read as closer to the (now
-  // nearer) end than the press was, and "farther from the end" never held.
-  // PR #3048 fixed the helper to require only "up from the carried
-  // offset" once the view is off the strict bottom, with the distance half
-  // applying only on the strict bottom. Regression test for that fix.
+  // Dropping the end pad during a press can bring the end closer even
+  // when the reader drags up. Off the strict bottom, moving up from the
+  // carried offset suffices. At the strict bottom, `gestureScrollLanded`
+  // also requires increased distance from the end.
   it("departs a following reader whose drag moves up but lands closer to an end a mid-press pad drop shrank", () => {
     // Starts at the strict bottom (matching `initialScrollAtEnd`) so mount's
     // own `followEndIfPermitted()` call is a no-op; the pad is opened below,
@@ -7848,7 +7825,6 @@ describe("useChatTimelineFollowLatch", () => {
     expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
   });
 
-  // Invariant of the press change, not a re-test of #3048's wheel behaviour:
   // `notePressView`'s `direction === "indeterminate"` guard keeps the press
   // rule off a wheel's `away-from-end` arm. That one call site is where the
   // guard lives - `pressArmReferenceAfter` takes a gesture arm and does not
@@ -8161,6 +8137,34 @@ describe("useChatTimelineFollowLatch", () => {
       node.dispatchEvent(new WheelEvent("wheel", { deltaY: 180 }));
       return { node, listRef, onFollowIntentChange, result };
     }
+
+    it.each([
+      ["key", 999, true],
+      ["key", 998, false],
+      ["wheel", 999, false],
+    ] as const)(
+      "judges a %s landing at %i with fractional row movement",
+      (input, top, follows) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountDetachedReader();
+        if (input === "key") {
+          result.current.noteReaderGesture({
+            direction: "toward-end",
+            stepPx: top - node.scrollTop,
+            keyEndScrollTop: 1000,
+            freezeInFlightScroll: true,
+            publishesReaderPosition: true,
+          });
+        }
+        listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 0.25);
+        // Growth below the tracked row makes the original end the only proof.
+        shim.setGeometry(node, { scrollTop: top, scrollHeight: 1550 });
+        fireNativeScroll(node);
+        expect(onFollowIntentChange.mock.calls).toEqual(
+          follows ? [[true]] : [],
+        );
+      },
+    );
 
     // Rows above the reader remeasure by 300px: the list moves the last row
     // and the reader down with them, so the end the wheel headed for is now
@@ -8499,11 +8503,8 @@ describe("useChatTimelineFollowLatch", () => {
       const { node, listRef, onFollowIntentChange, result } =
         mountDetachedReader();
 
-      // The viewport grows from 500 to 800: the end the wheel recorded
-      // (1500 - clientHeight) comes down from 1000 to exactly 700, meeting
-      // the view with nothing to scroll. The tail then grows past it, to
-      // 1900 - far from the *live* end (1900-800=1100), but the candidate's
-      // target stayed at the wheel's own 1500.
+      // Viewport growth puts the wheel's target at 1500 - 800 = 700,
+      // right at the view. Tail growth puts the live end at 1900 - 800 = 1100.
       shim.setGeometry(node, { clientHeight: 800, scrollHeight: 1900 });
 
       expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
@@ -8515,16 +8516,9 @@ describe("useChatTimelineFollowLatch", () => {
     });
   });
 
-  // Three refusals of the maintenance-read arrival,
-  // plus a fourth case. A stale-generation refusal is not
-  // listed here: every call that bumps `readerGestureGenerationRef` also
-  // replaces or nulls `readerEndCandidateRef` in the same act
-  // (`noteReaderGesture`, `handleTouchStart`), so a candidate whose own
-  // generation mismatches the current one never actually sits in the ref to
-  // be read - the check is real belt-and-suspenders, but nothing in this
-  // hook's own call graph can arm it independently of the candidate already
-  // being null. Verified, not forced: a dedicated witness for it would be a
-  // knife-edge fixture asserting a path this hook cannot reach on its own.
+  // `noteReaderGesture` and `handleTouchStart` replace or clear
+  // `readerEndCandidateRef` when they advance the gesture generation,
+  // so a stale candidate cannot be set up independently.
   describe("a toward-end reader's end arrival a maintenance read sees, refused", () => {
     function mountDetachedReader(
       isCorrectionSuppressed: (() => boolean) | undefined,
@@ -8970,6 +8964,69 @@ describe("useChatTimelineFollowLatch", () => {
     // React render at all.
     fireResizeObservers();
     expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+  });
+
+  function mountForOnePixelGrowth(): {
+    readonly node: HTMLDivElement;
+    readonly listRef: FakeListRef;
+    readonly result: { readonly current: ChatTimelineFollowLatch };
+  } {
+    const node = shim.makeNode({
+      scrollTop: 900,
+      scrollHeight: 1400,
+      clientHeight: 500,
+    });
+    const listRef = makeFakeListRef(node);
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(
+        listRef,
+        true,
+        true,
+        DEFAULT_FOLLOW_LATCH_OPTIONS,
+      ),
+    );
+    fireNativeScroll(node);
+    return { node, listRef, result };
+  }
+
+  it("follows one more pixel as an end correction settles but leaves a reader's one-pixel scroll alone", () => {
+    const { node, result } = mountForOnePixelGrowth();
+
+    shim.setGeometry(node, { scrollHeight: 1500 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1000);
+    shim.setGeometry(node, { scrollHeight: 1501 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1001);
+    fireNativeScroll(node);
+
+    shim.setGeometry(node, { scrollTop: 1000 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1000);
+  });
+
+  it("tolerates one pixel of growth after a list adjustment alone", () => {
+    const { node, result } = mountForOnePixelGrowth();
+    fireListAdjust(node, { scrollTop: 1000, scrollHeight: 1500 });
+    expect(node.scrollTop).toBe(1000);
+
+    shim.setGeometry(node, { scrollHeight: 1501 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1000);
+  });
+
+  it("tolerates one pixel of growth after an end correction has finished", async () => {
+    const { node, listRef, result } = mountForOnePixelGrowth();
+    shim.setGeometry(node, { scrollHeight: 1500 });
+    result.current.followEndIfPermitted();
+    fireNativeScroll(node);
+    expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    await listRef.scrollToEnd.mock.results[0]?.value;
+    expect(node.scrollTop).toBe(1000);
+
+    shim.setGeometry(node, { scrollHeight: 1501 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1000);
   });
 
   it("confirms permission at the strict edge and follows on every real maintain trigger", () => {
@@ -11099,8 +11156,7 @@ describe("useChatTimelineFollowLatch", () => {
           freezeInFlightScroll: true,
           publishesReaderPosition: true,
         });
-        // A toward-end intent with 400px of room: replaces the press's arm,
-        // exactly as on main - the press gets no special treatment here.
+        // With 400px of room the toward-end intent replaces the press's arm.
         result.current.noteReaderGesture({
           direction: "toward-end",
           freezeInFlightScroll: true,

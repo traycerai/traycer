@@ -1,7 +1,3 @@
-/**
- * Help-oriented commands. Uses a ReactCommandSource so it can close
- * over `runnerHost` for commands that open external links.
- */
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { isSettingsSectionVisible } from "@/lib/settings-sections";

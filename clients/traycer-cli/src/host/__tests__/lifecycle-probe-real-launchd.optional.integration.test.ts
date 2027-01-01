@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { randomUUID } from "node:crypto";
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -23,23 +24,6 @@ import type { CliInvocation } from "../../service/cli-binary";
 import type { ServiceLabel } from "../../service/label";
 
 /*
- * T6-owned real-launchd scaffolding for the macOS annex §4 cases the
- * execution log moved here: M8 (fallback label provision + bootstrap +
- * attempt-scoped readiness marker), M9 (spawn-probe fast decline with
- * producer-side attestation), M10 (logout/login I5 simulation), and M3's
- * live-wedge arm.
- *
- * M9's core claim — producer-side attestation (`attestLaunchdSupervisorPid`)
- * validates a real supervisor pid against a real scoped launchd job, and a
- * label/pid mismatch is rejected — IS exercised for real below; this is the
- * one piece of the four annex cases with an already-landed, safely-testable
- * production function (see T6's "production contracts now present" message).
- * M3-live remains wired-but-unrun: a real CDHash-invalidating registration is
- * not safely constructible (M3-live specifically never should be:
- * see the inline note below). Every scenario feature-detects its own
- * precondition and returns early rather than failing on a gap outside this
- * suite's job to fix.
- *
  * Isolation rules (annex §4.1), unchanged from the existing M1-M12 suite:
  * scoped labels (`ai.traycer.host.test.<pid>.<runId>[...]`), scoped temp
  * dirs, macOS-only, manual/opt-in (never default PR CI).
@@ -47,24 +31,8 @@ import type { ServiceLabel } from "../../service/label";
 
 const ENABLED = process.env.TRAYCER_RUN_REAL_SUPERVISOR_MACOS === "1";
 
-/**
- * `not-internal-checkout` used to be **computed and dropped**.
- *
- * `layer0Availability()` returned it, `assertRealLaunchdReady` pushed a problem
- * only for `kind === "broken"`, and a repo-wide grep for the string found
- * exactly two hits: the type declaration and the return statement. So on an OSS
- * checkout — the only repository that runs the workflow owning these rows — the
- * readiness gate passed and the Layer-0 rows ran against a module that is not
- * there, failing on a 20 s deadline with no diagnostic naming the cause.
- *
- * Now the value is read in two places and neither is silent:
- *
- * - the rows that need it **skip visibly**, with a banner saying so;
- * - a job that declares `TRAYCER_REQUIRE_LAYER0=1` — the internal monorepo's
- *   `real-supervisor-internal.yml`, where `traycer-host/` exists — **fails**
- *   instead, because there the absence is a broken checkout, not a fact of
- *   the repository.
- */
+// If the Layer-0 module is missing, OSS visibly skips the affected tests.
+// Internal jobs set TRAYCER_REQUIRE_LAYER0=1 to fail preflight instead.
 const LAYER0 = layer0Availability();
 const LAYER0_MISSING = LAYER0.kind === "not-internal-checkout";
 const REQUIRE_LAYER0 = process.env.TRAYCER_REQUIRE_LAYER0 === "1";
@@ -238,8 +206,7 @@ describe.skipIf(!ENABLED)(
         join(tmpdir(), "launchd-home-registering-"),
       );
       const marker = join(registeringHome, "host-used-registering-home");
-      const originalHome = process.env.HOME;
-      process.env.HOME = registeringHome;
+      const restoreHome = useHome(registeringHome);
       let plistText = "";
 
       try {
@@ -295,8 +262,7 @@ describe.skipIf(!ENABLED)(
           },
         );
       } finally {
-        if (originalHome === undefined) delete process.env.HOME;
-        else process.env.HOME = originalHome;
+        restoreHome();
         await rm(registeringHome, { recursive: true, force: true });
       }
     }, 30_000);
@@ -340,16 +306,6 @@ describe.skipIf(!ENABLED)(
       LAYER0_INCUMBENT_BUDGET_MS + PROBE_MARKER_BUDGET_MS + ROW_MARGIN_MS,
     );
 
-    /*
-     * The `--layer0-status-fd` contract, end to end.
-     *
-     * Both halves of this contract were verified against their own mock and
-     * never against each other: the host side proved "absent flag is a hard
-     * no-op" with a synthetic fd, and the supervisor side proved "the flag is
-     * passed exactly when the pipe is opened" with a synthetic host. Two sides
-     * each correct about their own idea of the other is the classic way a
-     * contract fails, and this one is a blocker fix.
-     */
     it.skipIf(LAYER0_MISSING)(
       "layer0-status-fd (needs the internal checkout): a host launched WITHOUT the flag writes nothing, even when fd 3 is a Node IPC channel",
       async () => {
@@ -374,10 +330,7 @@ describe.skipIf(!ENABLED)(
      * (`layer0Availability` reports `broken` otherwise, and the M9 rows load
      * that addon directly), so the producer acquires the lock on a fresh
      * temporary data directory and the frame it writes is the `acquired` one.
-     * This row used to assert the `degraded` / `addon-load-failed` frame,
-     * which held only while the runner had no addon; once the repository's
-     * setup built it, the row failed on the correct frame. The degraded frame
-     * is asserted where the addon load is the thing simulated,
+     * The degraded frame is tested with a simulated addon failure in
      * `traycer-host/src/lifecycle/__tests__/layer0-lock-addon-load.test.ts`.
      *
      * The frame is asserted whole: an `acquired` frame carries the attempt id
@@ -505,8 +458,8 @@ describe.skipIf(!ENABLED)(
             pidPath,
             supervisorMarker,
           }) => {
-            // Baseline is captured before provisioning. The supervisor evidence is
-            // its real production `starting` log marker, not child-authored state.
+            // Read the baseline before launch. The starting marker comes
+            // from the supervisor's production log.
             // The child contributes only later pid/endpoint rungs as the contract
             // requires.
             const install = JSON.parse(
@@ -515,20 +468,8 @@ describe.skipIf(!ENABLED)(
               readonly installId: string;
             };
 
-            // The poll is inlined rather than driven through
-            // `waitForAttemptReadiness`. That helper had zero production
-            // callers and went with the parked decision layer; what M8 proves
-            // does not depend on it. The SUBJECT here is live: a real
-            // fallback-provisioned LaunchAgent publishing a real `pid.json`
-            // whose generation matches the install record, on a socket that
-            // really answers. `highestRung: "endpoint"` is that whole chain.
-            //
-            // Its previous budgets could never have run: 30 s initial / 90 s
-            // maximum inside a 15 s vitest deadline, so the extension path was
-            // unreachable by construction and anything slower than 15 s died
-            // on the deadline before the policy decided anything. The row's
-            // deadline is the supervisor-start bound plus this one plus a
-            // margin, so either wait reports its own failure.
+            // Require the installed generation and a live endpoint. Budget
+            // both waits plus a margin so each can report its own failure.
             const readiness = await pollForEndpointReadiness({
               deadlineMs: READINESS_BUDGET_MS,
               pollIntervalMs: 500,
@@ -548,10 +489,8 @@ describe.skipIf(!ENABLED)(
 
             expect(
               readiness.rung,
-              // On failure this is the difference between "the harness is
-              // slow" and "R3 reproduced on a clean machine", so the message
-              // has to carry the evidence rather than make someone re-run it
-              // with logging added.
+              // Keep evidence to distinguish a slow runner from a failed
+              // launch after the temporary files have been removed.
               `fallback host never reached the endpoint rung within ${READINESS_BUDGET_MS}ms. ` +
                 `Highest rung: ${readiness.rung}${readiness.detail === undefined ? "" : ` (${readiness.detail})`}. ` +
                 `attemptId=${supervisorMarker.attemptId} launchdPid=${supervisorMarker.launchdPid} ` +
@@ -567,30 +506,6 @@ describe.skipIf(!ENABLED)(
       },
       SUPERVISOR_START_BUDGET_MS + READINESS_BUDGET_MS + ROW_MARGIN_MS,
     );
-
-    /*
-     * M10 — REMOVED with the parked decision layer.
-     *
-     * These rows drove `beginTransition` / `reconcileTransition` and asserted
-     * I5 under a real SIGKILL at each write-ahead phase. That choreography has
-     * zero production callers and was archived to the epic's
-     * `parked-decision-layer` artifact, so I5-under-SIGKILL is a property OF
-     * the parked reconciler: its coverage is parked by construction.
-     *
-     * They are recorded here because of HOW they broke rather than why they
-     * went. The worker was generated at runtime and imported the reconciler
-     * through a CONSTRUCTED path — `join(sharedRoot, "transition/reconciler.ts")`
-     * — which no import-statement scan can see. The carve's closure analysis
-     * called the module dead, deleted it, and every local gate stayed green
-     * because this suite is opt-in; the first real macOS runner failed it as a
-     * bare `expect(worker.killed).toBe(true)`, naming nothing about the cause.
-     *
-     * The rule that follows: a dependency expressed as DATA is invisible to
-     * static analysis, so generated-worker fixtures are exactly the shape a
-     * dead-code carve will get wrong. The remaining constructed paths in this
-     * file (the Layer-0 module) keep their existence preflight for that
-     * reason.
-     */
 
     it.skip("M3 (live arm): a real CDHash-invalidating registration reaches the wedge verdict — deliberately never attempted, see below", async () => {
       // Deliberately never attempted, even under opt-in: forcing a real
@@ -661,9 +576,7 @@ async function withScopedFallbackReadiness(
     readonly pidPath: string;
     readonly supervisorMarker: {
       readonly attemptId: string;
-      readonly identity: string;
       readonly launchdPid: number;
-      readonly length: number;
       readonly supervisorPid: number;
     };
   }) => Promise<void>,
@@ -787,9 +700,7 @@ setInterval(() => undefined, 1_000);
       pidPath,
       supervisorMarker: {
         attemptId: supervisorStart.attemptId,
-        identity: supervisorStart.identity,
         launchdPid,
-        length: supervisorStart.length,
         supervisorPid: supervisorStart.supervisorPid,
       },
     });
@@ -806,8 +717,6 @@ setInterval(() => undefined, 1_000);
 
 type SupervisorStartMarker = {
   readonly attemptId: string;
-  readonly identity: string;
-  readonly length: number;
   readonly supervisorPid: number;
 };
 
@@ -836,8 +745,6 @@ async function waitForSupervisorStart(
         ) {
           return {
             attemptId,
-            identity: line,
-            length: Buffer.byteLength(line),
             supervisorPid,
           };
         }
@@ -892,18 +799,8 @@ const ROW_MARGIN_MS = 20_000;
  * The interpreter the scoped LaunchAgents must run, resolved to an absolute
  * path because launchd gives a job only `/usr/bin:/bin:/usr/sbin:/sbin`.
  *
- * This used to fall back to `process.execPath`, which is wrong in the one
- * environment that matters: these suites run under vitest, and **vitest runs
- * on Node**, so `process.execPath` is the Node binary. The plists were
- * therefore launching `node src/index.ts` - Node cannot execute TypeScript
- * with workspace imports, so the supervisor died before its first line and
- * the row timed out with an empty log. It passed on developer machines only
- * because bun's installer exports `BUN_INSTALL`, so the fallback was never
- * taken there. Green locally, red in CI, and unfalsifiable from the failure
- * message.
- *
- * Now: fail loudly rather than silently launch the wrong interpreter. A
- * fixture that cannot run the thing it claims to test must say so.
+ * Vitest runs on Node. The CLI's TypeScript workspace imports require Bun,
+ * so fail explicitly if Bun is missing instead of using Node's execPath.
  */
 function resolveBunPath(): string {
   const candidates: string[] = [];
@@ -1045,7 +942,6 @@ async function withScopedSupervisorProbe(
   work: (result: {
     readonly label: string;
     readonly marker: ProbeMarker | null;
-    readonly plistPath: string;
     readonly target: string;
   }) => Promise<void>,
 ): Promise<void> {
@@ -1079,34 +975,9 @@ async function withScopedSupervisorProbe(
   await mkdir(bin, { recursive: true });
   await mkdir(layer0LockDir, { recursive: true });
 
-  /*
-   * The host program is a real Layer-0 participant, not a frame emitter.
-   *
-   * It used to call `writeLayer0Frame({layer0: "declined", incumbentEvidence:
-   * <hard-coded>})` and never touch the lock, so breaking production
-   * acquisition entirely left this suite green — it proved transport and
-   * attestation, never "fast decline from the Layer-0 decision".
-   *
-   * Now it acquires through the real `acquireLayer0Lock` against a directory a
-   * real incumbent process already holds, so the decline and its
-   * `incumbentEvidence` (including a real `observedForMs` measured across the
-   * real retry window) are produced by production code. The addon is loaded
-   * explicitly because discovery is a separate concern with its own
-   * packaged-SEA gate; the *lock* is real — a real `flock` on a real inode,
-   * contended across real processes.
-   *
-   * This harness deliberately has no second arm. It used to accept
-   * `layer0: "unavailable"` — an `acquireHostLayer0Lock` path that fails addon
-   * discovery from a source checkout — and no caller ever passed it, so the
-   * branch sat here naming an outcome production had already renamed. An
-   * unexercised arm named after a status is how a probe "passes" against a
-   * union member that no longer exists. The `runLayer0Producer` row above
-   * drives `acquireHostLayer0Lock` through the fd contract on the real addon
-   * (the `acquired` frame); the degraded/`addon-load-failed` frame is asserted
-   * where the addon load is simulated, in traycer-host's
-   * `layer0-lock-addon-load.test.ts`, and discovery has its own packaged-SEA
-   * gate.
-   */
+  // A real incumbent holds the lock so production retries supply the decline
+  // and observedForMs. Load the addon directly here because the packaged SEA
+  // gate checks discovery separately.
   await writeFile(
     hostScript,
     `import { createRequire } from "node:module";
@@ -1226,7 +1097,7 @@ setTimeout(() => process.exit(0), 500);
         `real supervisor did not write a marker\nhost.log:\n${hostLog}\nstderr:\n${supervisorStderr}\nlaunchctl:\n${printed}`,
       );
     }
-    await work({ label, marker, plistPath, target });
+    await work({ label, marker, target });
     bodyCompleted = true;
   } finally {
     incumbent?.kill("SIGKILL");
@@ -1277,11 +1148,6 @@ setTimeout(() => process.exit(0), 100);
       "utf8",
     );
 
-    // `resolveBunPath` rather than a local fallback: falling back to
-    // `process.execPath` is precisely what that helper's error message
-    // forbids, because under vitest it is Node, which cannot run the
-    // entrypoint this row spawns. A silent wrong-interpreter spawn fails in a
-    // way that looks like the behaviour under test.
     const bunPath = resolveBunPath();
     const args = [script, "--layer0-attempt-id", "status-fd-contract"];
     if (options.passStatusFdFlag) args.push("--layer0-status-fd=3");
@@ -1363,11 +1229,8 @@ function layer0AddonPath(): string {
   );
 }
 
-/**
- * Null when this checkout cannot host the real-lock rows at all (OSS-only), a
- * reason string when it should be able to but something is missing (internal
- * checkout with an unbuilt addon — a hard failure, not a skip).
- */
+// Preflight the Layer-0 module and addon. Static import scans miss paths
+// assembled at runtime for generated workers.
 function layer0Availability():
   | { readonly kind: "available" }
   | { readonly kind: "not-internal-checkout" }
@@ -1465,14 +1328,7 @@ async function waitForProbeMarker(
 
 /**
  * POSIX single-quote for the `/bin/sh` wrappers these rows write.
- *
- * This carried the exact defect `posixShellQuote` documents as already fixed
- * in `service/platforms/host-start-script.ts`: `"'\\\"'\\\"'"` is the JS
- * string `'\"'\"'`, which is neither `'\''` nor `'"'"'` and leaves the quote
- * unterminated, so `sh` dies with "unexpected EOF" before anything runs.
- * Unreachable with today's tmp paths, which contain no quotes - but a fixture
- * whose wrapper cannot be parsed is a row that proves nothing, and this file
- * is the one place a real launchd job is actually spawned.
+ * Escape embedded quotes so the shell can parse paths containing them.
  */
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -1486,10 +1342,8 @@ async function withScopedJob(
   },
   work: (job: {
     readonly argvServiceLabel: string;
-    readonly domain: string;
     readonly label: string;
     readonly pid: number;
-    readonly plistPath: string;
     readonly printed: string;
     readonly target: string;
   }) => Promise<void>,
@@ -1538,10 +1392,8 @@ async function withScopedJob(
     }
     await work({
       argvServiceLabel,
-      domain,
       label,
       pid: Number(pidMatch[1]),
-      plistPath,
       printed: printed.stdout,
       target,
     });

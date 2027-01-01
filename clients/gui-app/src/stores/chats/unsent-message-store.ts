@@ -175,6 +175,12 @@ export function keepUnsentMessage(message: UnsentMessage): boolean {
     })
   )
     return true;
+  // Excluding a previously saved row from the next snapshot deletes it.
+  // Read back the durable offer, including a write whose reply was lost.
+  if (Object.hasOwn(held, messageId) && !unsavedIds.has(messageId)) {
+    void useUnsentMessageStore.persist.rehydrate();
+    return false;
+  }
   saved({ messages, unsavedIds: new Set([...unsavedIds, messageId]) });
   return false;
 }

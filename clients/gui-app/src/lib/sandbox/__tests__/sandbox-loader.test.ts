@@ -162,6 +162,38 @@ describe("sandbox loader wheel", () => {
   });
 });
 
+describe("sandbox loader wheel in a shadow root", () => {
+  it("leaves a wheel to a scroller there until that scroller is at its end", async () => {
+    await inBootstrapWindow((page, posted) => {
+      const { document } = page;
+      const host = document.body.appendChild(document.createElement("div"));
+      const root = host.attachShadow({ mode: "open" });
+      const panel = root.appendChild(document.createElement("div"));
+      panel.style.overflowY = "auto";
+      Object.defineProperty(panel, "scrollHeight", { value: 900 });
+      Object.defineProperty(panel, "clientHeight", { value: 300 });
+      const inPanel = panel.appendChild(document.createElement("span"));
+      const wheel = (): WheelEvent => {
+        const event = new page.WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          deltaY: 40,
+        });
+        inPanel.dispatchEvent(event);
+        return event;
+      };
+
+      expect(wheel().defaultPrevented).toBe(false);
+      expect(posted).toEqual([]);
+
+      panel.scrollTop = 600;
+      expect(wheel().defaultPrevented).toBe(true);
+      expect(posted).toHaveLength(1);
+    });
+  });
+});
+
 describe("sandbox loader swipe ownership", () => {
   function wheelParams(posted: unknown[]): unknown {
     const [[message]] = posted as [[{ params: unknown }, string]];
@@ -254,7 +286,7 @@ describe("sandbox loader touch relay", () => {
     return inBootstrapWindow((page, posted) => {
       const element = target(page);
       const touch = (type: string, clientY: number): void => {
-        const event = new page.Event(type, { bubbles: true });
+        const event = new page.Event(type, { bubbles: true, composed: true });
         Object.defineProperty(event, "touches", {
           value: {
             item: (index: number) => (index === 0 ? { clientY } : null),
@@ -278,6 +310,21 @@ describe("sandbox loader touch relay", () => {
       Object.defineProperty(panel, "scrollHeight", { value: 900 });
       Object.defineProperty(panel, "clientHeight", { value: 300 });
       return panel.appendChild(document.createElement("span"));
+    });
+
+    expect(posted).toEqual([]);
+  });
+
+  it("leaves a swipe over a scroll area in a web component to the page", async () => {
+    const posted = await swipe(({ document }) => {
+      const host = document.body.appendChild(document.createElement("div"));
+      const panel = host
+        .attachShadow({ mode: "open" })
+        .appendChild(document.createElement("div"));
+      panel.style.overflowY = "auto";
+      Object.defineProperty(panel, "scrollHeight", { value: 900 });
+      Object.defineProperty(panel, "clientHeight", { value: 300 });
+      return panel;
     });
 
     expect(posted).toEqual([]);
@@ -327,6 +374,8 @@ describe("served artifact page links", () => {
     readonly artifactPageFolders: readonly string[];
     readonly anchorTarget: string | null;
     readonly baseTarget: string | null;
+    /** Puts the link in a shadow root, as a web component does. */
+    readonly inShadowRoot?: true;
     /** How the click is made: `dispatchEvent`, or the anchor's own `click()`. */
     readonly activation: "dispatch" | "click";
   }
@@ -384,11 +433,19 @@ describe("served artifact page links", () => {
     anchor.setAttribute("href", input.href);
     if (input.anchorTarget !== null)
       anchor.setAttribute("target", input.anchorTarget);
-    window.document.body.append(anchor);
+    if (input.inShadowRoot) {
+      const host = window.document.createElement("div");
+      host.attachShadow({ mode: "open" }).append(anchor);
+      window.document.body.append(host);
+    } else window.document.body.append(anchor);
     let followed = true;
     if (input.activation === "dispatch") {
       followed = anchor.dispatchEvent(
-        new window.MouseEvent("click", { bubbles: true, cancelable: true }),
+        new window.MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }),
       );
     } else {
       // `click()` returns nothing: a click that was cancelled is read off the
@@ -418,6 +475,21 @@ describe("served artifact page links", () => {
       artifactLinks: sentWith("traycer/notifications/artifact-link"),
     };
   }
+
+  it("asks the app to open a website linked in a web component", () => {
+    const clicked = clickLink({
+      artifactPage: "found",
+      href: "https://example.com/",
+      artifactPageFolders: ["/site/"],
+      anchorTarget: null,
+      baseTarget: null,
+      activation: "dispatch",
+      inShadowRoot: true,
+    });
+
+    expect(clicked.followed).toBe(false);
+    expect(clicked.linkRequests).toHaveLength(1);
+  });
 
   it.each([
     ["an explicit target=_blank", "_blank", null],

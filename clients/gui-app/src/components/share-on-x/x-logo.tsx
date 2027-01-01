@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-/** X's mark, drawn in the current text colour. */
 export function XLogo(props: { readonly className: string }): ReactNode {
   return (
     <svg

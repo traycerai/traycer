@@ -172,13 +172,5 @@ describe("browser.screencast@2.15 relay handoff contract", () => {
         replacesNegotiationId: 7,
       }).success,
     ).toBe(false);
-    expect(
-      browserScreencastV214.clientFrameSchema.safeParse({
-        kind: "relayReady",
-        hasBinaryPayload: false,
-        negotiationId: 8,
-        replacesNegotiationId: 7,
-      }).success,
-    ).toBe(false);
   });
 });

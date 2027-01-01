@@ -1,7 +1,6 @@
 /**
- * Opener "Artifacts" sub-page: existing spec / ticket / story / review
- * artifacts only (no "new" - artifacts are agent-created). Each opens a fresh
- * instance into the target group, bound to the host that serves the task.
+ * Open existing artifacts as fresh instances in the target group, bound to
+ * the host serving the task.
  *
  * A task that holds its own artifacts lists them as a tree. A task read
  * through the index lane holds no artifact list: the page asks the serving

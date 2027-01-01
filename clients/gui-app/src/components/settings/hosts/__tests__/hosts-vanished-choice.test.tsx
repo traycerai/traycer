@@ -115,7 +115,6 @@ function rowHostId(row: HTMLElement): string {
   return (row.getAttribute("data-testid") ?? "").replace(ROW_TEST_ID, "");
 }
 
-/** The host ids of the list rows drawn as the open one. */
 function openRows(): string[] {
   return screen
     .queryAllByTestId(ROW_TEST_ID)
@@ -180,7 +179,6 @@ describe("A saved computer that leaves Personal: Hosts page", () => {
       expect(openRows()).toEqual([first]);
     });
     expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
-    // Forget drops the choice, and the page opens its first row by default.
     expect(chosenInside().personal).toBeUndefined();
     await showsHost(
       screen.getByTestId(`hosts-list-row-name-${first}`).textContent,

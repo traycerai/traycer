@@ -23,11 +23,8 @@ export function clearChatForkWorkspace(stagingKey: WorktreeStagingKey): void {
  * Tear down every fork-chat slot in an epic, across every host one was staged
  * against.
  *
- * The dialog's slots are per (epic, target host) now, so "clear the fork
- * scratch state" is no longer a single key a caller can name — the opener does
- * not know which hosts the previous fork dialog visited before it closed, and a
- * leftover slot for one of them would seed the next fork with another machine's
- * folders.
+ * The opener cannot know which hosts the previous dialog visited. A stale
+ * slot could seed the next fork with folders from another machine.
  */
 export function clearChatForkWorkspacesForEpic(epicId: string): void {
   for (const key of forkChatStagingKeysForEpic(

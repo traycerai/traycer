@@ -1,11 +1,7 @@
 /**
- * `terminal.create@2.1` schema + negotiation coverage.
- *
- * Additive request-side `themeHint` (spawning client's resolved terminal
- * appearance, for host-side OSC 10/11 replies). `null` - the v2.0-upgraded
- * default - means "no spawner theme known" and the host answers with its
- * fixed dark fallback. The response is unchanged from `@2.0`. The major
- * downgrade strips the hint and keeps the independent-scope failure gate.
+ * A v2.0 request upgrades to a null themeHint, so OSC 10/11 replies use
+ * the fixed dark fallback. The v1.0 bridge drops the hint and still
+ * refuses independent sessions.
  */
 import { describe, expect, it } from "vitest";
 import { upgradeRequestToVersion } from "@traycer/protocol/framework/index";

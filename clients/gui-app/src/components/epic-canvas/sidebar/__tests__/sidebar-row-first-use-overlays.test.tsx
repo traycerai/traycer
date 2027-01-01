@@ -3,9 +3,8 @@ import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-an
  * First-use overlay mounting for desktop sidebar artifact rows.
  *
  * Overlay roots must stay unmounted on a never-touched row, and the FIRST
- * gesture that needs one must still open it on that same event. The
- * context-menu cases are the coordinator's stop condition: if the first
- * `contextmenu` cannot open the menu at the pointer, C is dropped.
+ * gesture that needs one must still open it on that same event. The first
+ * context menu must open at the pointer.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {

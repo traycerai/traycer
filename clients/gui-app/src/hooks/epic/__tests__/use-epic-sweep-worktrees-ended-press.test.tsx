@@ -73,7 +73,6 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
-/** Presses a sweep, ends its sign-in before the held mutation runs, and lets it run. */
 async function sweepAfterEnd(end: (held: EndablePressBinding) => void) {
   const held = createEndablePressBinding();
   bound.binding = held;

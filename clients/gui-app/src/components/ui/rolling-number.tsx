@@ -46,8 +46,7 @@ interface RollingNumberProps {
  * Why the gate lives here rather than at each call site: `@number-flow/react`
  * honours the OS reduced-motion query and nothing else, so a call site that
  * trusted the package would keep animating with the app's own "Panel
- * animations" switch off - which is exactly the gap `AnimatedPinnedInteger`
- * shipped with. `useMotionEnabled` closes it once, for every caller.
+ * animations" switch off. `useMotionEnabled` checks the app setting too.
  *
  * Why `useIsSupported` and never `useCanAnimate`: the latter also calls
  * `usePrefersReducedMotion`, whose snapshot dereferences a `MediaQueryList`
@@ -56,11 +55,8 @@ interface RollingNumberProps {
  *
  * Both branches format through `Intl.NumberFormat` with the same options, so
  * the plain text and the rolled digits can never disagree about the string.
- * In jsdom neither `Element.prototype.animate` nor the `CSS` global exists, so
- * `useIsSupported()` is false for the whole suite and this renders the plain
- * span - which is why existing `getByText` and `textContent` assertions at the
- * call sites keep passing even though the animated element hides its digits in
- * a shadow root.
+ * In jsdom, missing animation and CSS APIs select the plain span, so the
+ * text remains accessible outside the animated element's shadow root.
  *
  * It carries no tone and no font: `color`, `font-family`, `font-size` and
  * `font-variant-numeric` all inherit, and they inherit across the shadow

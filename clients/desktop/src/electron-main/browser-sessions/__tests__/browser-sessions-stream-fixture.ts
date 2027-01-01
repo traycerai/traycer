@@ -201,12 +201,6 @@ export function createJarRecorder(): JarRecorder {
         userId === recorder.jarAccount
           ? readPrimaryProfile()
           : Promise.resolve(null),
-      // No barrier held by default: a host-issued capture (and the final
-      // capture) reads at once. A suite that sets `deferBarrier` holds every
-      // awaiter open until it calls `releaseBarrier`. `waitMs === null` waits
-      // however long the barrier holds; a bounded wait answers `null` - and
-      // counts a bounded-wait timeout - if `releaseBarrier` has not been
-      // called by then.
       capturePrimaryProfileBehindBarrier: (userId, waitMs) => {
         if (userId !== recorder.jarAccount) return Promise.resolve(null);
         if (!recorder.deferBarrier) return readPrimaryProfile();
@@ -223,7 +217,6 @@ export function createJarRecorder(): JarRecorder {
           (resolve) => {
             let settled = false;
             const timer = setTimeout(() => {
-              if (settled) return;
               settled = true;
               recorder.boundedWaitTimeouts += 1;
               resolve(null);

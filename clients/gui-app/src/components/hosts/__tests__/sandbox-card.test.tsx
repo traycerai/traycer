@@ -944,9 +944,6 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-low-disk")).toBeNull();
   });
 
-  // The day the notice names is pinned where it is formatted, against both
-  // call sites of the UTC formatter; this case is the card's own contract,
-  // that the notice appears exactly when the server announces a withdrawal.
   it("shows the withdrawal notice only when the server announces one", () => {
     const endsAt = new Date(2026, 11, 1).getTime();
     renderCard(sandboxOf("stopped", false, { withdrawalEndsAt: endsAt }));
@@ -959,11 +956,8 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-withdrawal")).toBeNull();
   });
 
-  // A frozen row ends on its own day-30 deadline, which the state line above
-  // already names, and that day can fall well BEFORE the announced one — it
-  // does here by more than three weeks. A notice naming the announced day
-  // beside it would put two stop dates on one card and let the person read
-  // the later, wrong one as how long the row has left.
+  // A frozen row's day-30 deadline can precede withdrawal. Showing
+  // both dates could suggest the later one extends its lifetime.
   it("drops the announced day from a frozen row's notice, leaving the state line's day-30 date the only one on the card", () => {
     const frozenAt = Date.UTC(2026, 9, 9);
     renderCard(

@@ -41,6 +41,8 @@ import {
   type RenderProposalRequest,
 } from "./segments/request-shell";
 import { pastEventsOf } from "./segments/past-events";
+import { EventCardFrame } from "./external-event-card";
+import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 import { PastEventsCard } from "./segments/past-events-card";
 import { WaitedEventsCard } from "./segments/waited-events-card";
 import { RequestQuestionCard } from "./segments/request-question-card";
@@ -54,7 +56,10 @@ import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-hig
 import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
-import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
+import {
+  isConnectorCard,
+  segmentsShownInTranscript,
+} from "@/stores/chats/hidden-transcript-notices";
 import {
   ChatRetirementHoldContext,
   RETIREMENT_HOLD_SHORT,
@@ -296,7 +301,6 @@ interface AssistantBodyProps {
   part?: TranscriptRowPart | null;
 }
 
-/** The recovery props one timeline item renders with. */
 interface RecoveryProps {
   readonly turnId: string | null;
   readonly settledNotice: RoutingSettledNotice | null;
@@ -340,7 +344,6 @@ function recoveryRoleOf(
   };
 }
 
-/** What the body needs to know about the slice it is drawing. */
 interface TurnPartView {
   /** 0-based part index; 0 for a turn drawn whole. */
   readonly index: number;
@@ -408,7 +411,6 @@ export function AssistantMessageBody({
   const partView = turnPartView(part);
   const courierSkin = useCourierSkin();
   const activityTimelineTurnState = runState === null ? "complete" : "active";
-  // A ghost while the editor points at hidden Thinking (L-14).
   const thinkingShown = useRegionShown("thinking");
   const thinkingGhost = useRegionGhost("thinking");
   const queuePauseReasonSupport = useTranscriptQueuePauseReasonSupport();
@@ -502,15 +504,13 @@ export function AssistantMessageBody({
     !stoppedBeforeResponding &&
     !silentAutonomousResume &&
     showCompletionFooter &&
-    shouldShowElapsedFooter(
+    shouldShowElapsedFooter({
       runState,
       completedAt,
-      lastSegmentDrawnOnItsOwn(
-        shownSegments,
-        settled === null ? null : settled.id,
-      ),
+      shownSegments,
+      absorbedNoticeId: settled === null ? null : settled.id,
       stopped,
-    );
+    });
   // No content yet. While the turn is live (`runState` non-null) show the
   // in-progress indicator for the pre-first-token gap. Once the turn has
   // ended (`runState === null`), a genuinely empty stopped turn (no output
@@ -657,25 +657,9 @@ export function AssistantMessageBody({
                   harnessId={
                     meta === null ? null : knownHarnessId(meta.provider)
                   }
-                  // ONE segment, not every error row on the turn, and not one per
-                  // row of a split turn. A failed turn routinely carries several
-                  // error blocks that all share this `turnId` - the queue-pause
-                  // notice the host appends beside the failure, a non-terminal
-                  // extension error before the real terminal - and handing the id to
-                  // each of them rendered a full recovery group under each,
-                  // including under "Resume the queue to send them", where Retry
-                  // retried the failed prompt instead.
-                  //
-                  // The anchor names the segment that describes the failed ATTEMPT.
-                  // It is resolved over the WHOLE turn, but not before the split -
-                  // `planAssistantTurnRows` splits first and the rows are built, then
-                  // `withManualRungAnchor` runs LAST and rebuilds the ordered
-                  // whole-turn segment list from those finished rows
-                  // (`assistantTurnSegments`). Whole-turn is a claim about the INPUT
-                  // to the walk, not about its position in the pipeline. Either way a
-                  // turn rendered as several rows still names exactly one. On every
-                  // other row `manualRungAnchorId` is null and nothing here matches
-                  // - the same answer a row with no turn identity already gets.
+                  // After splitting, withManualRungAnchor scans the whole
+                  // turn so Retry appears on the failed attempt alone.
+                  // A queue-pause notice can share the same turn ID.
                   turnId={recovery.turnId}
                   settledNotice={recovery.settledNotice}
                   settledNoticeFindUnitId={recovery.settledNoticeFindUnitId}
@@ -1346,15 +1330,24 @@ function AssistantTurnEnding({
  * because it failed, so hiding the footer would recreate the abrupt-end
  * confusion this indicator exists to fix.
  */
-function shouldShowElapsedFooter(
-  runState: ChatMessageRunState | null,
-  completedAt: number | null,
-  last: MessageSegment | undefined,
-  stopped: ChatMessageStoppedInfo | null,
-): boolean {
+function shouldShowElapsedFooter({
+  runState,
+  completedAt,
+  shownSegments,
+  absorbedNoticeId,
+  stopped,
+}: {
+  runState: ChatMessageRunState | null;
+  completedAt: number | null;
+  shownSegments: readonly MessageSegment[];
+  absorbedNoticeId: string | null;
+  stopped: ChatMessageStoppedInfo | null;
+}): boolean {
   if (runState !== null) return false;
   if (completedAt === null) return false;
   if (stopped !== null) return true;
+  if (shownSegments.every(isConnectorCard)) return false;
+  const last = lastSegmentDrawnOnItsOwn(shownSegments, absorbedNoticeId);
   if (last !== undefined && last.kind === "error") return false;
   return true;
 }
@@ -1381,12 +1374,8 @@ function lastSegmentDrawnOnItsOwn(
   );
 }
 
-/**
- * Stop-button pictogram for a stopped turn - a faint destructive circle with
- * a smaller solid destructive rounded square centered inside, matching the
- * composer's stop button in miniature. A plain outline square at footer size
- * previously read as an empty checkbox.
- */
+// Match the composer's stop button. An outline square at footer size
+// looks like an empty checkbox.
 function StopBadge() {
   return (
     <span
@@ -1503,6 +1492,7 @@ function headBackgroundEventSegmentId(
 ): string | null {
   let id: string | null = null;
   for (const segment of segments) {
+    if (isConnectorCard(segment)) continue;
     if (
       segment.kind !== "autonomous_resume" ||
       segment.deliveryPlacement === "in_turn"
@@ -1559,13 +1549,8 @@ function AssistantElapsedFooter({
   // In Focused the stop can be all that remains after hiding a turn's tools.
   const courierSkin = useCourierSkin();
   if (completedAt === null || (courierSkin && stopped === null)) return null;
-  // One rule for both endings: a Stop gets no separate truncated-at-click
-  // timer, it uses the same `completedAt - createdAt - pausedDurationMs` as a
-  // natural finish. It still READS as truncated at the click, because the
-  // projection resolves a stopped turn's `completedAt` to the stop instant
-  // itself - `assistantTurnTiming` takes `stoppedAt ?? persistedCompletedAt`,
-  // and its one call site always passes `stoppedAt` when the row is stopped.
-  // So the stop's wind-down is excluded by the DATA, not by a second formula.
+  // assistantTurnTiming already excludes wind-down for stopped turns.
+  // With a lifecycle start, an autonomous resume cannot end before it.
   const elapsedMs = completedAt - createdAt - pausedDurationMs;
   const verb = pickElapsedVerb(messageId);
   const nonStoppedElapsedLabel = `${verb} for ${formatWorkedFor(elapsedMs)}`;
@@ -1582,14 +1567,8 @@ function AssistantElapsedFooter({
       )}
     </>
   );
-  // Hovering the whole footer reveals the turn's details (provider, model,
-  // reasoning effort, fast mode, and when it ran) - no separate info icon, so
-  // the row stays clean. `w-fit` keeps the hover target tight to the text.
-  //
-  // Always a button, never a bare div: every completed turn now has timing to
-  // disclose, so there is no such thing as a footer with nothing behind it,
-  // and the button is what puts the card on the keyboard path as well as the
-  // pointer's.
+  // Every completed footer has timing to disclose. A button keeps it
+  // keyboard accessible and w-fit limits hover to the icon and label.
   const elapsed = (
     <button
       type="button"
@@ -1739,7 +1718,6 @@ function ReplyReadAloudButton({
   return <BoundaryReplyReadAloudButton segments={boundaryReplySegments} />;
 }
 
-/** The row draws its reply: read what it shows, from its own DOM. */
 function readRenderedReply(
   button: HTMLButtonElement | null,
 ): ReadonlyArray<string> {
@@ -1814,8 +1792,7 @@ function AssistantForkButton({
  * states a DURATION, and a single clock time next to a duration cannot say
  * which end of it it names. Two labelled rows can, and they also cover the
  * turns whose start no user row records - a queued message, an autonomous
- * wakeup, an agent-to-agent send. Every completed footer has it, which is why
- * the footer no longer has an un-hoverable variant.
+ * wakeup, an agent-to-agent send.
  *
  * A stopped turn's end row is `Stopped at`, REPLACING `Finished` rather than
  * joining it. The projection resolves a stopped turn's `completedAt` to the
@@ -1939,12 +1916,7 @@ function assistantProfileMetaValue(meta: AssistantTurnMeta): string {
   return `${meta.profileLabel} (bypassed — env: ${meta.envCredentialVar})`;
 }
 
-/**
- * How a turn ENDED, named for the way it ended rather than for the slot it
- * occupies. A stopped turn's end is the stop itself: the projection resolves
- * its `completedAt` to the stop instant, so "Finished" and "Stopped at" would
- * be one time printed twice. `null` is a turn with no end yet.
- */
+/** A null row means the turn has no end yet. */
 function assistantTurnEndRow(
   stopped: ChatMessageStoppedInfo | null,
   completedAt: number | null,
@@ -2100,9 +2072,6 @@ function AssistantRunIndicator({
       data-run-state={runState}
       className="flex w-fit items-center gap-1.5 py-1 text-ui-sm text-muted-foreground"
     >
-      {/* Leading icon names the running provider; the 3-dot loader trails the
-          shimmering verb at the text baseline (like "Pondering…") to carry the
-          "in progress" cue. */}
       {meta === null ? null : (
         <HarnessIcon harnessId={meta.provider} className="size-3.5" />
       )}
@@ -2110,8 +2079,6 @@ function AssistantRunIndicator({
         <WorkingShimmerText className="text-ui-sm" animationOrigin={createdAt}>
           {verb}
         </WorkingShimmerText>
-        {/* 3-dot typing loader rather than the braille spinner: three steady,
-            sequentially-pulsing dots instead of a morphing glyph. */}
         <AgentSpinningDots
           className={undefined}
           testId="assistant-run-dots"
@@ -2607,6 +2574,23 @@ export function AssistantSegment({
         />
       );
     case "provider_notice":
+      if (segment.connectorMark !== undefined)
+        return (
+          <EventCardFrame label="Connector unavailable" time={null}>
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <ConnectorMark {...segment.connectorMark} />
+              <div
+                data-chat-find-unit={findUnitId}
+                className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5"
+              >
+                <div className="font-medium wrap-anywhere">{segment.title}</div>
+                <div className="text-ui-xs wrap-anywhere text-muted-foreground">
+                  {segment.message}
+                </div>
+              </div>
+            </div>
+          </EventCardFrame>
+        );
       if (isUncheckedCommandNotice(segment.id)) {
         return (
           <UncheckedCommandLine
@@ -2615,10 +2599,8 @@ export function AssistantSegment({
           />
         );
       }
-      // Every notice kind is the one hairline divider, `fallback_wait_resumed`
-      // included (clutter cuts, 2026-09-27): "Resumed on Surya 2 after the
-      // limit reset" reads the way the applied notice does, with its details
-      // under the same chevron, rather than as a bordered card of its own.
+      // fallback_wait_resumed shares the divider and shows the same chevron
+      // when details are available.
       return (
         <ProviderNoticeSegment
           status={segment.status}

@@ -7,7 +7,6 @@ const LOUDEST_FIRST: readonly PlaceLevel[] = [
   "off",
 ];
 
-/** What a row offers: the service's levels, and the current listening level. */
 export function levelChoices(
   offered: readonly PlaceLevel[],
   current: PlaceLevel,

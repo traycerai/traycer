@@ -32,11 +32,8 @@ const MAX_RESULTS = 12;
 /**
  * A flattened entry, which is what Fuse actually reads.
  *
- * Fuse resolves keys by path and treats a `null` as a miss for that key, which
- * is fine, but it also means every optional field would need a null check at
- * every call site that renders a match. Flattening to `""` once here keeps the
- * search keys uniform and leaves the nullable shape where it belongs — on the
- * entry, which the UI reads for its breadcrumb.
+ * Use `""` for missing fields so Fuse sees uniform keys. Keep nullable
+ * fields on the entry for UI breadcrumbs.
  *
  * `sectionLabel` and `scopeLabel` are denormalized from the section registry
  * rather than stored per entry: they are facts about the SECTION, and ~110
@@ -181,7 +178,7 @@ export function searchSettings(
       compareTies: null,
     },
   );
-  // A connector's exact name also wins a tie with a setting of the same name.
+  // Exact connector label or keyword matches come first.
   const name = trimmed.toLowerCase();
   const exactConnector = ({ entry }: SettingsSearchDocument): boolean =>
     entry.section === "mcp-servers" &&

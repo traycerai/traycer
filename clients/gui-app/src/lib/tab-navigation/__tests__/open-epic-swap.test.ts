@@ -1,11 +1,6 @@
 /**
- * F2 destructive-swap-in-a-split + compat-projection coverage for the
- * navigation controller. Drives the controller directly via
- * `activateTabIntent` - no production edits, no full AppShell. Fakes only the
- * navigate promise boundary, mirroring the harness patterns established in
- * `navigation-envelope.test.ts` (deferred navigate mock, resetStores,
- * installTabSyncCoordinator, seedCommittedLayout) - duplicated locally here
- * (not imported) so this file has no coupling to that one.
+ * Exercise split swaps and the active-tab projection through activateTabIntent.
+ * Use the real navigation controller and fake the navigate promise.
  */
 import type {
   NavigateOptions,
@@ -299,8 +294,6 @@ describe("F2: destructive empty-draft -> epic swap in a split", () => {
       undefined,
     );
 
-    // The new epic activates immediately (ordinary, non-destructive
-    // activation) - only the draft close + reposition are deferred.
     expect(
       useLandingDraftStore.getState().drafts.some((d) => d.id === draftId),
     ).toBe(true);
@@ -314,9 +307,6 @@ describe("F2: destructive empty-draft -> epic swap in a split", () => {
 
     await nav.reject(0);
 
-    // Rejection never ran the deferred swap: the draft is still open and the
-    // split is exactly as it was before - the pre-swap layout is fully
-    // reconstructable because the draft was never closed.
     expect(
       useLandingDraftStore.getState().drafts.some((d) => d.id === draftId),
     ).toBe(true);
@@ -354,9 +344,6 @@ describe("F2: destructive empty-draft -> epic swap in a split", () => {
     const swapTabId = envelope.destination.refKey.slice("epic:".length);
     const swapRef: TabRef = { kind: "epic", id: swapTabId };
 
-    // Simulate the router committing the exact entry the controller
-    // requested - the real signal that acknowledges the pending token and
-    // runs the deferred swap.
     commitInternal(
       nav.asNavigate,
       epicPathname({ epicId: "epic-to-swap-in", tabId: swapTabId }),
@@ -364,7 +351,6 @@ describe("F2: destructive empty-draft -> epic swap in a split", () => {
     );
     await nav.resolve(0);
 
-    // The draft is closed and replaced in-place inside the same split.
     expect(
       useLandingDraftStore.getState().drafts.some((d) => d.id === draftId),
     ).toBe(false);
@@ -427,7 +413,6 @@ describe("compat projection: activeTabId / activeDraftId mirror the focused ref"
     expect(useEpicCanvasStore.getState().activeTabId).toBe(a.tabId);
 
     activateTabIntent(nav.asNavigate, historyTabIntent(), undefined);
-    // The projection clears activeTabId once the focused ref is not an epic.
     expect(useEpicCanvasStore.getState().activeTabId).toBeNull();
 
     const draftId = useLandingDraftStore.getState().createDraft(null);

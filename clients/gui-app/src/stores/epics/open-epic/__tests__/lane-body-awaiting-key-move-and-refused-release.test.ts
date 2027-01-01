@@ -1,34 +1,7 @@
-/**
- * Two awaiting-body defects in `runtime/worker/artifact-body-lease-bridge.ts`,
- * both reachable only on the `@1` arm and both invisible to the resident path
- * that already handles them.
- *
- * 1. **The doc key can MOVE while a body is awaiting.** On `@1` a doc key is
- *    the ROOM id (`artifactBodyDocKey` reads it off the records plane), and the
- *    legacy root projection can reassign an artifact to a different room while
- *    its initial materialization is still waiting for a seed.
- *    `startAwaitingRetry` installed under the key it CAPTURED rather than the
- *    one the answer returned, so `getArtifactFragment` read the new key and
- *    found nothing - a mounted editor that stays blank - while the worker kept
- *    the new room's demand, observer and subscription behind an accounting
- *    entry nothing would ever release.
- *
- * 2. **An awaiting release can be REFUSED.** The last awaiting holder can
- *    unmount after the worker has materialized the room into a pinned state (a
- *    collaborator being present is enough), and `body/release` then honestly
- *    answers `{ released: false, reason: "pinned" }`. The fulfillment handler
- *    ignored that verdict, having already deleted the main-side awaiting entry,
- *    so nothing retried when the pin cleared. The resident path has always
- *    re-armed on a refusal; this was the one arm that did not.
- *
- * Driven over the same `createFakeBridgePair` primitives as
- * `lane-body-retry-rejection-unlatches.test.ts` next door, for the same reason:
- * this is the level at which a specific worker answer can be scripted while the
- * bridge stays alive for later calls.
- *
- * `DOC_KEY` / `MOVED_DOC_KEY` are both different from `ARTIFACT_ID` - the
- * `@1`-arm shape - so a key mix-up cannot hide behind two strings being equal.
- */
+// On @1 the room key can change while an artifact awaits its seed. Keep
+// both room keys distinct from the artifact id to expose key mix-ups.
+// An awaiting release can also find a room pinned by a collaborator.
+// Script individual worker replies while keeping the bridge live for retries.
 import { describe, expect, it } from "vitest";
 import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
 import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
@@ -85,26 +58,13 @@ function createFakeScheduler(): FakeScheduler {
   };
 }
 
-/**
- * What the worker should answer for one `body/materialize`.
- *
- * `grantedAt` names the key the ANSWER carries, which is the whole point of
- * the first pin: it is not required to equal the key the caller is holding.
- */
+/** The answer may grant a different room from the one held. */
 type MaterializeAnswer =
   | { readonly kind: "awaiting"; readonly docKey: string }
   | { readonly kind: "granted"; readonly docKey: string };
 
-/**
- * How the worker should answer one key's `body/release`.
- *
- * Four answers rather than a boolean, because they are not four flavours of
- * the same thing. `pinned` is retryable - the pin clears and the demand can
- * then be dropped. `not-held` is TERMINAL: the far side has nothing, so there
- * is nothing left to reclaim. `reject` is neither - it is a live worker whose
- * handler faulted, which is the case the rejection arm used to read as a
- * teardown.
- */
+// Retry pinned releases and live failures. A not-held reply means no demand.
+// A hanging call lets disposal reject the outstanding request.
 type ReleaseBehavior = "ok" | "pinned" | "not-held" | "reject" | "hang";
 
 interface ScriptedWorker {
@@ -252,8 +212,6 @@ describe("an awaiting body whose doc key MOVES before its seed arrives", () => {
   it("installs under the key the answer returned, not the one the retry captured", async () => {
     const { leases, worker, installedKeys } = setup([
       { kind: "awaiting", docKey: DOC_KEY },
-      // The room moved while this body was awaiting: the retry asked about the
-      // artifact, and the answer names a different room.
       { kind: "granted", docKey: MOVED_DOC_KEY },
     ]);
 
@@ -267,8 +225,7 @@ describe("an awaiting body whose doc key MOVES before its seed arrives", () => {
     leases.retryAwaitingBodies((_docKey, preferred) => preferred);
     await flushMicrotasks();
 
-    // THE REDDENING ASSERTION. Installed under `DOC_KEY`, the doc is invisible
-    // to `getArtifactFragment`, which reads the room the projection now names.
+    // getArtifactFragment looks up the room the projection now names.
     expect(installedKeys).toEqual([MOVED_DOC_KEY]);
   });
 
@@ -285,24 +242,15 @@ describe("an awaiting body whose doc key MOVES before its seed arrives", () => {
     leases.retryAwaitingBodies((_docKey, preferred) => preferred);
     await flushMicrotasks();
 
-    // The holder still holds the closure it was handed at acquire time, over
-    // `DOC_KEY`. A captured string cannot be re-pointed, which is why the
-    // redirect exists at all.
+    // The release closure captured the old key and needs a redirect.
     grant.release();
     // The last lease drops, so the doc enters its linger; firing it posts the
     // lifecycle end.
     expect(timers.fireAll()).toBeGreaterThan(0);
     await flushMicrotasks();
 
-    // THE REDDENING ASSERTION, in both directions. Under the re-key bug the
-    // entry lives under `DOC_KEY`, so the release settles a room the worker was
-    // never asked about and the NEW room's demand, observer and subscription
-    // stay held for the session. `DOC_KEY` leading it is the other half: the
-    // retry re-materializes by `artifactId`, so the worker resolved the moved
-    // room and took a SECOND awaiting demand - and once the redirect exists,
-    // every release this side issues targets the new key, leaving the old
-    // entry held with nothing able to reach it. It comes off when the move is
-    // adopted, which is why it is first.
+    // Retrying by artifact id creates demand in the new room. Release the
+    // old room on adoption, before the redirected holder releases the new one.
     expect(worker.releasedKeys).toEqual([DOC_KEY, MOVED_DOC_KEY]);
   });
 });
@@ -325,25 +273,18 @@ describe("an awaiting body whose release the worker REFUSES", () => {
     await flushMicrotasks();
     expect(worker.releasedKeys).toEqual([DOC_KEY]);
 
-    // THE REDDENING ASSERTION. Ignoring the verdict leaves nothing armed, so
-    // the pin clearing later is an event no one is listening for.
+    // Keep a retry armed for when the pin clears.
     expect(timers.liveCount()).toBe(1);
 
-    // The pin clears, and the next window asks again - and this time it takes.
     worker.releaseBehavior.delete(DOC_KEY);
     timers.fireAll();
     await flushMicrotasks();
     expect(worker.releasedKeys).toEqual([DOC_KEY, DOC_KEY]);
-    // Released for real, so nothing is left armed.
     expect(timers.liveCount()).toBe(0);
   });
 
   it("asks again when the release call REJECTS on a live worker", async () => {
-    // A rejection is not a teardown. `serve()` turns a worker-handler fault
-    // into an error reply and a malformed reply fails parsing, and both
-    // surface as a rejected call on a worker that is still very much alive -
-    // so no respawn happens, and this side is the only thing that will ever
-    // ask again.
+    // A handler fault or malformed reply can reject without a worker restart.
     const { leases, worker, timers } = setup([
       { kind: "awaiting", docKey: DOC_KEY },
     ]);
@@ -357,10 +298,8 @@ describe("an awaiting body whose release the worker REFUSES", () => {
     await flushMicrotasks();
     expect(worker.releasedKeys).toEqual([DOC_KEY]);
 
-    // THE REDDENING ASSERTION. The first version of this arm swallowed, on the
-    // reasoning that nothing on this side holds a doc so nothing can be
-    // stranded - which answered the wrong half. Bytes are not what an awaiting
-    // release reclaims; the WORKER's demand, observer and subscription are.
+    // Even without local bytes, the worker holds demand and a subscription
+    // with an observer.
     expect(timers.liveCount()).toBe(1);
 
     worker.releaseBehavior.delete(DOC_KEY);
@@ -371,11 +310,8 @@ describe("an awaiting body whose release the worker REFUSES", () => {
   });
 
   it("stops asking when the worker answers not-held, which is terminal", async () => {
-    // The other half of the same fix, and it points the opposite way. A
-    // respawned worker starts with no demand and an epoch advance leaves
-    // `core === null`; both answer `not-held`, and there is then nothing left
-    // to reclaim. Retrying that is a 60-second spin for the life of the
-    // session - the very failure this retry exists to prevent, inverted.
+    // After respawn or epoch advance there may be no demand left to reclaim.
+    // Retrying not-held would repeat every 60 seconds indefinitely.
     const { leases, worker, timers } = setup([
       { kind: "awaiting", docKey: DOC_KEY },
     ]);
@@ -389,20 +325,12 @@ describe("an awaiting body whose release the worker REFUSES", () => {
     await flushMicrotasks();
 
     expect(worker.releasedKeys).toEqual([DOC_KEY]);
-    // THE REDDENING ASSERTION, against a `!answer.released` that treats every
-    // refusal alike.
     expect(timers.liveCount()).toBe(0);
   });
 
   it("stops asking when the bridge itself was DISPOSED - the one rejection that is terminal", async () => {
-    // The teardown race the live-rejection retry opened. `store.ts` calls
-    // `flushLingering()` - which cancels every armed timer - and then
-    // `runtime.dispose()`, which rejects the calls flush had just posted. Those
-    // rejections land on a LATER microtask, so an unconditional re-arm
-    // re-populates the map teardown had just emptied. The timer then calls a
-    // disposed bridge, which rejects IMMEDIATELY, which re-arms again: an
-    // unbounded loop retaining the closed epic's bridge state for the life of
-    // the tab.
+    // Teardown flushes timers before disposal. Rejections arrive on a later
+    // microtask and must not restart the timer loop on a disposed bridge.
     const { leases, worker, timers, disposeBridge } = setup([
       { kind: "awaiting", docKey: DOC_KEY },
     ]);
@@ -421,17 +349,12 @@ describe("an awaiting body whose release the worker REFUSES", () => {
     disposeBridge();
     await flushMicrotasks();
 
-    // THE REDDENING ASSERTION.
     expect(timers.liveCount()).toBe(0);
-    // ...and nothing was posted again, which is the loop's first iteration.
     expect(worker.releasedKeys).toEqual([DOC_KEY]);
   });
 
   it("stops asking once a holder re-acquires inside the window", async () => {
-    // The control that keeps the retry from becoming a leak of its own: a
-    // re-acquired body's demand is legitimately held again, and its own
-    // release will post when it unmounts. Posting from the timer as well
-    // would drop a body someone is using.
+    // The new holder owns release. A retry could drop a body still in use.
     const { leases, worker, timers } = setup([
       { kind: "awaiting", docKey: DOC_KEY },
       { kind: "awaiting", docKey: DOC_KEY },
@@ -453,7 +376,6 @@ describe("an awaiting body whose release the worker REFUSES", () => {
     timers.fireAll();
     await flushMicrotasks();
 
-    // Still one release: the timer found the body held again and stood down.
     expect(worker.releasedKeys).toEqual([DOC_KEY]);
   });
 });

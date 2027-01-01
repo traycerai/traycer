@@ -1,4 +1,19 @@
-import { rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  sqliteBindingPath,
+  writeRuntimeFixture,
+} from "../../installer/__tests__/runtime-fixture";
+import { randomUUID } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  readFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import {
   readHostHeldVersion,
   type HostInstallRecord,
@@ -105,7 +120,10 @@ vi.mock("../../installer", () => ({
 // REAL committer (and the real attempt-lock machinery it drives) would
 // otherwise run against this process's actual host home. Mirror the same
 // fake here.
-vi.mock("../../installer/install", () => ({
+vi.mock("../../installer/install", async (original) => ({
+  ...(await original<typeof import("../../installer/install")>()),
+  currentInstallPlatform: () => "linux",
+  currentInstallArch: () => "x64",
   commitHostInstallSource: async (
     ...callArgs: Parameters<typeof mocks.commitHostInstallSourceMock>
   ) => {
@@ -131,7 +149,8 @@ vi.mock("../../registry", async (importOriginal) => {
   };
 });
 
-vi.mock("../../manifest/host-install", () => ({
+vi.mock("../../manifest/host-install", async (original) => ({
+  ...(await original<typeof import("../../manifest/host-install")>()),
   readHostInstallRecord: mocks.readHostInstallRecordMock,
 }));
 
@@ -152,6 +171,7 @@ vi.mock("../store-format-floor", async (importOriginal) => {
 });
 
 vi.mock("../../service", () => ({
+  serviceManagerMayRespawn: async () => false,
   createServiceController: mocks.createServiceControllerMock,
   serviceLabelFor: mocks.serviceLabelForMock,
 }));
@@ -173,10 +193,8 @@ vi.mock("../busy-check", () => ({
   assertHostNotBusy: mocks.assertHostNotBusyMock,
 }));
 
-// Real exports (the message constant, the error builder) plus a `vi.fn`
-// for the read, defaulted to "not-disabled" in `beforeEach` below so every
-// OTHER row in this file - none of which cares about this gate - keeps
-// exercising `runStart`'s escalation exactly as before this mock existed.
+// Mock only the read. Default to `not-disabled` so unrelated cases still
+// exercise runStart escalation.
 vi.mock("../../service/registration-disabled", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -231,7 +249,7 @@ import { ensureHost, type EnsureHostOptions } from "../ensure";
 import { config } from "../../config";
 import { cliError, CLI_ERROR_CODES } from "../../runner/errors";
 import type { ServiceController } from "../../service";
-import { hostHomeDir } from "../../store/paths";
+import { hostHomeDir, hostInstallDir } from "../../store/paths";
 import { atServiceSpawnEdge } from "../../service/spawn-edge";
 import { currentHostPlatformKey } from "../../registry/platform-key";
 
@@ -397,10 +415,7 @@ beforeEach(() => {
   stageHostInstallSourceMock.mockResolvedValue({
     stagingDir: "/tmp/staged",
     version: "1.6.0",
-    // The staged source's own provenance. This fixture carried only the two
-    // fields the suite asserted on; the real `StagedHostInstallSource` always
-    // has it, and the install branch's "replacing a different installed
-    // version" line reads it (Q7).
+    // The install branch logs source provenance when replacing a version.
     source: { kind: "registry", value: "1.6.0" },
   });
   commitHostInstallSourceMock.mockImplementation(async () => {
@@ -785,12 +800,8 @@ describe("ensureHost", () => {
     });
   });
 
-  // Every existing fixture in this file passes `lifecycleOrigin:
-  // "terminal"` (the default in `makeOpts`), so nothing here pins that the
-  // desktop's own origin actually reaches the published host-start adoption
-  // proof. `host ensure` is desktop's post-auth provisioning call, so a
-  // caller passing `lifecycleOrigin: "desktop"` is the routine case, not an
-  // edge one.
+  // Desktop provisioning calls host ensure after authentication. Exercise
+  // its origin explicitly because makeOpts defaults to terminal.
   it("threads lifecycleOrigin: desktop through to the published host-start adoption proof", async () => {
     readHostInstallRecordMock.mockResolvedValue({
       executablePath: process.execPath,
@@ -1327,6 +1338,13 @@ describe("ensureHost", () => {
       );
     });
 
+    it("preserves the installed withdrawn bundle when Desktop requests preserve", async () => {
+      prepareWithdrawnInstalledBundle();
+      await ensureHost(makeOpts({ keepInstalled: "preserve" }));
+      expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+    });
+
     it("keeps a stable bundle off a newer release candidate", async () => {
       prepareWithdrawnInstalledBundle();
       const platformKey = currentHostPlatformKey();
@@ -1627,9 +1645,8 @@ describe("ensureHost", () => {
     );
   });
 
-  // Ticket 1/2 regression: the exact downgrade-revert RCA shape - a viable
-  // OLDER install must not be reinstalled to the build's preferred pin just
-  // because `--keep-installed` is threaded all the way through `ensureHost`.
+  // With --keep-installed, a viable older install takes precedence over
+  // the preferred pin.
   it("regression: installed 1.2.0, pin 1.3.0-rc.4, --keep-installed - no-op, no reinstall", async () => {
     config.supportedHostVersion = "1.3.0-rc.4";
     readBundledHostDescriptorMock.mockResolvedValue({
@@ -1704,15 +1721,9 @@ describe("ensureHost", () => {
     expect(discardStagedHostInstallSourceMock).toHaveBeenCalledTimes(1);
   });
 
-  // `readProvisionState` (provision.ts ~:1682-1696) reads a
-  // `controller.status` REJECTION as "not registered" - the same shape
-  // `statusService` (windows.ts) confuses "access denied" and "timeout" with
-  // "no such task" as well. Reading a failed probe as unregistered sends
-  // `ensureHost` down the service-register branch even for a host that is
-  // fully installed and registered - `installHostServiceWithAttempt` ->
-  // `controller.install`, which on Windows is `/Create /F` over the EXISTING
-  // task: it drops the user's disabled/customised settings for a task that
-  // was never actually missing.
+  // A failed status probe can mean access denied or timeout. Treating it
+  // as a missing Windows task would run /Create /F over an existing task,
+  // discarding disabled or customized settings.
   describe("a status probe failure must not be read as 'not registered'", () => {
     function accessDeniedStatusError(): Promise<never> {
       return import("../../service/process-runner").then(
@@ -2149,9 +2160,8 @@ describe("ensureHost over a service registration that is another user's, or kept
     });
   }
 
-  // T08 ruling 13: the ensure failure carries the warning's reason, so a
-  // reader of the code alone can still tell an unconfirmed owner from another
-  // user's task, and its message is the unconfirmed copy verbatim.
+  // Keep the warning text and reason so an unconfirmed owner remains
+  // distinguishable from another user's task.
   it("the install branch over a task whose owner could not be confirmed: E_SERVICE_TASK_NOT_OWNED with details.reason unconfirmed and the unconfirmed copy", async () => {
     const UNCONFIRMED =
       "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task alone. Try again, or run `traycer host doctor`.";
@@ -2183,5 +2193,473 @@ describe("ensureHost over a service registration that is another user's, or kept
       message: UNCONFIRMED,
       details: { reason: "unconfirmed" },
     });
+  });
+});
+
+describe("ensureHost - missing runtime files", () => {
+  const NATIVE = sqliteBindingPath({ platform: "linux", arch: "x64" });
+
+  function installRuntime(
+    platform: "linux" | "win32" | "darwin",
+    arch: "x64" | "arm64",
+  ) {
+    return installRuntimeAt(
+      mkdtempSync(join(osHome.current, "runtime-")),
+      platform,
+      arch,
+    );
+  }
+
+  function installRuntimeAt(
+    dir: string,
+    platform: HostInstallRecord["platform"],
+    arch: HostInstallRecord["arch"],
+  ) {
+    const native = sqliteBindingPath({ platform, arch });
+    const executable =
+      platform === "win32" ? "traycer-host.exe" : "traycer-host";
+    writeRuntimeFixture(dir, { platform, arch });
+    const record: HostInstallRecord = {
+      installId: randomUUID(),
+      version: "1.5.5",
+      runtimeVersion: null,
+      platform,
+      arch,
+      installedAt: "2026-01-01T00:00:00.000Z",
+      source: { kind: "registry", value: "1.5.5" },
+      archiveSha256: null,
+      signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+      signatureKeyId: "test-key",
+      sizeBytes: 1,
+      executablePath: join(dir, executable),
+      executableSha256: null,
+    };
+    return {
+      record,
+      native,
+      remove: (file: string) =>
+        rmSync(join(dir, file), { recursive: true, force: true }),
+    };
+  }
+
+  function brokenInstall(missing: string) {
+    const runtime = installRuntime("linux", "x64");
+    runtime.remove(missing);
+    readHostInstallRecordMock.mockResolvedValue(runtime.record);
+    return runtime.record;
+  }
+
+  const automatic = () =>
+    makeOpts({ lifecycleOrigin: "desktop", keepInstalled: true });
+
+  beforeEach(() => {
+    rmSync(hostHomeDir("production"), { recursive: true, force: true });
+    config.supportedHostVersion = "1.5.5";
+    stageHostInstallSourceMock.mockResolvedValue({
+      stagingDir: "/tmp/staged",
+      version: "1.5.5",
+      source: { kind: "registry", value: "1.5.5" },
+    });
+    createServiceControllerMock.mockReturnValue(makeController("running"));
+    commitHostInstallSourceMock.mockImplementation(async () => {
+      const { record } = installRuntime("linux", "x64");
+      readHostInstallRecordMock.mockResolvedValue(record);
+      return {
+        record,
+        previous: null,
+        installGeneration: `id:${record.installId}`,
+      };
+    });
+  });
+
+  it.each([
+    ["linux", "x64"],
+    ["win32", "x64"],
+    ["darwin", "arm64"],
+    ["darwin", "x64"],
+  ] as const)(
+    "keeps an unloadable %s native file and repairs a missing one",
+    async (platform, arch) => {
+      const runtime = installRuntime(platform, arch);
+      readHostInstallRecordMock.mockResolvedValue(runtime.record);
+      expect((await ensureHost(automatic())).action).toBe("noop");
+      expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+
+      runtime.remove(runtime.native);
+      expect((await ensureHost(automatic())).action).toBe("installed");
+      expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ["node_modules", "running"],
+    ["node_modules", "stopped"],
+    ["host-main.cjs", "running"],
+    ["node_modules/node-gyp-build/node-gyp-build.js", "stopped"],
+  ] as const)(
+    "reinstalls the same release when %s is missing (%s service)",
+    async (missing, state) => {
+      brokenInstall(missing);
+      createServiceControllerMock.mockReturnValue(makeController(state));
+
+      expect((await ensureHost(automatic())).action).toBe("installed");
+      expect(stageHostInstallSourceMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: { kind: "registry", versionRequest: "1.5.5" },
+        }),
+      );
+      expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not swap a broken install under a busy host", async () => {
+    brokenInstall("node_modules");
+    assertHostNotBusyMock.mockRejectedValue(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message: "busy",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+
+    await expect(ensureHost(automatic())).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, "preserve"] as const)(
+    "does not repair with another release (keepInstalled=%s)",
+    async (keepInstalled) => {
+      brokenInstall("node_modules");
+      config.supportedHostVersion = "1.7.0";
+
+      await expect(
+        ensureHost(makeOpts({ lifecycleOrigin: "desktop", keepInstalled })),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_INSTALL_FAILED });
+      expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("repairs the installed release instead of latest when automatic updates are off", async () => {
+    config.supportedHostVersion = null;
+    brokenInstall("node_modules");
+
+    const result = await ensureHost(
+      makeOpts({ lifecycleOrigin: "desktop", keepInstalled: "preserve" }),
+    );
+
+    expect(result).toMatchObject({ action: "installed", version: "1.5.5" });
+    expect(stageHostInstallSourceMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: { kind: "registry", versionRequest: "1.5.5" },
+      }),
+    );
+  });
+
+  it.each([
+    ["download", stageHostInstallSourceMock],
+    ["swap", commitHostInstallSourceMock],
+  ] as const)(
+    "does not download again by itself after a failed %s, but does when asked",
+    async (_step, failing) => {
+      brokenInstall("node_modules");
+      failing.mockRejectedValue(new Error("unavailable"));
+      await expect(ensureHost(automatic())).rejects.toThrow("unavailable");
+
+      await ensureHost(automatic()).catch(() => undefined);
+      expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(1);
+
+      await expect(ensureHost({ ...automatic(), force: true })).rejects.toThrow(
+        "unavailable",
+      );
+      await expect(ensureHost(makeOpts({}))).rejects.toThrow("unavailable");
+      expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("retries on request without forcing, then allows a later independent repair", async () => {
+    brokenInstall("host-main.cjs");
+    stageHostInstallSourceMock.mockRejectedValueOnce(new Error("offline"));
+    await expect(ensureHost(automatic())).rejects.toThrow("offline");
+    await expect(
+      ensureHost({ ...automatic(), keepInstalled: "preserve" }),
+    ).rejects.toThrow("repair attempt");
+    expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await ensureHost({
+          ...automatic(),
+          keepInstalled: "preserve",
+          retryRepair: true,
+        })
+      ).action,
+    ).toBe("installed");
+    brokenInstall(NATIVE);
+    expect((await ensureHost(automatic())).action).toBe("installed");
+    expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["terminal", "retry", "doctor"])(
+    "remembers a failed %s repair without blocking another request",
+    async (who) => {
+      brokenInstall(NATIVE);
+      const requested =
+        who === "terminal"
+          ? makeOpts({})
+          : {
+              ...automatic(),
+              retryRepair: true,
+              keepInstalled: who === "doctor" ? true : ("preserve" as const),
+            };
+      stageHostInstallSourceMock.mockRejectedValueOnce(new Error("offline"));
+      await expect(ensureHost(requested)).rejects.toThrow("offline");
+      await expect(ensureHost(automatic())).rejects.toThrow("repair attempt");
+      expect((await ensureHost(requested)).action).toBe("installed");
+      expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["reinstall", "downgrade"])(
+    "allows one repair after an independent %s",
+    async (event) => {
+      brokenInstall(NATIVE);
+      stageHostInstallSourceMock.mockRejectedValueOnce(new Error("offline"));
+      await expect(ensureHost(automatic())).rejects.toThrow("offline");
+      const fresh = installRuntime("linux", "x64");
+      if (event === "downgrade") {
+        readHostInstallRecordMock.mockResolvedValue({
+          ...fresh.record,
+          version: "1.7.0",
+          installId: randomUUID(),
+        });
+        expect((await ensureHost(automatic())).action).toBe("noop");
+      }
+      readHostInstallRecordMock.mockResolvedValue(fresh.record);
+      expect((await ensureHost(automatic())).action).toBe("noop");
+      fresh.remove(NATIVE);
+      expect((await ensureHost(automatic())).action).toBe("installed");
+      expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("does not repeat a download when a new install ID has the same gap", async () => {
+    brokenInstall(NATIVE);
+    commitHostInstallSourceMock.mockImplementationOnce(
+      async ({ staged }: { staged: { repairInstallId: string } }) => {
+        const record = {
+          ...brokenInstall(NATIVE),
+          installId: staged.repairInstallId,
+        };
+        readHostInstallRecordMock.mockResolvedValue(record);
+        return {
+          record,
+          previous: null,
+          installGeneration: `id:${record.installId}`,
+        };
+      },
+    );
+    await expect(ensureHost(automatic())).rejects.toThrow("required host file");
+    await expect(ensureHost(automatic())).rejects.toThrow("repair attempt");
+    expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["background", null],
+    ["background", "1.5.5"],
+    ["background", "2.0.0"],
+    ["retry", "1.5.5"],
+    ["retry", "2.0.0"],
+  ] as const)(
+    "repairs at the held version and keeps the hold (%s, backup %s)",
+    async (intent, version) => {
+      const dir = hostInstallDir("production");
+      const runtime = installRuntimeAt(dir, "linux", "x64");
+      const { record: previous } = runtime;
+      if (version !== null) {
+        const backup = dir + ".old-1000";
+        cpSync(dir, backup, { recursive: true });
+        writeFileSync(
+          join(backup, "install.json"),
+          JSON.stringify({ ...previous, installId: randomUUID(), version }),
+        );
+      }
+      writeFileSync(join(dir, "install.json"), JSON.stringify(previous));
+      runtime.remove(NATIVE);
+      readHostInstallRecordMock.mockResolvedValue(previous);
+      const { record } = installRuntime("linux", "x64");
+      commitHostInstallSourceMock.mockImplementationOnce(
+        async ({
+          onSwapCommitted,
+        }: {
+          onSwapCommitted: HostInstallCommitObserver | null;
+        }) => {
+          readHostInstallRecordMock.mockResolvedValue(record);
+          await onSwapCommitted?.({ record, previous });
+          return {
+            record,
+            previous,
+            installGeneration: `id:${record.installId}`,
+          };
+        },
+      );
+
+      await setHeldHostVersion(
+        "production",
+        previous.version,
+        String(previous.installId),
+      );
+      const result = await ensureHost({
+        ...automatic(),
+        keepInstalled: version === null ? true : "preserve",
+        retryRepair: intent === "retry",
+      });
+      expect(result).toMatchObject({
+        action: "installed",
+        version: previous.version,
+      });
+      expect(stageHostInstallSourceMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: { kind: "registry", versionRequest: previous.version },
+        }),
+      );
+      expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
+      expect(assertHostNotBusyMock).toHaveBeenCalled();
+      expect(await readHostHeldVersion("production")).toEqual({
+        version: previous.version,
+        installId: record.installId,
+      });
+    },
+  );
+
+  it.each([
+    ["2.0.1", NATIVE],
+    ["1.5.5", NATIVE],
+    ["2.0.1", "node_modules"],
+    ["1.5.5", "node_modules"],
+  ])(
+    "refuses a %s repair missing both automation and %s before stop or cleanup",
+    async (version, missing) => {
+      const { commitHostInstallSource } = await vi.importActual<
+        typeof import("../../installer/install")
+      >("../../installer/install");
+      const { readHostInstallRecord } = await vi.importActual<
+        typeof import("../../manifest/host-install")
+      >("../../manifest/host-install");
+      commitHostInstallSourceMock.mockImplementation(commitHostInstallSource);
+      readHostInstallRecordMock.mockImplementation(readHostInstallRecord);
+      config.supportedHostVersion = version;
+      const dir = hostInstallDir("production");
+      const placed = installRuntimeAt(dir, "linux", "x64");
+      const installId = randomUUID();
+      const record = {
+        ...placed.record,
+        version,
+        installId,
+        source: { kind: "registry", value: version },
+      };
+      writeFileSync(join(dir, "install.json"), JSON.stringify(record));
+      const backups = [dir + ".old-1000", dir + ".old-2000"];
+      for (const backup of backups) cpSync(dir, backup, { recursive: true });
+      placed.remove(NATIVE);
+      await setHeldHostVersion("production", version, installId);
+      const candidate = installRuntime("linux", "x64");
+      candidate.remove("host-automation.cjs");
+      candidate.remove(missing);
+      stageHostInstallSourceMock.mockResolvedValue({
+        ...record,
+        executablePath: candidate.record.executablePath,
+        stagingDir: dirname(candidate.record.executablePath),
+        archivePath: join(osHome.current, "download"),
+        archiveIsTemporary: false,
+        acquiredFromLocalSource: false,
+        targetRegistryEntry: null,
+      });
+      const stop = vi.fn();
+      createServiceInstallLifecycleMock.mockReturnValue({
+        state: {
+          priorState: "running",
+          stoppedBeforeSwap: false,
+          postSwapAction: "none",
+          postSwapError: null,
+          postSwapWarning: null,
+        },
+        lifecycle: {
+          beforeSwap: stop,
+          beforeSwapCommit: vi.fn(),
+          afterSwap: vi.fn(),
+          swapLockRecovery: null,
+        },
+      });
+      await expect(
+        ensureHost({ ...automatic(), keepInstalled: "preserve" }),
+      ).rejects.toThrow(missing);
+      expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
+      expect(stop).not.toHaveBeenCalled();
+      expect((await readHostInstallRecord("production"))?.installId).toBe(
+        installId,
+      );
+      expect((await readHostHeldVersion("production"))?.installId).toBe(
+        installId,
+      );
+      for (const backup of backups) {
+        expect(readFileSync(join(backup, "install.json"), "utf8")).toBe(
+          JSON.stringify(record),
+        );
+        expect(existsSync(join(backup, NATIVE))).toBe(true);
+      }
+    },
+  );
+
+  it.each(["unloadable", "other"] as const)(
+    "does not reinstall for a present runtime that exits (%s)",
+    async (cause) => {
+      const { record } = installRuntime("linux", "x64");
+      const entry = join(dirname(record.executablePath), "host-main.cjs");
+      writeFileSync(
+        entry,
+        cause === "other" ? "process.exit(17)" : `require("./${NATIVE}")`,
+      );
+      readHostInstallRecordMock.mockResolvedValue(record);
+      const controller = makeController("stopped");
+      // A manager can accept a start even though the child dies immediately.
+      const exits: number[] = [];
+      controller.start = vi.fn(async () => {
+        const child = spawnSync(process.execPath, [entry], {
+          encoding: "utf8",
+        });
+        if (cause === "unloadable")
+          expect(child.stderr).toContain("ERR_DLOPEN_FAILED");
+        exits.push(child.status ?? -1);
+      });
+      createServiceControllerMock.mockReturnValue(controller);
+      expect(await ensureHost(automatic())).toMatchObject({
+        action: "started",
+        running: false,
+      });
+      expect(exits).toEqual([cause === "other" ? 17 : 1]);
+      expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not download again by itself after a repair that was killed", async () => {
+    brokenInstall("node_modules");
+    const home = hostHomeDir("production");
+    const killed = join(osHome.current, "killed-home");
+    const withoutLocks = (path: string) => !path.includes("lock");
+    stageHostInstallSourceMock.mockImplementationOnce(async () => {
+      // What is on disk now is all a killed process would leave behind.
+      mkdirSync(home, { recursive: true });
+      cpSync(home, killed, { recursive: true, filter: withoutLocks });
+      throw new Error("killed");
+    });
+    await expect(ensureHost(automatic())).rejects.toThrow("killed");
+    rmSync(home, { recursive: true, force: true });
+    cpSync(killed, home, { recursive: true });
+    rmSync(killed, { recursive: true, force: true });
+
+    await ensureHost(automatic()).catch(() => undefined);
+    expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(1);
   });
 });

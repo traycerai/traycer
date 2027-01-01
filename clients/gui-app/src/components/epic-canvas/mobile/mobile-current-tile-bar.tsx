@@ -110,14 +110,9 @@ function MobileCurrentTileBarBody(
     tile.id,
     isChat ? tile.hostId : null,
   );
-  // Run the clock on THIS chat's outage whether or not the strip is drawn. The
-  // suppression below hides the strip while the Epic's is speaking, and the
-  // Epic's stream typically returns first: a clock that lived inside the hidden
-  // strip would start over at that hand-off, so one continuous chat outage
-  // would read as a fresh "Syncing…" a minute in, and would set its animation
-  // running again past the bound the escalation exists to impose. Keyed on the
-  // tile's host and id, so swiping to a different chat starts a new spell
-  // instead of inheriting this one's verdict.
+  // Keep timing the outage while the Epic has priority so the hand-off
+  // cannot restart the animation past its limit. Key by host and chat so
+  // switching chats starts a fresh clock.
   const chatSpell = useStreamSyncingSpell({
     status: chatSync.status,
     hasContent: chatSync.hasContent,

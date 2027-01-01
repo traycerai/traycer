@@ -1,12 +1,5 @@
-// `HostQuitDecisionBridge` end to end, with a FAKE `hostLifecycle.quit`
-// (capturing what it hands to `onQuitRequest`/`onQuitState`, and recording
-// `respondToQuitRequest` calls) and a mocked `useLocalHostQuitStatus` so this
-// file drives verdicts directly rather than re-deriving them through a real
-// host client - that hook's own branching is covered by
-// `use-local-host-quit-status.test.ts`. Everything else - `HostQuitDialog`,
-// `describeHostQuitPrompt`, `automaticHostQuitDecision`,
-// `useRunnerHostQuitRespondMutation` - stays real, so the assertions below
-// exercise the genuine composition, not a second mock of it.
+// Drive quit verdicts directly. use-local-host-quit-status.test.ts covers
+// how the hook derives them from a host client.
 const localHostQuitStatusMock = vi.hoisted(
   (): { current: LocalHostQuitStatus } => ({
     current: {
@@ -41,12 +34,8 @@ vi.mock("sonner", () => ({
   },
 }));
 
-// `HostQuitDialog` branches on `useHostBinding()` BEFORE it ever calls
-// `useLocalHostQuitStatus` - an unbound renderer answers its own
-// `UNBOUND_STATUS` rather than reading the (mocked) hook at all. Every test
-// in this file exercises the BOUND path, so `useHostBinding` must resolve
-// non-null; its actual shape is never read by anything below (the mocked
-// status hook owns every fact this suite drives).
+// Without a binding HostQuitDialog passes UNBOUND_STATUS to the prompt
+// and skips the mocked status hook.
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
@@ -1145,15 +1134,8 @@ describe("<HostQuitDecisionBridge /> - no CLI text ever reaches the dialog", () 
   }
 });
 
-// A new `HostQuitStateEvent` phase, `"prompting"`, is not in the shared
-// type at head (only "stopping" | "quitting" | "cancelled"). The bridge's
-// `onQuitState` branches only on `phase === "stopping"`; anything else
-// (including a future "prompting") falls into the same `else` as
-// "quitting"/"cancelled" and unconditionally clears BOTH `active` and
-// `unpromptedStopping`, with no `requestId` correlation at all. That is
-// wrong for "prompting": it must end only the phase it names, never an
-// unrelated active request another window (or an earlier round) is still
-// showing.
+// Prompting ends only the matching stopping phase. A null requestId
+// clears unprompted progress and leaves any active request alone.
 describe("<HostQuitDecisionBridge /> - end-of-stopping phase when main prompts", () => {
   it("a window that never received a request: stopping renders, then prompting({requestId:null}) leaves nothing rendered", async () => {
     const quit = createFakeQuit();

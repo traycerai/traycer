@@ -1,16 +1,3 @@
-/**
- * Pins the invariants documented on `projection-delivery.ts`:
- *
- * - `createBatchingDelivery`: re-entrant batching commits once per outermost
- *   window, an empty window commits nothing, overlapping keys published
- *   within one window merge with later-wins (`Object.assign` semantics), a
- *   throwing batch body still commits whatever was published before the
- *   throw, and a commit that itself republishes synchronously is not
- *   dropped (pending is cleared BEFORE `commit` runs).
- * - `projectedSlicesView`: `publish` folds the narrow slice over the wide
- *   sink's CURRENT value (via `sink.read()`), including a value the sink
- *   mutated inside an open `transact`, never a value captured before entry.
- */
 import { describe, expect, it } from "vitest";
 import type { ProjectionSink } from "@traycer-clients/shared/replica-runtime";
 import {
@@ -118,6 +105,8 @@ describe("createBatchingDelivery", () => {
     const delivery = createBatchingDelivery(
       (patch: Partial<EpicRuntimeProjection>) => {
         commits.push(patch);
+        // Clear the pending patch before commit so a synchronous republish
+        // cannot be lost.
         // Simulate the auth-bridge republish: a subscriber woken by this
         // commit publishes again, synchronously, from within the callback.
         if (!republished) {
@@ -138,17 +127,8 @@ describe("createBatchingDelivery", () => {
 });
 
 describe("projectedSlicesView", () => {
-  /**
-   * A complete `ChatProjection`, annotated so the compiler checks it HERE.
-   *
-   * The fixture only stands in for "a row with a stable identity" - nothing in
-   * these tests reads a field - but it is spelled out in full rather than
-   * narrowed, because a partial fixture is only as safe as the one annotation
-   * that happens to be checking it. Naming the type on the row itself puts the
-   * error on the missing field instead of on the slice three lines out, and
-   * makes the next field added to `ChatProjection` fail here rather than
-   * somewhere that has to be traced back.
-   */
+  // Keep the full return type so new required fields fail here, close to
+  // the fixture, even though these tests only need a stable row identity.
   function makeChatProjection(id: string): ChatProjection {
     return {
       id,

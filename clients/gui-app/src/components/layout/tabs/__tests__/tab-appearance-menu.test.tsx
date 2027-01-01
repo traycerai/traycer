@@ -153,7 +153,6 @@ const TAB: HeaderTab = {
   canOpenInNewWindow: false,
 };
 
-/** The account's organization, as the provider publishes it to the menu. */
 function PublishedOrganization(props: { readonly children: ReactNode }) {
   const organization = useSyncExternalStore(
     (listener) => {
@@ -169,7 +168,6 @@ function PublishedOrganization(props: { readonly children: ReactNode }) {
   );
 }
 
-/** The menu of the task tab, open. */
 function renderMenu(): void {
   render(
     <QueryClientProvider client={queryClient}>
@@ -204,7 +202,6 @@ vi.spyOn(organizationClient, "getRequestContextUserId").mockReturnValue(
   "user-1",
 );
 
-/** A label of the account's own, which the Labels panel lists to be ticked. */
 const OWN_LABEL: LabelDefinition = {
   ownerId: "user-1",
   labelId: "mine",
@@ -246,7 +243,6 @@ function organizationFixture(
   };
 }
 
-/** Whether the Labels panel lets the account's label be ticked on the task. */
 function labelsCanEdit(): boolean {
   fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
   return !screen
@@ -254,7 +250,6 @@ function labelsCanEdit(): boolean {
     .hasAttribute("disabled");
 }
 
-/** The provider publishing a new context value, as it does when its view loads. */
 function publishOrganization(next: OrganizationContextValue): void {
   act(() => {
     organizationState.organization = next;

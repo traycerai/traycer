@@ -34,14 +34,6 @@ import {
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 
-/**
- * `buildRowSkeleton` projects persisted messages/events to one skeleton entry
- * per transcript row. These tests pin the properties the module doc calls
- * out: human-vs-A2A preview rules, usage presence, omitted-not-undefined
- * optional keys, preview collapsing/capping, and ordinal-skipping for
- * non-materializing events.
- */
-
 const previewText: TranscriptPreviewProjection = (content: JsonContent) =>
   content.text ?? "";
 
@@ -238,9 +230,6 @@ describe("buildRowSkeleton", () => {
     );
 
     expect(entries).toHaveLength(5);
-    // Two rules are visible in this order, and the second one surprised the
-    // author of this test:
-    //
     // 1. Assistant rows are keyed by TURN, not by record. These fixtures carry
     //    `turnId: null`, so the key falls back to `ts:<timestamp>`.
     // 2. Both assistant fixtures also carry `startedAt: null`, so each turn
@@ -463,7 +452,6 @@ describe("buildRowSkeleton", () => {
     );
 
     if (entry === undefined) throw new Error("expected an entry");
-    expect(entry.preview).toHaveLength(ROW_SKELETON_PREVIEW_MAX_CHARS);
     expect(entry.preview).toBe("x".repeat(ROW_SKELETON_PREVIEW_MAX_CHARS));
   });
 
@@ -549,7 +537,6 @@ describe("buildRowSkeleton", () => {
     const orphanRow = blockOnly.find((entry) =>
       entry.rowId.startsWith("steer:"),
     );
-    expect(steerRow).toBeDefined();
     expect(orphanRow?.byteLength ?? 0).toBeGreaterThan(0);
     // Against the RECORD, not against the block-only row: "bigger than a small
     // row" is true of `recordByteLength(message)` alone, so it would pass with
@@ -669,7 +656,6 @@ describe("buildRowSkeleton", () => {
     const steerRows = entries.filter((entry) =>
       entry.rowId.startsWith("steer:"),
     );
-    expect(steerRows).toHaveLength(3);
     expect(steerRows.map((entry) => entry.sentByAgent ?? false)).toEqual([
       true,
       false,
@@ -951,15 +937,12 @@ describe("row context in the body fingerprint", () => {
 /**
  * # An assistant slice's DECORATING events are part of its fingerprint too
  *
- * The finding this closes named two things, and the projection context above is
- * only the first. A range serves a turn's decorating events with every slice of
+ * A range serves the turn's decorating events with every slice of
  * it (`rowRecordIds`), and the renderer folds them into the elapsed counter and
  * the restore affordance - so a `checkpoint.captured` landing on a turn whose
- * rows are already hydrated changes what those rows render while `blockIds`,
- * and therefore every field of the entry, stays identical.
- *
- * The failure is the quietest kind: the row is there, and merely poorer than it
- * was - a restore dialog with no restore point.
+ * rows are already hydrated changes what those rows render while `blockIds`
+ * stay identical. A stale digest could leave the restore dialog without a
+ * restore point.
  */
 describe("decorating events in the body fingerprint", () => {
   const assistant = assistantMessage({
@@ -992,7 +975,6 @@ describe("decorating events in the body fingerprint", () => {
     });
   }
 
-  /** The assistant record, re-parsed onto the turn the events decorate. */
   const turnAssistant = messageSchema.parse({ ...assistant, turnId });
   const started = turnEvent({
     eventId: "e-started",
@@ -1059,7 +1041,7 @@ function hasUnpairedSurrogate(text: string): boolean {
 }
 
 describe("the preview stays well-formed UTF-16", () => {
-  /** An emoji is one code point and TWO UTF-16 units. */
+  // This code point occupies two UTF-16 units.
   const EMOJI = "\u{1F600}";
 
   it("never ends on a lone high surrogate at the cap", () => {
@@ -1094,7 +1076,6 @@ describe("the preview stays well-formed UTF-16", () => {
   });
 
   it("keeps a pair that fits whole", () => {
-    // The bound: trimming must not eat a surrogate pair the cap had room for.
     const entries = buildRowSkeleton(
       {
         messages: [
@@ -1119,8 +1100,6 @@ describe("the preview stays well-formed UTF-16", () => {
 /**
  * # The turn's IMAGE RESOLUTION record is part of the fingerprint too
  *
- * Third member of the family the two blocks above establish: something a row
- * renders that no field of its skeleton entry can see.
  * `image_resolution.updated` rewrites the message-level `imageResolutions`
  * array and touches no content block, so a settled hydrated row whose image has
  * just resolved - or just failed - rebuilds byte-identically. No `updated` is
@@ -1443,8 +1422,6 @@ describe("a record shared by several rows moves all of them", () => {
     const beforeSlices = firstEntries.filter((entry) =>
       entry.rowId.startsWith("assistant:t-1:part:"),
     );
-    // Sanity: the steer really did split the turn into two slices sharing one
-    // record, which is the shape this test needs.
     expect(beforeSlices).toHaveLength(2);
 
     // The SAME record - identical messageId, turnId and blocks - except its

@@ -50,11 +50,7 @@ const mutateAsyncSpy = vi.hoisted(() =>
   vi.fn<(vars: RenameVariables) => Promise<void>>(),
 );
 
-/**
- * Default is NO session, which is what every pre-existing test in this file
- * runs under - the app-wide fallback path - so adding this seam leaves them
- * on the arm they were written against.
- */
+/** Unregistered sessions use the app-wide fallback by default. */
 const session = vi.hoisted(() => ({
   registered: false,
   busy: false,
@@ -467,23 +463,6 @@ describe("<MobileEpicHeaderTitle />", () => {
     expect(mutateAsyncSpy).not.toHaveBeenCalled();
   });
 
-  // Replaces "refuses the rename when the session names a host the app-wide
-  // client is not on". Nothing refuses anymore - the host-comparison branch
-  // that used to guard this was deleted (`0d4f8e1c`) because the
-  // hazard it guarded against became unreachable by construction:
-  // `epic-session-provider.tsx` resolves a registered session's
-  // `commandRequester` for THAT session's own host
-  // (`useHostClientForHostId(session?.hostId ?? targetHostId)`), so there is
-  // no longer any path from a registered session to the app-wide client at
-  // all. What replaces the refusal is the positive property it existed to
-  // protect, asserted directly with the two requesters kept distinct
-  // (`enqueueWriteCommand` vs. `mutateAsyncSpy`): a registered session's
-  // rename reaches the session's own requester, and never the app-wide one -
-  // pinned even under the exact host-mismatch shape the deleted branch used
-  // to special-case, so a future regression that re-routes a registered
-  // session's rename back through the app-wide mutation still fails here,
-  // where the old test could only ever have caught a broken comparison in
-  // logic that no longer exists.
   // Scope note: this pins the COMPONENT's half - the rename is enqueued on
   // the session's own store and never on the app-wide mutation. The other
   // half, that the session's queue then sends on the session's host, is

@@ -71,9 +71,7 @@ describe("a figure that is not known", () => {
     await screen.findByTestId("dashboard-agents");
 
     const row = within(agentRow("agent-boot"));
-    expect(
-      row.getAllByText("No cost to show for this period").length,
-    ).toBeGreaterThan(0);
+    row.getAllByText("No cost to show for this period");
     expect(row.queryByText(/\$0/)).toBeNull();
   });
 });
@@ -154,7 +152,7 @@ describe("a tab's states", () => {
       },
     });
 
-    expect(await screen.findByText("Nothing delivered yet")).toBeDefined();
+    await screen.findByText("Nothing delivered yet");
     expect(screen.queryByRole("button", { name: "Open Work" })).toBeNull();
   });
 
@@ -219,8 +217,8 @@ describe("a tab's states", () => {
     });
 
     const list = await screen.findByTestId("factory-widget-recentWork");
-    expect(await within(list).findByText("No work yet.")).toBeDefined();
-    expect(within(list).getByText("Recent work")).toBeDefined();
+    await within(list).findByText("No work yet.");
+    within(list).getByText("Recent work");
   });
 
   it("asks an agent for charts from an empty tab", async () => {
@@ -232,9 +230,7 @@ describe("a tab's states", () => {
       screen.getByRole("button", { name: "Ask an agent to add charts" }),
     );
 
-    expect(
-      await screen.findByRole("textbox", { name: "What should change" }),
-    ).toBeDefined();
+    await screen.findByRole("textbox", { name: "What should change" });
   });
 
   it("notes counts that are behind", async () => {
@@ -324,9 +320,7 @@ describe("an older computer", () => {
     expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
     await user.click(screen.getByTestId("dashboard-menu"));
     expect(screen.queryByRole("menuitem", { name: /tab/i })).toBeNull();
-    expect(
-      screen.getByRole("menuitem", { name: "Account usage" }),
-    ).toBeDefined();
+    screen.getByRole("menuitem", { name: "Account usage" });
   });
 
   it("lists agents with tokens and cost alone, from usage, with no error", async () => {

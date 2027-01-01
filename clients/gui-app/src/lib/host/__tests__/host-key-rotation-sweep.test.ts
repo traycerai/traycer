@@ -260,9 +260,7 @@ describe("buildHostKeyRotationSweep wired to a real HostClient", () => {
     // This does NOT claim a rotation sweep coalesced with a GENUINE
     // availability report stays silent - it would announce there, correctly,
     // because the availability caller asked and its announcement is true.
-    // That composition is `host-client.test.ts`'s "coalesces same-tick
-    // availability reports..." case, at the `HostClient` layer generically;
-    // this file's subject is the sweep alone.
+    // host-client.test.ts covers coalescing with real recovery reports.
     expect(events).toEqual([]);
   });
 });

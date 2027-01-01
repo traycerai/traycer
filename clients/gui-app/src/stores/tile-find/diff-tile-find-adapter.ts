@@ -113,13 +113,10 @@ export function createDiffTileFindAdapter(args: {
   let matches: ReadonlyArray<DiffFindMatch> = [];
   let activeIndex = -1;
   let snapshot = snapshotForSource({
-    tileInstanceId: args.tileInstanceId,
-    tileKind: args.tileKind,
     source: args.source,
     requestId: 0,
     query: "",
     matchCase: false,
-    replaceText: "",
     matches,
     activeIndex,
     exactHighlight: "none",
@@ -134,13 +131,10 @@ export function createDiffTileFindAdapter(args: {
   const publishCurrent = (exactHighlight: TileFindExactHighlight): void => {
     publish(
       snapshotForSource({
-        tileInstanceId: args.tileInstanceId,
-        tileKind: args.tileKind,
         source: args.source,
         requestId: snapshot.requestId,
         query: snapshot.query,
         matchCase: snapshot.matchCase,
-        replaceText: snapshot.replaceText,
         matches,
         activeIndex,
         exactHighlight,
@@ -166,13 +160,10 @@ export function createDiffTileFindAdapter(args: {
       args.renderer?.clear();
       publish(
         snapshotForSource({
-          tileInstanceId: args.tileInstanceId,
-          tileKind: args.tileKind,
           source: args.source,
           requestId: input.requestId,
           query: input.query,
           matchCase: input.matchCase,
-          replaceText: snapshot.replaceText,
           matches,
           activeIndex,
           exactHighlight: "none",
@@ -189,13 +180,10 @@ export function createDiffTileFindAdapter(args: {
     activeIndex = matches.length > 0 ? 0 : -1;
     publish(
       snapshotForSource({
-        tileInstanceId: args.tileInstanceId,
-        tileKind: args.tileKind,
         source: args.source,
         requestId: input.requestId,
         query: input.query,
         matchCase: input.matchCase,
-        replaceText: snapshot.replaceText,
         matches,
         activeIndex,
         exactHighlight: revealCurrent(),
@@ -215,13 +203,10 @@ export function createDiffTileFindAdapter(args: {
     args.renderer?.clear();
     publish(
       snapshotForSource({
-        tileInstanceId: args.tileInstanceId,
-        tileKind: args.tileKind,
         source: args.source,
         requestId: snapshot.requestId,
         query: "",
         matchCase: snapshot.matchCase,
-        replaceText: snapshot.replaceText,
         matches,
         activeIndex,
         exactHighlight: "none",
@@ -248,13 +233,10 @@ export function createDiffTileFindAdapter(args: {
 }
 
 function snapshotForSource(args: {
-  readonly tileInstanceId: string;
-  readonly tileKind: TileKindId;
   readonly source: DiffTileFindSource;
   readonly requestId: number;
   readonly query: string;
   readonly matchCase: boolean;
-  readonly replaceText: string;
   readonly matches: ReadonlyArray<DiffFindMatch>;
   readonly activeIndex: number;
   readonly exactHighlight: TileFindExactHighlight;
@@ -266,7 +248,7 @@ function snapshotForSource(args: {
     capabilities: capabilitiesForSource(args.source),
     query: args.query,
     matchCase: args.matchCase,
-    replaceText: args.replaceText,
+    replaceText: "",
     current: activeMatch === null ? 0 : args.activeIndex + 1,
     total: args.matches.length,
     coverageMessage: args.source.coverageMessage,

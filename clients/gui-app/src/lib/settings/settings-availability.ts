@@ -21,13 +21,9 @@
  * on them are not indexed and their enclosing page is. The existing bridge resolvers stay the source of truth for each
  * bridge; a predicate only names which bridge its row needs.
  *
- * Every member here is a fact about the shell, never a stored preference: a
- * preference has no shell-wide answer the moment it is per host or per
- * surface, and a predicate that reads one withholds a row from search while
- * its control is on screen. The one layout value that decides whether a
- * surface exists, `arrangement.mobileFooter`, is read by the layout form's
- * own rules (`components/layout-editor/regions/row-availability.ts`) rather
- * than by a predicate here.
+ * Host- or surface-specific preferences have no stable shell-wide answer.
+ * They could hide a visible row from search. The layout form checks
+ * `arrangement.mobileFooter` through its own row availability rules.
  */
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { FeatureSettingsBridge } from "@/lib/desktop-feature-settings";
@@ -172,7 +168,7 @@ export function isPreventSleepRowAvailable(
 }
 
 /**
- * Layout › Usage and resources ▸ "Status bar on small screens" (L-51): the
+ * Layout › Usage and resources ▸ "Status bar on small screens": the
  * switch the phone layout's footer mounts from (`useStatusBarVisible`), so it
  * exists wherever that layout is drawn - the installed app, and a browser tab
  * below 768px - and nowhere else.

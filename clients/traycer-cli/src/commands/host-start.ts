@@ -1,4 +1,8 @@
 import {
+  CRASH_REMOVAL_CAPABILITY,
+  crashBackoffRequest,
+} from "../host/crash-removal";
+import {
   spawn as nodeSpawn,
   type ChildProcess,
   type SpawnOptions,
@@ -171,6 +175,7 @@ import {
   type EnvOverrideValue,
 } from "../store/config-store";
 import {
+  HOST_UPDATE_INITIATOR_ENV_VAR,
   verifyUpdateMutationCapability,
   withSupervisorRelaunchContender,
   type HostUpdateAttemptRecord,
@@ -194,20 +199,13 @@ import { refreshServiceDefinitionAtSupervisorStart } from "./service-refresh";
 // environment's `HostInstallRecord` into an actual `spawn()` of the
 // installed host executable.
 //
-// Single launch path (no dev/prod conditional in runtime code):
-//   1. Read ~/.traycer/host[/dev]/install/install.json.
-//   2. Refuse to start when the record is missing or its executablePath
-//      is empty / non-existent - emits stable machine-readable CLI
-//      errors so Doctor / Desktop can recover.
-//   3. Spawn `record.executablePath` directly. In production this is the
-//      SEA host binary; in dev (`make dev-desktop`) the installer
-//      stages a tiny wrapper script under `~/.traycer/host/dev/` that
-//      internally exec's `node <bundle>` - the supervisor doesn't know
-//      or care which it is.
-//   4. Redirect stdout/stderr to the environment's host log so the
-//      bootstrap markers and host output land in one cohesive file.
-//   5. Forward SIGTERM / SIGINT / SIGHUP to the host child.
-//   6. Exit with the host's final status (signal → 128+N, code → code).
+// The install record selects the executable in both environments. Production
+// uses the SEA binary. In development the installer stages a wrapper that
+// runs the bundle with Node. Doctor and Desktop rely on stable error codes
+// for missing records and invalid or missing executables. Host output and
+// bootstrap markers share the host log. On POSIX the supervisor forwards
+// SIGTERM, SIGINT and SIGHUP. Exhausted retries preserve the child's exit
+// status, with signal deaths mapped to 128 plus the signal number.
 
 export type HostStartProbeOptions = {
   readonly transitionId: string;
@@ -253,15 +251,9 @@ export interface HostStartTarget {
 export const LAYER0_STATUS_FD = 3;
 
 /**
- * Crash-relaunch budget (int #4826, from OSS #916).
- *
- * A host that crashes while the desktop app is CLOSED had no guardian: the
- * desktop health monitor is not running, launch converge needs a launch, and on
- * Windows the Scheduled Task's `RestartOnFailure` demonstrably did not relaunch
- * a task whose action exited `0xC0000409`. macOS (`KeepAlive{SuccessfulExit:
- * false}`) and Linux (`Restart=on-failure`) already do this; the supervisor now
- * does it itself so all three behave the same and Windows stops being the odd
- * one out.
+ * Relaunch even with Desktop closed. Windows Scheduled Task RestartOnFailure
+ * can miss crashes such as 0xC0000409. The supervisor provides the same
+ * recovery on Windows as launchd and systemd do on failure.
  *
  * This layer sits UNDER those service managers, never replacing them: once the
  * budget is spent the supervisor exits with the child's own code, so launchd,
@@ -329,8 +321,7 @@ export const RACED_STOP_KILL_GRACE_MS =
  * its graceful teardown. The replacement's Layer 0 attempt finds the lock
  * held by that live pid, declines after its own short retry window and exits
  * 0 - a correct verdict about the lock, and a wrong one about the machine,
- * because the pid it lost to is seconds from gone. Treating that 0 as "stood
- * down on purpose" is what left a machine hostless on 2026-10-18.
+ * because the lock holder may be seconds from exiting.
  *
  * The same derivation as `RACED_STOP_KILL_GRACE_MS`, for the same reason: a
  * host in teardown is bounded by its own force-exit watchdog, so a dying
@@ -351,10 +342,8 @@ export const YIELDED_INCUMBENT_EXIT_POLL_MS = 250;
  * thing in teardown. So a pid that outlives `YIELDED_INCUMBENT_EXIT_WAIT_MS`
  * and is named by pid.json is a serving host - the never-evict policy's
  * case. One that is NOT named is either still booting (slow first exec of a
- * freshly downloaded binary) or stuck past its own exit: on 2026-10-26 a
- * staging host parked in Node's exit path after its force-exit watchdog had
- * fired, held the lock and the ports for 2h47m, and every supervisor that
- * came by yielded to it and left. Nothing on the machine would ever end it.
+ * freshly downloaded binary) or stuck in teardown with the lock and ports
+ * still held, even after the force-exit watchdog fires.
  *
  * The two are told apart by the lock's age. Desktop's readiness wait gives
  * a booting host at most `HOST_READY_EXTENDED_TIMEOUT_MS` to publish; a
@@ -420,13 +409,8 @@ const FORWARDED_SHUTDOWN_SIGNALS = [
  * segment owns the restart boundary. See the `retryableServiceRefusal` branch
  * for why this arm alone must not exit 0.
  *
- * A PARKED attempt used to reach that same clean exit and was the worse half
- * of this problem: a reboot while an update waited for a busy host left the
- * service manager told "finished successfully" with nothing left to bring the
- * host back, and on a CLI-only install nothing to notice. That is no longer a
- * refusal at all - `supervisor-relaunch-maintenance` admits the two parked
- * shapes a relaunch legally continues - so what still exits 0 here is the set
- * a retry genuinely cannot clear.
+ * Maintenance admission allows both resumable parked states. Retrying the
+ * remaining nonterminal refusals cannot clear them.
  *
  * "Cannot clear" is the honest claim; "somebody else will" is not. That is
  * why the interrupted-ACTIVE records whose own next act is starting the host
@@ -456,20 +440,10 @@ const ADMISSION_POLL_INTERVAL_MS = 50;
 class ServiceAdoptionNonceRequired extends Error {}
 
 /**
- * The supervisor exited because a RESTART was announced, and a restart is
- * owed (Q13).
- *
- * `stop-requested` exits 0 so no manager brings the host back, and that is
- * right for `stop` and `uninstall`. It was wrong for `restart`, which is what
- * every update's pre-swap stop announces (`stopForRestart` ->
- * `announceStop(env, "restart", ...)`) and which the protocol defines as the
- * one reason that DOES promise a comeback. Exiting 0 there told the service
- * manager the job had finished successfully; on a CLI-only install, if the
- * CLI that promised the restart then died, nothing brought the host back and
- * nothing was left that would.
- *
- * So the invariant narrows rather than bends: the record already says which
- * stop this was, and only the one that promises a return re-arms the manager.
+ * Only restart promises a return. A pre-swap stop announces restart before
+ * signalling. Exit nonzero so the service manager can finish the restart if
+ * the CLI dies, especially on machines without Desktop. Stop and uninstall
+ * exit zero to prevent relaunch.
  *
  * Distinct from 76 (`SERVICE_RELAUNCH_BUSY_EXIT_CODE`) and 75
  * (`EXIT_RESTART_INTO_REFRESHED_SLOT`) so a support pull can tell "a restart
@@ -498,11 +472,8 @@ const FORCED_SHUTDOWN_MARKER_MAX_CHARS = 1_000;
  * unadmitted branch below has to kill a child it already created; this never
  * creates one.
  *
- * Throwing out of that callback is an established path, not a new one: the
- * `resolveHostStartTarget` inside it already throws `CliError` and the catch
- * already documents preserving its contract. This rides the same unwind and is
- * tested for FIRST, because a stop is not a spawn failure - it is the answer
- * the supervisor was asked for, and it carries its own exit code.
+ * Catch this before CliError. A stop has its own exit code and must bypass
+ * spawn-failure recovery.
  */
 class StopAnnouncedDuringAdmission extends Error {
   readonly reason: StopIntentReason | null;
@@ -812,13 +783,8 @@ export interface RunHostStartDeps extends ResolveHostStartTargetDeps {
   // as `sleep` - a 30s wait would make the suite load-sensitive - and returns
   // its own canceller so the caller never has to hold a timer handle.
   readonly escalateAfter: (ms: number, run: () => void) => () => void;
-  // `ignoreRequestedBeforeMs` is this supervisor's invocation time: intent
-  // older than that was served by our own start. Filtering rather than
-  // deleting is what lets attempt one be guarded without a logon-started
-  // supervisor refusing to start. See `host/stop-intent.ts`.
-  // `servedAtStartup` is the clock-independent half: the record that existed
-  // when this supervisor started, which it therefore has already answered.
-  // Returns WHY, not whether (Q13): the refusal and the exit code are two
+  // servedAtStartup identifies the record this start already answered, even
+  // if the clock changed. Return the reason because refusal and exit code are
   // decisions that must come from one read of one record. A boolean here plus
   // a second read for the reason could straddle a record that changed between
   // them, and decide the refusal from one stop and the exit code from another.
@@ -963,7 +929,13 @@ const defaultRunDeps: RunHostStartDeps = {
             throw cause;
           });
         child = await run();
-        if (!(await grant.acknowledgeSpawn())) {
+        // spawn can queue ENOENT and return a child without a PID. Keep the
+        // supervisor acknowledgement, but only attest to a real child.
+        const acknowledged =
+          process.platform === "win32" && child.pid !== undefined
+            ? await grant.acknowledgeSpawnWithPid(child.pid)
+            : await grant.acknowledgeSpawn();
+        if (!acknowledged) {
           child.kill("SIGTERM");
           throw new Error(
             "host-start adoption parent capability was lost before spawn acknowledgement",
@@ -995,22 +967,10 @@ const defaultRunDeps: RunHostStartDeps = {
         {
           hostHomeDir: home,
           reason: "host-supervisor-spawn",
-          // NOT zero (Q13). A relaunched supervisor now arrives while the
-          // update that stopped the host may still be running, and an instant
-          // `busy` refusal would exit, be restarted `RestartSec` later, and be
-          // refused again - about ten spurious starts per healthy update, which
-          // is also what makes a start-limit unusable. One start, one wait, one
-          // admission. See `host/update-budget.ts`.
-          //
-          // WAITING IS ONLY SAFE BECAUSE TARGET RESOLUTION IS INSIDE THIS
-          // CALLBACK. A supervisor that sleeps through a swap must not spawn the
-          // bytes it resolved before the swap - and it does not, because
-          // `resolveHostStartTarget` is called again below, after admission is
-          // granted. The earlier resolve above the loop is the pre-admission
-          // read, and its answer is deliberately not the one that gets spawned.
-          // Hoist that inner call out for a "cheap early read" and the waiting
-          // design breaks silently, with a supervisor launching the pre-swap
-          // install. (Cold review B, Q13-H3.)
+          // Wait for the update lock. Immediate busy exits can exhaust the
+          // service manager's start limit during a healthy update. Resolve the
+          // target again inside admission because a swap during the wait can
+          // replace the executable selected before the loop.
           waitMs: Math.max(0, waitUntilMs - performance.now()),
           pollIntervalMs: ADMISSION_POLL_INTERVAL_MS,
           // The holder may be waiting for this very supervisor: a start or a
@@ -1154,9 +1114,8 @@ const defaultRunDeps: RunHostStartDeps = {
   // log descriptor - signal listeners do not ref the loop, and neither does an
   // awaited promise. An unref'd timer would be the only handle left, so Node
   // would drain and exit 0 in the middle of the wait and the relaunch this
-  // whole feature exists for would silently never happen. Tests inject their
-  // own `sleep`, so no test built on the harness can observe this; the
-  // production-defaults suite asserts the timer stays referenced.
+  // supervisor owes would never happen. Tests inject sleep, so the production
+  // defaults suite checks that this timer stays referenced.
   sleep: (ms) =>
     new Promise((resolve) => {
       setTimeout(resolve, ms);
@@ -1164,9 +1123,7 @@ const defaultRunDeps: RunHostStartDeps = {
   // Referenced, like `sleep`, and for a related reason: this timer is the only
   // thing that ends an otherwise unbounded wait on a child that will not honour
   // SIGTERM. Unref'ing it would let Node decide the supervisor had nothing left
-  // to do and exit while the host it was told to stop kept serving - the exact
-  // shape of the `sleep` defect, one path over. Cancelled as soon as the child
-  // ends, so the reference costs nothing on the ordinary path.
+  // to do and exit while the host kept serving. Cancel when the child ends.
   escalateAfter: (ms, run) => {
     const timer = setTimeout(run, ms);
     return () => {
@@ -1240,21 +1197,9 @@ export const defaultRunHostStartDeps: RunHostStartDeps = defaultRunDeps;
  * Every bootstrap-marker write in the supervisor goes through here, because a
  * marker is EVIDENCE and must never be control flow.
  *
- * `writeBootstrapMarker` is an `ensureHostHomeDir` plus an `appendFile`, and
- * both can reject for reasons that have nothing to do with whether the host
- * can run - a momentarily locked file on Windows, a transient EACCES, a full
- * disk. Awaited bare, that rejection escapes the relaunch loop entirely: the
- * entrypoint turns it into exit 1, and on the platform this ticket exists for
- * the Scheduled Task does not answer exit 1 with a fresh supervisor. A failed
- * diagnostic write would have left the machine hostless - the exact outcome
- * the loop was added to prevent, reached through the code that was supposed to
- * explain it.
- *
- * This is the rule the rest of the file already follows for diagnostics (the
- * stderr tee swallows, the probe observation is pre-caught, the terminal
- * marker write is wrapped); the loop's own marker writes were the sites that
- * had not been brought under it. Losing a marker costs a line of evidence.
- * Losing the supervisor costs the host.
+ * A locked file, permission error or full disk can prevent logging even
+ * when the host can run. Letting that rejection escape the loop exits 1,
+ * which the Windows Scheduled Task may leave without a successor.
  */
 async function writeMarkerBestEffort(
   deps: Pick<RunHostStartDeps, "writeMarker">,
@@ -1504,35 +1449,23 @@ export async function runHostStart(
   // reason is resolved LAZILY at the settlement sites through
   // `resolveShutdownReason`. `restart` is the one reason that promises a
   // comeback and has to exit `RESTART_OWED_EXIT_CODE` rather than 0: the
-  // latch alone was collapsing it to a plain stop, and the service manager
-  // then left the host down (Codex, traycerai/traycer#1773 round 8).
+  // service manager treats zero as a completed job.
   let shutdownReason: StopIntentReason | null = null;
-  // The signal path matters as much as the raced path, and for the same
-  // reason (CodeRabbit, #1773 round 9). On POSIX every `host restart` and
+  // On POSIX every host restart and
   // every update's pre-swap stop writes the `restart` record FIRST and only
   // then signals this process: `launchctl kill TERM` on macOS, `systemctl
   // kill --signal=SIGTERM` on Linux - chosen over a stop JOB precisely so the
   // manager's restart policy stays armed (`platforms/linux.ts`, "The restart
   // half's stop"). That policy - `KeepAlive{SuccessfulExit:false}`,
   // `Restart=on-failure` - relaunches on a NON-ZERO exit and nothing else. A
-  // signal-latched supervisor that answered the latch with 0 told the
-  // manager the job finished, and when the CLI that promised the comeback
-  // died between its kill and its start, nothing on a CLI-only install ever
-  // brought the host back - the E6L wedge, re-created by the exit code.
-  //
-  // ONE read, and the guarantee lives HERE rather than in the exit flow
-  // (CodeRabbit, round 9): a raced read (which sets `shutdownReason` before
+  // zero exit can leave the host down if the CLI dies before restarting it.
+  // The raced read (which sets shutdownReason before
   // the ending can settle, while `shuttingDown` is still false) is preferred,
   // and otherwise the first call takes the record read and every later call
   // returns what it found - `null` included, which is why a separate
   // resolved flag carries it (`??` cannot tell "not read yet" from "read, no
-  // record"). Today every consumer - the refusal in `decideRelaunch`, the
-  // child's own 87 - exits the supervisor with the answer, so a second call
-  // is not reachable; the memo keeps `hasStopIntent`'s contract (the refusal
-  // and the exit code from one read) true by construction rather than by the
-  // exit flow staying that shape. `servedStopIntentAtStartup` is honoured, so
-  // a supervisor relaunched to SERVE a restart does not read the same record
-  // as owing another.
+  // record"). Ignore the record already served at startup so one restart
+  // does not trigger another.
   let shutdownReasonResolved = false;
   const resolveShutdownReason = async (): Promise<StopIntentReason | null> => {
     if (shutdownReason !== null) return shutdownReason;
@@ -1663,6 +1596,7 @@ export async function runHostStart(
   // can never erase the records of the one that is running.
   let pendingAdoption: HostStartAdoptionConsumeResult | null = null;
   let recordsPublished = false;
+  let serviceIdentity: string | null = null;
   // This supervisor's hold on the host home, from before the first attempt.
   let supervisorLock: SupervisorLock | null = null;
   // The policy observer, from the first admitted spawn to the exit. See
@@ -1980,7 +1914,7 @@ export async function runHostStart(
       lifecyclePresence = regate.presence ?? lifecyclePresence;
       parkRuleOwed = !lifecycleGateSettledParkRule(regate.consumed);
     }
-    // D5: a fresh id per attempt. `spawn-evidence.ts` pairs a post-baseline
+    // Use a fresh id per attempt. `spawn-evidence.ts` pairs a post-baseline
     // `starting` marker with its terminal marker, so a relaunch has to read as
     // a genuinely new attempt rather than a second ending for the first one.
     const attemptId = kernelUuid();
@@ -1992,14 +1926,8 @@ export async function runHostStart(
 
     // Re-ask the incumbent question before every RELAUNCH, not just at the top.
     //
-    // The gate above answered it once, for a supervisor that used to die with
-    // its child. This loop instead holds a claim on the data dir across a
-    // backoff - seconds to minutes during which nothing is serving - which
-    // materially widens the double-spawn window that gate's own comment
-    // describes as only partly covered. `traycer host ensure` can legitimately
-    // bring a host up in exactly that window (Desktop's launch converge does
-    // this), and stacking a second one on top is the outcome the whole
-    // incumbent policy exists to prevent.
+    // During backoff, Desktop can run traycer host ensure while nothing is
+    // serving. The initial check cannot prevent a duplicate in that window.
     //
     // Declining is still never eviction: exit 0 and leave the winner alone.
     if (!isFirstAttempt && attemptProbeContext === null) {
@@ -2019,11 +1947,8 @@ export async function runHostStart(
       }
     }
 
-    // D5: re-resolved EVERY attempt, never cached. An install swap renames
-    // `install/` aside mid-life, and a supervisor that held the first attempt's
-    // path would relaunch a binary that has moved or vanished - today a fresh
-    // launchd/systemd-spawned supervisor re-resolves, and the loop has to keep
-    // that property.
+    // Resolve on every attempt. A swap can rename install/ during backoff,
+    // moving or removing the executable.
     let target: HostStartTarget;
     // Its failure decides nothing: the resolution and the admission below judge
     // whatever install there is.
@@ -2041,17 +1966,12 @@ export async function runHostStart(
       // Usually transient - mid-swap, or a still-settling install - so it
       // costs an attempt from the budget and retries.
       //
-      // The first attempt retries only when nothing is waiting on the answer
-      // (`serviceStarted`). A person or Desktop running `traycer host start`
-      // against a genuinely broken install must still get the error now rather
-      // than after the full ladder; a Scheduled Task action that exits here
-      // instead leaves the machine hostless until the next logon, which is the
-      // exact failure this loop exists to end.
+      // Only a service launch retries its first attempt. Interactive and
+      // Desktop callers need an immediate error. A Scheduled Task might
+      // otherwise leave the host down until logon.
       if (!isFirstAttempt || serviceStarted) {
-        // Evidence first: a relaunch that could not resolve its target used to
-        // retry silently, leaving `host.log` with a `starting` marker for an
-        // attempt that never spawned and nothing to say why. int #4839 reads
-        // exactly these markers to explain a failed start.
+        // Record the resolution failure before retrying. This attempt
+        // has not yet reached its starting marker.
         await writeMarkerBestEffort(
           deps,
           logger,
@@ -2075,6 +1995,7 @@ export async function runHostStart(
           ),
         );
         const decision = await decideRelaunch({
+          removal: null,
           deps,
           logger,
           environment: opts.environment,
@@ -2131,7 +2052,6 @@ export async function runHostStart(
         );
         await writeProbeTerminalIfAttested({
           context: attemptProbeContext,
-          attemptId,
           supervisorPid,
           reason: `target-resolution-${err.code}`,
           deps,
@@ -2148,7 +2068,6 @@ export async function runHostStart(
       );
       await writeProbeTerminalIfAttested({
         context: attemptProbeContext,
-        attemptId,
         supervisorPid,
         reason: "target-resolution-unexpected",
         deps,
@@ -2176,12 +2095,8 @@ export async function runHostStart(
     // Every await below can fail for reasons that say nothing about whether the
     // host can run: `readEnvOverrides` and `rotateLog` touch files another
     // process may hold open, and `openLogFd` is an `fs.open` a Windows scanner
-    // or a momentary EACCES can refuse. Awaited unguarded, any of them rejected
-    // straight out of the relaunch loop; the entrypoint turned that into exit 1,
-    // and exit 1 is what the Scheduled Task does NOT answer with a fresh
-    // supervisor. A transient filesystem error could leave the machine hostless
-    // - the outcome this loop exists to prevent.
-    //
+    // or a momentary EACCES can refuse. Letting the error escape would exit 1,
+    // which the Windows Scheduled Task may leave without a successor.
     // These are not diagnostics, so the best-effort treatment the marker writes
     // get would be wrong here: the attempt genuinely cannot proceed without
     // them. What they need is the policy target resolution and spawn already
@@ -2201,6 +2116,9 @@ export async function runHostStart(
         {
           ...applyEnvOverrides(process.env, envOverrides),
           TERM_PROGRAM: "traycer",
+          // Says who ran THIS command. The host outlives it and runs the CLI
+          // on its own account, which must not pass for the app's.
+          [HOST_UPDATE_INITIATOR_ENV_VAR]: undefined,
         },
         process.platform,
         // Widened for staging builds ONLY, and the asymmetry is deliberate.
@@ -2310,6 +2228,7 @@ export async function runHostStart(
       );
       if (!isFirstAttempt || serviceStarted) {
         const decision = await decideRelaunch({
+          removal: null,
           deps,
           logger,
           environment: opts.environment,
@@ -2335,7 +2254,6 @@ export async function runHostStart(
       // full ladder, and settle any probe that was attested against it.
       await writeProbeTerminalIfAttested({
         context: attemptProbeContext,
-        attemptId,
         supervisorPid,
         reason: "attempt-setup-failed",
         deps,
@@ -2348,71 +2266,31 @@ export async function runHostStart(
       );
       return exitSupervisor(err instanceof CliError ? err.exitCode : 1);
     }
-    // `--layer0-status-fd` is the AUTHORIZATION for the framed Layer-0 status
-    // transport, not a hint about it: the host writes a status frame only when
-    // this supervisor names the descriptor, and is a hard no-op otherwise. It
-    // is therefore passed if and only if the `stdio` vector below actually
-    // opens the pipe - which every attempt now does, probed or not, because
-    // the clean-exit branch needs the child's own verdict to tell a host that
-    // stood down from one that yielded to a dying incumbent. Naming a
-    // descriptor that is not opened would re-create the defect the flag
-    // exists to close - the host used to sniff fd 3's type, and Node's own
-    // IPC channel is a Unix-domain socket on fd 3, so unrelated IPC received
-    // raw frames. Version skew is safe both ways: an N-1 host scans argv and
-    // ignores the unknown flag, and the read then settles when the pipe
-    // closes with the child.
+    // Only --layer0-status-fd authorizes the direct child to write frames.
+    // Open the pipe on every attempt, including unprobed ones, so clean exits
+    // can report yielding to an incumbent. Never infer authorization from fd 3
+    // being a socket because Node IPC can occupy it. Older hosts ignore the
+    // flag and close the pipe on exit. Without the flag new hosts stay silent.
     // The install record is re-read and the OS invocation is derived inside
     // the attempt-admission callback below. A check outside that callback
     // would let an active/parked attempt swap `install.json` between this
     // supervisor's initial diagnostic read and its eventual spawn.
 
-    // Last look before committing to a child. BOTH halves of the
-    // deliberate-stop guard are asked here, on EVERY attempt including the
-    // first, because the two platforms deliver a stop by different channels
-    // and this is the only point that dominates all of them.
-    //
-    // POSIX (`shuttingDown`): registering the signal handlers up front (once,
-    // for the loop's whole life) SUPPRESSES Node's default "die on SIGTERM"
-    // behaviour, which the single-shot supervisor used to rely on - it
-    // installed its handler only after spawning, so a signal during setup
-    // simply killed the process.
-    //
-    // Windows (stop intent): `schtasks /End` never signals this process at
-    // all, so `shuttingDown` is ALWAYS false there. A latch-only check would
-    // therefore be inert on the single platform this whole feature exists for.
+    // Check both stop channels on every attempt. POSIX handlers suppress
+    // Node’s default SIGTERM exit. On Windows schtasks /End sends no signal,
+    // so the intent record can be the only evidence.
     // `decideRelaunch` reads intent around the backoff, but per-attempt setup
     // is a chain of awaits AFTER that read - incumbent probe, target
     // resolution, env overrides, log rotation, crash-report pruning, marker
     // write, fd open - and `host stop` can complete inside it, having found no
     // child to kill because none exists yet.
     //
-    // The intent read is sequenced BEFORE the latch, and that order is the
-    // guard, not a style choice. `||` short-circuits, so asking `shuttingDown`
-    // first would capture it as of BEFORE this await. A POSIX stop arriving
-    // DURING the read - `launchctl bootout`, `systemctl stop`, or a CLI stop
-    // whose best-effort intent write failed, i.e. every case with no file to
-    // find - latches `shuttingDown` while `currentChild` is still null, so the
-    // handler forwards the signal to nothing. A false intent answer then let
-    // the spawn proceed, and the post-spawn guard could not catch it either:
-    // that one is gated on `!shuttingDown`, which is true by then. The result
-    // was a child created after a stop, never signalled, still serving.
-    // Reading the latch AFTER the await is what closes it.
-    //
-    // This guard used to add "and from here to `currentChild = child` is
-    // unbroken synchronous code, so no signal can land in between". Q13
-    // falsified that in the same change that introduced it: the admission
-    // wait now sits between this read and the spawn, and it is bounded at
-    // `SUPERVISOR_ADMISSION_WAIT_MS` - a minute of real time in which a stop
-    // can arrive. What holds the window shut is the second read inside the
-    // admission callback, immediately before `spawn()`; this one only decides
-    // whether to enter the wait at all. Keep them in step: a check added here
-    // and not there covers the smaller half of the gap.
-    // The REASON, not a boolean: it decides this branch's exit code below,
-    // and `hasStopIntent` is bound to `actionableStopIntentReason` precisely
-    // so one read answers both questions (its docblock: "a boolean followed
-    // by a second read for the reason could straddle a record that changed in
-    // between, and decide the refusal from one stop and the exit code from
-    // another"). Reducing it here re-opened that in a single expression.
+    // Read intent before sampling the latch. A POSIX signal during the await
+    // can arrive without a file and before any child exists to receive it.
+    // Use the reason from that same read for the exit code because another
+    // read could see a different stop. This check gates the admission wait.
+    // Repeat both checks inside admission immediately before spawning because
+    // a stop can arrive during SUPERVISOR_ADMISSION_WAIT_MS.
     const stopAnnounced = await deps.hasStopIntent(
       opts.environment,
       Date.now(),
@@ -2426,11 +2304,8 @@ export async function runHostStart(
         viaSignal: shuttingDown,
         stopReason: stopAnnounced,
       });
-      // This attempt already wrote its `starting` marker above. Returning
-      // without a terminal one leaves `spawn-evidence.ts` pairing a
-      // post-baseline `starting` against nothing, so a cleanly stopped host
-      // reads as an attempt still in progress - the same unpaired-marker
-      // defect a relaunch that could not resolve its target used to have.
+      // Pair the starting marker with a terminal one so spawn-evidence.ts
+      // does not report an intentional stop as still in progress.
       await writeMarkerBestEffort(
         deps,
         logger,
@@ -2451,17 +2326,9 @@ export async function runHostStart(
         ),
       );
       await deps.closeLogFd(logFd);
-      // Same mapping as every other site that exits on an announced stop (the
-      // ending path's `standing === "restart"` test, and `decideRelaunch`'s
-      // `refused`): `"restart"` is the one reason that PROMISES a comeback, so
-      // exiting 0 for it tells the service manager the job finished and, on a
-      // CLI-only install, nothing brings the host back if the CLI that
-      // promised the restart dies first. `stop`, `uninstall` and - despite its
-      // name - `install-swap` all mean "do not bring this back" and keep this
-      // branch's 0. This branch reads the record for the signal case too, and
-      // so do the settlement sites below (`resolveShutdownReason`): a forwarded
-      // POSIX signal is how the record's own writer delivers a restart, so a
-      // signal with no record standing is the only case that asks for nothing.
+      // Consult the record even on POSIX signals. Only restart needs a nonzero
+      // exit so the manager can relaunch if the CLI dies. Stop, uninstall,
+      // install-swap and a signal alone promise no return.
       return exitSupervisor(exitCodeForRequestedStop(stopAnnounced));
     }
 
@@ -2482,11 +2349,9 @@ export async function runHostStart(
     // admission callback and the `childEnding` construction below sit real
     // awaits — the adoption grant's `acknowledgeSpawn()` and
     // `withUpdateContender`'s post-callback capability verification — and
-    // child events are emitted once, never replayed. An ENOENT `error`
-    // emitted in that window was an uncaught event that took the supervisor
-    // down instead of settling as a spawn failure; an early `exit` was
-    // emitted into no listener, leaving `await childEnding` pending forever.
-    // First evidence wins, mirroring `childFinalized` below.
+    // child events never replay. An unhandled error during those awaits
+    // could kill the supervisor. A missed exit would leave childEnding
+    // pending. Keep the first event.
     let recordedEnding: ChildEnding | null = null;
     let onRecordedEnding: (() => void) | null = null;
     const recordEnding = (value: ChildEnding): void => {
@@ -2582,24 +2447,9 @@ export async function runHostStart(
           // it only after the admitted install-record re-read so a Windows
           // path with spaces and a just-promoted target stay one invocation.
           const launch = resolveSpawnInvocation(target.executable, hostArgs);
-          // The stop window the pre-spawn guard cannot see. That guard runs
-          // BEFORE `admitHostStartSpawn`, whose wait is bounded at
-          // `SUPERVISOR_ADMISSION_WAIT_MS` (`host/update-budget.ts`) - so
-          // between the two sits up to a minute in which `host stop` writes
-          // its intent, scans for a host, finds no child to kill because this
-          // one does not exist yet, and returns successfully. The host then
-          // comes up after a stop that reported success, and nothing is
-          // watching: the stopper has already returned.
-          //
-          // Read here rather than after admission returns, and this is the
-          // whole point of the placement - the next statement is `spawn()`,
-          // so no child is created. The post-admission ownership branch below
-          // can only kill one that already exists.
-          //
-          // The latch is read the same way and for the same reason as in the
-          // pre-spawn guard: a forwarded POSIX signal writes no file, so an
-          // intent read alone would miss `launchctl bootout` and `systemctl
-          // stop` entirely.
+          // Recheck immediately before spawning. A stop during admission can
+          // find no child and return, or a POSIX signal can latch without a
+          // file. The later ownership check can only kill an existing child.
           const stopped = await askedToStop();
           if (stopped !== null) {
             throw new StopAnnouncedDuringAdmission(stopped.reason);
@@ -2644,31 +2494,17 @@ export async function runHostStart(
             stderr.on("data", (chunk: Buffer) => {
               stderrTee.append(chunk);
             });
-            // MANDATORY, not defensive: the stream is a live `Readable` this
-            // process owns, and Node rethrows an unhandled stream `error` as an
-            // uncaught exception. A read error on this pipe (EIO, or EPIPE after
-            // an abnormal child death - i.e. precisely the crash case) would
-            // kill the supervisor BEFORE it writes the terminal marker Desktop
-            // reads. Swallow it and settle the wait: whatever bytes arrived are
-            // still worth recording, and `error` may arrive instead of `end`.
+            // Handle stream errors before Node throws and loses terminal
+            // evidence. An error can replace end, so settle the wait and
+            // keep partial bytes.
             stderr.on("error", () => settleStderr(false));
             stderr.on("end", () => settleStderr(true));
             stderr.on("close", () => settleStderr(true));
           }
-          // The Layer 0 status pipe (fd 3) is one more separate emitter with
-          // the same unhandled-`error`-is-a-crash semantics. Inert rather than
-          // recorded: an errored pipe simply never yields a frame, and the
-          // read below is bounded, so every consumer degrades to "no frame"
-          // on its own.
-          //
-          // Read ONCE, here, at the spawn. The frame is a single
-          // length-prefixed record and the pipe buffers nothing a second
-          // reader could re-read, so the transition probe and the clean-exit
-          // branch share this one promise rather than each attaching a
-          // reader. Started synchronously with the spawn so that a child
-          // which writes and exits before admission's remaining awaits
-          // return still has its frame collected rather than lost to a
-          // listener attached after the pipe closed.
+          // Handle fd 3 errors separately to avoid an uncaught exception.
+          // The bounded read can return no frame. Start it synchronously at
+          // spawn before a fast child can close the pipe. The probe and
+          // clean-exit path share the promise because the frame cannot replay.
           // `Array.isArray` first: injected test doubles are partial
           // `ChildProcess` shapes without a `stdio` array, and the type cannot
           // see that.
@@ -2693,12 +2529,8 @@ export async function runHostStart(
           return spawnedWhileAdmitting.child;
         },
         (standing) => {
-          // The record is left EXACTLY as found - a supervisor holds no
-          // capability that could advance, terminalize or complete one - so this
-          // line is the only trace that the host came up beside an unfinished
-          // update. `leftForRecovery` says so in the payload rather than only in
-          // this comment, because the reader who needs it is a person reading
-          // `cli.log` after an outage, not a person reading this file.
+          // The supervisor lacks authority to advance or finish the update.
+          // Log leftForRecovery so operators know the record remains unchanged.
           logger.info(
             "Host supervisor relaunched beside a durable update attempt",
             {
@@ -2751,82 +2583,21 @@ export async function runHostStart(
           ),
         );
         await deps.closeLogFd(logFd);
-        // A SERVICE launch refused as `busy` is the one arm here that must not
-        // exit 0, and the reason is entirely about who is listening.
-        //
-        // `host download` holds the update-attempt execution segment across its
-        // whole transfer (documented in CONTENDER_INVENTORY.md; the inner
-        // cli-lock is already narrow). If the host child crashes during that
-        // window, the supervisor's relaunch waits `SUPERVISOR_ADMISSION_WAIT_MS`
-        // and is refused `busy` if the transfer outlasts it - mutual exclusion
-        // on the attempt lock is unconditional on admission, decided before
-        // `dispositionFor` is ever consulted. Exiting
-        // 0 then tells the service manager the job finished successfully, and
-        // the shipped LaunchAgent sets `KeepAlive.SuccessfulExit = false`
-        // (inject-host-launch-agent.cjs), which means launchd relaunches on a
-        // NON-zero exit and deliberately does not on a clean one. So a clean
-        // exit here is not "we gave up politely" - it is the host staying down
-        // with nothing left to bring it back, because `host download` only
-        // promotes staged bytes and never restarts the service.
-        //
-        // Scoped to exactly this branch on purpose. `serviceStarted` (not a
-        // bare `serviceLabel` test - see its derivation) names the case with no
-        // caller listening; an interactive or Desktop-driven start keeps exit 0
-        // because its caller sees the refusal and can decide for itself. And
-        // only `busy` retries: `held-in-process`, `nonterminal-attempt`,
-        // `record-fail-closed` and `lock-not-live` are all states a relaunch
-        // cannot clear, so retrying them would be a crash-loop, not a recovery.
-        // `nonterminal-attempt` keeps that classification because a relaunch
-        // genuinely cannot clear the records that still reach here, and
-        // admitting one mid-`applying` would run half-placed bytes.
-        //
-        // The interrupted-ACTIVE records that used to reach it no longer do.
-        // `restarting`, `verifying` and the `preparing`/`activate` a recovery
-        // resume normalizes to are admitted upstream, because for those a
-        // supervisor start IS the record's own next act - the same reasoning
-        // that admits the two parked shapes, applied one phase over. That
-        // matters most exactly where it used to fail worst: such a record is
-        // otherwise cleared only by `recoverInterruptedAttempt` on the `host
-        // update` claim path, and the reconciler that would trigger one lives
-        // inside the host this refusal kept down.
-        //
-        // So this bounds the outage to the transfer's length for the `busy`
-        // case (`ThrottleInterval: 10` in the same plist paces the retries),
-        // and removes it for the parked shapes and for the interrupted ones
-        // whose next act is the start. What remains is `applying` and the
-        // pre-placement phases of this boot, where a relaunch is not a
-        // continuation of anything and refusing is the correct answer rather
-        // than a residue.
+        // A download can hold the lock past SUPERVISOR_ADMISSION_WAIT_MS
+        // without restarting the service. A service launch has no caller to
+        // retry it. Return nonzero on busy so launchd retries under its
+        // throttle. Interactive and Desktop callers handle their own refusals.
+        // Retrying other refusals would loop. Applying can leave bytes
+        // partially placed. Upstream admission handles resumable parked
+        // states, restarting, verifying and recovery normalized to
+        // preparing/activate.
         const retryableServiceRefusal =
           serviceStarted && admission.kind === "busy";
         if (retryableServiceRefusal) {
-          // INFO, not WARN. This is a routine, expected, self-healing
-          // condition: a supervisor arrived while an update segment held the
-          // attempt lock, and the exit code is how it hands itself back to the
-          // manager to try again. Nothing is wrong and nobody needs to act.
-          //
-          // The cadence this used to have is what made the level wrong. Under
-          // `waitMs: 0` a single healthy update produced roughly a dozen of
-          // these - one per `RestartSec` for the length of the segment - and a
-          // dozen WARN lines per update is a support-report problem on its
-          // own. The wait removed the volume rather than the line: a
-          // supervisor now sits out the segment and is refused only if the
-          // segment outlasts `SUPERVISOR_ADMISSION_WAIT_MS`, so an ordinary
-          // update logs none of these at all and a slow download logs about
-          // one a minute.
-          //
-          // Deliberately NOT deduplicated to DEBUG after the first line per
-          // attempt id. Each refusal is a separate short-lived process that
-          // logs once and exits, so "first for this attempt" is not
-          // in-process state - it would need a cross-process marker written on
-          // an error path purely to decide a log level, and the bootstrap
-          // markers cannot carry it (see the incumbent-decline comment above:
-          // their phases all describe a spawn attempt, and this is a refusal).
-          // Once the storm is gone the tier is not worth that.
-          //
-          // Keyed by attempt id and environment, and the `busy` reason string
-          // is a fixed literal - no account, user, or install identifiers
-          // reach an INFO+ line here.
+          // Use INFO for expected contention after the wait. Each process
+          // logs this retry once and exits. Deduplication needs shared state,
+          // and bootstrap markers describe spawns. Log only the attempt id,
+          // environment and fixed busy reason.
           logger.info(
             "Host supervisor exiting non-zero so the service manager retries",
             { environment: opts.environment, attemptId, reason },
@@ -2844,12 +2615,8 @@ export async function runHostStart(
         msSinceStart: Math.round(childSpawnedMonoMs),
       });
     } catch (cause) {
-      // FIRST, ahead of the `CliError` arm: a stop that landed during the
-      // admission wait is not a spawn failure. It is the answer this
-      // supervisor was asked for, it wrote nothing, and it carries its own
-      // exit code - so it must not reach the relaunch decision the
-      // target-resolution arm makes, which would treat it as a failure with
-      // budget left and start the whole attempt again.
+      // Handle stops before CliError. A stop during admission has its own exit
+      // code and must bypass retries.
       if (cause instanceof StopAnnouncedDuringAdmission) {
         logger.info(
           "Host supervisor not spawning - a stop landed during admission",
@@ -2914,6 +2681,7 @@ export async function runHostStart(
         await deps.closeLogFd(logFd);
         if (!isFirstAttempt || serviceStarted) {
           const decision = await decideRelaunch({
+            removal: null,
             deps,
             logger,
             environment: opts.environment,
@@ -2934,7 +2702,6 @@ export async function runHostStart(
         }
         await writeProbeTerminalIfAttested({
           context: attemptProbeContext,
-          attemptId,
           supervisorPid,
           reason: `target-resolution-${cause.code}-after-admission`,
           deps,
@@ -2965,7 +2732,6 @@ export async function runHostStart(
       );
       await writeProbeTerminalIfAttested({
         context: attemptProbeContext,
-        attemptId,
         supervisorPid,
         reason: "host-spawn-failed",
         deps,
@@ -3004,17 +2770,11 @@ export async function runHostStart(
         { environment: opts.environment, exitCode: 66 },
         errorFromUnknown(cause),
       );
-      // Identical policy to the ASYNCHRONOUS spawn failure below - whether
-      // `spawn()` throws or reports through the `error` event is a platform
-      // detail, not a difference in what the machine needs. Leaving the two
-      // paths to disagree is how a transient EBUSY mid-swap could still exit a
-      // supervisor that had budget left and nothing else watching.
-      //
-      // "Nothing else watching" is exactly what `serviceStarted` names, which
-      // is why it also lifts the first-attempt exception here: gating on
-      // attempt number alone reintroduced the same hole one attempt earlier.
+      // Match the asynchronous error policy. Either form of spawn failure
+      // can be transient, and a service launch has no caller to retry for it.
       if (!isFirstAttempt || serviceStarted) {
         const decision = await decideRelaunch({
+          removal: null,
           deps,
           logger,
           environment: opts.environment,
@@ -3049,31 +2809,14 @@ export async function runHostStart(
             deps,
             environment: opts.environment,
           });
-    // `persistChildExit` awaits this inside a try/catch, but ONLY on the `exit`
-    // path. If the child fails asynchronously (`child.once("error", …)`, e.g.
-    // ENOENT) or simply never exits, nothing is ever attached - so a rejected
-    // `writeProbeMarker` (disk full, EACCES on the marker path) surfaces as an
-    // unhandled rejection and can take the supervisor down. Killing the
-    // supervisor because a diagnostic marker could not be written is a strictly
-    // worse outcome than not writing it.
-    //
-    // Marking it handled here rather than replacing the promise: `.catch()`
-    // returns a NEW promise and leaves `probeObservation` itself rejected but
-    // acknowledged, so `persistChildExit` still observes the failure and still
-    // logs it with its own context. Swallowing it into a resolved
-    // `{ marker: null }` would trade the crash for silence.
+    // Handle rejection immediately because the child may fail to spawn or
+    // never exit. Keep the original promise so exit processing can still log
+    // the marker failure with context.
     void probeObservation?.catch(() => undefined);
 
-    // `spawn()` may report a failure asynchronously (notably ENOENT on some
-    // platforms).  It is an EventEmitter error, not an exception from spawn,
-    // so it needs the same terminal evidence path as a synchronous failure.
-    // Guard both listeners: some child implementations subsequently emit exit.
-    // The attempt's ending, AWAITED rather than fired-and-forgotten: the loop
-    // cannot decide whether to bring the host back without knowing how it
-    // died. `childFinalized` still guards the two listeners against
-    // double-settling - it is now per-attempt state, which is what makes it
-    // genuinely reusable rather than a one-shot latch on a process that was
-    // about to exit anyway.
+    // Spawn failures such as ENOENT may arrive as error events followed by
+    // exit. Settle once per attempt and await the result before deciding
+    // whether to relaunch.
     let childFinalized = false;
     // Constructed SYNCHRONOUSLY, and fed by `recordEnding` — whose listeners
     // were attached inside the admission callback, at the spawn itself —
@@ -3121,6 +2864,8 @@ export async function runHostStart(
         origin: granted.value?.origin ?? null,
         presence: lifecyclePresence,
       });
+      if (admittedAs !== "foreground")
+        serviceIdentity = published.runState.supervisorStartIdentity;
       // Whatever mode is in force now: a Background run must notice a later
       // switch to Linked with no host restart. A
       // terminal-started (`foreground`) run is never adopted: Linked governs
@@ -3162,20 +2907,9 @@ export async function runHostStart(
       });
     }
 
-    // The pre-spawn guard closes the window it can see, but not a CROSS-PROCESS
-    // one: `host stop` can write its intent just after that read returned
-    // false, scan for a host while this child does not exist yet, find nothing
-    // to kill, and return successfully - leaving a host running that the
-    // stopper never saw. The stopper cannot fix this from its side, because it
-    // has no way to wait for a process that has not been created.
-    //
-    // So the supervisor closes it from ours: having created the child, ask
-    // once more, and undo the spawn if the answer changed. Latching
-    // `shuttingDown` is what makes the death that follows read as requested
-    // rather than as a crash to be recovered.
-    // The REASON is kept, not just the fact: the ending below goes through
-    // `decideRelaunch`, which answers a latched shutdown with the exit code
-    // the reason owes.
+    // A stop can publish after our last read, find no child and return.
+    // Recheck after spawning and stop the child if needed. Latch the
+    // reason so the ending follows the requested exit policy.
     const racedStop = shuttingDown
       ? null
       : await deps.hasStopIntent(
@@ -3198,24 +2932,11 @@ export async function runHostStart(
       } catch {
         // Already gone - the ending below still settles.
       }
-      // Bounded, because on THIS path nothing else escalates. On the forwarded
-      // path the signaller owns the escalation - a stop job follows up with
-      // SIGKILL against the job, and the restart route's `systemctl kill` /
-      // `launchctl kill` runs the CLI's own ladder (`platforms/linux.ts`,
-      // "The ladder is now OURS"); here the stop announced itself on disk,
-      // `host stop` has already returned, and no one is watching this
-      // supervisor. A child
-      // that never handles SIGTERM would leave `await childEnding` below
-      // waiting forever, holding the job slot open while the host it was told
-      // to stop keeps serving.
-      //
-      // The grace is DERIVED, not chosen: a functioning host arms its own
-      // force-exit watchdog at `SHUTDOWN_FORCE_EXIT_MS`, so anything shorter
-      // would SIGKILL hosts that were about to complete the very shutdown we
-      // asked for - destroying a clean exit to save a few seconds. Same
-      // reasoning, and the same derivation, as `STOP_EXIT_TIMEOUT_MS`. What is
-      // left is the case that watchdog cannot cover: a child that never armed
-      // it.
+      // For a forwarded signal the signaller owns escalation. Here the
+      // stopper may already have returned, so bound the wait ourselves or
+      // a child ignoring SIGTERM could hold the job forever. Allow the host
+      // its full SHUTDOWN_FORCE_EXIT_MS plus margin before intervening in
+      // case it armed its own watchdog.
       const escalation = deps.escalateAfter(RACED_STOP_KILL_GRACE_MS, () => {
         logger.warn("Host supervisor escalating a raced stop to SIGKILL", {
           environment: opts.environment,
@@ -3262,13 +2983,9 @@ export async function runHostStart(
     void observer?.firstTick.then(deps.releaseStartMemory);
 
     const ending = await childEnding;
-    // Stamped HERE, at the child's death, not where uptime is finally compared.
-    // Everything between the two is diagnostics - the stderr end wait (2s), the
-    // tee flush (1s) and the bounded crash-report scan (2s) - so reading the
-    // clock later credits a dead child with up to five seconds it did not run.
-    // That is enough to carry a host that died just short of
-    // `SUSTAINED_UPTIME_RESET_MS` over the line and reset the budget, which is
-    // the governor's own re-arming bug in a narrower window.
+    // Measure uptime before stderr drainage, tee flush and crash-report
+    // scanning. Up to five seconds of diagnostics could otherwise push a
+    // short run past SUSTAINED_UPTIME_RESET_MS and reset the crash budget.
     const childEndedAtMs = Date.now();
     const childEndedMonoMs = performance.now();
     currentChild = null;
@@ -3285,11 +3002,10 @@ export async function runHostStart(
         bundle: target.executable,
         probeContext: attemptProbeContext,
       });
-      // Same reasoning as a failed re-resolve: usually transient, so it spends
-      // budget and retries, and a first attempt does so only when nothing is
-      // waiting on the answer.
+      // Retry within budget, including attempt one for unattended services.
       if (!isFirstAttempt || serviceStarted) {
         const decision = await decideRelaunch({
+          removal: null,
           deps,
           logger,
           environment: opts.environment,
@@ -3372,14 +3088,8 @@ export async function runHostStart(
           forcedShutdown,
         });
       }
-      // Same forgiveness rule the abnormal path applies below, and it has to be
-      // applied HERE too because this branch never reaches it. A host that
-      // consumed part of the budget, then ran past `SUSTAINED_UPTIME_RESET_MS`,
-      // then was restarted on purpose would otherwise hand its replacement the
-      // stale crash history that the sustained run had already earned off - so
-      // an operator-requested restart would silently shorten the next real
-      // crash allowance. Only real uptime forgives; the restart itself is not a
-      // crash and neither consumes nor forgives anything on its own.
+      // This branch skips normal crash accounting. Only sustained uptime
+      // clears earlier crashes. A requested restart spends no crash budget.
       const restartRanForMs = childEndedAtMs - childSpawnedAtMs;
       if (restartRanForMs >= SUSTAINED_UPTIME_RESET_MS) {
         consecutiveRelaunches = 0;
@@ -3405,15 +3115,10 @@ export async function runHostStart(
           return exitSupervisor(RESTART_EXIT_CODE);
         }
       }
-      // SHUTDOWN WINS over a requested restart, and this check has to be here
-      // because the `continue` below never reaches `decideRelaunch`, which is
-      // the only other place that consults the latch.
-      //
-      // The race is narrow but its consequence is not: a SIGTERM (or a raced
-      // stop intent) can land while the child is already exiting 87 for a
-      // `host.restart` it accepted moments earlier. Relaunching then starts a
-      // replacement that the one-shot signal has already been spent on, so an
-      // explicit stop leaves the service running.
+      // Before continuing after exit 87, honor shutdown. This path bypasses
+      // decideRelaunch,
+      // so check here or a stop during exit could leave a replacement
+      // running after the one-shot signal was spent.
       if (shuttingDown) {
         // The same record read `decideRelaunch` settles from: a `restart`
         // intent - raced, or delivered by the signal that latched - still
@@ -3481,43 +3186,16 @@ export async function runHostStart(
       preexistingReportNames,
     });
 
-    // The diagnostic wait above is bounded precisely BECAUSE a grandchild can
-    // inherit the dead host's stderr and hold the pipe open indefinitely. When
-    // that bound expires the stream is still live, still has a `data` listener
-    // feeding this attempt's tee, and still holds a libuv handle - so a
-    // supervisor that goes on to relaunch keeps every one of them, per attempt,
-    // for as long as it lives. The five-relaunch budget does not bound that: a
-    // child surviving the sustained-uptime window resets the counter, so spaced
-    // crash cycles accumulate without limit. Same argument as the log fd.
-    //
-    // Best-effort and deliberately last: the marker and the capture have both
-    // already been written from this stream by the time we get here. It must
-    // stay after `persistChildExit`, which classifies the capture from the
-    // stream's settle state while the stream is still being read.
+    // Dispose after persistChildExit classifies the capture, even on timeout.
+    // A grandchild can hold stderr open indefinitely. Sustained uptime resets
+    // the relaunch budget, so leaked listeners and handles could accumulate.
     disposeAttemptStderr(child.stderr);
 
-    // A clean exit is the host standing down on purpose - never relaunch it.
-    // This is `KeepAlive{SuccessfulExit: false}` and `Restart=on-failure`
-    // restated, which is the point: one semantic on all three platforms.
-    //
-    // ...with ONE reading of "on purpose" that was wrong, and it is the E6L
-    // outage (Q13). An update's pre-swap stop announces `restart` and then
-    // SIGTERMs the host, which exits 0 - so this branch reported success to
-    // the service manager and stood down. On a CLI-only install, if the CLI
-    // that promised the restart died before making it, nothing brought the
-    // host back and nothing was left that would: the reconciler that could
-    // lives inside the host this exit keeps down.
-    //
-    // A clean exit UNDER A STANDING `restart` INTENT is not the host standing
-    // down; it is the first half of a restart somebody still owes. Handing it
-    // back to the manager non-zero is what makes the manager the actor that
-    // finishes it - and the relaunched supervisor is not admitted blindly, it
-    // goes through the same attempt-record admission as any other start.
-    //
-    // The other reasons keep this branch's answer. `stop` and `uninstall`
-    // mean do not bring this back. `install-swap`, despite its name, is the
-    // reason that "deliberately promises no comeback, because a CLI swap's
-    // relaunch is unbounded" - it rides the RPC leg, not a service stop.
+    // A clean exit normally ends the job. A standing restart still needs a
+    // successor if the CLI dies mid-update. Return nonzero so the manager
+    // can retry through normal admission. Stop, uninstall and install-swap
+    // promise no return. Install-swap uses RPC because a CLI swap's
+    // relaunch time is unbounded.
     if (!outcome.abnormal) {
       const standing = await deps.hasStopIntent(
         opts.environment,
@@ -3533,29 +3211,11 @@ export async function runHostStart(
         return exitSupervisor(RESTART_OWED_EXIT_CODE);
       }
 
-      // ...and ONE more reading of "on purpose" that was wrong, from the
-      // other side of the lock. A child whose Layer 0 attempt found the data
-      // dir held by a LIVE pid declines and exits 0 - and when that pid is
-      // the previous host still in its graceful teardown (a restart recycled
-      // the job before it had finished exiting; the incumbent probe above saw
-      // no SERVING host and spawned), the 0 is not a host standing down, it
-      // is a host that arrived early. Exiting 0 here then leaves the machine
-      // hostless: the manager does not relaunch a clean exit, and the dying
-      // incumbent takes nothing's place when it goes.
-      //
-      // The frame names the pid, so the question is answerable: wait for it,
-      // bounded by the host's own force-exit watchdog, and relaunch once it is
-      // gone. A pid that outlives the bound is a serving host, and the answer
-      // for that is unchanged - leave it alone, exit 0. The wait is a window
-      // like the admission wait and the backoff: a stop that lands inside it
-      // is a newer instruction than the relaunch and is honoured the same way
-      // `decideRelaunch` honours one.
-      //
-      // Not for a PROBED attempt. A probe skips the incumbent gate on purpose
-      // and is expected to decline against the live host it is reclaiming
-      // from; its answer is the marker, and the desktop owns what happens
-      // next. Waiting here would hold that supervisor for the whole bound and
-      // could relaunch the host from under the desktop's own kickstart.
+      // A child can exit zero after yielding to a lock holder still in
+      // teardown.
+      // Wait for the reported pid, honor shutdown and recheck before relaunch.
+      // Only a wedged survivor may be evicted. Desktop owns probe outcomes, so
+      // skip this wait for probes to avoid racing its kickstart.
       const yieldedTo =
         attemptProbeContext === null
           ? await yieldedIncumbent(layer0FrameRead, attemptId)
@@ -3579,24 +3239,20 @@ export async function runHostStart(
       return exitSupervisor(outcome.exitCode);
     }
 
-    // D7: only real uptime forgives the budget. The desktop recovery governor
-    // records why a weaker rule is wrong - a host that dies shortly after boot
-    // every time answers "it started" every time, and treating that as recovery
-    // is what let the original respawn loop re-arm itself forever.
+    // A host that repeatedly crashes just after boot must not reset its
+    // own budget simply by starting.
     const ranForMs = childEndedAtMs - childSpawnedAtMs;
     if (ranForMs >= SUSTAINED_UPTIME_RESET_MS) {
       consecutiveRelaunches = 0;
-      // The immediate-restart budget is forgiven by the same evidence, and by
-      // the same argument: a run that lasted this long PROVED the restart
-      // storm ended, whatever it eventually died of. Resetting only the crash
-      // counter here let a stale `consecutiveImmediateRestarts` survive a
-      // healthy run and then terminate the supervisor on the FIRST short
-      // requested restart afterwards - punishing a new episode with an old
-      // one's history.
+      // A sustained run also ends any previous immediate-restart storm.
       consecutiveImmediateRestarts = 0;
     }
 
     const decision = await decideRelaunch({
+      removal:
+        serviceIdentity === null
+          ? null
+          : crashBackoffRequest(opts.environment, serviceIdentity, attemptId),
       deps,
       logger,
       environment: opts.environment,
@@ -3608,12 +3264,9 @@ export async function runHostStart(
       shutdownRequested,
     });
     if (decision.kind !== "relaunch") {
-      // The load-bearing one. A stop landing during the backoff is the case
-      // `refused("after")` exists for, and the child it interrupts died
-      // abnormally by definition - so `outcome.exitCode` is nonzero, and
-      // reporting it would have launchd start a replacement supervisor that
-      // reads the intent as already served and brings the host back. The
-      // refusal and the exit code have to agree. See `RelaunchStopCause`.
+      // Use the refusal’s exit code. Returning the crash code after a stop
+      // during backoff could make launchd restart the supervisor, which would
+      // treat that stop as already served.
       return exitSupervisor(
         decision.cause === "stop-requested"
           ? 0
@@ -4070,7 +3723,10 @@ async function publishSupervisorRecords(input: {
       v: 1,
       pid: input.supervisorPid,
       cliVersion: input.deps.lifecycle.cliVersion,
-      capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+      capabilities: [
+        SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1,
+        CRASH_REMOVAL_CAPABILITY,
+      ],
       startedAt: input.startedAt,
     },
     runState: {
@@ -4277,6 +3933,7 @@ type RelaunchStopCause =
  * re-check at the top of the next iteration.
  */
 async function decideRelaunch(input: {
+  readonly removal: { pending(): boolean; accept(): Promise<boolean> } | null;
   readonly deps: RunHostStartDeps;
   readonly logger: ILogger;
   readonly environment: Environment;
@@ -4370,12 +4027,14 @@ async function decideRelaunch(input: {
   // `shutdownRequested`) or the stop intent did, the only channel there is on
   // Windows. The start that follows a restart waits for this supervisor to
   // leave the host home, and only for `SUPERVISOR_LEAVING_WAIT_MS`.
-  const stop = watchForStop(() =>
-    deps.hasStopIntent(
-      environment,
-      Date.now(),
-      input.servedStopIntentAtStartup,
-    ),
+  const stop = watchForStop(async () =>
+    input.removal?.pending()
+      ? "uninstall"
+      : deps.hasStopIntent(
+          environment,
+          Date.now(),
+          input.servedStopIntentAtStartup,
+        ),
   );
   try {
     await Promise.race([
@@ -4389,6 +4048,10 @@ async function decideRelaunch(input: {
   // The load-bearing one: a stop that landed while we slept.
   const refusedAfter = await refused("after");
   if (refusedAfter !== null) return { kind: "stop", cause: refusedAfter };
+  // Only this awaited decision can surrender a relaunch. A timer callback
+  // can still finish after cancellation, as the next child is spawning.
+  if (await input.removal?.accept())
+    return { kind: "stop", cause: "stop-requested" };
   return {
     kind: "relaunch",
     consecutiveRelaunches: input.consecutiveRelaunches + 1,
@@ -4453,7 +4116,6 @@ async function persistAsyncChildSpawnFailure(input: {
   );
   await writeProbeTerminalIfAttested({
     context: input.probeContext,
-    attemptId: input.attemptId,
     supervisorPid: input.supervisorPid,
     reason: "host-spawn-failed",
     deps: input.deps,
@@ -4579,7 +4241,7 @@ async function persistChildExit(input: {
   readonly platform: NodeJS.Platform;
   /**
    * A stop was requested of this child: the shutdown latch, or an actionable
-   * stop intent. Only the Windows requested-kill arm reads it.
+   * stop intent.
    */
   readonly stopRequested: boolean;
   // What the stop-intent file said when the child ended; evidence for the
@@ -4720,25 +4382,10 @@ async function persistChildExit(input: {
         signal,
         report: crashReport,
       }),
-      // EVERY signal death is abnormal here, and the deliberate-stop question
-      // is answered where it is actually known - `decideRelaunch`, which reads
-      // the `shuttingDown` latch and the stop-intent file.
-      //
-      // Two earlier shapes of this line were both wrong, in the same way:
-      // they answered "was this death asked for" with a proxy.
-      //
-      //   1. `fatalMeaning !== null` used `describeFatalSignal`, which answers
-      //      "can this be explained in a support log" - a narrow whitelist of
-      //      native-crash signals that deliberately omits SIGKILL. An
-      //      OOM-killed host, the likeliest signal death on Linux, was never
-      //      relaunched.
-      //   2. `!isForwardedShutdownSignal(signal)` used the signal NAME. But a
-      //      name only says the signal COULD have been forwarded, not that it
-      //      was: an operator or watchdog signalling the child directly leaves
-      //      the latch false and no intent on disk, and the host stayed down.
-      //
-      // The signal carries no evidence about intent. Only the latch and the
-      // sentinel do, and both are already consulted downstream.
+      // Treat every signal as abnormal. Crash diagnostics omit signals such
+      // as SIGKILL from OOM, and a watchdog can send SIGTERM directly.
+      // decideRelaunch uses the latch and stop intent to decide whether the
+      // death was requested.
       abnormal: true,
     });
     // Same gate as the "Host crash diagnostics" line above: a decodable fatal
@@ -5013,9 +4660,13 @@ async function persistChildExit(input: {
 /** The closed-set stderr evidence of a capture, for the crash event's tags. */
 function stderrEvidence(
   capture: StderrCaptureBuffer,
-): Pick<HostCrashTelemetry, "hostLastLine" | "errorClass" | "errorCode"> {
+): Pick<
+  HostCrashTelemetry,
+  "hostLastLine" | "errorClass" | "errorCode" | "runtimeFailure"
+> {
   return {
     hostLastLine: capture.lastHostLine(),
+    runtimeFailure: capture.runtimeFailure(),
     errorClass: capture.uncaughtErrorClass(),
     errorCode: capture.uncaughtErrorCode(),
   };
@@ -5119,12 +4770,8 @@ function boundedCrashReportScan(input: {
   readonly preexistingReportNames: ReadonlySet<string>;
 }): Promise<CrashReportMatch | null> {
   return Promise.race([
-    // `.catch` is load-bearing, not decoration. `persistChildExit` is invoked
-    // as `void persistChildExit(...)`, so a rejection here would skip the
-    // terminal marker AND `deps.exit` - leaving the supervisor alive with no
-    // evidence written, which is strictly worse than having no `report=`
-    // field. The default implementation swallows its own I/O errors, but the
-    // INJECTED dependency contract makes no such promise.
+    // Injected report scans can reject. Keep writing terminal evidence even
+    // when no diagnostic report can be recovered.
     input.deps
       .findCrashReport(
         input.crashReportsDirPath,
@@ -5170,7 +4817,6 @@ function withDeadline(
  */
 async function writeProbeTerminalIfAttested(input: {
   readonly context: LiveProbeContext | null;
-  readonly attemptId: string;
   readonly supervisorPid: number;
   readonly reason: string;
   readonly deps: RunHostStartDeps;
@@ -5238,15 +4884,6 @@ function isReadable(value: unknown): value is Readable {
 }
 
 /**
- * Writes the attempt's terminal marker and reports how the child died.
- *
- * Deliberately no longer exits the process. The marker is per-ATTEMPT evidence
- * (Desktop's readiness authority reads it, and `spawn-evidence.ts` pairs it
- * with that attempt's `starting` marker), whereas exiting is a decision about
- * the SUPERVISOR - which now outlives individual attempts. Collapsing the two
- * is what made a crash necessarily fatal to the supervisor.
- */
-/**
  * Replace `previous-exit.json` with how this attempt ended. Every child exit
  * the supervisor observes writes one, including a requested restart that
  * writes no terminal marker, so the next host never reads an older attempt's
@@ -5269,6 +4906,7 @@ function recordPreviousExit(options: {
   }
 }
 
+/** Pair terminal evidence with the attempt. The supervisor may relaunch. */
 function persistTerminalMarker(options: {
   readonly deps: RunHostStartDeps;
   readonly logger: ILogger;
@@ -5307,9 +4945,8 @@ function persistTerminalMarker(options: {
 
 export interface ChildExitOutcome {
   readonly exitCode: number;
-  // Whether this is the kind of death the relaunch loop exists for. A clean
-  // exit (including the incumbent-declined path) and a forwarded shutdown
-  // signal are NOT abnormal; a nonzero exit and a fatal signal are.
+  // Signal deaths count as abnormal even on forwarded shutdown. Stop intent
+  // and the shutdown latch separately govern relaunch.
   readonly abnormal: boolean;
 }
 
@@ -5327,8 +4964,7 @@ function markerFields(
     readonly signal: string | null | undefined;
     readonly error: string | undefined;
   },
-  // Crash-only enrichment (decoded exit status, diagnostic-report reference,
-  // stderr tail). `null` everywhere except the `phase=crashed` writer.
+  // Exit meaning, report and stderr tail can also accompany a signal death.
   diagnostics: {
     readonly exitMeaning: string | undefined;
     readonly report: string | undefined;

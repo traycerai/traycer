@@ -22,15 +22,8 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 
-/**
- * `sessionImport.*@1.0` frame fixtures, modelled on `migration-run.test.ts`.
- *
- * Covers every frame kind and every arm of the three discriminated unions the
- * wizard renders off - group location, candidate state, and import outcome -
- * because each arm is a different row treatment, and an arm that silently
- * stopped parsing would show up as a missing row rather than an error. All
- * frames are JSON-only: `hasBinaryPayload` is pinned to the `false` literal.
- */
+// All frames are JSON-only. Exercise each wizard row variant because a
+// parse failure can leave a row missing without surfacing an error.
 
 const importableCandidate = {
   harness: "claude",
@@ -614,11 +607,7 @@ describe("sessionImport.status@1.0", () => {
   });
 });
 
-/**
- * Registry membership, asserted the way `resources-subscribe.test.ts` does it:
- * a contract that parses correctly but is not REACHABLE from the registry is a
- * feature the wire cannot carry, and nothing else in the suite would notice.
- */
+// A valid frame still needs a reachable registry entry.
 describe("sessionImport.* registry membership", () => {
   it("registers scan at minors 0-3 and run at 0-3, retaining the older contracts for older hosts", () => {
     const scan = hostStreamRpcRegistry["sessionImport.scan"];
@@ -633,12 +622,8 @@ describe("sessionImport.* registry membership", () => {
     expect(sessionImportScanV11.schemaVersion).toEqual({ major: 1, minor: 1 });
     expect(sessionImportScanV12.schemaVersion).toEqual({ major: 1, minor: 2 });
 
-    // `run@1.1` is Antigravity: the first minor whose `progress` frames may
-    // name the id. `run@1.2` is the one with no shape delta over its
-    // predecessor - it exists so a client can detect a host that understands
-    // the `auto` permission mode in the open request, which no shape can
-    // express. Every minor stays reachable, so this asserts the whole line
-    // rather than just the head.
+    // Run 1.1 first allows Antigravity in progress frames. Version 1.2
+    // adds auto to the open request without changing those frames.
     const run = hostStreamRpcRegistry["sessionImport.run"];
     expect(run).toBeDefined();
     expect(run[1].latestMinor).toBe(3);
@@ -646,8 +631,6 @@ describe("sessionImport.* registry membership", () => {
     expect(run[1].versions[1].contract).toBe(sessionImportRunV11);
     expect(sessionImportRunV10.schemaVersion).toEqual({ major: 1, minor: 0 });
     expect(sessionImportRunV11.schemaVersion).toEqual({ major: 1, minor: 1 });
-    // 1.2 carries no shape delta over 1.1 - it is the negotiable fact that
-    // the host understands `auto` in the open request's `permissionMode`.
     expect(run[1].versions[2].contract).toBe(sessionImportRunV12);
     expect(sessionImportRunV12.schemaVersion).toEqual({ major: 1, minor: 2 });
     // 1.3 is Command Code: the first minor whose frames may name the id.

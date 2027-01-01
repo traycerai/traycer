@@ -96,7 +96,10 @@ import {
 } from "@/lib/drafts/draft-ids";
 import { joinComposerEdits } from "@/lib/drafts/join-composer-edits";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
-import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
+import {
+  sameDraftEditorContent,
+  sameDraftHostContent,
+} from "@/stores/home/landing-draft-content";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
@@ -502,7 +505,6 @@ function ensureDraft(
   return drafts[key] ?? EMPTY_COMPOSER_DRAFT;
 }
 
-/** The row saved for `address`, or `undefined` when it has none. */
 export function selectComposerDraft(
   drafts: Partial<Record<string, DraftState>>,
   address: ChatDraftAddress,
@@ -565,11 +567,6 @@ interface PersistedComposerDrafts {
   readonly canvasByWindow?: Record<string, Record<string, string>>;
 }
 
-/**
- * Sends a named removal of fences from the desktop's record. A persist
- * write's diff never removes a fence or a row (they are kept whole and
- * set-only), so a fence leaves the saved record only by name.
- */
 /** A fence moved from a retired draft id to the id the host holds the row under. */
 interface FenceMove {
   readonly from: string;
@@ -690,7 +687,6 @@ function advanceProjectedResetEpochs(
   return rows;
 }
 
-/** Keeps `readRows` to the rows of the record just read. */
 function rememberReadRows(
   persistedState: unknown,
   held: Partial<Record<string, DraftState>>,
@@ -1283,6 +1279,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         finish();
         const owner = currentDraftOwner();
         if (draftHome.kind === "desktop" && owner !== null) {
+          // Persist diffs only set fields, so remove the fence by name.
           sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
             {
               kind: "delete",
@@ -1300,10 +1297,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         set((state) => {
           const current = state.drafts[key];
           if (current === undefined) return state;
-          // An unanswered projector must not blank a label the list already
-          // has - see the interface doc. Each title is kept independently:
-          // the epic title resolves through a different read than the chat's
-          // and routinely arrives first.
+          // Keep each title until its own read resolves. The epic often
+          // arrives first.
           const nextChatTitle = chatTitle ?? current.chatTitle;
           const nextEpicTitle = epicTitle ?? current.epicTitle;
           if (
@@ -1352,18 +1347,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // prepare+hash+store job is keyed on, and the composer re-enters ingest
       // for it on every document change - so the strip lives only here, at the
       // localStorage seam. A hash-only node, whose bytes are durable in the
-      // composer image store, always survives, and `blobHashes` on the draft
-      // mirror's write is derived from those same hashes, which is what shrank
-      // the debounced `drafts.upsert` bodies from megabytes to a few KB.
-      //
-      // `selection` travels WITH the strip, and is dropped when the strip
-      // actually removes a node. The previous note here reasoned that the image
-      // node "is still there in memory", which is true and answers the wrong
-      // question: what the caret is applied to on the next launch is the
-      // REHYDRATED document, and that is the stripped copy - one node shorter,
-      // with every position after the removed image shifted. See
-      // `stripBase64ImageNodesWithSelection` for why it is dropped rather than
-      // rebased.
+      // composer image store, always survives and supplies the mirror's
+      // `blobHashes`. Drop the selection when stripping a node because
+      // rehydration applies the caret to the shorter document. See
+      // `stripBase64ImageNodesWithSelection` for why rebasing is unsafe.
       partialize: (state): PersistedComposerDrafts => {
         const owner =
           phoneStorage === null
@@ -1620,7 +1607,7 @@ export function composerDraftTakeSourceForContent(
       submittedContent,
       null,
     ).content;
-    if (staleDisplayedId || !sameDraftHostContent(stripped, row.content)) {
+    if (staleDisplayedId || !sameDraftEditorContent(row.content, stripped)) {
       const targetDraftId = staleDisplayedId ? displayedDraftId : draft.draftId;
       return desktopDraftTakeSource(
         { kind: "chat-composer", key: chatDraftKey(address) },
@@ -2031,7 +2018,6 @@ function admitComposerDraftRestore(
   return "refused";
 }
 
-/** The slot at `key` as a restore reads it before writing. */
 function observedDraftSlot(key: string): DraftRestoreExpectation {
   const row = useComposerDraftStore.getState().drafts[key];
   return row === undefined || row.draftId === null
@@ -2716,17 +2702,9 @@ function normalizedLegacyResetEpoch(rawDraft: Record<string, unknown>): number {
 }
 
 /**
- * Storage written before `revision` existed lacks the field despite the
- * static `DraftState` type - JSON crossing the localStorage boundary is not
- * guaranteed to match it. `current.revision + 1` on an `undefined` value
- * produces `NaN`, which then never compares equal to itself
- * (`NaN !== NaN` is always `true`), permanently blocking any compare-and-swap
- * on this field from ever matching that draft again. Normalize once, here, at the one
- * place untrusted persisted data enters the store - everywhere else
- * (`ensureDraft`, `setSnapshot`, `replaceDraft`) only ever reads a value this
- * function already produced or `EMPTY_COMPOSER_DRAFT.revision`, both real
- * numbers, so `no-unnecessary-condition` correctly stays clean past this
- * boundary.
+ * Older localStorage rows may lack a revision. Incrementing undefined produces
+ * NaN, which never equals itself and prevents compare-and-swap from
+ * succeeding. Normalize at the storage boundary.
  */
 function normalizedLegacyRevision(rawDraft: unknown): number {
   const revision = (rawDraft as { revision?: unknown } | null)?.revision;
@@ -3935,12 +3913,9 @@ function draftsWithSync(
     current.generation > current.syncedGeneration
   )
     return drafts;
-  // The lookup above matched on `draftId`, so this row is the same draft
-  // line the ACK names; clamping is safe within it and only within it. A
-  // different owner is a different numbering and replaces rather than
-  // clamps, exactly as landing does, and a null on either side is
-  // "not known to be different" - which clamps, the safe half. So is the
-  // cloud's count against the computer's own.
+  // Clamp within one numbering line. Two known, different owners start a
+  // new line. Ignore unknown owners in that check. Once a revision exists,
+  // cloud and computer revisions use separate numbering.
   const sameLine = continuesComposerLine(current, sync);
   const settled = editAfterSync(current, sync, sameLine);
   if (!settled) return drafts;
@@ -3954,17 +3929,9 @@ function draftsWithSync(
       clearDirty && sameLine,
       confirmedOwn,
     ),
-    // Never backward within a line. This field IS the frontier
-    // `applyComposerHostDocument` fences on, so whatever lowers it
-    // re-opens the door that fence closes - and the store cannot check
-    // the ordering itself. Revisions arrive here from an upsert ACK, a
-    // subscribe-frame acknowledgement and the bootstrap list, and the
-    // session's held revision is not monotonic across a reconnect: a
-    // stale `drafts.list` can reset it below what is already installed,
-    // after which an acknowledgement carries that lower number through.
-    // The session guards its OWN `held` map with `>` on the ACK path;
-    // this is the store half of the same invariant, enforced where the
-    // value is read rather than at each of the callers.
+    // A stale list after reconnect can lower the session revision carried by a
+    // later acknowledgement. Keep the store's frontier monotonic within a line
+    // so `applyComposerHostDocument` still rejects older writes.
     hostRevision: sameLine
       ? Math.max(current.hostRevision, hostRevision)
       : hostRevision,
@@ -4072,12 +4039,10 @@ function applyComposerHostDocumentsChecked(
   );
   const takenBy = documents.map((document) => {
     if (document.kind !== "chat-composer") return null;
-    if (
-      !(
-        allowed?.has(document.draftId) ??
-        desktopLandingDraftAdmission(document.draftId) === "allowed"
-      )
-    )
+    if (!(
+      allowed?.has(document.draftId) ??
+      desktopLandingDraftAdmission(document.draftId) === "allowed"
+    ))
       return null;
     const next = draftsWithHostDocument(drafts, document, { owner, storeId });
     if (next === null) return null;
@@ -4182,10 +4147,6 @@ function replacesSelectedRevision(
   }
 }
 
-/**
- * `drafts` with `document` applied and the key of the row that took it, or
- * `null` when its row does not take it.
- */
 function draftsWithHostDocument(
   drafts: Partial<Record<string, DraftState>>,
   document: Extract<DraftDocument, { kind: "chat-composer" }> & DraftNumbering,
@@ -4328,7 +4289,6 @@ export function applyComposerHostDelete(draftId: string): boolean {
   return key !== null && clearComposerDraftLine(key, draftId);
 }
 
-/** Clears the selected chat's copy of a deleted draft. */
 export function applyComposerHostDeleteAtAddress(
   address: ChatDraftAddress,
   draftId: string,
@@ -4419,13 +4379,8 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
     // whose content the fresh id already carries.
     if (draft.origin === "replica") continue;
     if (isNeverTypedEmptyComposerDraft(draft)) continue;
-    // A pending inline image node means its hash rewrite has not landed yet.
-    // Publishing NOW would put the whole base64 snapshot on the wire - the
-    // upsert, the host row, every subscribe frame and the cloud head - which is
-    // the exact payload this work exists to remove. The rewrite's own document
-    // change bumps `generation` again and schedules the small write moments
-    // later; a failed ingest removes the node and does the same. Either way
-    // this draft is collectable on the next pass.
+    // Avoid publishing inline base64 to the host and cloud. Hash replacement
+    // or removal bumps the generation and schedules another write.
     if (containsPendingInlineImageNode(draft.content)) continue;
     out.push({ address, draft });
   }
@@ -4433,22 +4388,11 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
 }
 
 /**
- * A draft nobody has typed into has nothing to back up, and minting a row for
- * it is not free: an empty row with no content edit recorded is never
- * published, so an idle composer never becomes a cloud row or an "Untitled
- * draft" on the landing page.
- *
- * The condition is `revision === 0` - no content edit recorded on this chat's
- * composer yet - and deliberately not "has no host row yet". The two differ
- * exactly where it matters: type, have that first upsert commit with
- * its reply lost, then erase. A draft keyed on the missing host row would be
- * withheld from then on, and the cloud would go on serving content the user
- * deleted, because bootstrap suppresses the host's revision for a draft this
- * store still holds dirty. `revision` was bumped by the typing, so that draft
- * publishes its erasure.
- *
- * Nothing re-arms a withheld draft and nothing needs to: it stays dirty, and
- * the first real edit bumps `revision` and schedules it through the usual path.
+ * Skip empty drafts with no recorded edit so idle composers stay out of the
+ * cloud and landing page. A first edit advances the revision and schedules
+ * publication. A missing host row cannot prove the draft was untouched. If the
+ * first write committed but its reply was lost, the next erase must still
+ * publish or the cloud keeps deleted text.
  *
  * KNOWN LIMIT: `revision` counts the CHAT's composer lifetime, not one draft
  * id's. Accepted submissions bump it and standalone detaches preserve it,
@@ -4553,7 +4497,6 @@ function findComposerDraftKeyByDraftId(draftId: string): string | null {
   );
 }
 
-/** The address of the row carrying `draftId`, or `null` when none does. */
 export function findComposerDraftAddressByDraftId(
   draftId: string,
 ): ChatDraftAddress | null {

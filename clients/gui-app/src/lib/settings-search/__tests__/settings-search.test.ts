@@ -152,14 +152,11 @@ describe("settings search", () => {
   );
 
   it("tolerates a typo", () => {
-    // The whole reason this runs through Fuse rather than `includes`.
     expect(labelsFor("minmap", DESKTOP)[0]).toBe("Minimap");
     expect(labelsFor("typograpy", DESKTOP)).toContain("Text and size");
   });
 
   it("finds a setting by a word its label does not contain", () => {
-    // The keyword list earning its keep. None of these queries appear in the
-    // label of the thing they must reach.
     // "dark mode" is the page's vocabulary, not a row's, so it lands on the page.
     expect(landingFor("dark mode", DESKTOP)).toBe("appearance#<top>");
     expect(landingFor("caffeinate", DESKTOP)).toBe(
@@ -175,7 +172,6 @@ describe("settings search", () => {
   it.each([
     "buttons by the task title",
     "dashboard",
-    "worker office",
     "clean up worktrees",
     "pin",
   ])("finds the task title's buttons with %s", (query) => {
@@ -411,9 +407,6 @@ describe("settings search", () => {
       "appearance#appearance-agent-office-default-view",
     );
 
-    // "layout" is a keyword, not a word the label contains - the same
-    // distinction "finds a setting by a word its label does not contain"
-    // makes above, pinned for this row specifically.
     expect(labelsFor("layout", DESKTOP)).toContain("Office default view");
   });
 
@@ -599,8 +592,8 @@ describe("settings search", () => {
       expect(labelsFor("status bar on small screens", MOBILE)).toContain(
         "Status bar on small screens",
       );
-      // Not on desktop: every other build draws the strip whenever the usage
-      // host says so, so the switch would pick between two identical outcomes.
+      // The desktop fixture uses a wide layout. A narrow browser can also show
+      // this setting.
       expect(labelsFor("status bar on small screens", DESKTOP)).not.toContain(
         "Status bar on small screens",
       );

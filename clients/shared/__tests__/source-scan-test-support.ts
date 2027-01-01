@@ -1,12 +1,5 @@
 import { expect } from "vitest";
 
-// Shared by `host-update-final-boundary-regression.test.ts` and
-// `host-update-final-review-regression.test.ts` - both suites source-scan the
-// same OSS production files for the same "actuator is preceded by a live
-// verifier" shape, and used to carry two independently-drifting copies of
-// these three helpers. One owner means a future fix to the offset math or
-// the vacuous-pass guard below lands for both suites at once.
-
 /**
  * A byte-offset slice of `sourceText` between two literal markers. Fails the
  * calling test (rather than returning an empty/undefined slice) when either
@@ -38,9 +31,8 @@ export function sliceFrom(
 
 /**
  * Every match offset of `pattern` in `sourceText`, in source order.
- * The caller's flags are preserved (minus `g`/`y`, re-added as `g`): a bare
- * `new RegExp(source, "g")` silently dropped `i`/`m`/`s`, so a
- * case-insensitive caller pattern matched nothing at all.
+ * Make the scan global and non-sticky while preserving flags such as
+ * case-insensitive and multiline matching.
  */
 export function offsets(sourceText: string, pattern: RegExp): number[] {
   const flags = `${pattern.flags.replace(/[gy]/g, "")}g`;
