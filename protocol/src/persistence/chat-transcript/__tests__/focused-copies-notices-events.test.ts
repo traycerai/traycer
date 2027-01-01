@@ -490,6 +490,22 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
     expect(JSON.stringify(specUnrenderable)).not.toContain(hashF);
   });
 
+  it("keeps only safe connector groups on the start", () => {
+    const group = { reason: "settings", provider: "claude-code", keys: ["linear"] };
+    const metadata = {
+      private: "internal",
+      connectorOmissions: [
+        { ...group, debug: "internal" },
+        { ...group, keys: ["/home/private"] },
+        { ...group, reason: "other" },
+      ],
+    };
+    expect(focusedEventCopy(eventOf("turn.started", { metadata }))?.metadata)
+      .toEqual({ connectorOmissions: [group] });
+    expect(focusedEventCopy(eventOf("turn.completed", { metadata }))?.metadata)
+      .toBeNull();
+  });
+
   it("filters events by type, drops turn.stopped without turnId and approval/interview waits, and applies errorCardText to send.failed", () => {
     for (const type of ["turn.started", "turn.completed", "turn.interrupted"]) {
       const copy = focusedEventCopy(
