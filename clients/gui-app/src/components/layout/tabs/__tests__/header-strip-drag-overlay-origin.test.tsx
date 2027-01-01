@@ -235,7 +235,6 @@ function pressAndActivate(
   const { x, y, activateX, activateY, pointerId } = options;
   act(() => {
     fireEvent.pointerDown(source, {
-      pointerId: 1,
       pointerId,
       isPrimary: true,
       button: 0,
@@ -245,7 +244,6 @@ function pressAndActivate(
   });
   act(() => {
     fireEvent.pointerMove(source, {
-      pointerId: 1,
       isPrimary: true,
       pointerId,
       clientX: activateX,

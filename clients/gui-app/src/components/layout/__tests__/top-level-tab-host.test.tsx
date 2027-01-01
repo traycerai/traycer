@@ -1186,12 +1186,7 @@ describe("<TopLevelTabHost />", () => {
       claim: "press",
       fire: (element: Element) => fireEvent.pointerDown(element),
     },
-    {
-      pointerId: 1,
-      isPrimary: true,
-      claim: "focus",
-      fire: (element: Element) => fireEvent.focus(element),
-    },
+    { claim: "focus", fire: (element: Element) => fireEvent.focus(element) },
   ])(
     "a $claim in the landing terminal panel activates the unfocused draft side of a split",
     async ({ fire }) => {

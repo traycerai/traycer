@@ -239,7 +239,6 @@ function driveTearOffToPoint(view: RenderResult): TearOffDrag {
 
   act(() => {
     fireEvent.pointerDown(source, {
-      pointerId: 1,
       pointerId,
       isPrimary: true,
       button: 0,
@@ -249,7 +248,6 @@ function driveTearOffToPoint(view: RenderResult): TearOffDrag {
   });
   act(() => {
     fireEvent.pointerMove(source, {
-      pointerId: 1,
       isPrimary: true,
       pointerId,
       clientX: startX + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 5,
@@ -258,7 +256,6 @@ function driveTearOffToPoint(view: RenderResult): TearOffDrag {
   });
   act(() => {
     fireEvent.pointerMove(source, {
-      pointerId: 1,
       isPrimary: true,
       pointerId,
       clientX: startX,

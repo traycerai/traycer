@@ -287,7 +287,6 @@ interface Drag {
 function pressAndActivate(source: HTMLElement, pointerId: number): Drag {
   act(() => {
     fireEvent.pointerDown(source, {
-      pointerId: 1,
       pointerId,
       isPrimary: true,
       button: 0,
@@ -297,7 +296,6 @@ function pressAndActivate(source: HTMLElement, pointerId: number): Drag {
   });
   act(() => {
     fireEvent.pointerMove(source, {
-      pointerId: 1,
       isPrimary: true,
       pointerId,
       clientX: 0,

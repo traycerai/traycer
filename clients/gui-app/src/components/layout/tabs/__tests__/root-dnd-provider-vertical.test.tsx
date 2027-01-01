@@ -256,7 +256,6 @@ function pressAndActivate(
   const centre = row.top + row.height / 2;
   act(() => {
     fireEvent.pointerDown(source, {
-      pointerId: 1,
       pointerId,
       isPrimary: true,
       button: 0,
@@ -266,7 +265,6 @@ function pressAndActivate(
   });
   act(() => {
     fireEvent.pointerMove(source, {
-      pointerId: 1,
       pointerId,
       isPrimary: true,
       clientX: x,

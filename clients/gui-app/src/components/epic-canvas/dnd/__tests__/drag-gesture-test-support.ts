@@ -3,7 +3,6 @@ import { vi } from "vitest";
 import { EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE } from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
 
 const PRESS = {
-  pointerId: 1,
   pointerType: "mouse",
   isPrimary: true,
   button: 0,

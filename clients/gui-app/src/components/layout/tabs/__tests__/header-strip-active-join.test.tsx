@@ -239,7 +239,6 @@ interface Drag {
 function pressAndActivate(row: HTMLElement, pointerId: number): Drag {
   act(() => {
     fireEvent.pointerDown(row, {
-      pointerId: 1,
       pointerId,
       isPrimary: true,
       button: 0,
@@ -249,7 +248,6 @@ function pressAndActivate(row: HTMLElement, pointerId: number): Drag {
   });
   act(() => {
     fireEvent.pointerMove(row, {
-      pointerId: 1,
       isPrimary: true,
       pointerId,
       clientX: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
