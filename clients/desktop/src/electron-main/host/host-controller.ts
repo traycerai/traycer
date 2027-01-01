@@ -1,9 +1,4 @@
-import {
-  removalRetry,
-  removalRestart,
-  stalledRestart,
-  stalledService,
-} from "@traycer-clients/shared/host-lifecycle/removal-messages";
+import { isRemovalAdvice } from "@traycer-clients/shared/host-lifecycle/removal-messages";
 import {
   classifyLocalHostIdentity,
   readLastKnownLocalHostId,
@@ -5587,12 +5582,7 @@ export class HostController {
           "removalAdvice" in err.details
         ) {
           const advice = err.details.removalAdvice;
-          if (
-            advice === removalRetry ||
-            advice === removalRestart ||
-            advice === stalledRestart ||
-            advice === stalledService
-          )
+          if (isRemovalAdvice(advice))
             return { kind: "deferred", message: advice };
         }
         return {

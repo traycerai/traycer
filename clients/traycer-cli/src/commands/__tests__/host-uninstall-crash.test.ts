@@ -19,7 +19,7 @@ await vi.hoisted(async () => {
 const service = vi.hoisted(() => ({
   running: false,
   packaged: false,
-  published: false,
+  publishedPid: 0,
   duringUnregister: vi.fn<() => void>(),
   platform: "linux",
   calls: [] as string[],
@@ -178,7 +178,7 @@ beforeEach(() => {
   service.calls = [];
   service.duringUnregister.mockReset();
   service.packaged = false;
-  service.published = false;
+  service.publishedPid = 0;
   service.running = false;
   service.onRequest.mockReset().mockImplementation(backoff);
   macState = "";
@@ -214,9 +214,22 @@ beforeEach(() => {
       const target = args[1] ?? "";
       if (args[0] === "bootout") {
         service.duringUnregister();
+        if (
+          target.endsWith("/ai.traycer.host.agent") &&
+          macState === "submitted"
+        ) {
+          macState = "";
+          await exit();
+        }
         if (target.endsWith("/ai.traycer.host")) macState = "";
         return { exitCode: 0, stdout: "", stderr: "" };
       }
+      if (macState === "submitted" && target.endsWith("/ai.traycer.host.agent"))
+        return {
+          exitCode: 0,
+          stdout: `${target} = {\npath = (submitted by smd.516)\ntype = Submitted\nmanaged_by = com.apple.xpc.ServiceManagement\nactive count = 1\nstate = running\npid = ${process.pid}\n}\n`,
+          stderr: "",
+        };
       if (
         (macState === "desktop" || macState === "dual") &&
         target.endsWith("/ai.traycer.host.agent")
@@ -233,6 +246,7 @@ beforeEach(() => {
       if (
         macState &&
         macState !== "desktop" &&
+        macState !== "submitted" &&
         target.endsWith("/ai.traycer.host")
       )
         return {
@@ -300,10 +314,11 @@ function remove(args: HostUninstallArgs) {
                 }),
               },
       readPublishedHost: async () =>
-        service.published
-          ? { pid: process.pid, startIdentity: identity }
+        service.publishedPid
+          ? { pid: service.publishedPid, startIdentity: identity }
           : null,
-      probeProcessExited: async () => (service.running ? "current" : "dead"),
+      probeProcessExited: async (pid) =>
+        service.running && pid === process.pid ? "current" : "dead",
       uninstallHost,
     },
     {
@@ -691,7 +706,7 @@ it("leaves a child published during the wait untouched even with force", async (
   usePlatform("linux");
   await start(true);
   service.onRequest.mockImplementationOnce(async () => {
-    service.published = true;
+    service.publishedPid = process.pid;
   });
   await expect(remove({ all: true, force: true })).rejects.toThrow(
     "Couldn't confirm",
@@ -731,3 +746,45 @@ it("a different nonce cannot prove acceptance even when the supervisor exits", a
   );
   expect(existsSync(file)).toBe(true);
 });
+
+it.each(["missing", "stale"])(
+  "offers an explicit choice when the next Mac child hangs with a %s publication",
+  async (publication) => {
+    usePlatform("darwin");
+    macState = "submitted";
+    await start(true);
+    if (publication === "stale") service.publishedPid = process.pid + 1;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    service.onRequest.mockImplementation(async () => {
+      // The previous crash is recorded, but its successor has not exited
+      // or published. It cannot accept a request for that previous attempt.
+      vi.setSystemTime(Date.now() + 11000);
+    });
+    await expect(
+      remove({ all: false, force: publication === "stale" }),
+    ).rejects.toThrow(
+      /can't finish.*keep the service.*If you also want to remove the service.*outside Traycer.*'traycer host service uninstall'.*can end running work.*'traycer host uninstall --all'/,
+    );
+    await expect(remove({ all: true, force: false })).rejects.toThrow(
+      "traycer host service uninstall",
+    );
+    expect(service.onRequest).toHaveBeenCalledTimes(2);
+    expect(service.duringUnregister).not.toHaveBeenCalled();
+    expect(existsSync(file)).toBe(true);
+    vi.useRealTimers();
+    await expect(serviceUninstallCommand(makeCtx())).resolves.toMatchObject({
+      exitCode: 0,
+    });
+    expect(
+      service.calls.some(
+        (call) =>
+          call.startsWith("launchctl bootout ") && call.endsWith(".agent"),
+      ),
+    ).toBe(true);
+    expect(existsSync(file)).toBe(true);
+    await expect(remove({ all: true, force: false })).resolves.toMatchObject({
+      exitCode: 0,
+    });
+    expect(existsSync(file)).toBe(false);
+  },
+);

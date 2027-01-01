@@ -2,13 +2,17 @@ import type { CrashRun } from "../host/crash-removal";
 import {
   removalRestart,
   stalledRestart,
-  stalledService,
+  macServiceChoice,
+  serviceRecovery,
 } from "@traycer-clients/shared/host-lifecycle/removal-messages";
 import type { Environment } from "../runner/environment";
 import { isPackagedRun } from "../store/well-known-cli";
 import { serviceLabelFor } from "./label";
 import { linuxServiceRunsCurrentCli } from "./platforms/linux";
-import { macLoginItemRunsBundledCli } from "./platforms/macos";
+import {
+  createMacosController,
+  macLoginItemRunsBundledCli,
+} from "./platforms/macos";
 import { windowsServiceRunsCurrentCli } from "./platforms/windows";
 
 async function restartPicksUpUpdate(
@@ -32,15 +36,18 @@ export async function crashServiceRecovery(
   const stalled = supervisor.supported;
   if (await restartPicksUpUpdate(environment, supervisor).catch(() => false))
     return stalled ? stalledRestart : removalRestart;
-  if (settings && stalled) return stalledService;
-  const command = full ? "traycer host service uninstall" : "traycer host stop";
-  const retry = settings
-    ? "Then try removing Traycer again."
+  if (!full && process.platform === "darwin") {
+    const status = await createMacosController(null)
+      .status(serviceLabelFor(environment))
+      .catch(() => null);
+    // Desktop's stop needs a responding host. Removing the service also
+    // unloads the login item, so leave that wider choice to the user.
+    if (status?.state === "externally-managed") return macServiceChoice;
+  }
+  const recovery = settings
+    ? serviceRecovery.settings
     : full
-      ? "Then run 'traycer host uninstall --all'."
-      : "Then run 'traycer host uninstall'.";
-  const advice = stalled
-    ? "Traycer didn't stop within 10 seconds. Try removing it again. If that doesn't work, save your work"
-    : "Traycer keeps crashing. Save your work";
-  return `${advice} and warn everyone first. In a terminal outside Traycer, run '${command}'. This can end running work. ${retry}`;
+      ? serviceRecovery.full
+      : serviceRecovery.plain;
+  return stalled ? recovery.stalled : recovery.older;
 }

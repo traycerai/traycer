@@ -10771,6 +10771,7 @@ describe("platform matrix", () => {
 
   it.each([
     "Couldn't confirm that Traycer stopped. Try removing it again.",
+    "Traycer keeps crashing. Save your work and warn everyone first. In a terminal outside Traycer, run 'traycer host service uninstall'. This can end running work. Then try removing Traycer again.",
     "Traycer didn't stop within 10 seconds. Save your work, restart this computer, then try removing Traycer again.",
   ])(
     "shows the preparation refusal without marking removal: %s",
@@ -12643,6 +12644,32 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
     });
     expect(await isHostRemovedByUser()).toBe(false);
   });
+
+  it.each([true, false])(
+    "uninstallHost relays only exact recovery instructions (recognized=%s)",
+    async (recognized) => {
+      const message =
+        "Traycer keeps crashing. Save your work and warn everyone first. In a terminal outside Traycer, run 'traycer host stop'. This can end running work. Then run 'traycer host uninstall'.";
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+        Object.assign(
+          new TraycerCliError("E_HOST_UNINSTALL_HOST_RUNNING", "host running"),
+          {
+            details: {
+              removalAdvice: recognized
+                ? message
+                : message + " Extra instructions.",
+            },
+          },
+        ),
+      );
+      await expect(
+        newController("production").uninstallHost(false),
+      ).resolves.toEqual({
+        kind: "deferred",
+        message: recognized ? message : "Couldn't check running sessions",
+      });
+    },
+  );
 
   it("uninstallHost(true) answers the host-did-not-stop refusal with the not-fully-removed message, not prefixed twice", async () => {
     vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
