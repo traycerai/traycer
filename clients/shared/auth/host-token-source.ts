@@ -1,3 +1,4 @@
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { drawHostMintOrder } from "./host-mint-order";
@@ -47,6 +48,21 @@ export interface HostMintOwner {
   readonly observed: string | null;
 }
 
+/** Only values for comparison. The receiving process supplies its own admission. */
+export interface RemoteTokenBinding {
+  readonly registry: string;
+  readonly publicKey: string;
+  readonly pqPublicKey: string | null;
+  readonly owner: HostOwnerPrincipal | null;
+  readonly registrationRevision?: string;
+}
+
+type SessionCheck = (() => boolean) & {
+  readonly remote?: RemoteTokenBinding | undefined;
+  /** In-process only. Identifies the document taking the invoke reply. */
+  readonly origin?: object | undefined;
+};
+
 /**
  * What an `obtain` is asked with: the signal that cancels its mint, and the
  * host process it is for (`null`: none). An owned ask also says which process
@@ -56,7 +72,7 @@ export interface HostMintOwner {
  */
 export type HostTokenAsk = {
   /** Rechecked separately for each session sharing the request. */
-  readonly sessionCurrent?: (() => boolean) | undefined;
+  readonly sessionCurrent?: SessionCheck | undefined;
 } & (
   | { readonly signal: AbortSignal | null; readonly owner: null }
   | {
@@ -121,7 +137,7 @@ export function hostSignInKey(signInToken: string | null): string | null {
 
 // Persistence can finish after a registering caller has lost its authority.
 // Only a caller whose writer check carries this second one is asked again.
-export type PublicationGuardedWrite = (() => boolean) & {
+export type PublicationGuardedWrite = SessionCheck & {
   readonly mayPublish: () => boolean;
 };
 
@@ -495,7 +511,7 @@ export interface HostTokenSource {
     hostId: string,
     token: HostToken,
     era: number,
-    stillWanted: () => boolean,
+    stillWanted: SessionCheck,
   ): Promise<boolean>;
   readonly adoptWithSignal?: (
     userId: string,
@@ -789,12 +805,20 @@ export function createHostTokenSource(deps: {
     userId: string,
     before: ReadonlyMap<string, HostToken>,
     current: () => boolean,
+    own: { hostId: string; token: string; origin: object } | null,
   ): void => {
     for (const [hostId, { token }] of heldFor(userId)) {
       const replaced = before.get(hostId)?.token ?? null;
       if (token !== replaced)
         announce(
-          { userId, hostId, replaced },
+          {
+            userId,
+            hostId,
+            replaced,
+            ...(own?.hostId === hostId && own.token === token
+              ? { origin: own.origin }
+              : {}),
+          },
           () => current() && held(userId, hostId)?.token === token,
         );
     }
@@ -993,7 +1017,16 @@ export function createHostTokenSource(deps: {
     )
       storedIn.set(keyOf(userId, hostId), write.era);
     const current = () => eraOf(userId) === write.era && mayPublish();
-    announceHeldSince(userId, before, current);
+    const origin =
+      isPublicationGuarded(write.mayWrite) && write.mayWrite.origin;
+    announceHeldSince(
+      userId,
+      before,
+      current,
+      origin && result.kind === "kept" && result.written
+        ? { hostId, token: token.token, origin }
+        : null,
+    );
     if (!current()) return { kind: "not-wanted" };
     return result;
   };
@@ -1101,6 +1134,7 @@ export function createHostTokenSource(deps: {
       const mayWrite = sessionCurrent
         ? Object.assign(() => sessionCurrent() && processCurrent(), {
             mayPublish: sessionCurrent,
+            origin: sessionCurrent.origin,
           })
         : processCurrent;
       const written = await store(userId, hostId, outcome.token, {
@@ -1239,7 +1273,7 @@ export function createHostTokenSource(deps: {
           ]),
         );
         table = next;
-        announceHeldSince(userId, before, current);
+        announceHeldSince(userId, before, current, null);
         if (!current()) return SUPERSEDED_MINT;
       }
     }

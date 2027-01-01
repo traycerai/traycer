@@ -1137,3 +1137,51 @@ it("answers the dial's failure probe locally until this instance has a failed mi
   setEra(1);
   expect(probe()).toBe(true);
 });
+
+describe("a remote session during desktop startup", () => {
+  it("checks a session again after the initial snapshot before dispatch", async () => {
+    const { bridge, answerSnapshotWith } = bridgeFixture();
+    const snapshot = deferred<HostTokenSnapshotReply>();
+    answerSnapshotWith(snapshot.promise);
+    const send = vi.spyOn(bridge, "obtain");
+    const tokens = createDesktopHostTokenSource(bridge);
+    let wanted = true;
+    const asking = tokens.obtain(USER_ID, HOST_ID, true, {
+      owner: { hostId: HOST_ID, observed: null },
+      signal: null,
+      observedNow: () => null,
+      sessionCurrent: () => wanted,
+    });
+    wanted = false;
+    snapshot.resolve(EMPTY_SNAPSHOT);
+    expect(await asking).toEqual({ kind: "superseded" });
+    expect(send).not.toHaveBeenCalled();
+    expect(tokens.current(USER_ID, HOST_ID)).toBeNull();
+  });
+
+  it("never offers a numbered session to a released main", async () => {
+    const { bridge } = bridgeFixture();
+    const send = vi.spyOn(bridge, "adopt");
+    const tokens = createDesktopHostTokenSource(bridge);
+    const remote = {
+      registry: "https://example.test/api/v3/hosts",
+      owner: { kind: "user" as const, id: USER_ID },
+      publicKey: "ab".repeat(32),
+      pqPublicKey: null,
+      registrationRevision: "7",
+    };
+    expect(
+      await tokens.adopt(
+        USER_ID,
+        HOST_ID,
+        HOST_TOKEN,
+        0,
+        Object.assign(() => true, { remote }),
+      ),
+    ).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(
+      await tokens.adopt(USER_ID, HOST_ID, HOST_TOKEN, 0, () => true),
+    ).toBe(true);
+  });
+});

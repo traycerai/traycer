@@ -1,5 +1,6 @@
 import type {
   HostTokenMintOutcome,
+  RemoteTokenBinding,
   HostTokenRenewal,
 } from "@traycer-clients/shared/auth/host-token-source";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
@@ -24,6 +25,7 @@ export interface HostTokenEraReply {
 
 /** The host process a window's ask or adoption is for, as that window observed it. */
 export interface HostTokenObtainOwner {
+  readonly remote?: RemoteTokenBinding;
   readonly observed: string | null;
 }
 
@@ -57,6 +59,7 @@ export interface HostTokenRenewReply extends HostTokenEraReply {
  * them, read in one step; `userId: null` and no tokens while no one is.
  */
 export interface HostTokenSnapshotReply {
+  readonly guarded?: boolean;
   readonly userId: string | null;
   readonly era: number;
   readonly tokens: readonly {

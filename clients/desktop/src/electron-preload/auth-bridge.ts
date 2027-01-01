@@ -914,6 +914,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
     snapshot: () =>
       invokeRunnerHost(
         RunnerHostInvoke.hostTokensSnapshot,
+        "session",
       ) as Promise<HostTokenSnapshotReply>,
     subscribe: (handler) =>
       subscribe<HostTokenBridgeChange>(

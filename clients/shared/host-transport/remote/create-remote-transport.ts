@@ -303,6 +303,16 @@ export function createRemoteHostTransport<
     return null;
   }
   const registration = options.registration;
+  const row = registration?.admission.row;
+  const remote = {
+    registry,
+    publicKey: options.hostPublicKey,
+    pqPublicKey: effectivePqKey,
+    owner: row?.owner ?? null,
+    ...(row?.registrationRevision !== undefined
+      ? { registrationRevision: row.registrationRevision }
+      : {}),
+  };
   const keys = {
     hostId: options.hostId,
     userId: options.userId,
@@ -551,7 +561,10 @@ export function createRemoteHostTransport<
           created.notifyBearerRotated();
           if (!stillAsked()) return null;
           const mayAdopt = () => stillAsked() && current();
-          const guard = Object.assign(mayAdopt, { mayPublish: mayAdopt });
+          const guard = Object.assign(mayAdopt, {
+            mayPublish: mayAdopt,
+            remote,
+          });
           const adoption =
             options.mintSignal === undefined
               ? options.hostTokens.adopt(
@@ -802,6 +815,7 @@ export function createRemoteHostTransport<
           ...hostTokenSessionAuth(
             {
               tokens: options.hostTokens,
+              remote,
               hosts: processReleasedHosts,
               currentUserId: () =>
                 currentBearer()?.source.identity.userId ?? null,

@@ -101,6 +101,7 @@ import type {
 } from "../host-transport/released-sign-on";
 import type {
   HostTokenAsk,
+  RemoteTokenBinding,
   HostTokenMintFailure,
   HostTokenMintOutcome,
   HostTokenSource,
@@ -565,6 +566,7 @@ interface ReplacementBounds {
 }
 
 type HostTokenRevalidatorDeps = {
+  readonly remote?: RemoteTokenBinding;
   readonly tokens: Pick<HostTokenAccess, "current" | "obtain">;
   /** Whose mints these are: the host's instance when a recovery starts. */
   readonly hosts: HostInstanceOwners;
@@ -813,7 +815,9 @@ function revalidatorWithBounds(
     // to mint and publish, including on a retry after a sign-in refresh.
     const sessionCurrent =
       scope === "session"
-        ? () => caller() && deps.currentUserId() === userId
+        ? Object.assign(() => caller() && deps.currentUserId() === userId, {
+            remote: deps.remote,
+          })
         : undefined;
     if (sessionCurrent?.() === false) return "rejected";
     const held = deps.tokens.current(userId, deps.hostId);

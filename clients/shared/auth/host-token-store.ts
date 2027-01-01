@@ -19,6 +19,8 @@ export type HostTokenTable = ReadonlyMap<
 >;
 
 export interface HostTokenChange {
+  /** Only the writer's own value carries the local origin. Never persisted. */
+  readonly origin?: object;
   readonly userId: string;
   readonly hostId: string;
   /**
