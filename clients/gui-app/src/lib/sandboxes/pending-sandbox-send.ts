@@ -43,7 +43,10 @@ import {
 } from "@/stores/composer/composer-canvas-persistence";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { v4 as uuidv4 } from "uuid";
-import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
+import {
+  pendingSandboxSendChatId,
+  pendingSandboxSendMessageId,
+} from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 export { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 export { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
@@ -108,6 +111,7 @@ import {
   type PreparedSandboxDraftReturn,
   reserveDesktopSandboxDraft,
 } from "@/lib/persist/landing-sends-port";
+import { noteSentCanvas } from "@/lib/persist/sent-canvas";
 import {
   desktopUndeliveredSends,
   desktopPendingLandingReturn,
@@ -1416,6 +1420,12 @@ export function handPendingSandboxSend(
   const published = publishHandedSend(context);
   if (published === null) return null;
   if (handPublicationRefused(context)) return abandonHand(context, true);
+  const { request } = input;
+  if (desktopLandingSends() && request.kind === "message")
+    noteSentCanvas(
+      pendingSandboxSendMessageId(context.id),
+      request.browserAnnotations ?? [],
+    );
   const captured = captureHandUnwind(context, published);
   if (handPublicationLost(context, published, captured))
     return abandonHand(context, false);
