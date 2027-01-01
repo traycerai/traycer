@@ -94,7 +94,6 @@ function makeComposer() {
       if (
         keepStagedAttempt(attempt, answeringRef.current, {
           lineage,
-          cancels,
           creating: state.checking,
           placing: false,
         })
@@ -102,12 +101,18 @@ function makeComposer() {
         return null;
       const { answer, settle } = result.current(creating || state.checking);
       state.checking = creating;
-      const read = { answer, lineage, cancels, samePicks: () => true };
+      const before = cancels;
+      const read = {
+        answer,
+        lineage,
+        cancels,
+        cancelled: () => before !== cancels,
+        samePicks: () => true,
+      };
       attempt = read;
       if (
         keepStagedAttempt(read, null, {
           lineage,
-          cancels,
           creating: false,
           placing: false,
         })

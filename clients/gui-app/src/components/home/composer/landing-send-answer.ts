@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, useCallback, type RefObject } from "react";
+import type { SandboxAdvice } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
 import { landingDraftHeldBySend } from "@/lib/sandboxes/pending-landing-source-ref";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
@@ -38,7 +39,8 @@ type Refusal =
 
 type Answer =
   | { readonly source: "send" | "host"; readonly reason: Refusal }
-  | { readonly source: "start" | "retry" | "pack" };
+  | { readonly source: "retry" | "pack"; readonly blocked?: true }
+  | { readonly source: "start" };
 
 export interface NoticeInputs {
   readonly hostId: string | null;
@@ -48,7 +50,9 @@ export interface NoticeInputs {
   readonly packKey: string | null;
   readonly runtime?: object | null;
   /** undefined means the check lacks evidence. null means it cleared. */
-  readonly live: ComposerHostNoticeState | null | undefined;
+  readonly live: (ComposerHostNoticeState & SandboxAdvice) | null | undefined;
+  readonly selection?: string;
+  readonly restore?: (advice: SandboxAdvice) => ComposerHostNoticeState;
   readonly catalogue: ComposerHostNoticeState | null;
 }
 
@@ -59,7 +63,12 @@ function settledNotice(answer: Answer | null, input: NoticeInputs) {
     case undefined:
       return null;
     case "retry":
-      return input.retry;
+      return answer.blocked && input.retry
+        ? {
+            ...input.retry,
+            message: "Retry the previous task before sending another message.",
+          }
+        : input.retry;
     case "start":
       return input.live;
     case "host":
@@ -72,12 +81,13 @@ function settledNotice(answer: Answer | null, input: NoticeInputs) {
 
 type Sources = Pick<
   NoticeInputs,
-  "hostId" | "accountId" | "retryKey" | "packKey"
+  "hostId" | "accountId" | "retryKey" | "packKey" | "selection"
 >;
 function changed(seen: Sources, input: Sources) {
   return (
     seen.hostId !== input.hostId ||
     seen.accountId !== input.accountId ||
+    seen.selection !== input.selection ||
     seen.retryKey !== input.retryKey ||
     seen.packKey !== input.packKey
   );
@@ -90,12 +100,33 @@ const lastNotice = new WeakMap<
   {
     seen: Sources;
     answer: Answer | null;
-    live: ComposerHostNoticeState | null;
+    live: SandboxAdvice | null;
   }
 >();
 
+function currentAdvice(
+  input: NoticeInputs,
+  seen: Sources,
+  previous: SandboxAdvice | null,
+): (ComposerHostNoticeState & SandboxAdvice) | null {
+  if (input.live !== undefined) return input.live;
+  if (
+    !previous ||
+    seen.accountId !== input.accountId ||
+    seen.selection !== input.selection
+  )
+    return null;
+  return (
+    input.restore?.(previous) ?? {
+      ...previous,
+      kind: "refused" as const,
+      action: null,
+    }
+  );
+}
+
 function useNoticeSnapshot(input: NoticeInputs) {
-  const { hostId, accountId, runtime } = input;
+  const { hostId, accountId, runtime, selection } = input;
   const [saved] = useState(() =>
     runtime ? lastNotice.get(runtime) : undefined,
   );
@@ -103,18 +134,19 @@ function useNoticeSnapshot(input: NoticeInputs) {
     saved?.seen ?? {
       hostId,
       accountId,
+      selection,
       retryKey: null,
       packKey: null,
     },
   );
   const [answer, setAnswer] = useState<Answer | null>(saved?.answer ?? null);
   const [previous, setPrevious] = useState(saved?.live ?? null);
-  const fallback = seen.accountId === accountId ? previous : null;
-  const live = input.live === undefined ? fallback : input.live;
-  if (live?.message !== previous?.message) setPrevious(live);
+  const live = currentAdvice(input, seen, previous);
+  if (live?.message !== previous?.message || live?.credit !== previous?.credit)
+    setPrevious(live ? { message: live.message, credit: live.credit } : null);
   useLayoutEffect(() => {
-    if (runtime) lastNotice.set(runtime, { seen, answer, live });
-  }, [runtime, seen, answer, live]);
+    if (runtime) lastNotice.set(runtime, { seen, answer, live: previous });
+  }, [runtime, seen, answer, previous]);
   return { seen, setSeen, answer, setAnswer, live };
 }
 
@@ -122,7 +154,13 @@ export function useNoticeOrder(input: NoticeInputs, checking: boolean) {
   const { hostId, accountId, retryKey, packKey } = input;
   const { seen, setSeen, answer, setAnswer, live } = useNoticeSnapshot(input);
   if (changed(seen, input)) {
-    setSeen({ hostId, accountId, retryKey, packKey });
+    setSeen({
+      hostId,
+      accountId,
+      retryKey,
+      packKey,
+      selection: input.selection,
+    });
     if (retryKey !== null && seen.retryKey !== retryKey)
       setAnswer({ source: "retry" });
     else if (packKey !== null && seen.packKey !== packKey)
@@ -134,7 +172,7 @@ export function useNoticeOrder(input: NoticeInputs, checking: boolean) {
     [answer, setAnswer],
   );
   const recover = useCallback(
-    (source: "retry" | "pack") => setAnswer({ source }),
+    (source: "retry" | "pack") => setAnswer({ source, blocked: true }),
     [setAnswer],
   );
   const retire = useCallback(
@@ -174,17 +212,20 @@ export function useNoticeOrder(input: NoticeInputs, checking: boolean) {
 
 function expired(
   answer: Answer | null,
-  seen: Pick<NoticeInputs, "hostId" | "accountId">,
+  seen: Sources,
   input: NoticeInputs,
   checking: boolean,
 ) {
-  if (answer?.source === "retry") return input.retryKey === null;
-  if (answer?.source === "pack") return input.packKey === null;
+  if (!answer) return false;
+  if (answer.source === "retry") return input.retryKey === null;
+  if (answer.source === "pack") return input.packKey === null;
   if (seen.accountId !== input.accountId) return true;
+  if (answer.source === "start" && seen.selection !== input.selection)
+    return !input.live;
   if (seen.hostId === input.hostId || checking) return false;
   return (
-    (answer?.source === "host" && answer.reason !== MESSAGE_NOT_SENT_NOTICE) ||
-    (answer?.source === "send" &&
+    (answer.source === "host" && answer.reason !== MESSAGE_NOT_SENT_NOTICE) ||
+    (answer.source === "send" &&
       answer.reason !== "live" &&
       answer.reason?.placement === true)
   );
@@ -293,7 +334,7 @@ function messageStillGoing(
 export interface StagedAttempt {
   readonly answer: PressAnswer | undefined;
   readonly lineage: object;
-  readonly cancels: number;
+  readonly cancelled: () => boolean;
   readonly samePicks: () => boolean;
 }
 
@@ -306,7 +347,6 @@ export function keepStagedAttempt(
   answer: PressAnswer | null,
   current: {
     readonly lineage: object | null;
-    readonly cancels: number;
     readonly creating: boolean;
     readonly placing: boolean;
   },
@@ -315,7 +355,7 @@ export function keepStagedAttempt(
     attempt !== null &&
     attempt.answer === answer &&
     attempt.lineage === current.lineage &&
-    attempt.cancels === current.cancels &&
+    !attempt.cancelled() &&
     (current.placing || (!current.creating && attempt.samePicks()))
   );
 }

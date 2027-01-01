@@ -1,3 +1,6 @@
+import { Editor } from "@tiptap/core";
+import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import {
   recordStartPageOpening,
@@ -222,5 +225,63 @@ it.for(["new sandbox", "failed provider"] as const)(
     expect(host.retryOpening).toHaveBeenCalledExactlyOnceWith(row);
     expect(host.submittedHost).not.toHaveBeenCalled();
     expect(host.startTask).not.toHaveBeenCalled();
+  },
+);
+
+function pressEditorEnter() {
+  const editor = new Editor({
+    extensions: buildComposerExtensions({
+      pickerStore: createComposerPickerStore(),
+      getPlaceholder: () => "",
+      onSubmit: {
+        current: () => {
+          host.editorSubmit?.();
+        },
+      },
+      slashProviderId: "codex",
+      getHasPastedImageBytes: () => null,
+      getIngestPastedComposerImages: () => null,
+    }),
+    content: "hello",
+  });
+  try {
+    act(() => {
+      editor.commands.keyboardShortcut("Enter");
+    });
+  } finally {
+    editor.destroy();
+  }
+}
+
+it.for(["click", "Enter"])(
+  "explains an enabled Send by %s with the saved Retry already visible",
+  async (method, { signal }) => {
+    const draft = await handOffDraft(signal, "codex");
+    host.companyModels = "luna";
+    draft.answerProviders("company");
+    const row = savedOpening(draft.id);
+    const { handoffs } = useInitialChatHandoffStore.getState();
+    onTestFinished(() => {
+      useInitialChatHandoffStore.setState({ handoffs });
+    });
+    act(() => {
+      useInitialChatHandoffStore.setState({ handoffs: { [row.key]: row } });
+    });
+
+    const begin = vi.fn(() => false);
+    host.realBeginTask = begin;
+    const retry = () => screen.getByRole("button", { name: "Retry" });
+    expect(retry()).toBeTruthy();
+    const message = "Retry the previous task before sending another message.";
+    expect(screen.queryByText(message)).toBeNull();
+    if (method === "click")
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    else pressEditorEnter();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(begin).not.toHaveBeenCalled();
+    expect(host.submittedHost).not.toHaveBeenCalled();
+    expect(host.retryOpening).not.toHaveBeenCalled();
+    fireEvent.click(retry());
+    expect(host.retryOpening).toHaveBeenCalledExactlyOnceWith(row);
   },
 );

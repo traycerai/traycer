@@ -11,9 +11,12 @@ import {
   toolbar,
 } from "./landing-composer-stage-fixture";
 import * as balances from "@/hooks/sandboxes/use-team-bundle-balances";
+import * as billing from "@/hooks/sandboxes/use-team-billing-admin";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   cancelStagedSandboxByPerson,
+  readStagedSandbox,
+  handOverStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
@@ -239,4 +242,113 @@ it("answers a held team Send after Cancel on a replacement personal startup", as
   });
   expect(screen.getAllByText("Message not sent. Try again.")).toHaveLength(1);
   expect(host.startTask).not.toHaveBeenCalled();
+});
+
+it("drops personal credit advice when a team balance is unknown", async () => {
+  const { show } = await surface();
+  const short = balance(0);
+  const read = Promise.resolve({ data: short, isError: false });
+  host.readBalance.mockReturnValueOnce(read);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Start once" }));
+    await read;
+    host.member = short;
+    show("active");
+  });
+  const add = () => screen.queryByRole("button", { name: /Add credits/ });
+  expect(add()).not.toBeNull();
+  show("covered");
+  show("active");
+  expect(add()).not.toBeNull();
+  act(() =>
+    useStagedSandboxStore.getState().stage(SURFACE, {
+      ...NEW_STAGE,
+      configuration: { kind: "team", teamId: "t", teamName: "Team" },
+    }),
+  );
+  expect(add()).toBeNull();
+  expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+  expect(host.readBalance).toHaveBeenCalledTimes(1);
+});
+
+it("keeps one balance read when Cancel belongs to another preparation on the same surface", async () => {
+  await surface();
+  const read = Promise.withResolvers<{ data: null; isError: boolean }>();
+  host.readBalance.mockReturnValue(read.promise);
+  const send = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+  send();
+  expect(host.readBalance).toHaveBeenCalledTimes(1);
+  act(() => {
+    const stage = readStagedSandbox(SURFACE);
+    if (!stage) throw new Error("missing stage");
+    const transfer = handOverStagedSandbox({
+      fromSurfaceKey: SURFACE,
+      toSurfaceKey: "pending-send:held",
+      userId: "user-a",
+      stage,
+      current: () => true,
+      restoreCurrent: null,
+      patch: {
+        ownerId: stage.ownerId,
+        clientRequestId: stage.clientRequestId,
+        sendTaken: true,
+        openTerminal: false,
+      },
+    });
+    const stages = useStagedSandboxStore.getState();
+    stages.stage(SURFACE, NEW_STAGE);
+    cancelStagedSandboxByPerson(SURFACE);
+    stages.clear(SURFACE);
+    expect(transfer?.restore()).toBe(true);
+  });
+  send();
+  const reads = host.readBalance.mock.calls.length;
+  await act(async () => {
+    read.resolve({ data: null, isError: false });
+    await read.promise;
+  });
+  expect(reads).toBe(1);
+  expect(host.startTask.mock.calls.length).toBeLessThanOrEqual(1);
+});
+
+it("keeps the team shortfall without an old Add credits action when billing access changes", async () => {
+  const admin = vi
+    .spyOn(billing, "useTeamBillingAdminOf")
+    .mockReturnValue(() => true);
+  const funds = vi
+    .spyOn(balances, "useTeamBundleBalances")
+    .mockReturnValue(() => 0);
+  const read = vi
+    .spyOn(balances, "useReadTeamBundleBalance")
+    .mockReturnValue(() => Promise.resolve(0));
+  onTestFinished(() => {
+    admin.mockRestore();
+    funds.mockRestore();
+    read.mockRestore();
+  });
+  const { show } = await surface();
+  act(() =>
+    useStagedSandboxStore.getState().stage(SURFACE, {
+      ...NEW_STAGE,
+      configuration: { kind: "team", teamId: "t", teamName: "Team" },
+    }),
+  );
+  const personal = Promise.resolve({ data: host.member, isError: false });
+  host.readBalance.mockReturnValueOnce(personal);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+    await personal;
+  });
+  const add = () => screen.queryByRole("button", { name: /Add credits/ });
+  expect(add()).not.toBeNull();
+  admin.mockReturnValue(() => false);
+  show("active");
+  expect(add()).toBeNull();
+  funds.mockReturnValue(() => null);
+  show("active");
+  expect(screen.getByTestId("composer-host-notice").textContent).toMatch(
+    /Team/,
+  );
+  expect(add()).toBeNull();
 });

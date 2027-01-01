@@ -22,6 +22,7 @@ import {
   type FirstSendIntent,
 } from "./first-sandbox-send";
 import {
+  type NoticeInputs,
   type PressAnswer,
   useStagedSendAnswer,
   useSendNotice,
@@ -281,7 +282,7 @@ import {
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
-  personCancelCount,
+  captureStageCancellation,
   stagedSandboxLaunchToken,
   useStagedSandbox,
   useStagedSandboxStore,
@@ -471,7 +472,8 @@ function useLandingNotices(input: {
   readonly hostId: string | null;
   readonly harnessId: string | null;
   readonly heldAtMount: string | null;
-  readonly live: ComposerHostNoticeState | null | undefined;
+  readonly advice: Pick<NoticeInputs, "selection" | "live" | "restore">;
+  readonly waiting: boolean;
   readonly packBlocked: boolean;
   readonly stagedAhead: boolean;
   readonly catalogue: ComposerHostNoticeState | null;
@@ -482,6 +484,7 @@ function useLandingNotices(input: {
   const accountId = useAuthStore((state) => state.profile?.userId ?? null);
   const packKey = failedPackKey(pack, hostId, harnessId);
   const order = useSendNotice({
+    ...input.advice,
     ...input,
     accountId,
     packKey,
@@ -511,6 +514,7 @@ function useLandingNotices(input: {
     ...order,
     recoverOpening,
     recoverSend,
+    blockedSend: input.waiting ? null : recoverSend,
     recovery:
       opening && !transcript && order.source !== "retry" ? (
         <Button
@@ -574,10 +578,24 @@ function landingSubmissionInFlight(
  * the send. Read on every render, so a refusal already shown follows the pick
  * and the placement.
  */
+function landingAdvice(
+  stage: StagedSandbox | null,
+  signIn: StagedSendSignInCheck,
+  harnessId: string | null,
+  modelSlug: string,
+) {
+  return {
+    selection: JSON.stringify([stage?.target, harnessId, modelSlug]),
+    live: landingSendRefusal(stage, signIn),
+    restore:
+      stage && signIn.restore ? signIn.restore.bind(null, stage) : undefined,
+  };
+}
+
 function landingSendRefusal(
   stage: StagedSandbox | null,
   signIn: StagedSendSignInCheck,
-): ComposerHostNoticeState | null | undefined {
+): NoticeInputs["live"] {
   if (stage === null || stage.phase === "handoff") return null;
   const notice = signIn.check(stage);
   if (notice?.pending) return undefined;
@@ -2384,7 +2402,6 @@ function ComputerLandingComposer(
     stagedNow,
     stagedSignInCheck.check,
   );
-  const sendRefusal = landingSendRefusal(stagedNow, stagedSignInCheck);
   const accountGate = useStore(toolbarStore, (state) => {
     if (defaultAccountReady) return "ready" as const;
     if (stagedNow || !hostClient || !followsDefault || !runtime) return null;
@@ -2597,6 +2614,7 @@ function ComputerLandingComposer(
     recovery,
     recoverOpening,
     recoverSend,
+    blockedSend,
     pack,
     line,
     dismiss: dismissNotice,
@@ -2618,7 +2636,8 @@ function ComputerLandingComposer(
     hostId: resolvedHostId,
     harnessId,
     heldAtMount,
-    live: sendRefusal,
+    advice: landingAdvice(stagedNow, stagedSignInCheck, harnessId, modelSlug),
+    waiting: startPage.waiting,
     catalogue: stagedCatalogueNotice,
   });
   // A staged Send or its replacement decides what to show once the handoff has settled.
@@ -2883,7 +2902,7 @@ function ComputerLandingComposer(
       const attempt: StagedAttempt = {
         answer: scope?.answer,
         lineage: stagedSandboxLineage(staged),
-        cancels: personCancelCount(composerSurfaceKey),
+        cancelled: captureStageCancellation(staged),
         samePicks: () => samePressedPicks(toolbar, toolbarStore.getState()),
       };
       stagedSubmitAttempt.current = attempt;
@@ -4097,7 +4116,6 @@ function ComputerLandingComposer(
       if (
         keepStagedAttempt(stagedSubmitAttempt.current, answeringRef.current, {
           lineage: selectedLineage(stage),
-          cancels: personCancelCount(composerSurfaceKey),
           creating: creatingAdmission.current !== null,
           placing: creatingAdmission.current?.outcome === "placing",
         })
@@ -4496,7 +4514,7 @@ function ComputerLandingComposer(
     >
       <CancelAccountWaitContext value={cancel}>
         <ComposerSendNoticeContext value={sendNotice}>
-          <BlockedSendContext value={recoverSend}>{page}</BlockedSendContext>
+          <BlockedSendContext value={blockedSend}>{page}</BlockedSendContext>
         </ComposerSendNoticeContext>
       </CancelAccountWaitContext>
     </LandingCallScope>

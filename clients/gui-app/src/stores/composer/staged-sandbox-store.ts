@@ -1590,13 +1590,6 @@ export function captureStageCancellation(
   return () => lastCancel.get(preparation) !== before;
 }
 
-const personCancels = new Map<string, number>();
-
-/** How often the person has cancelled this surface's stage. */
-export function personCancelCount(surfaceKey: string): number {
-  return personCancels.get(surfaceKey) ?? 0;
-}
-
 /**
  * Cancel, as a control the person pressed. The app's own releases call
  * `cancel`, so a Send they end still says it was not sent.
@@ -1604,7 +1597,6 @@ export function personCancelCount(surfaceKey: string): number {
 export function cancelStagedSandboxByPerson(surfaceKey: string): void {
   const stage = readStagedSandbox(surfaceKey);
   if (stage) lastCancel.set(stagedSandboxLineage(stage).preparation, Symbol());
-  personCancels.set(surfaceKey, personCancelCount(surfaceKey) + 1);
   useStagedSandboxStore.getState().cancel(surfaceKey);
 }
 
