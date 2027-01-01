@@ -22,8 +22,6 @@ import { Button } from "@/components/ui/button";
 export interface ComposerHostNoticeState {
   readonly kind: "refused" | "mirror";
   readonly message: string;
-  /** Announce a `refused` notice politely: it reports a wait. */
-  readonly role?: "status";
   /** Keep the notice visible while its check or primary action is pending. */
   readonly pending?: boolean;
   /** The primary remedy the notice offers, or `null` for none. */
@@ -49,7 +47,7 @@ export function ComposerHostNotice(props: ComposerHostNoticeProps): ReactNode {
   const Icon = refused ? AlertTriangle : Info;
   return (
     <div
-      role={notice.role ?? (refused ? "alert" : "status")}
+      role={refused ? "alert" : "status"}
       data-testid="composer-host-notice"
       data-notice-kind={notice.kind}
       className={

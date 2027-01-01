@@ -20,14 +20,12 @@ export function NewBotNotice({
   hostId,
   harnessId,
   pack,
-  onPackDismiss,
   ...notice
 }: Partial<ComponentProps<typeof ComposerHostNotice>> & {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly harnessId: GuiHarnessId;
   readonly pack: NewBotPack | null;
-  readonly onPackDismiss?: () => void;
 }) {
   if (
     pack?.pending &&
@@ -45,7 +43,6 @@ export function NewBotNotice({
           pack.preparing.reason,
           pack.preparing.retryAtMs,
         ])}
-        onPackDismiss={onPackDismiss}
         client={client}
         hostId={hostId}
         harnessId={harnessId}
@@ -68,7 +65,6 @@ function NewBotPackFailure(props: {
   readonly harnessId: GuiHarnessId;
   readonly status: ProviderPackPreparing;
   readonly pack: string;
-  readonly onPackDismiss: (() => void) | undefined;
 }) {
   const { client, hostId, harnessId, status, pack } = props;
   const [dismissed, dismiss] = useState(false);
@@ -96,7 +92,7 @@ function NewBotPackFailure(props: {
             }
           : null,
       }}
-      onDismiss={props.onPackDismiss ?? (() => dismiss(true))}
+      onDismiss={() => dismiss(true)}
     />
   );
 }

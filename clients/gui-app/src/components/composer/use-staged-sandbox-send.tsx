@@ -116,7 +116,6 @@ import {
   stagedWaitWithdrawal,
   useStagedSandbox,
   useStagedSandboxStore,
-  cancelStagedSandboxByPerson,
   type HandoffOwnerWatch,
   type StagedSandbox,
   type StagedChatLaunch,
@@ -618,14 +617,14 @@ export function useStagedSandboxSend(input: {
           facts={facts}
           actions={{
             onKeepWaiting: () => runFromLine(false),
-            onCancel: () => cancelStagedSandboxByPerson(surfaceKey),
+            onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
             onWaitCancelled: stagedWaitWithdrawal(
               surfaceKey,
               stage,
               facts.capacityWaitSummary,
               (current) => {
                 if (mounted() && stagedTerminalOnly(surfaceKey, current))
-                  cancelStagedSandboxByPerson(surfaceKey);
+                  useStagedSandboxStore.getState().cancel(surfaceKey);
               },
             ),
             onChooseAnotherHost: () => {
@@ -641,7 +640,7 @@ export function useStagedSandboxSend(input: {
             onRetry: () => runFromLine(stagedCreateNeedsFreshKey(stage)),
             onSendAgain,
             onChangeShape: () => {
-              cancelStagedSandboxByPerson(surfaceKey);
+              useStagedSandboxStore.getState().cancel(surfaceKey);
               openStagedShapeSheet(surfaceKey);
             },
             onRetryApplying: newHost.onRetryApplying,

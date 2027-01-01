@@ -402,26 +402,11 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
         props.editorRef.current = editorHandle();
       };
       if (host.realBody) return React.createElement(actual.ComposerBody, props);
-      const onSubmit =
-        host.observeSubmit === null
-          ? props.onSubmit
-          : () => {
-              const forward: () => unknown = props.onSubmit;
-              const observer = host.observeSubmit;
-              let value: unknown;
-              try {
-                value = forward();
-              } catch (error: unknown) {
-                observer?.({ kind: "threw", error });
-                return;
-              }
-              observer?.({ kind: "returned", value });
-            };
       const send = host.useRealSend
         ? React.createElement(ComposerSendButton, {
             canSubmit: props.canSubmit,
             attachmentPending: props.attachmentPending,
-            onSubmit,
+            onSubmit: props.onSubmit,
             activeTurnStatus: null,
             stopDisabled: true,
             onStopTurn: null,
@@ -432,7 +417,21 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
             {
               type: "button",
               disabled: props.isSubmitting || !props.canSubmit,
-              onClick: onSubmit,
+              onClick:
+                host.observeSubmit === null
+                  ? props.onSubmit
+                  : () => {
+                      const forward: () => unknown = props.onSubmit;
+                      const observer = host.observeSubmit;
+                      let value: unknown;
+                      try {
+                        value = forward();
+                      } catch (error: unknown) {
+                        observer?.({ kind: "threw", error });
+                        return;
+                      }
+                      observer?.({ kind: "returned", value });
+                    },
             },
             "Submit landing",
           );
