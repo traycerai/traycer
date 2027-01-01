@@ -88,6 +88,7 @@ const standing = {
     movingAcceptanceId: null,
   },
   subject: {
+    environmentId,
     personId: "person",
     lastCut: "3",
     tokenVersionFloor: 2,
@@ -105,15 +106,15 @@ const standing = {
     grantRevision: "5",
   },
 };
-export const viewerBytes = JSON.stringify(standing);
-export const editorBytes = JSON.stringify({
+export const readBytes = JSON.stringify(standing);
+export const changeBytes = JSON.stringify({
   ...standing,
   accessRevision: "6",
   rosterRevision: "4",
   rosterCursor: "next",
   authority: {
     kind: "granted",
-    role: "editor",
+    role: "viewer",
     capabilities: ["read", "changeSettings"],
     grantRevision: "6",
   },

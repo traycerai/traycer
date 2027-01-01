@@ -103,22 +103,29 @@ export type ConnectorPreview = {
   vendorReach: string;
   available: boolean;
   listeners: readonly Listener[];
-  overlaps: number;
+  overlaps: { visibleNames: readonly string[]; hiddenCount: number };
   cost: string | null;
   affectedBots: readonly string[];
 };
-export type ConnectorReturn = {
-  operationId: string;
-  attachment: ConnectorAttachment;
-  status:
-    | "available"
-    | "cancelled"
-    | "expired"
-    | "duplicate"
-    | "lostAccess"
-    | "detached"
-    | "retired";
-};
+export type ConnectorReturn = Pick<
+  TargetedOperation,
+  "operationId" | "target"
+> &
+  (
+    | {
+        status: "cancelled" | "failed" | "expired" | "lostAccess";
+        attachment?: never;
+      }
+    | {
+        status:
+          | "available"
+          | "duplicate"
+          | "lostAccess"
+          | "detached"
+          | "retired";
+        attachment: ConnectorAttachment;
+      }
+  );
 export type EgressPolicy<Rule> = {
   target: EnvironmentVersion;
   rules: readonly Rule[];

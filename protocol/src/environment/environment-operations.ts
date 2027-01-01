@@ -5,6 +5,7 @@ import type {
   EnvironmentActor,
   EnvironmentBinding,
   EnvironmentTarget,
+  EnvironmentStanding,
   EnvironmentVersion,
   TargetedOperation,
 } from "./multi-environment";
@@ -18,6 +19,19 @@ export type OwnerCapabilities = {
   directoryRevision: Revision;
   capabilities: Capabilities;
 };
+type OperationIdentity = Omit<TargetedOperation, "target">;
+export type EnvironmentCreate = OperationIdentity & {
+  owner: Owner;
+  expectedDirectoryRevision: Revision;
+  name: string;
+  audience: "personal" | "everyone" | "chosen";
+  chosen: readonly Pick<RosterMember, "seatId" | "memberId" | "role">[];
+  copyFrom: EnvironmentVersion | null;
+};
+export type EnvironmentCreated = Extract<
+  OperationOutcome,
+  { kind: "applied" }
+> & { environmentId: string };
 export type RequestState =
   | "eligible"
   | "pending"
@@ -26,11 +40,25 @@ export type RequestState =
   | "expired"
   | "approved";
 export type Discovery = {
-  joinTarget: string;
+  environmentId: string;
   name: string;
   capabilities: Capabilities;
-  ownRequest: RequestState;
-};
+} & (
+  | { ownRequest: "eligible"; ownRequestId: null }
+  | { ownRequest: Exclude<RequestState, "eligible">; ownRequestId: string }
+);
+export type DiscoveryAction = OperationIdentity &
+  Pick<Discovery, "environmentId"> &
+  (
+    | { kind: "askToJoin" }
+    | { kind: "cancelRequest"; requestId: string }
+    | {
+        kind: "setSpendLimit";
+        spendPolicyRevision: Revision;
+        limit: string | null;
+      }
+    | { kind: "appointEditor"; seatId: string }
+  );
 // Integer thousandths of a millicredit. All three categories use the same scale.
 export type MonthlyTotals = {
   monthUtc: string;
@@ -41,7 +69,7 @@ export type MonthlyTotals = {
   storage: string;
   limit: string | null;
   postingRevision: Revision;
-  policyRevision: Revision;
+  spendPolicyRevision: Revision;
 };
 export type SpendSummary = Discovery & {
   peopleCount: number;
@@ -129,7 +157,7 @@ export type InviteResult = {
 export type JoinRequest = {
   requestId: string;
   seatId: string;
-  joinTarget: string;
+  environmentId: string;
 } & (
   | { state: "approved"; role: LocalRole }
   | { state: Exclude<RequestState, "approved" | "eligible"> }
@@ -192,10 +220,20 @@ export type PeerGrant = {
   scope: string;
   origin: EnvironmentBinding;
   destination: EnvironmentBinding;
-  actor: EnvironmentActor | null;
-  starterRef: string;
-  grantRevision: Revision;
-  lastCut: Revision | null;
+  principal:
+    | { kind: "computer" }
+    | {
+        kind: "actor";
+        actor: EnvironmentActor;
+        subject: EnvironmentStanding["subject"];
+        grantRevision: Revision;
+      }
+    | {
+        kind: "starter";
+        starterRef: string;
+        subject: EnvironmentStanding["subject"];
+        grantRevision: Revision;
+      };
   expiresAtMs: number;
 };
 export type ComputerMove = {
@@ -251,9 +289,10 @@ export type TaskCreate = {
   execution: EnvironmentBinding | null;
   payerId: string;
   creationId: string | null;
-  receiverNamespace: string | null;
-  restoreEpoch: Revision | null;
-};
+} & (
+  | { receiverNamespace: null; restoreEpoch: null }
+  | { receiverNamespace: string; restoreEpoch: string }
+);
 export type TaskRow = {
   home: TaskHome;
   origin: "environment" | "shared" | "local";

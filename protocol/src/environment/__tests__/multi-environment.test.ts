@@ -7,11 +7,12 @@ import {
   targetedOperationSchema,
 } from "../multi-environment";
 import {
-  editorBytes,
+  changeBytes,
+  directory,
+  readBytes,
   targetBytes,
   user30Bytes,
   user31Bytes,
-  viewerBytes,
 } from "./multi-environment-fixtures";
 
 describe("multi-environment protocol compatibility", () => {
@@ -19,24 +20,32 @@ describe("multi-environment protocol compatibility", () => {
     const user30: unknown = JSON.parse(user30Bytes);
     const user31: unknown = JSON.parse(user31Bytes);
 
-    expect(
-      authenticatedUserResponseRecordV300.schema.parse(user31).environments,
-    ).not.toHaveProperty("directory");
+    const legacy = authenticatedUserResponseRecordV300.schema.parse(user31);
+    // The frozen reader converts timestamp strings to Dates.
+    expect(JSON.parse(JSON.stringify(legacy))).toEqual(user30);
     const parsedUser31 = authenticatedUser31Schema.parse(user31);
     const parsedUser30 = authenticatedUser31Schema.parse(user30);
-    expect(parsedUser31.environments.directory).toMatchObject({
-      authorized: [
-        {
-          name: "Default",
-          environmentId: "env_00000000000000000000000001",
-          role: "viewer",
-          capabilities: ["read"],
+    expect(parsedUser31.environments.directory).toEqual(directory);
+    expect(parsedUser30).toStrictEqual(legacy);
+    const withRights = (capabilities: unknown[]) => ({
+      ...parsedUser31,
+      environments: {
+        ...parsedUser31.environments,
+        directory: {
+          ...directory,
+          authorized: directory.authorized.map((entry) => ({
+            ...entry,
+            capabilities,
+          })),
         },
-      ],
-      owners: [{ total: 2, directoryRevision: "4" }],
-      nextCursor: null,
+      },
     });
-    expect(parsedUser30.environments).not.toHaveProperty("directory");
+    expect(
+      authenticatedUser31Schema.parse(withRights(["read", "futureRight"])),
+    ).toEqual(parsedUser31);
+    expect(
+      authenticatedUser31Schema.safeParse(withRights(["read", 4])).success,
+    ).toBe(false);
 
     const emptyDirectoryBytes = JSON.stringify({
       ...parsedUser31,
@@ -81,35 +90,41 @@ describe("multi-environment protocol compatibility", () => {
     );
   });
 
-  it("keeps environment standing roles independent of the legacy user record", () => {
-    const user30: unknown = JSON.parse(user30Bytes);
-    const user31: unknown = JSON.parse(user31Bytes);
-    const legacyUser30 =
-      authenticatedUserResponseRecordV300.schema.parse(user30);
-    const legacyUser31 =
-      authenticatedUserResponseRecordV300.schema.parse(user31);
-    const viewerFixture: unknown = JSON.parse(viewerBytes);
-    const editorFixture: unknown = JSON.parse(editorBytes);
-    const viewer = environmentStandingSchema.parse(viewerFixture);
-    const editor = environmentStandingSchema.parse(editorFixture);
+  it("preserves different rights for the same role and rejects grants at the cut", () => {
+    const readFixture: unknown = JSON.parse(readBytes);
+    const readStanding = environmentStandingSchema.parse(readFixture);
 
-    expect(legacyUser31.user).toEqual(legacyUser30.user);
-    expect(viewer.subject.personId).toBe(editor.subject.personId);
-    expect(viewer.seatId).toBe(editor.seatId);
-    expect(viewer.authority.kind).toBe("granted");
-    expect(editor.authority.kind).toBe("granted");
+    expect(
+      environmentStandingSchema.safeParse({
+        ...readStanding,
+        subject: { ...readStanding.subject, lastCut: "5" },
+      }).success,
+    ).toBe(false);
+    const changeFixture: unknown = JSON.parse(changeBytes);
+    const changeStanding = environmentStandingSchema.parse(changeFixture);
     if (
-      viewer.authority.kind !== "granted" ||
-      editor.authority.kind !== "granted"
+      readStanding.authority.kind !== "granted" ||
+      changeStanding.authority.kind !== "granted"
     ) {
       throw new Error("standing fixtures must contain granted authority");
     }
-    expect(viewer.authority.role).toBe("viewer");
-    expect(editor.authority.role).toBe("editor");
+    expect(readStanding.authority.role).toBe(changeStanding.authority.role);
+    expect(readStanding.authority.capabilities).toEqual(["read"]);
+    expect(changeStanding.authority.capabilities).toEqual([
+      "read",
+      "changeSettings",
+    ]);
+    expect(readStanding.subject.personId).toBe(changeStanding.subject.personId);
+    expect(readStanding.binding).toEqual(changeStanding.binding);
+  });
+
+  it("rejects a malformed grant revision", () => {
+    const readFixture: unknown = JSON.parse(readBytes);
+    const standing = environmentStandingSchema.parse(readFixture);
     expect(
       environmentStandingSchema.safeParse({
-        ...viewer,
-        subject: { ...viewer.subject, lastCut: viewer.authority.grantRevision },
+        ...standing,
+        authority: { ...standing.authority, grantRevision: "not-a-decimal" },
       }).success,
     ).toBe(false);
   });

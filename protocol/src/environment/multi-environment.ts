@@ -10,7 +10,7 @@ export const environmentKeySchema = lazySchema(() =>
 export const referenceSchema = lazySchema(() => z.string().min(1));
 // Compare as BigInt within a single scope. Zero is a value. null means no cut.
 export const revisionSchema = lazySchema(() =>
-  z.string().regex(/^(0|[1-9][0-9]*)$/u),
+  z.string().regex(/^(0|[1-9][0-9]*)$/u, { abort: true }),
 );
 export const counterSchema = lazySchema(() => z.int().nonnegative());
 export const ownerSchema = lazySchema(() =>
@@ -55,6 +55,7 @@ export const capabilitySchema = lazySchema(() =>
   z.enum([
     "createEnvironment",
     "inviteToTeam",
+    "removeFromTeam",
     "manageSeats",
     "manageTeamRoles",
     "manageBilling",
@@ -70,9 +71,9 @@ export const capabilitySchema = lazySchema(() =>
     "rename",
     "delete",
     "readHistory",
-    "exportHistory",
     "createWork",
     "shareTask",
+    "deleteTask",
     "moveTaskOut",
     "moveTaskIn",
     "useComputer",
@@ -92,23 +93,28 @@ export const capabilitySchema = lazySchema(() =>
     "shareInto",
     "shareWithFuture",
     "reviewSkill",
+    "setBotScreening",
     "manageListeners",
     "disconnectHere",
     "retireEverywhere",
     "readSpendSummary",
     "readSpendDetails",
-    "exportUsage",
     "setSpendLimit",
   ]),
 );
 export type EnvironmentCapability = z.infer<typeof capabilitySchema>;
 export type Capabilities = readonly EnvironmentCapability[];
+const capabilitiesSchema = lazySchema(() =>
+  z
+    .array(z.union([capabilitySchema, referenceSchema.transform(() => null)]))
+    .transform((actions) => actions.filter((action) => action !== null)),
+);
 export const directoryEntrySchema = lazySchema(() =>
   environmentVersionSchema.extend({
     name: referenceSchema,
     isDefault: z.boolean(),
     role: referenceSchema,
-    capabilities: z.array(capabilitySchema),
+    capabilities: capabilitiesSchema,
     audience: z.enum(["everyone", "chosen", "personal"]),
     orderKey: referenceSchema,
   }),
@@ -119,7 +125,7 @@ export const directoryPageSchema = lazySchema(() =>
     owners: z.array(
       z.strictObject({
         owner: ownerSchema,
-        capabilities: z.array(capabilitySchema),
+        capabilities: capabilitiesSchema,
         total: counterSchema,
         directoryRevision: revisionSchema,
         seatId: referenceSchema.nullable(),
@@ -160,6 +166,7 @@ export const bindingSchema = lazySchema(() =>
 export const subjectFloorSchema = lazySchema(() =>
   z.strictObject({
     personId: referenceSchema,
+    environmentId: environmentKeySchema,
     lastCut: revisionSchema.nullable(),
     tokenVersionFloor: counterSchema,
     validAfterMs: counterSchema,
@@ -174,7 +181,7 @@ export const environmentStandingSchema = lazySchema(() =>
       binding: bindingSchema,
       subject: subjectFloorSchema,
       teamRole: referenceSchema.nullable(),
-      ownerCapabilities: z.array(capabilitySchema),
+      ownerCapabilities: capabilitiesSchema,
       accessRevision: revisionSchema,
       rosterRevision: revisionSchema,
       rosterCursor: referenceSchema,
@@ -183,20 +190,21 @@ export const environmentStandingSchema = lazySchema(() =>
         z.strictObject({
           kind: z.literal("granted"),
           role: referenceSchema,
-          capabilities: z.array(capabilitySchema),
+          capabilities: capabilitiesSchema,
           grantRevision: revisionSchema,
         }),
       ]),
     })
     .refine(
       (s) =>
-        s.authority.kind === "denied" ||
-        ((s.binding.owner.kind === "personal"
-          ? s.seatId === null && s.binding.owner.userId === s.subject.personId
-          : s.seatId !== null) &&
-          BigInt(s.authority.grantRevision) <= BigInt(s.accessRevision) &&
-          (s.subject.lastCut === null ||
-            BigInt(s.authority.grantRevision) > BigInt(s.subject.lastCut))),
+        s.binding.environmentId === s.subject.environmentId &&
+        (s.authority.kind === "denied" ||
+          ((s.binding.owner.kind === "personal"
+            ? s.seatId === null && s.binding.owner.userId === s.subject.personId
+            : s.seatId !== null) &&
+            BigInt(s.authority.grantRevision) <= BigInt(s.accessRevision) &&
+            (s.subject.lastCut === null ||
+              BigInt(s.authority.grantRevision) > BigInt(s.subject.lastCut)))),
     ),
 );
 export type EnvironmentStanding = z.infer<typeof environmentStandingSchema>;

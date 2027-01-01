@@ -11,6 +11,7 @@ import type {
 } from "../environment-operations";
 import type {
   ConnectorPreview,
+  ConnectorReturn,
   ProfileDelivery,
   ScopePreview,
   WorkStatus,
@@ -58,7 +59,8 @@ const receiver = {
 const discovery: Discovery = {
   capabilities: ["askToJoin"],
   name: "Finance",
-  joinTarget: "opaque",
+  environmentId: target.environmentId,
+  ownRequestId: null,
   ownRequest: "eligible",
 };
 const billing: SpendSummary = {
@@ -73,7 +75,7 @@ const billing: SpendSummary = {
     sandboxes: "2000",
     storage: "0",
     limit: "2000",
-    policyRevision: "1",
+    spendPolicyRevision: "1",
     postingRevision: "2",
   },
 };
@@ -127,11 +129,8 @@ export const scopedBytes = {
     origin,
     destination: { ...origin, hostId: "peer" },
     grantId: "grant",
-    grantRevision: "9",
-    lastCut: "4",
     scope: "shell",
-    actor: operation.actor,
-    starterRef: "starter",
+    principal: { kind: "computer" },
     expiresAtMs: 5000,
   } satisfies PeerGrant),
   computerMove: JSON.stringify({
@@ -165,8 +164,8 @@ export const scopedBytes = {
     execution: receiver,
     payerId: "payer",
     creationId: null,
-    receiverNamespace: null,
-    restoreEpoch: null,
+    receiverNamespace: "receiver",
+    restoreEpoch: "epoch-1",
   } satisfies TaskCreate),
   move: JSON.stringify(move),
   adoption: JSON.stringify({
@@ -234,6 +233,11 @@ export const scopedBytes = {
     provider: "antigravity-cli",
     recordRevision: "4",
   } satisfies ProfileDelivery),
+  cancelled: JSON.stringify({
+    operationId: operation.operationId,
+    target,
+    status: "cancelled",
+  } satisfies ConnectorReturn),
   connector: JSON.stringify({
     operation,
     attachment: {
@@ -248,7 +252,7 @@ export const scopedBytes = {
     vendorReach: "workspace",
     available: true,
     listeners: [],
-    overlaps: 0,
+    overlaps: { visibleNames: ["Default"], hiddenCount: 1 },
     cost: null,
     affectedBots: [],
   } satisfies ConnectorPreview),
