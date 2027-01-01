@@ -14,8 +14,17 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
-import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  accumulateTurnContent,
+  createTurnContentState,
+} from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import type { RuntimeEvent } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import type {
+  ContentBlock,
+  ToolCallArtifactStamp,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import { deriveA2ASendCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
@@ -2039,5 +2048,227 @@ describe("<ToolSegment /> row routing", () => {
 
     expect(screen.queryByTestId("artifact-row-stub")).toBeNull();
     expect(screen.getByText("Bash")).toBeTruthy();
+  });
+
+  it("renders no ERROR badge or failure body on a detailed row whose early failed frame was followed by completed, while keeping the denied sibling's ERROR", () => {
+    const gitId = "4e0f562eec67406295026abd2a69d6a0";
+    const deniedId = "b7d982df82c949178f05ad91fb729ecc";
+    const events: RuntimeEvent[] = [
+      {
+        type: "tool_call.started",
+        blockId: gitId,
+        timestamp: 1,
+        toolName: "run_command",
+        input: {
+          CommandLine: "git status",
+          Cwd: "/work",
+          WaitMsBeforeAsync: 5000,
+        },
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.started",
+        blockId: deniedId,
+        timestamp: 2,
+        toolName: "mine/add_comment",
+        input: { content: "b", path: "a" },
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.errored",
+        blockId: deniedId,
+        timestamp: 3,
+        toolName: "mine/add_comment",
+        error: "Tool call failed.",
+        terminationReason: "error",
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.errored",
+        blockId: gitId,
+        timestamp: 4,
+        toolName: "run_command",
+        error: "Tool call failed.",
+        terminationReason: "error",
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.started",
+        blockId: gitId,
+        timestamp: 5,
+        toolName: "run_command",
+        input: {
+          command_line: "git status",
+          working_dir: "/work",
+        },
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.completed",
+        blockId: gitId,
+        timestamp: 6,
+        toolName: "run_command",
+        agentMessageSend: null,
+        imageResults: [],
+      },
+    ];
+
+    let state = createTurnContentState();
+    for (const event of events) {
+      state = accumulateTurnContent(state, event);
+    }
+
+    const toolBlocks = state.blocks.filter(
+      (block): block is Extract<ContentBlock, { type: "tool_call" }> =>
+        block.type === "tool_call",
+    );
+    expect(toolBlocks).toHaveLength(2);
+    const [gitBlock, deniedBlock] = toolBlocks;
+
+    useToolOpenStore.getState().setOpen("tool-segment-test-tile", gitId, true);
+    useToolOpenStore
+      .getState()
+      .setOpen("tool-segment-test-tile", deniedId, true);
+
+    const gitView = render(
+      <ToolSegment
+        headerFindUnitId={null}
+        id={gitBlock.blockId}
+        toolName={gitBlock.toolName}
+        inputSummary={gitBlock.inputSummary}
+        inputDetail={gitBlock.inputDetail}
+        imageResults={gitBlock.imageResults}
+        artifact={gitBlock.artifact}
+        mcpApp={gitBlock.mcpApp}
+        feedbackDraft={gitBlock.feedbackDraft}
+        skillChange={gitBlock.skillChange ?? null}
+        error={gitBlock.error}
+        agentMessageSend={gitBlock.agentMessageSend}
+        managedCommand={gitBlock.managedCommand}
+        agentMessageReceipt={gitBlock.agentMessageReceipt}
+        agentMessageDelivery={gitBlock.agentMessageDelivery}
+        isStreaming={gitBlock.status === "streaming"}
+        endState={null}
+        stopped={gitBlock.stopped}
+        progress={gitBlock.progress}
+        backgroundOutput={gitBlock.backgroundOutput}
+        backgroundTask={gitBlock.backgroundTask}
+        startedAt={gitBlock.startedAt ?? 0}
+        durationMs={null}
+        variant="row"
+      />,
+    );
+    expect(within(gitView.container).queryByText("error")).toBeNull();
+    expect(
+      within(gitView.container).queryByText("Tool call failed."),
+    ).toBeNull();
+    gitView.unmount();
+
+    const deniedView = render(
+      <ToolSegment
+        headerFindUnitId={null}
+        id={deniedBlock.blockId}
+        toolName={deniedBlock.toolName}
+        inputSummary={deniedBlock.inputSummary}
+        inputDetail={deniedBlock.inputDetail}
+        imageResults={deniedBlock.imageResults}
+        artifact={deniedBlock.artifact}
+        mcpApp={deniedBlock.mcpApp}
+        feedbackDraft={deniedBlock.feedbackDraft}
+        skillChange={deniedBlock.skillChange ?? null}
+        error={deniedBlock.error}
+        agentMessageSend={deniedBlock.agentMessageSend}
+        managedCommand={deniedBlock.managedCommand}
+        agentMessageReceipt={deniedBlock.agentMessageReceipt}
+        agentMessageDelivery={deniedBlock.agentMessageDelivery}
+        isStreaming={deniedBlock.status === "streaming"}
+        endState={null}
+        stopped={deniedBlock.stopped}
+        progress={deniedBlock.progress}
+        backgroundOutput={deniedBlock.backgroundOutput}
+        backgroundTask={deniedBlock.backgroundTask}
+        startedAt={deniedBlock.startedAt ?? 0}
+        durationMs={null}
+        variant="row"
+      />,
+    );
+    expect(within(deniedView.container).getByText("error")).toBeTruthy();
+    expect(
+      within(deniedView.container).getByText("Tool call failed."),
+    ).toBeTruthy();
+
+    // Collapsed view: a call that completed after an early failed frame stays
+    // in the activity group even if the same command runs again later.
+    const timeline = buildChatActivityTimeline(
+      [
+        {
+          id: gitBlock.blockId,
+          kind: "tool",
+          toolName: gitBlock.toolName,
+          inputSummary: gitBlock.inputSummary,
+          inputDetail: gitBlock.inputDetail,
+          taskTodoItems: gitBlock.taskTodoItems,
+          error: gitBlock.error,
+          agentMessageSend: gitBlock.agentMessageSend,
+          managedCommand: gitBlock.managedCommand,
+          agentMessageReceipt: gitBlock.agentMessageReceipt,
+          agentMessageDelivery: gitBlock.agentMessageDelivery,
+          botSendReceipt: null,
+          artifact: null,
+          mcpApp: null,
+          feedbackDraft: null,
+          imageResults: [],
+          isStreaming: false,
+          status: gitBlock.status,
+          endState: null,
+          stopped: gitBlock.stopped,
+          progress: null,
+          backgroundOutput: null,
+          backgroundTask: null,
+          startedAt: 1,
+          durationMs: 5,
+          parentId: null,
+        },
+        {
+          id: "later-git-status",
+          kind: "tool",
+          toolName: "run_command",
+          inputSummary: gitBlock.inputSummary,
+          inputDetail: gitBlock.inputDetail,
+          taskTodoItems: null,
+          error: null,
+          agentMessageSend: null,
+          managedCommand: null,
+          agentMessageReceipt: null,
+          agentMessageDelivery: null,
+          botSendReceipt: null,
+          artifact: null,
+          mcpApp: null,
+          feedbackDraft: null,
+          imageResults: [],
+          isStreaming: false,
+          status: "completed",
+          endState: null,
+          stopped: false,
+          progress: null,
+          backgroundOutput: null,
+          backgroundTask: null,
+          startedAt: 7,
+          durationMs: 3,
+          parentId: null,
+        },
+      ],
+      {
+        turnState: "complete",
+        promotedToolBlockIds: new Set(),
+        hideReasoning: false,
+      },
+    );
+    expect(timeline).toHaveLength(1);
+    expect(
+      timeline[0]?.kind === "activity_group"
+        ? timeline[0].group.segments.map((segment) => segment.id)
+        : [],
+    ).toEqual([gitBlock.blockId, "later-git-status"]);
   });
 });
