@@ -75,6 +75,29 @@ function baseV200(): V200 {
   };
 }
 
+function teamSubscriptions(seatAwaitingPayment: unknown) {
+  const { userSubscription } = baseV200();
+  const epoch = new Date("2024-01-01T00:00:00.000Z");
+  return [
+    {
+      ...userSubscription,
+      teamID: "team-1",
+      totalPlanCredits: 0,
+      hasActiveBundle: false,
+      bundleSummary: { bundleTotal: 0, bundleConsumed: 0, bundleRemaining: 0 },
+      seatAwaitingPayment,
+      team: {
+        id: "team-1",
+        slug: "acme",
+        avatarUrl: null,
+        privacyMode: false,
+        createdAt: epoch,
+        updatedAt: epoch,
+      },
+    },
+  ];
+}
+
 function baseV300(): V300 {
   return {
     ...baseV200(),
@@ -138,6 +161,29 @@ describe("authenticated-user-response campaign credits and balances", () => {
       expect(parsed).toMatchObject({ user: base().user, creditLeft });
     });
 
+    it("keeps a team's seat awaiting payment", () => {
+      const parsed = record.schema.parse({
+        ...base(),
+        teamSubscriptions: teamSubscriptions(true),
+      });
+      expect(parsed.teamSubscriptions).toEqual(teamSubscriptions(true));
+    });
+
+    it("drops only a malformed seat mark, not the team or the record", () => {
+      const result = record.schema.safeParse({
+        ...base(),
+        teamSubscriptions: teamSubscriptions("yes"),
+      });
+      expect(result.success).toBe(true);
+      if (!result.success) throw new Error("unreachable");
+      expect(result.data.teamSubscriptions).toHaveLength(1);
+      expect(
+        result.data.teamSubscriptions[0].seatAwaitingPayment,
+      ).toBeUndefined();
+      expect(result.data.teamSubscriptions[0].team.slug).toBe("acme");
+      expect(result.data.user).toEqual(base().user);
+    });
+
     it("keeps campaign credits with and without an offerId", () => {
       const parsed = record.schema.parse({ ...base(), campaignCredits });
       expect(parsed.campaignCredits).toEqual(campaignCredits);
@@ -182,6 +228,17 @@ describe("authenticated-user-response campaign credits and balances", () => {
     expect(parsed).not.toHaveProperty("creditLeft");
     expect(parsed).not.toHaveProperty("teamCreditLeft");
     expect(Object.hasOwn(parsed, "campaignCredits")).toBe(false);
+  });
+
+  it("strips the seat mark on the frozen major-1 schema", () => {
+    const parsed = authenticatedUserResponseRecordV100.schema.parse({
+      ...baseV200(),
+      teamSubscriptions: teamSubscriptions(true),
+    });
+    expect(parsed.teamSubscriptions).toHaveLength(1);
+    expect(parsed.teamSubscriptions[0]).not.toHaveProperty(
+      "seatAwaitingPayment",
+    );
   });
 
   describe("bridges", () => {
