@@ -1032,25 +1032,6 @@ async function flushMicrotasks(): Promise<void> {
 // platformKey }`, NOT a flat `{latest, versions[].platformAsset}` shape
 // (fixup A1 - every fixture using the old flat shape validated the parsing
 // bug rather than catching it).
-function unavailableSnapshotFixture(version: string, reason: string): unknown {
-  return {
-    manifest: {
-      latest: version,
-      versions: [
-        {
-          version,
-          yanked: false,
-          platforms: {
-            "darwin-arm64": { available: false, unavailableReason: reason },
-          },
-        },
-      ],
-    },
-    manifestUrl: "https://example.com/versions.json",
-    platformKey: "darwin-arm64",
-  };
-}
-
 function availableSnapshotFixture(
   latest: string,
   availableVersions: readonly string[],
@@ -1084,6 +1065,25 @@ function availableSnapshotFixture(
     manifestUrl: "https://example.com/versions.json",
     platformKey: "darwin-arm64",
     includePreReleases: false,
+  };
+}
+
+function unavailableSnapshotFixture(version: string, reason: string): unknown {
+  return {
+    manifest: {
+      latest: version,
+      versions: [
+        {
+          version,
+          yanked: false,
+          platforms: {
+            "darwin-arm64": { available: false, unavailableReason: reason },
+          },
+        },
+      ],
+    },
+    manifestUrl: "https://example.com/versions.json",
+    platformKey: "darwin-arm64",
   };
 }
 
@@ -1988,7 +1988,6 @@ describe("two lanes: mutation vs download independence", () => {
 
     expect(runBundledTraycerCliJson).toHaveBeenCalledWith(
       expect.arrayContaining(["available"]),
-      expect.anything(),
     );
     expect(downloads).toEqual([]);
   });
