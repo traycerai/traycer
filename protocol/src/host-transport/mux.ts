@@ -13,9 +13,6 @@ import {
 } from "../framework/ws-protocol";
 import type { SchemaVersion } from "../framework/versioned-rpc-types";
 import {
-  clientStreamHostCredentialChallengeFrameSchema,
-  hostStreamHostCredentialProofFrameSchema,
-  hostCredentialChannelBindingSchema,
   clientStreamHostCredentialProvisionFrameSchema,
   hostCredentialStateSchema,
 } from "../framework/stream-ws-protocol";
@@ -136,9 +133,6 @@ export const MuxFrameType = {
   /** Local-carrier liveness probe and its response, on streamId 0. */
   LOCAL_PING: 16,
   LOCAL_PONG: 17,
-  /** Local session controls on stream zero, after hostRegistrationProof.v1. */
-  HOST_CREDENTIAL_CHALLENGE: 18,
-  HOST_CREDENTIAL_PROOF: 19,
 } as const;
 
 export type MuxFrameTypeValue =
@@ -357,7 +351,6 @@ export interface SessionOpenAckPayload {
   readonly manifest: SessionManifests;
   readonly capabilities: readonly string[];
   readonly hostInstanceId?: string;
-  readonly hostCredentialChannelBinding?: string;
 }
 
 /** Host-standing evidence payload (REAUTH_NOTICE, R4-D2). */
@@ -508,7 +501,6 @@ export const sessionOpenAckPayloadSchema: z.ZodType<SessionOpenAckPayload> =
       manifest: sessionManifestsSchema,
       capabilities: z.array(z.string()),
       hostInstanceId: hostInstanceIdWireFieldSchema,
-      hostCredentialChannelBinding: hostCredentialChannelBindingSchema,
     }),
   );
 
@@ -585,13 +577,6 @@ export const cloudVerdictUpdatePayloadSchema: z.ZodType<CloudVerdictUpdatePayloa
 /** Local mux credential controls are used only after `stream.mux.v1` negotiation. */
 export const hostCredentialStatePayloadSchema = lazySchema(() =>
   z.object({ state: hostCredentialStateSchema }),
-);
-
-export const hostCredentialChallengePayloadSchema = lazySchema(() =>
-  clientStreamHostCredentialChallengeFrameSchema.omit({ kind: true }),
-);
-export const hostCredentialProofPayloadSchema = lazySchema(() =>
-  hostStreamHostCredentialProofFrameSchema.omit({ kind: true }),
 );
 
 export const hostCredentialProvisionPayloadSchema = lazySchema(() =>

@@ -4227,7 +4227,6 @@ export class RemoteSession<
         },
         capabilities: ack.data.capabilities,
         hostInstanceId: ack.data.hostInstanceId,
-        hostCredentialChannelBinding: ack.data.hostCredentialChannelBinding,
       },
     };
     this.localHostProvisionSupported = ack.data.capabilities.includes(
