@@ -244,7 +244,7 @@ it("answers a held team Send after Cancel on a replacement personal startup", as
   expect(host.startTask).not.toHaveBeenCalled();
 });
 
-it("drops personal credit advice when a team balance is unknown", async () => {
+async function personalShortfall() {
   const { show } = await surface();
   const short = balance(0);
   const read = Promise.resolve({ data: short, isError: false });
@@ -260,16 +260,46 @@ it("drops personal credit advice when a team balance is unknown", async () => {
   show("covered");
   show("active");
   expect(add()).not.toBeNull();
-  act(() =>
-    useStagedSandboxStore.getState().stage(SURFACE, {
-      ...NEW_STAGE,
-      configuration: { kind: "team", teamId: "t", teamName: "Team" },
-    }),
-  );
-  expect(add()).toBeNull();
-  expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-  expect(host.readBalance).toHaveBeenCalledTimes(1);
-});
+  return { show, add };
+}
+
+it.for(["late short", "already short", "late funded"] as const)(
+  "drops personal credit advice and follows the team balance (%s)",
+  async (state) => {
+    const admin = vi
+      .spyOn(billing, "useTeamBillingAdminOf")
+      .mockReturnValue(() => true);
+    const funds = vi
+      .spyOn(balances, "useTeamBundleBalances")
+      .mockReturnValue(() => (state === "already short" ? 0 : null));
+    onTestFinished(() => {
+      admin.mockRestore();
+      funds.mockRestore();
+    });
+    const { show, add } = await personalShortfall();
+    const notice = () => screen.queryByTestId("composer-host-notice");
+    act(() =>
+      useStagedSandboxStore.getState().stage(SURFACE, {
+        ...NEW_STAGE,
+        configuration: { kind: "team", teamId: "t", teamName: "Team" },
+      }),
+    );
+    if (state !== "already short") {
+      expect(add()).toBeNull();
+      expect(notice()).toBeNull();
+      funds.mockReturnValue(() => (state === "late funded" ? 1_000_000 : 0));
+      show("active");
+    }
+    if (state === "late funded") {
+      expect(notice()).toBeNull();
+      expect(add()).toBeNull();
+    } else {
+      expect(notice()?.textContent).toMatch(/Team.*credits/);
+      expect(add()).not.toBeNull();
+    }
+    expect(host.readBalance).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("keeps one balance read when Cancel belongs to another preparation on the same surface", async () => {
   await surface();

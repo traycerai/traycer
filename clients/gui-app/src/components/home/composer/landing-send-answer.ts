@@ -220,8 +220,6 @@ function expired(
   if (answer.source === "retry") return input.retryKey === null;
   if (answer.source === "pack") return input.packKey === null;
   if (seen.accountId !== input.accountId) return true;
-  if (answer.source === "start" && seen.selection !== input.selection)
-    return !input.live;
   if (seen.hostId === input.hostId || checking) return false;
   return (
     (answer.source === "host" && answer.reason !== MESSAGE_NOT_SENT_NOTICE) ||
