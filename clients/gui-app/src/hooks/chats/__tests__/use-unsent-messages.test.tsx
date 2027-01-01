@@ -1,3 +1,4 @@
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   act,
   cleanup,
@@ -45,6 +46,7 @@ import {
   seats,
 } from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import {
+  OLDER_TRAYCER_ACCOUNTS,
   listTraycerAccounts,
   PENDING_TRAYCER_ACCOUNTS,
   type TraycerAccounts,
@@ -268,6 +270,7 @@ function queuedAs(frame: SendFrame): ChatQueueState {
 }
 
 interface MountedUnsent {
+  readonly rerender: () => void;
   readonly result: {
     readonly current: {
       readonly ids: readonly string[];
@@ -624,6 +627,99 @@ describe("who pays on Retry", () => {
       await change.finish();
     }
     expect(sends()).toEqual([frame, frame]);
+  });
+
+  it.each(["press", "dispatch"])(
+    "holds Retry while the unnamed payer is unresolved at %s",
+    async (step) => {
+      const id = lost(first);
+      move(unnamed);
+      const listed = listTraycerAccounts({
+        payers: { kind: "personal-and-seats" },
+        chosen: birch,
+        teams: seats,
+      });
+      const context: RetryContext = {
+        ...ordinary,
+        accounts: step === "press" ? PENDING_TRAYCER_ACCOUNTS : listed,
+      };
+      const files = Promise.withResolvers<MessageFilesOutcome>();
+      const started = Promise.withResolvers<void>();
+      const hook = mountUnsentWith(
+        true,
+        () => false,
+        step === "press"
+          ? suppliedNow
+          : () => {
+              started.resolve();
+              return files.promise;
+            },
+        context,
+      );
+      if (step === "press") {
+        const retry = offerFor(hook, id).retry;
+        if (!retry) throw new Error("missing Retry");
+        act(retry);
+      } else {
+        const done = press(hook, id);
+        await started.promise;
+        context.accounts = PENDING_TRAYCER_ACCOUNTS;
+        hook.rerender();
+        await act(async () => {
+          files.resolve(await suppliedNow());
+          await done;
+        });
+      }
+      expect(sends()).toHaveLength(1);
+      expect(hook.result.current.ids).toEqual([id]);
+      expect(toast.getToasts()).toMatchObject([{ title: "Loading accounts" }]);
+      if (step === "press") {
+        context.accounts = listed;
+        hook.rerender();
+        await act(async () => {
+          await press(hook, id);
+        });
+        expect(sends()).toHaveLength(2);
+        expect(lastSend()).toMatchObject({
+          messageId: id,
+          settings: second,
+          accountContext: birch,
+        });
+      }
+    },
+  );
+  it("replays an unanswered send unchanged while the unnamed payer is unresolved", async () => {
+    move(unnamed);
+    const id = sendWithSettings(first);
+    const frame = lastSend();
+    harness.handle.store.setState({
+      unconfirmedSendActionIds: new Set([frame.clientActionId]),
+    });
+    const hook = mountUnsent(true);
+    await act(async () => {
+      await press(hook, id);
+    });
+    expect(sends()).toEqual([frame, frame]);
+  });
+  it("retries on 10.25 without waiting for accounts", async () => {
+    recordNegotiatedHostManifest(IDENTITY.hostId, {
+      "providers.list": { major: 10, minor: 25 },
+    });
+    const id = lost(unnamed);
+    move(unnamed);
+    const hook = mountUnsentWith(true, () => false, suppliedNow, {
+      ...ordinary,
+      accounts: OLDER_TRAYCER_ACCOUNTS,
+    });
+    await act(async () => {
+      await press(hook, id);
+    });
+    expect(sends()).toHaveLength(2);
+    expect(lastSend()).toMatchObject({
+      messageId: id,
+      settings: unnamed,
+      accountContext: birch,
+    });
   });
 
   it.each([null, second.profileId])(

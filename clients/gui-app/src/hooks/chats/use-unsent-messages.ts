@@ -5,6 +5,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { UnsentSend } from "@/components/chat/waiting-send-context";
 import { mergedIntoDraft } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
+import { ACCOUNTS_LOADING_HINT } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
@@ -17,8 +18,8 @@ import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-cont
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import type { ShownPayer } from "@/lib/traycer-accounts/shown-payer";
 import {
-  namedTraycerAccount,
   settingsOnChatAccount,
+  settingsPaidNow,
 } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   chatSendSettled,
@@ -82,24 +83,6 @@ interface UnsentSendsInput {
 const NO_UNSENT_MESSAGES: readonly UnsentMessage[] = [];
 
 const ACCOUNT_CHANGED = "The account changed. Try again.";
-
-/** A message's settings on the account that pays for its chat as it stands. */
-function settingsPaidNow(
-  { settings }: UnsentMessage,
-  state: ChatSessionState,
-  payer: ShownPayer,
-): ChatRunSettings {
-  const chat = state.chat?.settings ?? null;
-  if (settings.harnessId !== "traycer" || namedTraycerAccount(chat) !== null)
-    return settingsOnChatAccount(settings, chat);
-  const pays = payer.onShownAccount({
-    ...settings,
-    profileId: null,
-  })?.profileId;
-  return typeof pays !== "string" || pays === settings.profileId
-    ? settings
-    : { ...settings, profileId: pays };
-}
 
 /** One still waiting for its answer goes out again as it was. */
 function goesOutAgain(state: ChatSessionState, messageId: string): boolean {
@@ -201,14 +184,22 @@ export function useUnsentSends(
     (message: UnsentMessage): void => {
       const { messageId } = message;
       if (pressed.current.has(messageId)) return;
-      const settingsNow = (): ChatRunSettings =>
-        settingsPaidNow(message, handle.store.getState(), latest.current.payer);
-      const { profileId: paying } = settingsNow();
+      const settingsNow = (): ChatRunSettings | null =>
+        settingsPaidNow(
+          message.settings,
+          handle.store.getState().chat?.settings ?? null,
+          latest.current.payer,
+        );
+      const paying = settingsNow()?.profileId;
       // It is charged to the account shown at the press, or not sent.
-      const accountRefusal = (settings: ChatRunSettings): string | null => {
+      const accountRefusal = (
+        settings: ChatRunSettings | null,
+      ): string | null => {
         if (goesOutAgain(handle.store.getState(), messageId)) return null;
+        const changing = accountChangeRefusal();
+        if (changing !== null) return changing;
+        if (settings === null) return ACCOUNTS_LOADING_HINT;
         return (
-          accountChangeRefusal() ??
           latest.current.payer.accountRefusal(settings) ??
           (settings.profileId === paying ? null : ACCOUNT_CHANGED)
         );
@@ -239,7 +230,10 @@ export function useUnsentSends(
             latest.current.send(offer, content, () => {
               const settings = settingsNow();
               refused.reason = accountRefusal(settings);
-              return refused.reason === null && dispatch(content, settings);
+              return (
+                refused.reason === null &&
+                dispatch(content, settings ?? message.settings)
+              );
             });
           if (sent === false) {
             toast(refused.reason ?? "Message not sent. Try again.");

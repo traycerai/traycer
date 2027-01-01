@@ -8,6 +8,7 @@ import {
   traycerProfileIdForAccount,
 } from "@traycer/protocol/host/traycer-account-profile";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ShownPayer } from "@/lib/traycer-accounts/shown-payer";
 import {
   accountContextsEqual,
   resolveAccountContext,
@@ -198,6 +199,23 @@ export function settingsOnChatAccount(
     settings.profileId !== chat.profileId
     ? { ...settings, profileId: chat.profileId }
     : settings;
+}
+
+/**
+ * `settings` of a message kept unsent, on the account that pays for its chat
+ * (on `chat`) as it stands, whoever paid when it was written; `null` while
+ * that is not known.
+ */
+export function settingsPaidNow(
+  settings: ChatRunSettings,
+  chat: ChatRunSettings | null,
+  { onShownAccount }: Pick<ShownPayer, "onShownAccount">,
+): ChatRunSettings | null {
+  if (settings.harnessId !== "traycer" || namedTraycerAccount(chat) !== null)
+    return settingsOnChatAccount(settings, chat);
+  const shown = onShownAccount({ ...settings, profileId: null });
+  // An older computer knows no account by name.
+  return shown?.profileId === null ? settings : shown;
 }
 
 /** Whether a message on `settings` is paid by the account `chat` is on, or by none. */
