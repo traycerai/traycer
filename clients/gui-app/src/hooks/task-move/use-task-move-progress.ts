@@ -1,4 +1,8 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { useHostLeases } from "@/hooks/host/use-host-lease";
+import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
+import { isLocalHostBootingEntry } from "@/lib/host/transport-key";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
@@ -21,11 +25,7 @@ import {
   releaseMovedChatSessions,
   type MovedChatSessionReleaseTarget,
 } from "@/lib/registries/chat-session-registry";
-import {
-  getEpicSessionHandleHostId,
-  getOpenEpicRegistry,
-} from "@/lib/registries/epic-session-registry";
-import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   useEpicCanvasStore,
   type EpicCanvasStore,
@@ -47,7 +47,6 @@ import type {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useOptionalHostClient } from "@/lib/host";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { displayPersonName } from "@/lib/identity/person-name";
 import { namesOf } from "@/lib/task-move/task-move-overview";
 import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
@@ -217,7 +216,6 @@ function toNameOf(
 
 function collectOpenEpicChats(
   projected: Readonly<Record<string, ChatProjection>> | null,
-  fallbackHostId: string,
 ): {
   readonly agentTitles: ReadonlyMap<string, string>;
   readonly agentAppearances: ReadonlyMap<string, ChatAppearance | null>;
@@ -232,14 +230,55 @@ function collectOpenEpicChats(
   for (const chat of Object.values(projected)) {
     agentTitles.set(chat.id, displayTitle(chat.title, "chat"));
     agentAppearances.set(chat.id, chat.appearance ?? null);
-    agentHosts.set(chat.id, chat.hostId ?? fallbackHostId);
+    if (chat.hostId) agentHosts.set(chat.id, chat.hostId);
   }
   return { agentTitles, agentAppearances, agentHosts };
 }
 
 export interface TaskMoveProgressContext extends TaskMoveSurroundings {
+  readonly onlineHostIds: ReadonlySet<string>;
   readonly loadingTeams: boolean;
   readonly loadingPeople: boolean;
+}
+
+function useMoveConnections(
+  move: TaskMove | null,
+  directory: readonly HostDirectoryEntry[],
+) {
+  const leases = useHostLeases();
+  const sources = useMemo(
+    () =>
+      new Set(
+        move?.chats.flatMap(({ sourceHostId }) =>
+          sourceHostId === null ? [] : [sourceHostId],
+        ),
+      ),
+    [move],
+  );
+  const ready = useRemoteSessionsPollReadiness([...sources]);
+  return useMemo(() => {
+    const onlineHostIds = new Set<string>();
+    const offlineHostIds = new Set<string>();
+    const byHost = new Map(leases.map((lease) => [lease.hostId, lease]));
+    for (const entry of directory) {
+      const id = entry.hostId;
+      if (!sources.has(id) || isLocalHostBootingEntry(entry)) continue;
+      const lease = byHost.get(id);
+      const reason = hostUnavailability(entry);
+      if (ready(id)) onlineHostIds.add(id);
+      else if (lease?.status !== "restarting-expected") {
+        if (
+          reason === "offline" ||
+          (lease?.status === "dead" && lease.dead.reason === "offline")
+        ) {
+          offlineHostIds.add(id);
+        } else if (reason === null) {
+          onlineHostIds.add(id);
+        }
+      }
+    }
+    return { onlineHostIds, offlineHostIds };
+  }, [directory, leases, ready, sources]);
 }
 
 export function useTaskMoveSurroundings(
@@ -249,16 +288,6 @@ export function useTaskMoveSurroundings(
   sessionActive: boolean,
 ): TaskMoveProgressContext {
   const viewerId = useCloudChatViewerId();
-  const contextHandle = useMaybeOpenEpicHandle();
-  const peekedHandle = usePeekedOpenEpicHandle(
-    taskId,
-    sessionActive && contextHandle === null,
-  );
-  const handle = contextHandle ?? peekedHandle;
-  const fallbackHostId =
-    sessionActive && handle !== null
-      ? (getEpicSessionHandleHostId(handle) ?? UNKNOWN_HOST_PLACEHOLDER)
-      : UNKNOWN_HOST_PLACEHOLDER;
   // Only a move names chats. Without one, a chat that changes costs nothing.
   const readsChats = sessionActive && move !== null;
   const contextProjected = useMaybeEpicStore(
@@ -276,6 +305,7 @@ export function useTaskMoveSurroundings(
     sessionActive ? taskId : null,
   );
   const directory = useHostDirectoryList().data ?? NO_ENTRIES;
+  const connections = useMoveConnections(move, directory);
   const { data: directoryData, isLoading: loadingTeams } =
     useEnvironmentListQuery(move !== null);
   const environments = directoryData?.environments;
@@ -292,11 +322,10 @@ export function useTaskMoveSurroundings(
     });
   return useMemo(() => {
     const names = namesOf(collaborators, environments ?? []);
-    const { agentTitles, agentAppearances, agentHosts } = collectOpenEpicChats(
-      projected,
-      fallbackHostId,
-    );
+    const { agentTitles, agentAppearances, agentHosts } =
+      collectOpenEpicChats(projected);
     return {
+      ...connections,
       loadingTeams,
       loadingPeople,
       toName: toNameOf(move, names, started?.teamName ?? null, viewerId),
@@ -323,11 +352,11 @@ export function useTaskMoveSurroundings(
     };
   }, [
     collaborators,
+    connections,
     loadingTeams,
     loadingPeople,
     directory,
     environments,
-    fallbackHostId,
     move,
     projected,
     started,

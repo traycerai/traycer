@@ -67,7 +67,7 @@ export interface TaskMoveSurroundings {
   readonly agentTitles: ReadonlyMap<string, string>;
   readonly agentAppearances: ReadonlyMap<string, ChatAppearance | null>;
   readonly agentHosts: ReadonlyMap<string, string>;
-  readonly offlineHostIds?: ReadonlySet<string>;
+  readonly offlineHostIds: ReadonlySet<string>;
   readonly busyChatIds: ReadonlySet<string>;
   readonly hostLabels: ReadonlyMap<string, string>;
   readonly names: ReadonlyMap<string, string>;
@@ -80,18 +80,12 @@ interface TaskMoveAgentRow {
   readonly appearance: ChatAppearance | null;
   readonly status: string;
   readonly canStop: boolean;
-  readonly working: boolean;
-  readonly statusTone: "success" | "muted";
   readonly savedCopy: boolean;
 }
 
 type MoveStep = "save" | "copy" | "handover" | "undo" | "unknown";
 
 export interface TaskMoveMovingModel {
-  readonly title: string;
-  readonly undoing: boolean;
-  readonly finishing: boolean;
-  readonly moved: number;
   readonly step: MoveStep;
   readonly toName: string;
   readonly stepTitle: string;
@@ -103,6 +97,8 @@ export interface TaskMoveMovingModel {
   readonly rows: ReadonlyArray<TaskMoveAgentRow>;
   readonly canCancel: boolean;
   readonly offline: string | null;
+  readonly waitingFor: ReadonlyMap<string, string>;
+  readonly copySource: string | null;
   readonly sourceOwner: string | null;
   readonly sourceComputers: string | null;
 }
@@ -151,7 +147,7 @@ function offlineComputer(
   if (
     chat.state !== "pending" ||
     id === null ||
-    !surroundings.offlineHostIds?.has(id)
+    !surroundings.offlineHostIds.has(id)
   )
     return null;
   return surroundings.hostLabels.get(id) ?? null;
@@ -194,11 +190,11 @@ function moverName(move: TaskMove, surroundings: TaskMoveSurroundings): string {
 }
 
 function sourceComputers(
-  move: TaskMove,
+  chats: TaskMove["chats"],
   surroundings: TaskMoveSurroundings,
 ): string | null {
   const labels = new Set<string>();
-  for (const chat of move.chats) {
+  for (const chat of chats) {
     const host = chat.sourceHostId ?? surroundings.agentHosts.get(chat.chatId);
     const label =
       host === undefined ? undefined : surroundings.hostLabels.get(host);
@@ -213,7 +209,7 @@ function movingChats(
   surroundings: TaskMoveSurroundings,
   step: MoveStep,
 ) {
-  const computers = new Set<string>();
+  const waitingFor = new Map<string, string>();
   const rows: TaskMoveAgentRow[] = [];
   let saved = 0;
   let total = 0;
@@ -221,7 +217,8 @@ function movingChats(
     for (const chat of move.chats) {
       const { chatId, sourceHostId } = chat;
       const offline = offlineComputer(chat, surroundings);
-      if (offline !== null) computers.add(offline);
+      if (offline !== null && sourceHostId !== null)
+        waitingFor.set(sourceHostId, offline);
       const canStop =
         chat.state === "pending" &&
         sourceHostId !== null &&
@@ -237,16 +234,11 @@ function movingChats(
         appearance: surroundings.agentAppearances.get(chatId) ?? null,
         status: chatStatus(chat, offline, canStop),
         savedCopy: sourceHostId === null,
-        working: chat.state === "copying",
-        statusTone:
-          chat.state === "copied" || chat.state === "rekeyed"
-            ? "success"
-            : "muted",
         canStop,
       });
     }
   }
-  return { rows, saved, total, computers };
+  return { rows, saved, total, waitingFor };
 }
 
 function movingNote(
@@ -254,6 +246,16 @@ function movingNote(
   surroundings: TaskMoveSurroundings,
 ): string {
   if (move.state === "rolling_back") return "Everything stays as it was.";
+  if (
+    move.requestedByUserId !== null &&
+    move.requestedByUserId !== surroundings.viewer.userId
+  ) {
+    const name = displayPersonName(
+      surroundings.names.get(move.requestedByUserId),
+    );
+    if (name)
+      return `${name} is moving this task. It is read-only while it moves.`;
+  }
   if (managesMove(move, surroundings.viewer))
     return "You can read the task meanwhile, but not change it.";
   return `${moverName(move, surroundings)} is moving this task. It is read-only while it moves.`;
@@ -266,12 +268,13 @@ export function buildTaskMoveMovingModel(
   const step = currentStep(move);
   const title = stepTitle(step, surroundings.toName);
   const canCancel = canCancelTaskMove(move, surroundings.viewer);
-  const { rows, saved, total, computers } = movingChats(
+  const { rows, saved, total, waitingFor } = movingChats(
     move,
     surroundings,
     step,
   );
-  const offline = computers.size > 0 ? listWords([...computers]) : null;
+  const offline =
+    waitingFor.size > 0 ? listWords([...waitingFor.values()]) : null;
   const answering = rows.find((row) => row.canStop);
   let headline = title;
   let description: string | null = canCancel ? "You can still cancel." : null;
@@ -290,7 +293,7 @@ export function buildTaskMoveMovingModel(
   } else if (offline !== null) {
     headline = `${offline} went offline`;
     const resume =
-      computers.size === 1
+      waitingFor.size === 1
         ? "The move goes on when it’s back."
         : "The move goes on when they’re back.";
     description = canCancel ? `${resume} You can still cancel.` : resume;
@@ -300,14 +303,6 @@ export function buildTaskMoveMovingModel(
       "The move goes on when it’s done. If you stop it, the answer so far is kept.";
   }
   return {
-    title: `Moving to ${surroundings.toName}…`,
-    undoing: step === "undo",
-    finishing: move.state === "committed",
-    moved: move.chats.filter(
-      (chat) =>
-        chat.sourceHostId !== null &&
-        (chat.state === "copied" || chat.state === "rekeyed"),
-    ).length,
     step,
     toName: surroundings.toName,
     stepTitle: title,
@@ -319,9 +314,17 @@ export function buildTaskMoveMovingModel(
     rows,
     canCancel,
     offline,
+    waitingFor,
+    copySource:
+      rows.length > total
+        ? sourceComputers(
+            move.chats.filter((chat) => chat.sourceHostId === null),
+            surroundings,
+          )
+        : null,
     sourceOwner,
     sourceComputers:
-      step === "undo" ? sourceComputers(move, surroundings) : null,
+      step === "undo" ? sourceComputers(move.chats, surroundings) : null,
   };
 }
 

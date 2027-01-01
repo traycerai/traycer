@@ -31,6 +31,10 @@ import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store"
 const harness = vi.hoisted(() => ({
   move: null as TaskMove | null,
   parked: false,
+  offlineHostIds: new Set<string>(),
+  onlineHostIds: new Set<string>(),
+  busyChatIds: new Set<string>(),
+  stop: vi.fn(),
   toast: vi.fn(),
   surroundingsSessionActive: [] as boolean[],
   placements: new Map<string, MovedChatRecordPlacement>(),
@@ -59,12 +63,21 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
     sessionActive: boolean,
   ) => {
     harness.surroundingsSessionActive.push(sessionActive);
-    return surroundingsOf({
-      names: new Map([
-        ["user-alex", "Alex Rivera"],
-        ["user-jordan", "Jordan Lee"],
-      ]),
-    });
+    return {
+      ...surroundingsOf({
+        names: new Map([
+          ["user-alex", "Alex Rivera"],
+          ["user-jordan", "Jordan Lee"],
+        ]),
+        hostLabels: new Map([
+          ["host-laptop", "Work MacBook Pro"],
+          ["host-move-source", "Move source"],
+        ]),
+      }),
+      offlineHostIds: harness.offlineHostIds,
+      onlineHostIds: harness.onlineHostIds,
+      busyChatIds: harness.busyChatIds,
+    };
   },
   useMovedChatPlacements: (
     _taskId: string,
@@ -98,7 +111,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   }),
 }));
 vi.mock("@/hooks/agent/use-stop-agent-on-host", () => ({
-  useStopAgentOnHost: () => ({ mutate: vi.fn(), isPending: false }),
+  useStopAgentOnHost: () => ({
+    mutate: harness.stop,
+    isPending: false,
+  }),
 }));
 const { TaskMoveControllerHost, TaskMoveHiddenBar, TaskMoveLayer } =
   await import("../task-move-moving");
@@ -147,6 +163,10 @@ beforeEach(() => {
   startedHere();
   harness.move = null;
   harness.parked = false;
+  harness.offlineHostIds = new Set();
+  harness.onlineHostIds = new Set();
+  harness.busyChatIds = new Set();
+  harness.stop.mockReset();
   harness.toast.mockReset();
   harness.surroundingsSessionActive = [];
   harness.placements = new Map();
@@ -189,27 +209,24 @@ describe("task move progress layer", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(
-      screen.getByRole("dialog", { name: "Move “this task”" }),
+      screen.getByRole("dialog", { name: "Moving “this task”" }),
     ).toBeTruthy();
   });
 
-  it.each([
-    ["can hide", "preparing", true],
-    ["cannot hide while undoing", "rolling_back", false],
-  ] as const)("Escape %s", async (_description, state, hides) => {
+  it("lets Escape hide the undo screen, whose only footer action is Hide", async () => {
     vi.useFakeTimers();
-    harness.move = moveIn(state, null);
+    harness.move = moveIn("rolling_back", null);
     render(tree(new QueryClient(), true));
     await act(() => vi.advanceTimersByTimeAsync(250));
-    const dialog = screen.getByRole("dialog");
+    const dialog = screen.getByRole("dialog", { name: "Cancelling the move" });
+    const footer = dialog.querySelector('[data-slot="dialog-footer"]');
+    expect(footer?.querySelectorAll("button")).toHaveLength(1);
+    expect(footer?.textContent).toBe("Hide");
     fireEvent.keyDown(dialog, { key: "Escape" });
-    if (hides) {
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(screen.getByTestId("task-move-hidden-bar")).toBeTruthy();
-    } else {
-      expect(document.activeElement).toBe(screen.getByRole("heading"));
-      expect(screen.queryByTestId("task-move-hidden-bar")).toBeNull();
-    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("task-move-hidden-bar").textContent).toContain(
+      "Cancelling the move",
+    );
   });
 
   it("ignores Escape from outside the task and hides from the task body", async () => {
@@ -273,7 +290,7 @@ describe("task move progress layer", () => {
     expect(header?.querySelector("svg")).toBeNull();
   });
 
-  it("returns focus to the title when Cancel move disappears after handover", async () => {
+  it("keeps focus through step changes and returns it to the title when Cancel disappears", async () => {
     vi.useFakeTimers();
     harness.move = moveIn("preparing", null);
     const client = new QueryClient();
@@ -281,30 +298,158 @@ describe("task move progress layer", () => {
     await act(() => vi.advanceTimersByTimeAsync(250));
     const cancel = screen.getByRole("button", { name: "Cancel move" });
     cancel.focus();
-    harness.move = moveIn("committed", null);
+    harness.move = baseMove({
+      chats: [
+        { chatId: "chat-1", sourceHostId: "host-laptop", state: "copying" },
+      ],
+    });
+    view.rerender(tree(client, true));
+    expect(document.activeElement).toBe(cancel);
+    expect(
+      screen.getByRole("listitem", { current: "step" }).textContent,
+    ).toContain("Copy the chats");
+    harness.move = baseMove({
+      chats: [
+        { chatId: "chat-1", sourceHostId: "host-laptop", state: "copied" },
+      ],
+    });
+    view.rerender(tree(client, true));
+    expect(
+      screen.getByRole("listitem", { current: "step" }).textContent,
+    ).toContain("Hand over to Acme");
+    expect(document.activeElement).toBe(cancel);
+    harness.move = { ...harness.move, state: "committed" };
     view.rerender(tree(client, true));
     expect(screen.queryByRole("button", { name: "Cancel move" })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("heading"));
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { level: 2 }),
+    );
+  });
+
+  it("announces step and offline changes without announcing saved counts", async () => {
+    vi.useFakeTimers();
+    const other = {
+      chatId: "chat-2",
+      sourceHostId: "host-laptop",
+      state: "pending",
+    } as const;
+    harness.move = baseMove({
+      chats: [...moveIn("preparing", null).chats, other],
+    });
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("aria-live")).toBe("polite");
+    expect(status.textContent).toBe("Saving the latest work");
+    const count = screen.getByTestId("task-move-moved-count");
+    expect(count.textContent).toBe("0 of 2 saved");
+    expect(count.closest("[aria-live]")).toBeNull();
+    harness.move = baseMove({
+      chats: [
+        { chatId: "chat-1", sourceHostId: "host-laptop", state: "published" },
+        other,
+      ],
+    });
+    view.rerender(tree(client, true));
+    expect(count.textContent).toBe("1 of 2 saved");
+    expect(status.textContent).toBe("Saving the latest work");
+    harness.offlineHostIds = new Set(["host-laptop"]);
+    view.rerender(tree(client, true));
+    expect(status.textContent).toContain("Work MacBook Pro went offline");
+    harness.offlineHostIds.clear();
+    view.rerender(tree(client, true));
+    expect(status.textContent).not.toContain("is back");
+    harness.onlineHostIds = new Set(["host-laptop"]);
+    view.rerender(tree(client, true));
+    expect(status.textContent).toContain("Work MacBook Pro is back.");
+    view.rerender(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    view.rerender(tree(client, true));
+    expect(status.textContent).not.toContain("Work MacBook Pro is back.");
+    harness.move = baseMove({
+      chats: [{ ...other, state: "copying" }],
+    });
+    view.rerender(tree(client, true));
+    expect(status.textContent).toBe("Copying the chats");
+  });
+
+  it("does not report a previous move’s computer returning in the next move", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    harness.offlineHostIds.add("host-laptop");
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("status").textContent).toContain("went offline");
+    harness.move = { ...harness.move, moveId: "another-move" };
+    harness.offlineHostIds.clear();
+    harness.onlineHostIds.add("host-laptop");
+    view.rerender(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("status").textContent).toBe(
+      "Saving the latest work",
+    );
+  });
+
+  it("stops an answer on the move's source computer even when the projected chat host differs", async () => {
+    vi.useFakeTimers();
+    harness.busyChatIds.add("chat-1");
+    harness.move = baseMove({
+      chats: [
+        {
+          chatId: "chat-1",
+          sourceHostId: "host-move-source",
+          state: "pending",
+        },
+      ],
+    });
+    render(tree(new QueryClient(), true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "the answer so far is kept.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Stop answer" }));
+    expect(harness.stop).toHaveBeenCalledExactlyOnceWith({
+      hostId: "host-move-source",
+      epicId: "task-1",
+      agentId: "chat-1",
+      cascade: false,
+    });
   });
 
   it("shows the hidden bar only after Hide, hands focus to Show, and removes the bar on Show", async () => {
     vi.useFakeTimers();
     harness.move = moveIn("preparing", null);
-    const view = render(tree(new QueryClient(), true));
+    const client = new QueryClient();
+    const view = render(tree(client, true));
     screen.getByRole("button", { name: "Outside" }).focus();
     await act(() => vi.advanceTimersByTimeAsync(250));
     expect(screen.getByRole("dialog")).toBeTruthy();
     const hide = screen.getByRole("button", { name: "Hide" });
     hide.focus();
     fireEvent.click(hide);
-    expect(screen.getByTestId("task-move-hidden-bar")).toBeTruthy();
+    const bar = screen.getByTestId("task-move-hidden-bar");
+    expect(bar.textContent).toContain("Moving to Acme: saving the latest work");
+    harness.offlineHostIds.add("host-laptop");
+    view.rerender(tree(client, true));
+    expect(bar.textContent).toContain(
+      "saving the latest work · Work MacBook Pro went offline",
+    );
+    harness.move = baseMove({
+      chats: [
+        { chatId: "chat-1", sourceHostId: "host-laptop", state: "copying" },
+      ],
+    });
+    view.rerender(tree(client, true));
+    expect(bar.textContent).toContain("Moving to Acme: copying the chats");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Show" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Show" }));
     expect(screen.queryByTestId("task-move-hidden-bar")).toBeNull();
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Copying the chats");
     view.unmount();
   });
 

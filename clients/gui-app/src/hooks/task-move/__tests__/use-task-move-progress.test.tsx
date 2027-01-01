@@ -1,3 +1,5 @@
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { baseMove } from "@/lib/task-move/__tests__/task-move-fixtures";
@@ -15,6 +17,8 @@ const harness = vi.hoisted(() => ({
   readTask: vi.fn(),
   tiers: new Map<string, string>(),
   asked: false,
+  directory: [] as RemoteHostDirectoryEntry[],
+  readyHostIds: new Set<string>(),
   chatRecordRefsByKey: {} as Record<string, ChatRecordRef>,
   chatRecordRefsRemovedAt: {} as Record<string, ChatRecordRefRemoval>,
 }));
@@ -80,9 +84,6 @@ vi.mock("@/hooks/use-epic-store", () => ({
       },
     }),
 }));
-vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => null,
-}));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: { environments: [] } }),
 }));
@@ -102,9 +103,14 @@ vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
   },
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({
-    data: [{ hostId: "host-a" }, { hostId: "host-b" }, { hostId: "host-old" }],
-  }),
+  useHostDirectoryList: () => ({ data: harness.directory }),
+}));
+vi.mock("@/hooks/host/use-host-lease", () => ({
+  useHostLeases: () => [],
+}));
+vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
+  useRemoteSessionsPollReadiness: () => (hostId: string) =>
+    harness.readyHostIds.has(hostId),
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -123,6 +129,8 @@ beforeEach(() => {
   harness.readTask.mockClear();
   harness.tiers = new Map();
   harness.asked = false;
+  harness.directory = [];
+  harness.readyHostIds = new Set();
   harness.chatRecordRefsByKey = {};
   harness.chatRecordRefsRemovedAt = {};
   useTaskMoveDialogStore.getState().reset();
@@ -175,6 +183,43 @@ describe("useTaskMove", () => {
 });
 
 describe("useTaskMoveSurroundings", () => {
+  it("uses directory offline evidence, leaves unknown evidence indeterminate, and lets a ready session prove return", () => {
+    const move = baseMove({
+      chats: [{ chatId: "chat-1", sourceHostId: "host-a", state: "pending" }],
+    });
+    const source = remoteEntry("host-a", null);
+    const unavailable = {
+      ...source,
+      transportDialability: "not-dialable" as const,
+    };
+    harness.directory = [
+      {
+        ...unavailable,
+        remoteStatus: { ...source.remoteStatus, connectivity: "offline" },
+      },
+    ];
+    const view = renderHook(() =>
+      useTaskMoveSurroundings("task-1", move, null, true),
+    );
+    expect([...view.result.current.offlineHostIds]).toEqual(["host-a"]);
+    expect([...view.result.current.onlineHostIds]).toEqual([]);
+
+    harness.directory = [
+      {
+        ...unavailable,
+        remoteStatus: { ...source.remoteStatus, connectivity: "unknown" },
+      },
+    ];
+    view.rerender();
+    expect([...view.result.current.offlineHostIds]).toEqual([]);
+    expect([...view.result.current.onlineHostIds]).toEqual([]);
+
+    harness.readyHostIds = new Set(["host-a"]);
+    view.rerender();
+    expect([...view.result.current.onlineHostIds]).toEqual(["host-a"]);
+    expect([...view.result.current.offlineHostIds]).toEqual([]);
+  });
+
   it("holds only agents in a turn busy, not background work", () => {
     harness.tiers = new Map([
       ["chat-turn", "turn"],

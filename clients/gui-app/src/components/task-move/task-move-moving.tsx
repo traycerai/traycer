@@ -7,7 +7,15 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
-import { XIcon } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  Info,
+  Move,
+  TriangleAlert,
+  Undo2,
+  XIcon,
+} from "lucide-react";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   useContext,
@@ -27,6 +35,11 @@ import type {
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { DialogDescription } from "@/components/ui/dialog";
 import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -119,35 +132,268 @@ function WorkingDots(): ReactNode {
   );
 }
 
+function MoveProgressBar({
+  model,
+}: {
+  readonly model: TaskMoveMovingModel;
+}): ReactNode {
+  if (model.step === "unknown") return null;
+  // The bar marks the current step, not an estimate of time remaining.
+  const stages = { save: 1, copy: 2, handover: 3 };
+  const stage = model.step === "undo" ? undefined : stages[model.step];
+  return (
+    <div
+      role="progressbar"
+      aria-label="Move"
+      aria-valuetext={model.stepTitle}
+      aria-valuemin={1}
+      aria-valuemax={3}
+      aria-valuenow={stage}
+      className="h-1.5 overflow-hidden rounded-full bg-foreground/8"
+    >
+      <div
+        className={cn(
+          "h-full rounded-full bg-ring transition-[width] duration-500 motion-reduce:transition-none",
+          stage === 1 && (model.saved * 2 > model.total ? "w-5/12" : "w-1/5"),
+          stage === 2 && "w-2/3",
+          stage === 3 && "w-11/12",
+          stage === undefined && "w-1/8 motion-safe:animate-pulse",
+        )}
+      />
+    </div>
+  );
+}
+
+function ProgressSteps({
+  model,
+}: {
+  readonly model: TaskMoveMovingModel;
+}): ReactNode {
+  const steps = [
+    { id: "save", title: "Save the latest work" },
+    { id: "copy", title: "Copy the chats" },
+    { id: "handover", title: `Hand over to ${model.toName}` },
+  ];
+  const current = steps.findIndex((step) => step.id === model.step);
+  if (current < 0) return null;
+  return (
+    <ol className="divide-y rounded-lg border">
+      {steps.map((step, index) => (
+        <li
+          key={step.id}
+          aria-current={index === current ? "step" : undefined}
+          className={cn(
+            "flex min-h-10.5 items-center gap-2.5 px-3.5 py-1.5",
+            index > current && "text-muted-foreground",
+          )}
+        >
+          {index === current ? (
+            <AgentSpinningDots
+              className="size-5"
+              testId={undefined}
+              variant="ring"
+              tone="inherit"
+            />
+          ) : (
+            <span
+              aria-hidden
+              className={cn(
+                "grid size-5 shrink-0 place-items-center rounded-full",
+                index < current
+                  ? "bg-success/20 text-success-foreground"
+                  : "border",
+              )}
+            >
+              {index < current ? <Check className="size-3.5" /> : null}
+            </span>
+          )}
+          <span
+            className={cn("min-w-0 flex-1", index === current && "font-medium")}
+          >
+            {step.title}
+            {index < current ? <span className="sr-only">, done</span> : null}
+          </span>
+          {step.id === "save" && model.step === "save" ? (
+            <span
+              className="text-muted-foreground tabular-nums"
+              data-testid="task-move-moved-count"
+            >
+              {model.saved} of {model.total} saved
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+interface ChatProgressProps {
+  readonly taskId: string;
+  readonly stoppingChatId: string | null;
+  readonly onStop: TaskMoveMovingActions["onStop"];
+}
+
+function ChatProgressRow({
+  row,
+  taskId,
+  stoppingChatId,
+  onStop,
+}: ChatProgressProps & {
+  readonly row: TaskMoveMovingModel["rows"][number];
+}): ReactNode {
+  return (
+    <li className="flex min-h-10.5 flex-wrap items-center gap-x-2.5 gap-y-1 px-3.5 py-1">
+      <BotMascot
+        chatId={row.chatId}
+        appearance={row.appearance}
+        taskId={taskId}
+        size="xs"
+      />
+      <span className="min-w-0 flex-1 basis-16 font-medium">{row.title}</span>
+      <span
+        className="text-[0.8125rem] text-muted-foreground"
+        data-testid="task-move-agent-status"
+      >
+        {row.status}
+      </span>
+      {row.canStop ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={stoppingChatId !== null}
+          onClick={() => onStop(row.chatId)}
+        >
+          {stoppingChatId === row.chatId ? <WorkingDots /> : null}
+          Stop answer
+        </Button>
+      ) : null}
+    </li>
+  );
+}
+
+function ChatProgress({
+  model,
+  ...props
+}: ChatProgressProps & {
+  readonly model: TaskMoveMovingModel;
+}): ReactNode {
+  const live = model.rows.filter((row) => !row.savedCopy);
+  const copies = model.rows.filter((row) => row.savedCopy);
+  const primary = [];
+  const more = [];
+  for (const [index, row] of live.entries()) {
+    if (live.length <= 3 || index < 2 || row.canStop) primary.push(row);
+    else more.push(row);
+  }
+  if (model.rows.length === 0) return null;
+  function list(
+    rows: TaskMoveMovingModel["rows"],
+    summary: string | null,
+    source: string | null,
+  ): ReactNode {
+    if (rows.length === 0) return null;
+    const items = (
+      <ul className="divide-y">
+        {rows.map((row) => (
+          <ChatProgressRow key={row.chatId} row={row} {...props} />
+        ))}
+      </ul>
+    );
+    if (summary === null) return items;
+    return (
+      <Collapsible>
+        <CollapsibleTrigger className="group flex min-h-10.5 w-full items-center">
+          <span className="flex w-full items-center justify-between gap-2 px-3.5 py-1.5">
+            {summary}
+            {source ? (
+              <span className="ml-auto text-[0.8125rem] text-muted-foreground">
+                from {source}
+              </span>
+            ) : null}
+            <ChevronRight
+              aria-hidden
+              className="size-4 shrink-0 text-muted-foreground group-data-[state=open]:rotate-90"
+            />
+          </span>
+        </CollapsibleTrigger>
+        <CollapsibleContent>{items}</CollapsibleContent>
+      </Collapsible>
+    );
+  }
+  return (
+    <div className="divide-y rounded-lg border">
+      {list(primary, null, null)}
+      {list(more, `and ${more.length} more`, null)}
+      {list(
+        copies,
+        copies.length > 2 ? `${copies.length} saved copies` : null,
+        model.copySource,
+      )}
+    </div>
+  );
+}
+
+function UndoSummary({
+  model,
+}: {
+  readonly model: TaskMoveMovingModel;
+}): ReactNode {
+  if (!model.sourceOwner && !model.sourceComputers) return null;
+  return (
+    <dl className="divide-y rounded-lg border">
+      {model.sourceOwner ? (
+        <div className="grid grid-cols-[minmax(0,9rem)_1fr] gap-2 px-3.5 py-2">
+          <dt className="text-muted-foreground">Owns and pays</dt>
+          <dd className="font-medium">{model.sourceOwner}</dd>
+        </div>
+      ) : null}
+      {model.sourceComputers ? (
+        <div className="grid grid-cols-[minmax(0,9rem)_1fr] gap-2 px-3.5 py-2">
+          <dt className="text-muted-foreground">Bots run on</dt>
+          <dd className="font-medium">{model.sourceComputers}</dd>
+        </div>
+      ) : null}
+    </dl>
+  );
+}
+
 export function TaskMoveMovingView(props: {
   readonly taskTitle: string;
   readonly route: TaskMoveRoute;
   readonly taskId: string;
   readonly model: TaskMoveMovingModel;
+  readonly returned?: string | null;
   readonly slowLines: ReadonlyArray<string>;
   readonly cancelling: boolean;
   readonly stoppingChatId: string | null;
   readonly actions: TaskMoveMovingActions;
 }): ReactNode {
   const { model, actions } = props;
-  const percent =
-    model.total === 0 ? 0 : Math.round((100 * model.moved) / model.total);
+  const undoing = model.step === "undo";
+  const Icon = model.offline ? TriangleAlert : Move;
+  const StatusIcon = undoing ? Undo2 : Icon;
   return (
-    <TaskMoveSurfaceLayer onHide={model.undoing ? null : actions.onHide}>
+    <TaskMoveSurfaceLayer onHide={actions.onHide}>
       <TaskMoveFrame
-        title={`Move “${props.taskTitle}”`}
+        title={undoing ? "Cancelling the move" : `Moving “${props.taskTitle}”`}
         subtitle={<MoveRoute {...props.route} />}
         bodyTestId="task-move-moving"
         strip={
-          <MoveStrip>{model.finishing ? "Finishing the move" : null}</MoveStrip>
+          <MoveStrip>
+            <div className="flex items-start gap-2">
+              <Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <span>{model.note}</span>
+            </div>
+          </MoveStrip>
         }
         footer={
           <>
-            {model.canCancel || model.undoing ? (
+            {model.canCancel ? (
               <Button
                 type="button"
-                variant="muted"
-                disabled={model.undoing || props.cancelling}
+                variant="ghost"
+                disabled={props.cancelling}
                 onClick={actions.onCancel}
                 data-testid="task-move-cancel"
               >
@@ -155,91 +401,62 @@ export function TaskMoveMovingView(props: {
                 <span>Cancel move</span>
               </Button>
             ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              disabled={model.undoing}
-              onClick={actions.onHide}
-            >
+            <Button type="button" variant="outline" onClick={actions.onHide}>
               Hide
             </Button>
           </>
         }
       >
-        <DialogDescription
-          className="flex items-center gap-2"
-          role={model.undoing ? "status" : undefined}
-        >
-          {model.undoing ? <WorkingDots /> : null}
-          {model.description}
-        </DialogDescription>
-        <div className="flex flex-col gap-1.5">
-          <div
-            aria-hidden
-            className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/8"
-          >
-            <div
-              className="h-full rounded-full bg-primary transition-[width] duration-500 ease-out motion-reduce:transition-none"
-              style={{ width: `${String(percent)}%` }}
-            />
-          </div>
-          <p
-            className="text-ui-xs text-muted-foreground"
-            aria-live="polite"
-            data-testid="task-move-moved-count"
-          >
-            {model.moved} of {model.total} chats ready
-          </p>
-        </div>
-        <ul className="divide-y rounded-md border">
-          {model.rows.map((row) => (
-            <li key={row.chatId} className="flex items-center gap-3 px-3 py-2">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <BotMascot
-                  chatId={row.chatId}
-                  appearance={row.appearance}
-                  taskId={props.taskId}
-                  size="xs"
-                />
-                <p className="truncate font-medium">{row.title}</p>
-              </div>
-              <span
-                className={cn(
-                  "flex shrink-0 items-center gap-2 text-ui-xs",
-                  row.statusTone === "success"
-                    ? "text-success-foreground"
-                    : "text-muted-foreground",
-                )}
-              >
-                {row.working ? <WorkingDots /> : null}
-                <span data-testid="task-move-agent-status">{row.status}</span>
-                {row.canStop ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={props.stoppingChatId !== null}
-                    onClick={() => actions.onStop(row.chatId)}
-                  >
-                    {props.stoppingChatId === row.chatId ? (
-                      <WorkingDots />
-                    ) : null}
-                    Stop now
-                  </Button>
+        <div className="flex flex-col gap-4.5">
+          <div className="flex items-center gap-3.5 py-1">
+            <span
+              className={cn(
+                "grid size-11 shrink-0 place-items-center rounded-xl",
+                model.offline
+                  ? "bg-warning/20 text-warning-foreground"
+                  : "bg-foreground/8",
+              )}
+            >
+              <StatusIcon aria-hidden className="size-5.5" />
+            </span>
+            <div className="min-w-0">
+              <h3 className="text-[1.1875rem] leading-6.5 font-semibold text-balance">
+                {model.headline}
+              </h3>
+              <DialogDescription>{model.description}</DialogDescription>
+              <div role="status" aria-live="polite" aria-atomic="true">
+                <span className="sr-only">
+                  {model.stepTitle}
+                  {model.offline ? `. ${model.headline}` : null}
+                </span>
+                {props.returned ? (
+                  <span className="text-success-foreground">
+                    {" "}
+                    {props.returned}
+                  </span>
                 ) : null}
-              </span>
-            </li>
+              </div>
+            </div>
+          </div>
+          <MoveProgressBar model={model} />
+          <ProgressSteps model={model} />
+          {undoing ? <UndoSummary model={model} /> : null}
+          <ChatProgress
+            taskId={props.taskId}
+            model={model}
+            stoppingChatId={props.stoppingChatId}
+            onStop={actions.onStop}
+          />
+          {props.slowLines.map((line) => (
+            <p
+              key={line}
+              className="text-ui-sm text-muted-foreground"
+              data-testid="task-move-slow"
+            >
+              {line}
+            </p>
           ))}
-        </ul>
-        {props.slowLines.map((line) => (
-          <p
-            key={line}
-            className="text-ui-sm text-muted-foreground"
-            data-testid="task-move-slow"
-          >
-            {line}
-          </p>
-        ))}
+        </div>
       </TaskMoveFrame>
     </TaskMoveSurfaceLayer>
   );
@@ -426,6 +643,52 @@ export function TaskMoveObserver(props: {
   return null;
 }
 
+/** An inconclusive directory read is not evidence that a computer came back. */
+function useReturnedComputer(
+  moveId: string | null,
+  model: TaskMoveMovingModel | null,
+  online: ReadonlySet<string>,
+): string | null {
+  const [tracked, setTracked] = useState<{
+    moveId: string | null;
+    offline: ReadonlyMap<string, string>;
+    message: string | null;
+  }>({ moveId: null, offline: new Map(), message: null });
+  const offline = new Map(moveId === tracked.moveId ? tracked.offline : []);
+  const back: string[] = [];
+  for (const [id, label] of offline) {
+    if (!online.has(id)) continue;
+    offline.delete(id);
+    back.push(`${label} is back.`);
+  }
+  if (moveId !== null && model) {
+    for (const [id, label] of model.waitingFor) {
+      if (!online.has(id)) offline.set(id, label);
+    }
+  }
+  if (
+    moveId !== tracked.moveId ||
+    back.length > 0 ||
+    offline.size !== tracked.offline.size
+  ) {
+    setTracked({
+      moveId,
+      offline,
+      message: back.length > 0 ? back.join(" ") : null,
+    });
+  }
+  const { message } = tracked;
+  useEffect(() => {
+    if (message === null) return;
+    const timeout = window.setTimeout(
+      () => setTracked((current) => ({ ...current, message: null })),
+      6000,
+    );
+    return () => window.clearTimeout(timeout);
+  }, [message]);
+  return message;
+}
+
 /**
  * Active-tab progress dialog surface only. Non-visual freeze/completion/tab-swap
  * watching lives in `TaskMoveControllerHost` so evicting this surface never
@@ -448,6 +711,11 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
     move !== null && frozen
       ? buildTaskMoveMovingModel(move, surroundings)
       : null;
+  const returned = useReturnedComputer(
+    move?.state === "preparing" ? moveKey : null,
+    movingModel,
+    surroundings.onlineHostIds,
+  );
   const showSurface = useDebouncedSurfaceVisible(
     move?.moveId ?? null,
     movingModel !== null && !hidden,
@@ -455,6 +723,7 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   if (move === null || movingModel === null || !showSurface) return null;
   return (
     <TaskMoveActiveSurface
+      returned={returned}
       epicId={epicId}
       move={move}
       movingModel={movingModel}
@@ -471,6 +740,7 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
 }
 
 function TaskMoveActiveSurface(props: {
+  readonly returned: string | null;
   readonly epicId: string;
   readonly move: TaskMove;
   readonly movingModel: TaskMoveMovingModel;
@@ -486,6 +756,7 @@ function TaskMoveActiveSurface(props: {
       route={props.route}
       taskId={props.epicId}
       model={props.movingModel}
+      returned={props.returned}
       slowLines={taskMoveSlowLines(props.move, props.surroundings, slow)}
       cancelling={moving.cancelling}
       stoppingChatId={moving.stoppingChatId}
@@ -590,8 +861,10 @@ function useMovingActions(
       }
     },
     onStop: (chatId) => {
-      const hostId = surroundings.agentHosts.get(chatId);
-      if (hostId === undefined || stop.isPending) return;
+      const hostId = move?.chats.find(
+        (chat) => chat.chatId === chatId,
+      )?.sourceHostId;
+      if (!hostId || stop.isPending) return;
       stop.mutate({ hostId, epicId, agentId: chatId, cascade: false });
     },
   };
@@ -660,16 +933,14 @@ export function TaskMoveHiddenBarView(props: {
   return (
     <div
       role="status"
-      className="flex shrink-0 items-center gap-2 border-b bg-background py-1.5 pr-2 pl-4"
+      className="mx-2 my-1 flex shrink-0 items-center gap-2 rounded-lg border bg-foreground/3 py-1.5 pr-2 pl-4"
       data-testid="task-move-hidden-bar"
     >
-      <p className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
-        {props.line}
-      </p>
+      <p className="min-w-0 flex-1 wrap-anywhere">{props.line}</p>
       <Button
         ref={showRef}
         type="button"
-        variant="ghost"
+        variant="outline"
         size="sm"
         onClick={props.onShow}
       >
