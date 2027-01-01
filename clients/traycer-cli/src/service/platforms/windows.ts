@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
 import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
@@ -34,6 +35,7 @@ import {
   atServiceSpawnEdge,
   atServiceSpawnEdgeReporting,
   publishWindowsSuccessorSpawnGrant,
+  recordWindowsRestartTimeout,
   refusedSpawnEdgeError,
   type RefusedSpawnEdgeReport,
   withdrawServiceSpawnEdge,
@@ -2880,32 +2882,38 @@ async function runTaskAndVerifyStart(
   );
   const verifyTimeoutMs = startEvidenceDeps.verifyTimeoutMs;
   const deadline = Date.now() + verifyTimeoutMs;
+  let lastRunResult: string | null;
   try {
-    while (Date.now() < deadline) {
+    for (;;) {
       if ((await evidenceReader.collect(label.environment)) !== null) return;
-      await startEvidenceDeps.sleep(startEvidenceDeps.verifyPollMs);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await startEvidenceDeps.sleep(
+        Math.min(startEvidenceDeps.verifyPollMs, remaining),
+      );
     }
+    // The diagnostic query can itself take seconds. Keep the original
+    // baseline and check for progress once more before declaring a timeout.
+    lastRunResult = await readTaskLastRunResult(taskName, run);
+    if ((await evidenceReader.collect(label.environment)) !== null) return;
   } catch (cause) {
     throw markRegistrationCommitted(cause);
   }
-  const lastRunResult = await readTaskLastRunResult(taskName, run);
-  throw cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      lastRunResult === null
-        ? `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms`
-        : `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms (Last Run Result: ${lastRunResult})`,
-    details: {
-      task: taskName,
-      lastRunResult,
-      verifyTimeoutMs,
-      // Same post-registration classification as the `/Run` failure above:
-      // the task exists and the scheduler accepted the run; only the spawn
-      // evidence is missing.
-      registrationCommitted: true,
-    },
-    exitCode: 1,
-  });
+  const timeout = new WindowsStartEvidenceTimeout(
+    taskName,
+    lastRunResult,
+    verifyTimeoutMs,
+  );
+  // Only the restart facade has no registration or recovery work remaining
+  // after this call. A positive acknowledgement can complete that spawn.
+  if (
+    stopped !== undefined &&
+    demandTask.kind === "caller" &&
+    demandTask.xml !== null &&
+    taskXmlEnabledState(demandTask.xml).kind === "enabled"
+  )
+    recordWindowsRestartTimeout(timeout);
+  throw timeout;
 }
 
 async function demandWindowsTaskStart(

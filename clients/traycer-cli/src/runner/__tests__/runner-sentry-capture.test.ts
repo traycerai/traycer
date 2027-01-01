@@ -528,6 +528,37 @@ describe("runner Sentry capture", () => {
     );
   });
 
+  it.each([
+    ["267009", "running"],
+    ["0", "zero"],
+    ["-2147020576", "refused"],
+    ["0x800710E0", "refused"],
+    [null, "unavailable"],
+    ["private command --argument", "other"],
+  ] as const)(
+    "reports only fixed Windows start fields for %s",
+    async (lastResult, kind) => {
+      const { WindowsStartEvidenceTimeout } =
+        await import("../../service/windows-start-evidence");
+      const err = new WindowsStartEvidenceTimeout(
+        "private task",
+        lastResult,
+        15_000,
+      );
+      await runThrowing(err);
+      expect(sentryMocks.captureException).toHaveBeenCalledWith(err, {
+        extra: { repeatsSinceLastReport: 0 },
+        tags: {
+          windows_start_result: kind,
+          windows_start_evidence: "none",
+          windows_start_grant: "absent",
+          windows_start_retry: "none",
+          windows_start_readiness: "unchecked",
+        },
+      });
+    },
+  );
+
   it("tags a host-start acknowledgement timeout with its closed-set evidence", async () => {
     const { SpawnAcknowledgementTimeoutError } =
       await import("@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error");

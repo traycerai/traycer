@@ -87,7 +87,10 @@ import {
   relaunchHostAfterRestartWithAttempt,
   startHostServiceWithAttempt,
 } from "../update-mutation";
-import { atServiceSpawnEdge } from "../../service/spawn-edge";
+import {
+  recordWindowsRestartTimeout,
+  atServiceSpawnEdge,
+} from "../../service/spawn-edge";
 import { HOST_START_ADOPTION_ACK_WAIT_MS } from "../../service/spawn-edge-bounds";
 import { hostHomeDir, hostPidMetadataPath } from "../../store/paths";
 import { readProcessStartIdentity } from "../../store/process-identity";
@@ -96,7 +99,8 @@ import {
   type SupervisorRunState,
 } from "../lifecycle-files";
 import { readHostPidMetadataEvidence } from "../pid-metadata";
-import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { CLI_ERROR_CODES } from "../../runner/errors";
+import { WindowsStartEvidenceTimeout } from "../../service/windows-start-evidence";
 import type { ServiceLabel, RestartStop } from "../../service";
 import type { LifecycleRecordRead } from "../lifecycle-files";
 
@@ -297,13 +301,7 @@ function fakeManagedController(): FakeControllerHandle {
  * the still-parking supervisor's active service, so no spawn evidence ever
  * appears inside its 15s poll, and it throws this instead of returning. */
 function windowsSpawnEvidenceTimeout() {
-  return cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      "schtasks /Run for ai.traycer.host accepted the request but no host spawn evidence appeared within 15000ms",
-    details: { task: "ai.traycer.host", registrationCommitted: true },
-    exitCode: 1,
-  });
+  return new WindowsStartEvidenceTimeout("ai.traycer.host", "267009", 15_000);
 }
 
 /**
@@ -671,7 +669,7 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(grants.count).toBe(1);
   });
 
-  it("control (h): an acknowledged Windows spawn still reports SERVICE_CONTROL_FAILED, and is never retried", async () => {
+  it("a Windows start outside the restart scope preserves a committed failure despite an acknowledgement", async () => {
     await runParkingSupervisor();
     const { controller, calls } =
       fakeWindowsAcknowledgedButReportedLostController();
@@ -799,6 +797,53 @@ async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
 }
 
 describe("the restart/update relaunch leg", () => {
+  it("accepts the current supervisor's nonce after the Windows restart poll expires", async () => {
+    await runParkingSupervisor();
+    const { controller, calls, grants, service } = fakeManagedRelauncher();
+    service.active = false;
+    const launch = controller.relaunchAfterRestart;
+    controller.relaunchAfterRestart = async (label, stop) => {
+      await launch(label, stop);
+      const timeout = windowsSpawnEvidenceTimeout();
+      recordWindowsRestartTimeout(timeout);
+      throw timeout;
+    };
+    await expect(runRelauncher(controller, STOPPED)).resolves.toEqual({
+      kind: "started",
+    });
+    expect(calls.relaunch).toBe(1);
+    expect(grants.count).toBe(1);
+  });
+
+  it.each(["unknown", "stopped"])(
+    "keeps the final Windows failure after a %s observation",
+    async (state) => {
+      await runParkingSupervisor();
+      incumbent.hostServing = false;
+      const { controller, calls } = fakeManagedRelauncher();
+      if (state === "unknown")
+        controller.relaunchRegistration = async () => ({ kind: "none" });
+      const launch = controller.relaunchAfterRestart;
+      controller.relaunchAfterRestart = async (label, stop) => {
+        await launch(label, stop);
+        const timeout = windowsSpawnEvidenceTimeout();
+        recordWindowsRestartTimeout(timeout);
+        throw timeout;
+      };
+      const failure = await runRelauncher(controller, STOPPED).catch(
+        (error: unknown) => error,
+      );
+      if (!(failure instanceof WindowsStartEvidenceTimeout))
+        throw new Error("expected a Windows timeout");
+      expect(calls.relaunch).toBe(state === "unknown" ? 1 : 2);
+      expect(failure.sentryTags()).toMatchObject({
+        windows_start_grant: "timed-out",
+        windows_start_retry: state === "unknown" ? "withheld" : "retried",
+        windows_start_readiness: state === "unknown" ? "unknown" : "unchecked",
+      });
+    },
+  );
+
   it("(r1) an unacknowledged relaunch whose service is positively stopped is relaunched once more with a fresh proof", async () => {
     await runParkingSupervisor();
     const { controller, calls, grants, service, noOpDecided } =
