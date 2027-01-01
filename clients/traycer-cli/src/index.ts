@@ -3193,7 +3193,7 @@ function registerTaskCommands(program: Command): void {
       )
       .option(
         "--profile <ambient|id>",
-        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'.",
+        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'. Omit to use Personal, or the team on a team's computer.",
       )
       .option(
         "--idempotency-key <key>",
@@ -3351,11 +3351,11 @@ function registerAgentCommands(program: Command): void {
     : "";
   const harnessHelp = `Harness id: ${AGENT_FACING_HARNESS_ID_LIST}`;
   const profileHelp =
-    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'. Omit to use the same one as the agent that creates it.";
   // Rate-limit reads and configuration resolve no last-used fallback - they
   // act on the one profile the caller names - so `--profile` is required there.
   const profileRequiredHelp =
-    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'.";
   // Fork inherits the source profile, so it cannot reuse create's
   // ambient-default wording.
   const forkProfileHelp =

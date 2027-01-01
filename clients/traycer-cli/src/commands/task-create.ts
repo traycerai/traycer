@@ -1,3 +1,4 @@
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -8,6 +9,10 @@ import {
   isEpicCreateIntentChatCommitted,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import {
+  accountForTraycerProfileId,
+  traycerProfileIdForAccount,
+} from "@traycer/protocol/host/traycer-account-profile";
 import {
   AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
   type HostRpcRegistry,
@@ -23,6 +28,7 @@ import {
   HostTransportFailureError,
   mayHaveReachedHost,
   type RequestOfMethod,
+  type RequiredHostMethodVersion,
 } from "../../../shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "../../../shared/host-transport/retrying-messenger";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
@@ -121,6 +127,12 @@ export interface TaskCreateOptions {
 const LOCAL_FIRST_CREATE_FLOOR = {
   method: "epic.create",
   version: { major: 1, minor: 1 },
+} as const;
+
+/** A host from this on reads from a Traycer chat which account pays for it. */
+const TRAYCER_ACCOUNTS_FLOOR = {
+  method: "providers.list",
+  version: { major: 10, minor: 26 },
 } as const;
 
 /**
@@ -771,6 +783,8 @@ async function withDefaultAccount(
   profileNamed: boolean,
   target: TaskPlacement,
 ): Promise<PendingSettings> {
+  if (settings.harnessId === "traycer")
+    return await withTraycerAccount(settings, profileNamed, target);
   if (profileNamed) return settings;
   const providerId = providerIdFromHarnessOrProviderName(settings.harnessId);
   if (providerId === null) return settings;
@@ -793,6 +807,53 @@ async function withDefaultAccount(
   return profileId === null ? settings : { ...settings, profileId };
 }
 
+/**
+ * A Traycer chat names who pays for it: Personal for `--profile ambient`, and
+ * with no `--profile` the account its first message is charged to. Left
+ * unnamed for a host that reads none, and where a team's computer answers for
+ * itself which team that is.
+ */
+async function withTraycerAccount(
+  settings: PendingSettings,
+  profileNamed: boolean,
+  target: TaskPlacement,
+): Promise<PendingSettings> {
+  if (settings.profileId !== null) return settings;
+  const scope = await target
+    .request(
+      "providers.list",
+      { native: null },
+      { ...PLAIN_DISPATCH, requiredHostMethodVersion: TRAYCER_ACCOUNTS_FLOOR },
+    )
+    .then(
+      (response) => response.traycerProfileScope,
+      () => undefined,
+    );
+  if (scope === undefined) return settings;
+  if (profileNamed)
+    return {
+      ...settings,
+      profileId: traycerProfileIdForAccount({ type: "PERSONAL" }),
+    };
+  const account = targetAccount(target);
+  return scope === "owner-team" && account.type === "PERSONAL"
+    ? settings
+    : { ...settings, profileId: traycerProfileIdForAccount(account) };
+}
+
+function targetAccount(target: TaskPlacement): AccountContext {
+  return target.teamId === null
+    ? { type: "PERSONAL" }
+    : { type: "TEAM", teamId: target.teamId };
+}
+
+/** The account a Traycer chat's settings name; `null` when they name none. */
+function namedTraycerAccount(settings: PendingSettings): AccountContext | null {
+  return settings.harnessId === "traycer" && settings.profileId !== null
+    ? accountForTraycerProfileId(settings.profileId)
+    : null;
+}
+
 async function resolveTaskSettings(
   input: TaskCreateInput,
   profileNamed: boolean,
@@ -810,7 +871,11 @@ async function resolveTaskSettings(
       epicId: null,
       senderAgentId: null,
       harnessId: settings.harnessId,
-      profileId: settings.profileId ?? undefined,
+      // Every Traycer account lists the same models.
+      profileId:
+        namedTraycerAccount(settings) === null
+          ? (settings.profileId ?? undefined)
+          : undefined,
       defaultModelFor: { workingDirectory: input.workspaces[0] ?? null },
     },
     {
@@ -828,6 +893,17 @@ async function resolveTaskSettings(
   return { ...settings, model: selected.defaultModel };
 }
 
+/** A host that reads who pays from a chat meets the other two as well. */
+function createFloor(
+  target: TaskPlacement,
+  named: AccountContext | null,
+): RequiredHostMethodVersion {
+  if (named !== null) return TRAYCER_ACCOUNTS_FLOOR;
+  return target.teamId === null
+    ? LOCAL_FIRST_CREATE_FLOOR
+    : { method: "epic.create", version: { major: 1, minor: 3 } };
+}
+
 async function sendCreate(
   input: TaskCreateInput,
   settings: RequestSettings,
@@ -836,6 +912,7 @@ async function sendCreate(
   target: TaskPlacement,
 ): Promise<CreateOutcome> {
   const now = Date.now();
+  const named = namedTraycerAccount(settings);
   const request: EpicCreateRequest = {
     epic: {
       id: ids.taskId,
@@ -867,10 +944,7 @@ async function sendCreate(
         content: plainTextPromptContent(input.message),
         sender: { type: "user", userId: caller.userId },
         settings,
-        accountContext:
-          target.teamId === null
-            ? { type: "PERSONAL" }
-            : { type: "TEAM", teamId: target.teamId },
+        accountContext: named ?? targetAccount(target),
         sentFromHostId: target.sentFromHostId,
       },
     },
@@ -879,10 +953,7 @@ async function sendCreate(
   };
   const dispatch: HostRpcDispatch = {
     responseTimeoutMs: null,
-    requiredHostMethodVersion:
-      target.teamId === null
-        ? LOCAL_FIRST_CREATE_FLOOR
-        : { method: "epic.create", version: { major: 1, minor: 3 } },
+    requiredHostMethodVersion: createFloor(target, named),
     signal: null,
     // One transport attempt. A retry after a send whose answer was lost can
     // come back as the typed refusal, which is DATA, and data carries no
