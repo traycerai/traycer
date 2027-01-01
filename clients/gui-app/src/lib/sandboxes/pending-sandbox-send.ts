@@ -356,6 +356,8 @@ export interface PendingSandboxSendInput {
   readonly stageCurrent?: () => boolean;
   readonly unwindCurrent?: () => boolean;
   readonly recoveryCurrent?: () => boolean;
+  /** Whether the sending composer itself says when main may still hold the message. */
+  readonly reportsRecovery?: () => boolean;
   /** A synchronous, callback-free check of the captured source and write lifetime. */
   readonly landingSourceCurrent?: () => boolean;
   readonly capturePreConsumeUnwind?: (
@@ -672,6 +674,9 @@ function releaseGuardedHand(context: HandContext, notify: boolean): boolean {
       // A composer whose stage did not come back cannot say so.
       if (
         notify &&
+        // A composer that reports this itself shows that main may still hold
+        // the message. The toast's retry would contradict it.
+        context.input.reportsRecovery?.() !== true &&
         readStagedSandbox(context.input.fromSurfaceKey) !== context.stage
       )
         notifyHandFailure(context.input.request.kind);
@@ -725,7 +730,8 @@ function abandonHand(context: HandContext, notify: boolean): null {
   }
   forgetPendingSandboxSendHanded(context.id);
   context.ownership.release();
-  if (notify && !context.guarded) notifyHandFailure(context.input.request.kind);
+  if (notify && !context.guarded && context.input.reportsRecovery?.() !== true)
+    notifyHandFailure(context.input.request.kind);
   return null;
 }
 
