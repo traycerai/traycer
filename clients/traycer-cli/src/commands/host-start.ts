@@ -4628,9 +4628,13 @@ async function persistChildExit(input: {
 /** The closed-set stderr evidence of a capture, for the crash event's tags. */
 function stderrEvidence(
   capture: StderrCaptureBuffer,
-): Pick<HostCrashTelemetry, "hostLastLine" | "errorClass" | "errorCode"> {
+): Pick<
+  HostCrashTelemetry,
+  "hostLastLine" | "errorClass" | "errorCode" | "runtimeFailure"
+> {
   return {
     hostLastLine: capture.lastHostLine(),
+    runtimeFailure: capture.runtimeFailure(),
     errorClass: capture.uncaughtErrorClass(),
     errorCode: capture.uncaughtErrorCode(),
   };
