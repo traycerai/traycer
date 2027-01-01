@@ -5,6 +5,7 @@ import {
 } from "@/components/layout/host-readiness-controller-context";
 import { Button } from "@/components/ui/button";
 import { useRunnerHostRemovalStateQuery } from "@/hooks/runner/use-runner-host-removal-state-query";
+import { finishRemovingTraycer } from "@/lib/host/host-lifecycle-copy";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -155,17 +156,17 @@ export function UnresolvedEnvironmentPage(): ReactNode {
       </HostReadFailure>
     );
   }
-  const waiting =
-    scope.host === null && scope.listsFailed ? (
-      <HostScopeGate scope={scope} skeleton={null}>
-        {null}
-      </HostScopeGate>
-    ) : (
-      <SettingsPageLoading testId="environment-source-loading" />
-    );
+  const listFailed = scope.host === null && scope.listsFailed;
+  const waiting = listFailed ? (
+    <HostScopeGate scope={scope} skeleton={null}>
+      {null}
+    </HostScopeGate>
+  ) : (
+    <SettingsPageLoading testId="environment-source-loading" />
+  );
   if (!isOwnComputer || host.localHostState !== "unavailable") return waiting;
   return (
-    <OwnComputerWait host={host} hostId={hostId}>
+    <OwnComputerWait host={host} hostId={hostId} listFailed={listFailed}>
       {waiting}
     </OwnComputerWait>
   );
@@ -175,6 +176,7 @@ function OwnComputerWait(props: {
   readonly host: DefaultHostReadinessPresentation;
   readonly hostId: string | null;
   readonly children: ReactNode;
+  readonly listFailed: boolean;
 }): ReactNode {
   const { host, hostId } = props;
   const runner = useRunnerHost();
@@ -193,7 +195,7 @@ function OwnComputerWait(props: {
 
   const action = recoveryAction(host, removal.isLoading);
   if (action === null) return props.children;
-  return (
+  const card = (
     <HostScopeNotice
       tone="idle"
       title={
@@ -216,6 +218,13 @@ function OwnComputerWait(props: {
       }
     />
   );
+  if (!props.listFailed) return card;
+  return (
+    <div className="flex flex-col gap-3">
+      {props.children}
+      {card}
+    </div>
+  );
 }
 
 function recoveryAction(
@@ -224,7 +233,8 @@ function recoveryAction(
 ) {
   if (host.provisioning)
     return { label: HOST_PROGRESS_IDLE_HEADING, detail: null };
-  if (host.removed) return { label: "Reinstall Traycer", detail: null };
+  if (host.removed)
+    return { label: "Reinstall Traycer", detail: finishRemovingTraycer() };
   const failure = host.ensureFailure ?? host.provisioningError;
   if (failure !== null) return { label: "Try again", detail: failure.message };
   if (host.stage === "loading" || checkingRemoval) return null;

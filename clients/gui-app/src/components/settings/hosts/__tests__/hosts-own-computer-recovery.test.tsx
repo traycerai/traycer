@@ -30,6 +30,7 @@ import { HostReadinessControllerProvider } from "@/components/layout/host-readin
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { teamHostBoundary } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
+import { hostOptionsFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import {
   buildOverviewManagement,
@@ -52,6 +53,7 @@ import {
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import { HostCompatibilityProvider } from "@/lib/host";
+import { finishRemovingTraycer } from "@/lib/host/host-lifecycle-copy";
 import { answersShown } from "@/lib/query/answers-shown";
 
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
@@ -214,18 +216,21 @@ async function mountRecovery(input: {
   function show(open: boolean) {
     view.rerender(tree(open));
   }
+  function reportRunning() {
+    removedByUser = false;
+    publish({
+      hostId: WINDOW_HOST_ID,
+      websocketUrl: "ws://127.0.0.1:4917/rpc",
+      version: "99.0.0",
+      pid: 1,
+      systemHostName: MAC_NAME,
+      displayName: MAC_NAME,
+      availability: "available",
+    });
+  }
   async function start() {
     await act(async () => {
-      removedByUser = false;
-      publish({
-        hostId: WINDOW_HOST_ID,
-        websocketUrl: "ws://127.0.0.1:4917/rpc",
-        version: "99.0.0",
-        pid: 1,
-        systemHostName: MAC_NAME,
-        displayName: MAC_NAME,
-        availability: "available",
-      });
+      reportRunning();
       world.directory = world.directory.map((entry) =>
         entry.hostId === WINDOW_HOST_ID ? mockLocalHostEntry : entry,
       );
@@ -245,6 +250,7 @@ async function mountRecovery(input: {
   }
   return {
     show,
+    reportRunning,
     start,
     stop,
     gate,
@@ -282,8 +288,8 @@ describe("Settings waiting for this computer's first environment status", () => 
     expect(page.authority.snapshot().servingPeer?.kind).toBe("computer");
     expect(page.status).not.toHaveBeenCalled();
     expect(page.convergeReady).not.toHaveBeenCalled();
+    expect(screen.getByText(finishRemovingTraycer())).toBeTruthy();
     fireEvent.click(reinstall());
-    expect(busyButton().disabled).toBe(true);
     page.clear.resolve();
     await waitFor(
       () => expect(page.convergeReady).toHaveBeenCalledExactlyOnceWith(false),
@@ -375,6 +381,85 @@ describe("Settings waiting for this computer's first environment status", () => 
     expectUnresolvedOwnDefault();
   });
 
+  it.each(["removed", "stopped"] as const)(
+    "keeps the empty list retry above recovery when Traycer is %s",
+    async (state) => {
+      vi.useFakeTimers();
+      const page = await mountRecovery({
+        state,
+        section: "providers",
+        status: "local",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LOCAL_HOST_SLOW_START_THRESHOLD_MS);
+      });
+      vi.useRealTimers();
+      const retryLists = vi.fn();
+      world.directory = [];
+      world.registry = [];
+      world.options = hostOptionsFixture({
+        hosts: [],
+        listsFailed: true,
+        retryLists,
+      });
+      page.show(true);
+      const action = state === "removed" ? reinstall() : startButton();
+      expect(action.disabled).toBe(false);
+      const notice = screen.getByText("Couldn't load your hosts");
+      expect(
+        notice.compareDocumentPosition(action) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(retryLists).toHaveBeenCalledOnce();
+      expect(page.convergeReady).not.toHaveBeenCalled();
+      expectUnresolvedOwnDefault();
+    },
+  );
+
+  it.each(["deferred", "rejected"] as const)(
+    "shows a %s Start until the host comes up another way, then waits afresh on the next stop",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const page = await mountRecovery({
+        state: "stopped",
+        section: "host",
+        status: "local",
+      });
+      const reason = "Traycer could not start while an update was in progress.";
+      page.convergeReady.mockImplementationOnce(async () => {
+        await page.converge.promise;
+        if (outcome === "rejected") throw new Error(reason);
+        return { kind: "deferred", message: reason };
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LOCAL_HOST_SLOW_START_THRESHOLD_MS);
+      });
+      vi.useRealTimers();
+      fireEvent.click(startButton());
+      await waitFor(() => expect(busyButton().disabled).toBe(true), FAST_WAIT);
+      page.converge.resolve();
+      await screen.findByText(reason, {}, FAST_WAIT);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      // The service returns and stops before a route opens. A failed
+      // status read would take precedence over the startup wait.
+      act(page.reportRunning);
+      expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
+      vi.useFakeTimers();
+      act(() => {
+        page.stop();
+        page.show(true);
+      });
+      expect(screen.queryByText(reason)).toBeNull();
+      expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LOCAL_HOST_SLOW_START_THRESHOLD_MS);
+      });
+      expect(startButton().disabled).toBe(false);
+      expect(screen.queryByText(reason)).toBeNull();
+    },
+  );
+
   it.each([false, true])(
     "keeps a failed Reinstall across leaving Settings (brief start %s)",
     async (brief) => {
@@ -404,11 +489,16 @@ describe("Settings waiting for this computer's first environment status", () => 
         FAST_WAIT,
       );
       if (brief) {
+        await waitFor(
+          () => expect(busyButton().disabled).toBe(true),
+          FAST_WAIT,
+        );
         await page.start();
         act(() => {
           page.stop();
           page.show(true);
         });
+        expect(busyButton().disabled).toBe(true);
         page.show(false);
       }
       page.converge.resolve();

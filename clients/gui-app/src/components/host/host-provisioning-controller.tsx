@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
@@ -237,7 +238,9 @@ export interface HostProvisioningLifecycle {
 function useHostProvisioning(args: {
   readonly enabled: boolean;
   readonly isReady: boolean;
+  readonly resetOnRecoveryRef: RefObject<(() => void) | null>;
 }): HostProvisioning {
+  const { resetOnRecoveryRef } = args;
   const runnerHost = useRunnerHost();
   const queryClient = useQueryClient();
   const convergeReady = useRunnerConvergeReady();
@@ -249,7 +252,6 @@ function useHostProvisioning(args: {
   const statusQuery = useRunnerHostControllerStatusQuery();
   const attemptedRef = useRef(false);
   const [inBusyKeepFlow, setInBusyKeepFlow] = useState(false);
-  const [clearingRemoval, setClearingRemoval] = useState(false);
   const [removed, setRemoved] = useState(false);
   const canProvision = args.enabled && runnerHost.hostManagement !== null;
   const hasManagement = runnerHost.hostManagement !== null;
@@ -360,17 +362,24 @@ function useHostProvisioning(args: {
               runnerQueryKeys.hostControllerStatus(management),
             )?.mutation?.startedAt ?? null);
       setFailedProgress(null);
+      resetOnRecoveryRef.current = null;
       reset();
       mutate(
         { force },
-        hostSetupAnalyticsCallbacks(
-          reason,
-          markBusyKeep,
-          captureFailedProgress,
-        ),
+        hostSetupAnalyticsCallbacks(reason, markBusyKeep, () => {
+          resetOnRecoveryRef.current = reset;
+          captureFailedProgress();
+        }),
       );
     },
-    [captureFailedProgress, markBusyKeep, mutate, queryClient, reset],
+    [
+      captureFailedProgress,
+      markBusyKeep,
+      mutate,
+      queryClient,
+      reset,
+      resetOnRecoveryRef,
+    ],
   );
 
   // Reinstall from the removed surface: clear the persisted removal sentinel
@@ -383,22 +392,17 @@ function useHostProvisioning(args: {
     // provisioning spinner immediately. Also mirror it into the removal-state
     // query cache - otherwise a `true` it fetched before this click would
     // still OR back in below and hold the surface on `removed`.
-    setClearingRemoval(true);
     setRemoved(false);
     queryClient.setQueryData(runnerQueryKeys.hostRemovalState(management), {
       removedByUser: false,
     });
     void management.clearRemoval().then(
-      () => {
-        run(false, "reinstall");
-        setClearingRemoval(false);
-      },
+      () => run(false, "reinstall"),
       (error: unknown) => {
         // The sentinel couldn't be cleared, so convergeReady would just
         // short-circuit back to the removed outcome. Restore the removed
         // surface instead of flashing a spinner through a wasted round-trip;
         // the user can retry Reinstall.
-        setClearingRemoval(false);
         setRemoved(true);
         queryClient.setQueryData(runnerQueryKeys.hostRemovalState(management), {
           removedByUser: true,
@@ -452,8 +456,7 @@ function useHostProvisioning(args: {
       // Removal reads stop once ready. Keep showing manual Retry and
       // forced update progress and errors while management is available,
       // even when the busy host is ready.
-      isProvisioning:
-        hasManagement && (clearingRemoval || convergeReady.isPending),
+      isProvisioning: hasManagement && convergeReady.isPending,
       error: hasManagement ? convergeReady.error : null,
       ensureFailure: hasManagement
         ? settledEnsureFailure(statusQuery.data, convergeReady.isPending)
@@ -470,7 +473,6 @@ function useHostProvisioning(args: {
       reinstall,
     }),
     [
-      clearingRemoval,
       convergeReady.error,
       convergeReady.isPending,
       statusQuery.data,
@@ -511,8 +513,16 @@ export function HostProvisioningController(props: {
   const advanceKey = laneProgressAdvanceKey(laneProgress);
   const laneStage = laneProgress?.stage ?? null;
   const installing = laneStage !== null && INSTALL_STAGES.has(laneStage);
-  const { state, stage } = useLocalHostStartupState(runnerHost, advanceKey);
+  // A snapshot can arrive after Retry starts but before its pending render.
+  // Only the mutation's failure callback arms reset for the next recovery.
+  const resetOnRecoveryRef = useRef<(() => void) | null>(null);
+  const { state, stage } = useLocalHostStartupState(
+    runnerHost,
+    advanceKey,
+    resetOnRecoveryRef,
+  );
   const provisioning = useHostProvisioning({
+    resetOnRecoveryRef,
     enabled: props.enabled && state?.kind === "unavailable",
     isReady: props.isReady,
   });
@@ -568,36 +578,38 @@ function useLocalHostStartupState(
    * state this hook produces, so reading the lane here would close that loop.
    */
   advanceKey: string | null,
+  resetOnRecoveryRef: RefObject<(() => void) | null>,
 ): LocalHostStartupState {
   const [state, setState] = useState<LocalHostState | null>(() =>
     readLocalHostState(runnerHost),
   );
   const [stage, setStage] = useState<LocalHostStartupStage>("loading");
-  const wasReadyRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
+    let previous: LocalHostState["kind"] | undefined;
     const subscription = runnerHost.onLocalHostChange((next) => {
       if (cancelled) {
         return;
       }
       const nextState = computeLocalHostState(next);
       setState(nextState);
-      if (nextState.kind === "ready") {
-        wasReadyRef.current = true;
-      } else if (wasReadyRef.current) {
+      if (previous === "unavailable" && nextState.kind === "ready") {
+        resetOnRecoveryRef.current?.();
+        resetOnRecoveryRef.current = null;
+      } else if (previous === "ready" && nextState.kind === "unavailable") {
         // Ready → not-ready transition: restart the staged wait so the
         // user sees "Starting local Traycer Host…" again before Retry reappears.
-        wasReadyRef.current = false;
         setStage("loading");
       }
+      previous = nextState.kind;
     });
 
     return () => {
       cancelled = true;
       subscription.dispose();
     };
-  }, [runnerHost]);
+  }, [runnerHost, resetOnRecoveryRef]);
 
   const isReady = state !== null && state.kind === "ready";
   // The last POSITION the lane was seen at, which is what the staged wait below

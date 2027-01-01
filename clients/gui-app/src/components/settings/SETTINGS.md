@@ -842,11 +842,16 @@ Environment page mounts its editors. The Hosts update notice takes precedence,
 then a failed status read shows the usual error and Retry.
 
 While that computer's host is unavailable, every waiting Environment page on
-desktop offers **Reinstall Traycer** if the person removed it, or **Start
-Traycer** once the startup wait expires. This card needs no host list. It
-shows the attempt in progress and keeps the failure reason and **Try again**
-across leaving and reopening Settings. Once the host runs, the page waits
-for its status as usual. Failed lists without a host use `HostScopeGate`.
+desktop offers **Start Traycer** once the startup wait expires. If the person
+removed Traycer, the card explains how to finish removing it and offers
+**Reinstall Traycer** instead. If clearing the removal fails, the app shows a
+toast and offers Reinstall again. When the host lists fail and there is no
+host row, the list notice and its retry stay above the card.
+
+The button is busy while the host starts. A failed start shows the reason and
+**Try again** even after leaving and reopening Settings. When the host comes
+up, the page waits for its status as usual. That transition clears an earlier
+start error, so another stop gets a fresh startup wait.
 An answered status determines the Local or Personal default.
 
 A window with no target or serving computer waits until

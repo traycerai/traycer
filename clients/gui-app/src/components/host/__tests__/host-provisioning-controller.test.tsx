@@ -503,13 +503,62 @@ describe("HostProvisioningController - retry/force gestures and the busy-keep la
     expect(convergeReady).toHaveBeenLastCalledWith(false);
     expect(readLifecycle()?.provisioning.hostBusy).toBe(true);
 
+    const message = "The forced update failed.";
+    convergeReady.mockResolvedValueOnce({
+      kind: "failed",
+      message,
+      errorCode: null,
+    });
     act(() => {
       readLifecycle()?.provisioning.force();
     });
     await waitFor(() => {
-      expect(convergeReady).toHaveBeenCalledTimes(4);
+      expect(readLifecycle()?.provisioning.error?.message).toBe(message);
     });
     expect(convergeReady).toHaveBeenLastCalledWith(true);
+    act(() => host.setLocalHost({ ...validSnapshot, availability: "busy" }));
+    expect(readLifecycle()?.localHostState).toBe("ready");
+    expect(readLifecycle()?.provisioning.hostBusy).toBe(true);
+    expect(readLifecycle()?.provisioning.error?.message).toBe(message);
+  });
+
+  it("keeps a new Retry attached when the local host returns before the pending render", async () => {
+    const retry = createDeferredConverge();
+    const converge = vi
+      .fn<IHostManagement["convergeReady"]>()
+      .mockResolvedValueOnce({
+        kind: "deferred",
+        message: "Wait for the update.",
+      })
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValue({
+        kind: "ok",
+        value: { running: true, version: validSnapshot.version },
+      });
+    const host = makeHost(null);
+    Object.assign(host, { hostManagement: makeHostManagement(converge) });
+    const { readLifecycle } = mountProvisioningLifecycle(host);
+    act(() => readLifecycle()?.provisioning.retry());
+    await waitFor(() =>
+      expect(readLifecycle()?.provisioning.error?.message).toBe(
+        "Wait for the update.",
+      ),
+    );
+    act(() => {
+      readLifecycle()?.provisioning.retry();
+      host.setLocalHost(validSnapshot);
+    });
+    expect(readLifecycle()?.provisioning.isProvisioning).toBe(true);
+    retry.resolve({
+      kind: "failed",
+      message: "The update failed.",
+      errorCode: null,
+    });
+    await waitFor(() =>
+      expect(readLifecycle()?.provisioning.error?.message).toBe(
+        "The update failed.",
+      ),
+    );
   });
 
   // Restoring the button alone looks like a missed click. Surface the error.
