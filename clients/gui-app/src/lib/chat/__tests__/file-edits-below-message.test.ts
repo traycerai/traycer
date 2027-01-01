@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type {
-  TurnCheckpointManifest,
-  TurnCheckpointManifestEntry,
-} from "@traycer/protocol/persistence/epic/checkpoint-manifests";
+import type { TurnCheckpointManifestEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import type {
   ChatEvent,
   Message,
@@ -19,6 +16,7 @@ import {
   applyWindowedSnapshot,
   emptyTranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import { checkpointEvent, entry, manifest } from "./checkpoint-event-fixtures";
 
 const CONTENT: JsonContent = {
   type: "doc",
@@ -37,59 +35,6 @@ function userMessage(messageId: string): Extract<Message, { role: "user" }> {
     },
     timestamp: 1000 + messageId.length,
     sessionAnchor: null,
-  };
-}
-
-function entry(
-  partial: Partial<TurnCheckpointManifestEntry>,
-): TurnCheckpointManifestEntry {
-  return {
-    filePath: "/repo/file.ts",
-    operation: "edit",
-    beforeHash: null,
-    afterHash: null,
-    undoable: true,
-    reason: null,
-    ...partial,
-  };
-}
-
-function manifest(
-  checkpointId: string,
-  entries: readonly TurnCheckpointManifestEntry[],
-): TurnCheckpointManifest {
-  return {
-    schemaVersion: 1,
-    checkpointId,
-    capturingUserId: "owner-1",
-    capturingHostId: "host-1",
-    allowedRoots: ["/repo"],
-    workingDirectory: "/repo",
-    capturedAt: 1,
-    entries: [...entries],
-  };
-}
-
-// The host stamps the triggering user message id onto the checkpoint event;
-// the scoping helpers key off it, so the fixture must mirror that.
-function checkpointEvent(
-  messageId: string,
-  data: TurnCheckpointManifest,
-): ChatEvent {
-  return {
-    eventId: `event:${data.checkpointId}`,
-    type: "checkpoint.captured",
-    timestamp: data.capturedAt,
-    clientActionId: null,
-    actor: null,
-    message: "Checkpoint captured.",
-    turnId: data.checkpointId,
-    messageId,
-    queueItemId: null,
-    approvalId: null,
-    blockId: null,
-    severity: "info",
-    metadata: { ...data },
   };
 }
 

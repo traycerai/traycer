@@ -68,6 +68,7 @@ import {
   beginMessageEdit,
   editIsSubmittable,
   keptAnnotationIds,
+  messageHasComments,
   withKeptCommentPictures,
   type EditedMessageComments,
 } from "@/lib/composer/edited-message-comments";
@@ -739,6 +740,11 @@ export function useChatMessageActions(
     readonly revision: number;
     readonly press: WritePress;
   } | null>(null);
+  /**
+   * The edit whose Send was last pressed beside the line that says it removes
+   * the message's comments. Every other press counts on keeping them.
+   */
+  const commentLossPressedRef = useRef<string | null>(null);
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
   const liveInlineEditRef = useRef<LiveInlineEdit | null>(null);
   // An agent's chat takes no person's edit: one open when the chat was
@@ -940,6 +946,9 @@ export function useChatMessageActions(
         sender,
         settings: editSettings,
         keptAnnotationIds: keptAnnotationIds(edit.comments, original),
+        commentsMustStay:
+          messageHasComments(original) &&
+          commentLossPressedRef.current !== edit.sessionId,
         revertFileChanges,
         revertArtifacts,
       });
@@ -1346,6 +1355,14 @@ export function useChatMessageActions(
     submitInlineEdit,
   ]);
 
+  const pressInlineEditSend = useCallback(() => {
+    commentLossPressedRef.current =
+      editCommentsSupported === false
+        ? (activeInlineEdit?.sessionId ?? null)
+        : null;
+    submitInlineEdit();
+  }, [activeInlineEdit, editCommentsSupported, submitInlineEdit]);
+
   const deleteMessageSuffix = useCallback(
     (messageId: string) => {
       // An older host does not refuse a cut holding another person's message,
@@ -1472,7 +1489,7 @@ export function useChatMessageActions(
           editCommentsSupported,
           onSnapshot: updateInlineEdit,
           onKeepComments: keepInlineEditComments,
-          onSubmit: submitInlineEdit,
+          onSubmit: pressInlineEditSend,
           onCancel: () => {
             if (pending) return;
             // A press on one of its comments goes with the edit.
@@ -1534,7 +1551,7 @@ export function useChatMessageActions(
       pendingActions,
       acceptedActions,
       chatActions,
-      submitInlineEdit,
+      pressInlineEditSend,
       updateInlineEdit,
     ],
   );

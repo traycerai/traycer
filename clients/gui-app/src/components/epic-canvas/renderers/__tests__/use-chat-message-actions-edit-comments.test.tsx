@@ -14,8 +14,8 @@ import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/brow
 import {
   commentRecord,
   docWith,
-  imageNode,
   paragraphOf,
+  pictureOf,
 } from "@/lib/composer/__tests__/edited-message-comment-fixtures";
 import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import type { PendingChatAction } from "@/stores/chats/chat-session-store";
@@ -37,8 +37,8 @@ function wrapper({ children }: { readonly children: ReactNode }): ReactNode {
 
 const ONE = commentRecord("one", "a".repeat(64));
 const TWO = commentRecord("two", "b".repeat(64));
-const PICTURE_ONE = imageNode("picture-one", "a".repeat(64));
-const PICTURE_TWO = imageNode("picture-two", "b".repeat(64));
+const PICTURE_ONE = pictureOf(ONE);
+const PICTURE_TWO = pictureOf(TWO);
 
 const AS_SENT = docWith(paragraphOf("hi"), PICTURE_ONE, PICTURE_TWO);
 const TEXT = docWith(paragraphOf("hi"));

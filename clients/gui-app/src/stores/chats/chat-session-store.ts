@@ -1762,6 +1762,11 @@ export interface EditUserMessageInput {
   readonly settings: ChatRunSettings;
   /** As the wire's own field reads it, `undefined` being its absence. */
   readonly keptAnnotationIds: readonly string[] | null | undefined;
+  /**
+   * The message has comments, and Send was pressed with no word that they go:
+   * a host that would drop them isn't sent the edit.
+   */
+  readonly commentsMustStay: boolean;
   readonly revertFileChanges: boolean;
   // When reverting, also revert the artifact changes in scope (the dialog's
   // checked-by-default "Also revert N artifacts" opt-out). Ignored when
@@ -21669,6 +21674,12 @@ function buildChatSessionStore(
         });
       },
       editUserMessage: (input) => {
+        if (
+          input.commentsMustStay &&
+          get().editCommentsProtocolSupported === false
+        ) {
+          return null;
+        }
         const clientActionId = uuidv4();
         const messageId = uuidv4();
         const stagedKey: WorktreeStagingKey = {

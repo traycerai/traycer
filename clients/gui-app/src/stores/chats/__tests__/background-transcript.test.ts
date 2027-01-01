@@ -171,6 +171,7 @@ function send(run: BackgroundRun, kind: Send) {
           ...draft,
           targetMessageId: "message-edited",
           keptAnnotationIds: null,
+          commentsMustStay: false,
           revertFileChanges: false,
           revertArtifacts: false,
         })

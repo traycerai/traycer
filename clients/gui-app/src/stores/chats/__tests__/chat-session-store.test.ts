@@ -75,6 +75,7 @@ import type { RestorableSetupInterruption } from "@traycer/protocol/persistence/
 import { selectRestorableSetupInterruption } from "@/stores/chats/chat-session-selectors";
 import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import {
+  readStagedWorktreeIntent,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
   type WorktreeStagingKey,
@@ -334,6 +335,8 @@ interface ProtocolChainHarness {
   readonly handle: ChatSessionStoreHandle;
   readonly chatStreamClient: ChatStreamClient;
   readonly session: ProtocolMockStreamSession;
+  readonly sent: Harness["sent"];
+  callbacks(): ChatStreamCallbacks;
 }
 
 class ProtocolMockStreamSession implements IStreamSession {
@@ -501,7 +504,11 @@ function createProtocolChainHarness(
   negotiatedVersion: SchemaVersion,
 ): ProtocolChainHarness {
   const mockWs = new ProtocolMockWsStreamClient(negotiatedVersion);
-  const created: { client: ChatStreamClient | null } = { client: null };
+  const created: {
+    client: ChatStreamClient | null;
+    callbacks: ChatStreamCallbacks | null;
+  } = { client: null, callbacks: null };
+  const sent: Harness["sent"] = [];
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: "host-a",
@@ -523,8 +530,11 @@ function createProtocolChainHarness(
         callbacks: nextCallbacks,
       });
       created.client = client;
+      created.callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
+          if ("clientActionId" in frame || frame.kind === "ping")
+            sent.push(frame);
           client.sendAction(frame);
         },
         sameTurnSteeringProtocolSupported: () =>
@@ -540,6 +550,8 @@ function createProtocolChainHarness(
         heldRecordsLine: () => null,
         interviewSettlementActionsProtocolSupported: () =>
           client.interviewSettlementActionsProtocolSupported(),
+        editCommentsProtocolSupported: () =>
+          client.editCommentsProtocolSupported(),
         close: () => {
           client.close();
         },
@@ -553,6 +565,11 @@ function createProtocolChainHarness(
     handle,
     chatStreamClient: created.client,
     session: mockWs.session,
+    sent,
+    callbacks: () => {
+      if (created.callbacks === null) throw new Error("Expected callbacks");
+      return created.callbacks;
+    },
   };
 }
 
@@ -3168,6 +3185,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -3250,6 +3268,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -3341,6 +3360,7 @@ describe("createChatSessionStore", () => {
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         keptAnnotationIds: undefined,
+        commentsMustStay: false,
         revertFileChanges: false,
         revertArtifacts: false,
       }),
@@ -3467,6 +3487,7 @@ describe("createChatSessionStore", () => {
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         keptAnnotationIds: undefined,
+        commentsMustStay: false,
         revertFileChanges: false,
         revertArtifacts: false,
       }),
@@ -5269,6 +5290,7 @@ describe("createChatSessionStore", () => {
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         keptAnnotationIds: undefined,
+        commentsMustStay: false,
         revertFileChanges: false,
         revertArtifacts: false,
       }),
@@ -5688,6 +5710,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -5753,6 +5776,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -5822,6 +5846,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -5979,6 +6004,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: false,
     });
@@ -8585,6 +8611,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: true,
     });
@@ -8637,6 +8664,7 @@ describe("createChatSessionStore", () => {
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         keptAnnotationIds,
+        commentsMustStay: false,
         revertFileChanges: false,
         revertArtifacts: true,
       });
@@ -8649,6 +8677,55 @@ describe("createChatSessionStore", () => {
         keptAnnotationIds !== undefined,
       );
       expect(frame.keptAnnotationIds).toStrictEqual(keptAnnotationIds);
+    },
+  );
+
+  it.each([
+    {
+      commentsMustStay: true,
+      minor: 83,
+      sends: 0,
+    },
+    { commentsMustStay: true, minor: 84, sends: 1 },
+    { commentsMustStay: false, minor: 83, sends: 1 },
+    { commentsMustStay: false, minor: 84, sends: 1 },
+  ])(
+    "sends $sends edit frame on 1.$minor where comments must stay is $commentsMustStay",
+    ({ commentsMustStay, minor, sends }) => {
+      useWorktreeIntentStagingStore.getState().resetForTests();
+      useWorktreeIntentMemoryStore.getState().resetForTests();
+      const harness = createProtocolChainHarness({ major: 1, minor });
+      emitSnapshot(harness.callbacks(), "owner");
+      const key: WorktreeStagingKey = {
+        surface: "owner",
+        hostId: "host-a",
+        epicId: EPIC_ID,
+        ownerKind: "chat",
+        ownerId: CHAT_ID,
+      };
+      const intent = worktreeIntentFor("picked-for-the-edit");
+      useWorktreeIntentStagingStore.getState().stageIntent(key, intent);
+
+      const result = harness.handle.store.getState().editUserMessage({
+        targetMessageId: "message-1",
+        content: sendable(CONTENT),
+        sender: { type: "user", userId: OWNER_ID },
+        settings: SETTINGS,
+        keptAnnotationIds: undefined,
+        commentsMustStay,
+        revertFileChanges: false,
+        revertArtifacts: true,
+      });
+
+      expect(result === null).toBe(sends === 0);
+      expect(
+        harness.sent.filter((frame) => frame.kind === "editUserMessage"),
+      ).toHaveLength(sends);
+      // A refused edit leaves the pick for the next send.
+      expect(readStagedWorktreeIntent(key)).toStrictEqual(
+        sends === 0 ? intent : null,
+      );
+      harness.handle.dispose();
     },
   );
 
@@ -8689,6 +8766,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: true,
     });
@@ -8745,6 +8823,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: true,
     });
@@ -8829,6 +8908,7 @@ describe("createChatSessionStore", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: false,
       revertArtifacts: true,
     });
@@ -13599,6 +13679,7 @@ describe("non-message pendings across a missed-ack reconnect", () => {
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         keptAnnotationIds: undefined,
+        commentsMustStay: false,
         revertFileChanges: false,
         revertArtifacts: false,
       }),

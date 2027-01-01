@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
 import {
   beginMessageEdit,
   editIsSubmittable,
@@ -6,20 +7,25 @@ import {
   withKeptCommentPictures,
   type EditedMessageComments,
 } from "@/lib/composer/edited-message-comments";
+import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
+import { putAndEnd } from "./ended-image-writes";
 import {
   commentRecord,
   docWith,
   imageNode,
   paragraphOf,
+  pictureOf,
 } from "./edited-message-comment-fixtures";
+import { installFreshIndexedDb } from "./fake-idb";
 
 const ONE = commentRecord("one", "a".repeat(64));
 const TWO = commentRecord("two", "b".repeat(64));
 const BARE = commentRecord("bare", null);
 
-const PICTURE_ONE = imageNode("picture-one", "a".repeat(64));
-const PICTURE_TWO = imageNode("picture-two", "b".repeat(64));
+const PICTURE_ONE = pictureOf(ONE);
+const PICTURE_TWO = pictureOf(TWO);
 const OWN = imageNode("own", "c".repeat(64));
 
 const EMPTY = docWith({ type: "paragraph" });
@@ -31,6 +37,10 @@ function commentsOf(
 }
 
 describe("beginMessageEdit", () => {
+  beforeEach(() => {
+    installFreshIndexedDb();
+  });
+
   it.each([
     { name: "there are none", records: [] },
     { name: "the edit can't keep them", records: undefined },
@@ -69,20 +79,79 @@ describe("beginMessageEdit", () => {
   });
 
   it("gives each of two comments with the same bytes its own picture, in order", () => {
-    const first = imageNode("first", "a".repeat(64));
-    const second = imageNode("second", "a".repeat(64));
+    const again = commentRecord("again", "a".repeat(64));
 
-    const { comments } = beginMessageEdit(docWith(first, second), [
-      ONE,
-      commentRecord("again", "a".repeat(64)),
-    ]);
+    const { comments } = beginMessageEdit(
+      docWith(PICTURE_ONE, pictureOf(again)),
+      [ONE, again],
+    );
 
     expect(comments?.pictures).toStrictEqual(
       new Map([
-        ["again", second],
-        ["one", first],
+        ["one", PICTURE_ONE],
+        ["again", pictureOf(again)],
       ]),
     );
+  });
+
+  it("does not give a comment the picture of another with the same bytes", () => {
+    const twin = commentRecord("twin", "a".repeat(64));
+    const { content, comments } = beginMessageEdit(
+      docWith(paragraphOf("hi"), PICTURE_ONE),
+      [ONE, twin],
+    );
+    if (comments === null) throw new Error("expected comments");
+
+    expect(comments.pictures).toStrictEqual(new Map([["one", PICTURE_ONE]]));
+    expect(
+      withKeptCommentPictures(content, { ...comments, kept: [ONE] }),
+    ).toStrictEqual(docWith(paragraphOf("hi"), PICTURE_ONE));
+    expect(
+      withKeptCommentPictures(content, { ...comments, kept: [twin] }),
+    ).toStrictEqual(docWith(paragraphOf("hi")));
+  });
+
+  const OWN_COPY = imageNode("my-own-copy", "a".repeat(64));
+
+  it.each([
+    {
+      where: "after the comment's picture",
+      sent: docWith(paragraphOf("hi"), PICTURE_ONE, OWN_COPY),
+    },
+    {
+      where: "after the comment's picture was taken out",
+      sent: docWith(paragraphOf("hi"), OWN_COPY),
+    },
+  ])("keeps the person's own copy of the bytes $where", ({ sent }) => {
+    const { content, comments } = beginMessageEdit(sent, [ONE]);
+    if (comments === null) throw new Error("expected comments");
+
+    expect(content).toStrictEqual(docWith(paragraphOf("hi"), OWN_COPY));
+    expect(
+      withKeptCommentPictures(content, { ...comments, kept: [] }),
+    ).toStrictEqual(content);
+  });
+
+  it("takes exactly the picture a send attached, and no copy of its bytes", async () => {
+    const hash = await putAndEnd(
+      startImageWrite(),
+      new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]),
+    );
+    const record = commentRecord("sent", hash);
+    const atoms = await resolveAnnotationImageAtoms([record]);
+    if (atoms === null || atoms === "timed-out") {
+      throw new Error("expected the comment's picture");
+    }
+    const typed = docWith(paragraphOf("hi"), imageNode("my-own-copy", hash));
+    const sent = appendImageAttachmentAtoms(
+      buildSubmittedChatJSONContent(typed, null),
+      atoms,
+    );
+
+    const { content, comments } = beginMessageEdit(sent, [record]);
+
+    expect(content).toStrictEqual(buildSubmittedChatJSONContent(typed, null));
+    expect(withKeptCommentPictures(content, comments)).toStrictEqual(sent);
   });
 
   it.each([

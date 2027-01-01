@@ -3257,6 +3257,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
         sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
         settings: SETTINGS,
         keptAnnotationIds: undefined,
+        commentsMustStay: false,
         revertFileChanges: false,
         revertArtifacts: false,
       });

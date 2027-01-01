@@ -265,6 +265,7 @@ describe("refusingPersonWrites", () => {
         sender: { type: "user", userId: "u" },
         settings: SETTINGS,
         keptAnnotationIds: undefined,
+        commentsMustStay: false,
         revertFileChanges: false,
         revertArtifacts: false,
       }),

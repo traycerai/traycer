@@ -21,11 +21,27 @@ export function commentRecord(
     comment: `note ${annotationId}`,
     counts: { elements: 1, regions: 0, strokes: 0 },
     elements: [],
-    imageFileName: imageHash === null ? null : `${annotationId}.png`,
+    imageFileName:
+      imageHash === null ? null : `canvas-selection-${annotationId}.png`,
     imageHash,
   });
 }
 
+/** A comment's picture as a send writes it, under the name its record has. */
+export function pictureOf(record: BrowserAnnotationRecord): JsonContent {
+  return {
+    type: "imageAttachment",
+    attrs: {
+      id: `picture-${record.annotationId}`,
+      hash: record.imageHash,
+      fileName: record.imageFileName,
+      size: 5,
+      mimeType: "image/png",
+    },
+  };
+}
+
+/** An image the person attached themselves. */
 export function imageNode(id: string, hash: string): JsonContent {
   return {
     type: "imageAttachment",

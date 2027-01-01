@@ -18,6 +18,7 @@ import {
   docWith,
   imageNode,
   paragraphOf,
+  pictureOf,
 } from "@/lib/composer/__tests__/edited-message-comment-fixtures";
 import { beginMessageEdit } from "@/lib/composer/edited-message-comments";
 
@@ -58,8 +59,8 @@ const TWO = commentRecord("two", "b".repeat(64));
 const SENT = docWith(
   paragraphOf("Edit this message"),
   imageNode("own", "c".repeat(64)),
-  imageNode("picture-one", "a".repeat(64)),
-  imageNode("picture-two", "b".repeat(64)),
+  pictureOf(ONE),
+  pictureOf(TWO),
 );
 
 const onKeepComments =

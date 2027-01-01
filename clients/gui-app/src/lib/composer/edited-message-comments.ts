@@ -28,12 +28,14 @@ export function beginMessageEdit(
   if (records === undefined || records.length === 0)
     return { content, comments: null };
   const pictures = new Map<string, JsonContent>();
-  // A send puts the pictures last, in the comments' order. Reading both from
-  // the end leaves an image of the person's own with the same bytes in place.
+  // A comment's picture carries its record's file name. One with the same bytes
+  // and another name is another comment's or the person's own, and stays.
   const pending = records.filter((record) => record.imageHash !== null);
   const claim = (image: JsonContent): boolean => {
     const index = pending.findLastIndex(
-      (record) => record.imageHash === image.attrs?.hash,
+      (record) =>
+        record.imageHash === image.attrs?.hash &&
+        record.imageFileName === image.attrs.fileName,
     );
     if (index === -1) return false;
     const [record] = pending.splice(index, 1);
@@ -93,9 +95,9 @@ export function keptAnnotationIds(
 }
 
 export function messageHasComments(
-  message: Pick<ChatMessage, "browserAnnotations">,
+  message: Pick<ChatMessage, "browserAnnotations"> | null,
 ): boolean {
-  return (message.browserAnnotations?.length ?? 0) > 0;
+  return (message?.browserAnnotations?.length ?? 0) > 0;
 }
 
 /** Whether an edit has anything to send: content, or a comment it keeps. */
