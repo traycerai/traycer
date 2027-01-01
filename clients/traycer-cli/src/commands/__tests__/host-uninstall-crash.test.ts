@@ -23,6 +23,7 @@ const service = vi.hoisted(() => ({
   publishedPid: 0,
   duringUnregister: vi.fn<() => void>(),
   platform: "linux",
+  taskFile: "ENOENT",
   calls: [] as string[],
   runner: vi.fn<ProcessRunner>(),
   onRequest: vi.fn<() => Promise<void>>(),
@@ -36,6 +37,16 @@ vi.mock("node:fs/promises", async (original) => {
       path: import("node:fs").PathLike,
       opts: import("node:fs").StatOptions | undefined,
     ) => fs.lstat(path === "/run/systemd/system" ? root : path, opts),
+    // Task Scheduler's own file, which a real Windows worker would answer for.
+    open: async (...args: Parameters<typeof fs.open>) => {
+      if (!String(args[0]).includes("System32\\Tasks\\"))
+        return fs.open(...args);
+      if (service.taskFile === "readable")
+        return fs.open(import.meta.filename, "r");
+      throw Object.assign(new Error(service.taskFile), {
+        code: service.taskFile,
+      });
+    },
   };
 });
 vi.mock("node:os", async (original) => ({
@@ -177,6 +188,7 @@ beforeEach(() => {
   mkdirSync(hostInstallDir("production"), { recursive: true });
   writeFileSync(file, "fixture");
   service.calls = [];
+  service.taskFile = "ENOENT";
   service.duringUnregister.mockReset();
   service.packaged = false;
   service.publishedPid = 0;
@@ -293,6 +305,9 @@ afterEach(() => {
   rmSync(root, { force: true, recursive: true });
 });
 function remove(args: HostUninstallArgs) {
+  return removeThen(args, () => {});
+}
+function removeThen(args: HostUninstallArgs, afterFiles: () => void) {
   return runHostUninstall(
     args,
     { environment: "production", logger: noopLogger, progress: () => {} },
@@ -320,7 +335,11 @@ function remove(args: HostUninstallArgs) {
           : null,
       probeProcessExited: async (pid) =>
         service.running && pid === process.pid ? "current" : "dead",
-      uninstallHost,
+      uninstallHost: async (options) => {
+        const removed = await uninstallHost(options);
+        afterFiles();
+        return removed;
+      },
     },
     {
       uninstall: (controller, options) => controller.uninstall(options),
@@ -369,6 +388,75 @@ for (const os of ["darwin", "linux", "win32"]) {
     },
   );
 }
+it.each([
+  { os: "linux", retained: false },
+  { os: "win32", retained: false },
+  // launchd cannot see a login item that is registered but not loaded.
+  { os: "darwin", retained: null },
+])(
+  "says what the service manager confirmed after a clean removal on $os",
+  async ({ os, retained }) => {
+    usePlatform(os);
+    const result = await remove({ all: true, force: false });
+    expect(result.data).toMatchObject({
+      serviceManagerClear: true,
+      serviceRegistrationRetained: retained,
+    });
+    expect(result.human).toContain(
+      retained === false
+        ? "removed the OS service"
+        : "could not confirm it is gone",
+    );
+  },
+);
+it.each(["EPERM", "EACCES", "readable"])(
+  "leaves the Windows task unconfirmed while its file is %s",
+  async (answer) => {
+    usePlatform("win32");
+    service.taskFile = answer;
+    await expect(remove({ all: true, force: false })).resolves.toMatchObject({
+      data: { serviceManagerClear: false, serviceRegistrationRetained: null },
+    });
+  },
+);
+it("warns about no task once Windows confirmed that it is gone", async () => {
+  usePlatform("win32");
+  let reads = 0;
+  await expect(
+    removeThen({ all: true, force: false }, () =>
+      setWindowsDefinitionDepsForTests({
+        queryTaskXml: async () =>
+          (reads += 1) === 1
+            ? { kind: "absent" }
+            : { kind: "failed", reason: "Task Scheduler did not answer" },
+        predictCli: async () => {
+          throw new Error("no registration");
+        },
+        resolveCli: async () => {
+          throw new Error("no registration");
+        },
+      }),
+    ),
+  ).resolves.toMatchObject({
+    data: {
+      serviceUninstalled: true,
+      serviceRegistrationRetained: false,
+      serviceWarning: null,
+    },
+  });
+  expect(reads).toBe(1);
+});
+it("leaves the service unconfirmed when systemd stops answering after the removal", async () => {
+  usePlatform("linux");
+  const result = await removeThen(
+    { all: true, force: false },
+    () => (systemd = "offline"),
+  );
+  expect(result).toMatchObject({
+    exitCode: 0,
+    data: { serviceManagerClear: false, serviceRegistrationRetained: null },
+  });
+});
 it.each(modes)(
   "removes a launchd job that failed to spawn, all=$all force=$force",
   async (args) => {

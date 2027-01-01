@@ -107,6 +107,7 @@ vi.mock("../../host/update-mutation", async (importOriginal) => ({
 vi.mock("../../service/platforms/linux", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../service/platforms/linux")>()),
   linuxRemovalState: async () => "absent" as const,
+  linuxServiceTeardownSettled: async () => false,
 }));
 
 async function freshHostHome(): Promise<string> {
@@ -397,13 +398,10 @@ describe("runHostUninstall", () => {
     expect(result.data).toMatchObject({ purgedRuntime: false });
   });
 
-  // NO platform can verify deregistration today - macOS's `launchctl print`
-  // probe tolerates non-zero too, and an unloaded SMAppService record is
-  // invisible to it. So the legacy `serviceUninstalled` keeps REQUEST
-  // semantics (Desktop projects it to `deregisteredService`, and narrowing it
-  // to a fact nothing establishes would have made that permanently false),
-  // while the observed truth lives in `serviceRegistrationRetained` beside it
-  // and the human copy is keyed on THAT.
+  // The legacy `serviceUninstalled` keeps REQUEST semantics (Desktop projects
+  // it to `deregisteredService`), while the observed truth lives in
+  // `serviceRegistrationRetained` beside it and the human copy is keyed on
+  // THAT.
   it("publishes the deregistration request alongside the observed readback", async () => {
     const deps = commandDeps({
       receivedOptions: [],
@@ -419,11 +417,9 @@ describe("runHostUninstall", () => {
       testActuators(),
     );
 
-    // `not-installed` earns NULL, not false: Windows maps every
-    // `schtasks /Query` failure to it, Linux re-reads the manifest this
-    // command just deleted, and macOS's probe tolerates non-zero while an
-    // unloaded SMAppService record is invisible to it. Unknown keeps the
-    // request answer on the legacy field, which Desktop projects.
+    // `not-installed` alone earns NULL, not false: here the service manager
+    // did not confirm that the job is gone. Unknown keeps the request answer
+    // on the legacy field, which Desktop projects.
     expect(result.data).toMatchObject({
       deregisterRequested: true,
       serviceUninstalled: true,
@@ -729,8 +725,8 @@ describe("runHostUninstall", () => {
       testActuators(),
     );
 
-    // `serviceUninstalled` keeps REQUEST semantics (no platform can verify
-    // absence), but a POSITIVE readback vetoes it - Desktop projects the field
+    // `serviceUninstalled` keeps REQUEST semantics, but a POSITIVE readback
+    // vetoes it - Desktop projects the field
     // straight to `deregisteredService`, so leaving it true against a readback
     // saying "still registered" published the exact false outcome the readback
     // had just caught.
@@ -742,7 +738,7 @@ describe("runHostUninstall", () => {
       purgedRuntime: false,
     });
     expect(result.human ?? "").toContain("still registered");
-    expect(result.human ?? "").not.toContain("deregistered OS service");
+    expect(result.human ?? "").not.toContain("removed the OS service");
   });
 
   // An unanswerable readback is NOT agreement. `!== true` counted it as
@@ -770,8 +766,8 @@ describe("runHostUninstall", () => {
       serviceRegistrationRetained: null,
       purgedRuntime: false,
     });
-    expect(result.human ?? "").toContain("no platform can verify removal");
-    expect(result.human ?? "").not.toContain("deregistered OS service");
+    expect(result.human ?? "").toContain("could not confirm it is gone");
+    expect(result.human ?? "").not.toContain("removed the OS service");
   });
 
   // The captured child dying does not mean the supervisor did not already

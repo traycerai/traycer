@@ -62,6 +62,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings }),
 }));
 
+import { DetailedBotContext } from "@/components/courier/detailed-bot-context";
 import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
 
 const SCOPE = {
@@ -311,6 +312,56 @@ describe("RequestPermissionCard open", () => {
     expect(
       within(shell).getByText("This browser action was blocked by policy."),
     ).toBeTruthy();
+  });
+
+  it("names the bot on a saved browser approval without repeating the service in Details", () => {
+    const id = "browser";
+    const request = permissionRequest(id, {});
+    if (request.payload.approval.kind !== "tool")
+      throw new Error("expected a tool");
+    const browser = chatApprovalStateSchema.parse({
+      ...request.payload.approval.card,
+      toolName: "mcp__traycer-browser__repl",
+      description: "Check the page",
+      input: { code: "return 1" },
+      displayFacts: [
+        { label: "Connected service", value: "Traycer's browser" },
+      ],
+    });
+    seatRequests(session, OWNER_ACCESS, [
+      {
+        ...request,
+        payload: {
+          ...request.payload,
+          approval: { kind: "tool", card: browser },
+        },
+      },
+    ]);
+    const stamp = stampOf(id, null, null);
+    render(
+      <DetailedBotContext.Provider
+        value={{
+          chatId: REQUEST_IDS.chatId,
+          botChatId: "bot",
+          botName: "Scout",
+        }}
+      >
+        {cardOf(stamp, {
+          id: "browser-block",
+          kind: "approval",
+          toolName: browser.toolName,
+          description: browser.description,
+          inputSummary: null,
+          inputDetail: null,
+          decision: null,
+          request: stamp,
+        })}
+      </DetailedBotContext.Provider>,
+    );
+    expect(screen.getByText("Let Scout use Traycer's browser?")).toBeTruthy();
+    expect(screen.queryByText("Unverified")).toBeNull();
+    expect(screen.queryByText("Connected service")).toBeNull();
+    expect(screen.getByText("return 1")).toBeTruthy();
   });
 
   it("shows a connected Slack post as a plain-language ask with its full message, and denies it in the same words", () => {

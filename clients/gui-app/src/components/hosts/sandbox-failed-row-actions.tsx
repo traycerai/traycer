@@ -379,6 +379,10 @@ export function SandboxFailedRow(
             region: summary.region,
             displayName: summary.displayName,
             idleMinutes: summary.idleMinutes,
+            ...(summary.os === "linux" &&
+            summary.keepProgramsMinutes !== undefined
+              ? { keepProgramsMinutes: summary.keepProgramsMinutes }
+              : {}),
             burst: false,
             createdByHostId: null,
             createdByAgentId: null,
