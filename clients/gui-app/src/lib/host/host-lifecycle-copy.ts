@@ -38,6 +38,14 @@ export function hostMachineNoun(): string {
   return "computer";
 }
 
+export function finishRemovingTraycer(): string {
+  if (isMac())
+    return "To finish, quit Traycer and drag it from Applications to the Trash.";
+  if (isWindows())
+    return "To finish, quit Traycer and uninstall it from Settings › Apps › Installed apps.";
+  return "To finish, quit Traycer, then remove the package with apt or dnf, or delete the AppImage.";
+}
+
 export interface HostLifecycleOptionCopy {
   readonly mode: HostLifecycleMode;
   readonly label: string;
