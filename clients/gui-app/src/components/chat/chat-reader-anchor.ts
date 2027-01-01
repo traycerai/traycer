@@ -1073,10 +1073,12 @@ export function placeInOtherView(
   )
     return placeInOwnRow(place, owner, standIns);
   const isBelow = shown.slice(at + 1).some(({ id }) => id === message.id);
-  // The key of a turn's later part ends in the block it starts with.
-  const read = reading?.blockId ?? anchorMessageId.slice(owner.length + 1);
   const { segments } = shown[at];
-  const readAt = segmentIndexOf(segments, read);
+  const readAt = segmentReadAt(
+    segments,
+    reading?.blockId ?? null,
+    anchorMessageId.slice(owner.length + 1),
+  );
   const block =
     nearestIn(message.segments, segments, readAt) ??
     message.segments.at(isBelow ? 0 : -1);
@@ -1107,15 +1109,23 @@ export function placeInOtherView(
   };
 }
 
-/** The segment that `blockId` names, or else the first with that block in it. */
-function segmentIndexOf(
+/**
+ * The segment with the block being read. Without one, the place is at the start
+ * of `part`: the key of a turn's later part ends in the block it starts with,
+ * and a block inside an earlier segment can have the same id.
+ */
+function segmentReadAt(
   segments: ChatMessageModel["segments"],
-  blockId: string,
+  blockId: string | null,
+  part: string,
 ): number {
-  const named = segments.findIndex((segment) => startsPart(segment, blockId));
-  return named !== -1
-    ? named
-    : segments.findIndex((segment) => segmentContainsBlockId(segment, blockId));
+  if (blockId === null) {
+    const start = segments.findIndex((segment) => startsPart(segment, part));
+    if (start !== -1) return start;
+  }
+  return segments.findIndex((segment) =>
+    segmentContainsBlockId(segment, blockId ?? part),
+  );
 }
 
 /**

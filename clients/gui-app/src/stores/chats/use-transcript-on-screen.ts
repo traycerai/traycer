@@ -255,18 +255,26 @@ function useStandInEnd(
   session: StoreApi<ChatSessionState>,
   setDrawn: Dispatch<SetStateAction<DrawnTranscript>>,
 ): void {
-  useEffect(() => {
-    if (!standsIn) return;
-    const end = (): void =>
+  const end = useCallback(
+    (): void =>
       setDrawn((current) => ({
         ...current,
         handle,
         session: handle.store,
         loaded: false,
         late: false,
-      }));
+      })),
+    [handle, setDrawn],
+  );
+  // Apart from `session`: a switch of view meanwhile does not start it again.
+  useEffect(() => {
+    if (!standsIn) return;
     const timer = window.setTimeout(end, STAND_IN_WAIT_MS);
-    const unsubscribe = session.subscribe((state, previous) => {
+    return () => window.clearTimeout(timer);
+  }, [standsIn, end]);
+  useEffect(() => {
+    if (!standsIn) return;
+    return session.subscribe((state, previous) => {
       const { messages } = state.transcriptWindow.records;
       const before = previous.transcriptWindow.records.messages;
       if (messages === before) return;
@@ -274,11 +282,7 @@ function useStandInEnd(
         messages.has(id) && !before.has(id);
       if (waitingMessageIds(previous).some(newlySaved)) end();
     });
-    return () => {
-      window.clearTimeout(timer);
-      unsubscribe();
-    };
-  }, [standsIn, handle, session, setDrawn]);
+  }, [standsIn, session, end]);
 }
 
 /** The messages a session lists as sent and not saved yet. */

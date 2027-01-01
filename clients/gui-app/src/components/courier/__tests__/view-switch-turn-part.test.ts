@@ -249,6 +249,17 @@ describe("a switch inside a long turn", () => {
       { index: [], held: [] },
     );
     expect(switched?.anchorMessageId).toBe(key);
+    // A paragraph being read inside the subagent is not the part of that name.
+    const inSubagent = placeInOtherView(
+      {
+        ...readingAt(row, "worker"),
+        readerAnchorReading: place.readerAnchorReading,
+      },
+      [row],
+      [row],
+      { index: [], held: [] },
+    );
+    expect(inSubagent?.anchorMessageId).toBe(`${row.id}#worker`);
   });
 
   it("tells the parts of the long turn apart", () => {

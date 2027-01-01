@@ -395,13 +395,33 @@ describe("useTranscriptOnScreen", () => {
       expect(result.current.loaded).toBe(false);
     });
 
+    it("waits no longer for it when the view is switched meanwhile", () => {
+      vi.useFakeTimers();
+      const { before, after, result, rerender } = takenOver();
+      act(() => {
+        vi.advanceTimersByTime(9_000);
+      });
+
+      const asked = result.current.sendSession;
+      rerender({ handle: after.handle, wanted: "focused" });
+      act(() => deliver(streamAt(after.beside, 0), "focused", chat, 30));
+      expect(result.current.sendSession).not.toBe(asked);
+      expect(result.current.session).toBe(before.handle.store);
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+
+      expect(result.current.session).not.toBe(before.handle.store);
+    });
+
     it.each(["directly", "through the queue"] as const)(
       "lets go of the rows once a message sent meanwhile %s is saved",
       (way) => {
         const { before, after, result } = takenOver();
         const { messages } =
           before.handle.store.getState().transcriptWindow.records;
-        const [messageId] = messages.keys();
+        const [record] = messages.values();
+        const messageId = "sent-meanwhile";
         const sent = pendingLocalSend(
           { messageId, text: "Hello", timestamp: 1 },
           true,
@@ -433,12 +453,16 @@ describe("useTranscriptOnScreen", () => {
           after.handle.store.setState(({ transcriptWindow }) => ({
             transcriptWindow: {
               ...transcriptWindow,
-              records: { ...transcriptWindow.records, messages },
+              records: {
+                ...transcriptWindow.records,
+                messages: new Map([[messageId, record]]),
+              },
             },
           })),
         );
 
         expect(result.current.session).toBe(after.handle.store);
+        expect(result.current.loaded).toBe(false);
       },
     );
 
