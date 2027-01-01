@@ -333,7 +333,16 @@ function toIdentityValidationResult(
       user = { ...user, actingAs };
     }
   } catch {
-    return { kind: "rejected", ...serverTime };
+    // A malformed optional directory cannot revoke a credential. Parse the
+    // same bytes against 3.0, which still validates the bearer scope and
+    // original owner pairs, leaving the directory unproved.
+    if (result.recordVersion.major !== 3)
+      return { kind: "rejected", ...serverTime };
+    const base = authenticatedUserResponseRecordV300.schema.safeParse(
+      result.body,
+    );
+    if (!base.success) return { kind: "rejected", ...serverTime };
+    user = base.data;
   }
   if (user.actingAs?.environmentId === "")
     return { kind: "rejected", ...serverTime };

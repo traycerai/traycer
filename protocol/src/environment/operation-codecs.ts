@@ -1,3 +1,4 @@
+import { directoryAuthorizedLookupSchema } from "./directory-requests";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -112,10 +113,7 @@ export const spendSummarySchema = lazySchema(() => {
 }) satisfies z.ZodType<Wire.SpendSummary>;
 export const directoryLookupSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.strictObject({
-      kind: z.literal("authorized"),
-      version: directoryEntrySchema,
-    }),
+    directoryAuthorizedLookupSchema,
     z.strictObject({ kind: z.literal("discoverable"), entry: discoverySchema }),
     z.strictObject({ kind: z.literal("billing"), entry: spendSummarySchema }),
     z.strictObject({

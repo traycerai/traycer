@@ -12,7 +12,11 @@
  * validators through `AuthService`/`FileTokenStore` rather than directly.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { authRecordRegistry } from "@traycer/protocol/auth/registry";
+import {
+  authRecordRegistry,
+  authenticatedUserResponseRecordV310,
+} from "@traycer/protocol/auth/registry";
+import { user31Bytes } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
 import {
   removeNativeAbortHelpers,
   signalOfLastFetch,
@@ -695,11 +699,35 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     );
   });
 
-  it("1a-i: negotiated 3.1 keeps the environment directory", async () => {
-    const environments = {
-      personal: "env-personal",
-      teams: [{ teamId: "team-1", environmentId: "env-team-1" }],
-      directory: { authorized: [], owners: [], nextCursor: null },
+  it.each([
+    {
+      label: "keeps known rights and the cursor",
+      right: "futureRight",
+      readable: true,
+    },
+    {
+      label: "drops a malformed directory without rejecting the bearer",
+      right: 4,
+      readable: false,
+    },
+  ])("negotiated 3.1 $label", async ({ right, readable }) => {
+    const published = authenticatedUserResponseRecordV310.schema.parse(
+      JSON.parse(user31Bytes),
+    );
+    const directory = published.environments.directory;
+    if (!directory) throw new Error("fixture needs a directory");
+    const body = {
+      ...published,
+      environments: {
+        ...published.environments,
+        directory: {
+          ...directory,
+          authorized: [
+            { ...directory.authorized[0], capabilities: ["read", right] },
+          ],
+          nextCursor: "opaque",
+        },
+      },
     };
     installUrlKeyedMockFetch(
       new Map([
@@ -712,26 +740,27 @@ describe("negotiated user record route, and frozen-route recovery", () => {
                 "content-type": "application/json",
                 [USER_RECORD_VERSION_RESPONSE_HEADER]: "3.1",
               },
-              body: {
-                ...authenticatedUserRawBody("GITHUB"),
-                environments,
-                actingAs: null,
-              },
+              body,
             },
           ],
         ],
       ]),
     );
-
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
       null,
     );
-
-    expect(result.kind).toBe("valid");
     if (result.kind !== "valid") throw new Error("expected valid");
-    expect(result.user.environments).toEqual(environments);
+    expect(result.user.actingAs).toEqual(body.actingAs);
+    expect(result.user.environments.teams).toEqual(body.environments.teams);
+    const page = result.user.environments.directory;
+    if (readable) {
+      expect(page?.authorized[0].capabilities).toEqual(["read"]);
+      expect(page?.nextCursor).toBe("opaque");
+    } else {
+      expect(page).toBeUndefined();
+    }
   });
 
   it("1b: a served major-2 body still validates and reads as no environments", async () => {
