@@ -147,6 +147,10 @@ vi.mock("@/hooks/runner/use-runner-uninstall-traycer-mutation", () => ({
   }),
 }));
 
+vi.mock("@/hooks/runner/use-runner-host-installed-record-query", () => ({
+  useRunnerHostInstalledRecordQuery: () => ({ data: undefined }),
+}));
+
 vi.mock("@/hooks/runner/use-runner-host-removal-state-query", () => ({
   useRunnerHostRemovalStateQuery: () => ({
     data: { removedByUser: false, removalIncomplete: false },

@@ -32,6 +32,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type {
@@ -39,6 +40,7 @@ import type {
   HostLifecycleRunAdmission,
   HostLifecycleSetResult,
   HostLifecycleView,
+  HostRemovalState,
   IHostLifecycleHost,
   IHostManagement,
   LocalHostCapability,
@@ -48,7 +50,9 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
+import { makeInstalledRecord } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { HostRemovalHarness } from "@/components/settings/host-scope/__tests__/host-removal-harness";
+import { useRunnerReinstallTraycer } from "@/hooks/runner/use-runner-reinstall-traycer-mutation";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 
@@ -128,10 +132,19 @@ function buildManagement(
   };
 }
 
+/** The page header's Reinstall, outside the removal's own view. */
+function ReinstallButton(): ReactNode {
+  const reinstall = useRunnerReinstallTraycer();
+  return <button onClick={() => reinstall.mutate()}>Reinstall</button>;
+}
+
 function renderDangerZone(options: {
   readonly admittedAs: HostLifecycleRunAdmission | null;
   readonly management: IHostManagement;
-}): { readonly pushLifecycleView: (view: HostLifecycleView) => void } {
+}): {
+  readonly pushLifecycleView: (view: HostLifecycleView) => void;
+  readonly leaveAndReturn: () => void;
+} {
   const changeHandlers: Array<(view: HostLifecycleView) => void> = [];
   const hostLifecycle: IHostLifecycleHost = {
     get: () => Promise.resolve(lifecycleView(options.admittedAs, MANAGED_IDLE)),
@@ -153,10 +166,11 @@ function renderDangerZone(options: {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  render(
+  const page = (visit: string) => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostRemovalHarness
+          key={visit}
           scope={hostScopeFixture({
             host: hostScopeOptionFixture({
               hostId: "host-local",
@@ -167,10 +181,13 @@ function renderDangerZone(options: {
             client: null,
           })}
         />
+        <ReinstallButton />
       </RunnerHostProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(page("first"));
   return {
+    leaveAndReturn: () => rerender(page("second")),
     pushLifecycleView: (view) => {
       for (const handler of changeHandlers) handler(view);
     },
@@ -457,5 +474,93 @@ describe("Remove Traycer's declined-uninstall notice", () => {
     });
     expect(screen.getByText("Traycer removal incomplete")).not.toBeNull();
     expect(uninstallTraycer).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Remove Traycer's finish row when the page opens again", () => {
+  it("keeps the finish row after leaving the page, until Reinstall", async () => {
+    let saved: HostRemovalState = { removedByUser: false };
+    const { leaveAndReturn } = renderDangerZone({
+      admittedAs: null,
+      management: {
+        ...buildManagement(() => {
+          saved = { removedByUser: true };
+          return Promise.resolve({
+            kind: "removed",
+            removedHost: true,
+            deregisteredService: true,
+            serviceRegistrationRetained: false,
+            serviceWarning: null,
+            removedLoginItem: true,
+          });
+        }),
+        getRemovalState: () => Promise.resolve(saved),
+        clearRemoval: () => {
+          saved = { removedByUser: false };
+          return Promise.resolve();
+        },
+        convergeReady: () =>
+          Promise.resolve({
+            kind: "ok",
+            value: { running: true, version: "2.0.0" },
+          }),
+      },
+    });
+    fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
+    fireEvent.click(await enabledConfirm());
+    await screen.findByTestId("settings-quit-after-uninstall");
+
+    leaveAndReturn();
+
+    expect(
+      await screen.findByTestId("settings-quit-after-uninstall"),
+    ).not.toBeNull();
+    expect(screen.queryByTestId("settings-retry-uninstall")).toBeNull();
+
+    fireEvent.click(screen.getByText("Reinstall"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("settings-quit-after-uninstall")).toBeNull();
+    });
+  });
+
+  it("offers Remove Traycer, not the finish row, once a terminal installed a host again", async () => {
+    const installedRecord = vi.fn(() =>
+      Promise.resolve(makeInstalledRecord("2.0.0")),
+    );
+    renderDangerZone({
+      admittedAs: null,
+      management: {
+        ...buildManagement(() =>
+          Promise.reject(new Error("must not run in this test")),
+        ),
+        getRemovalState: () => Promise.resolve({ removedByUser: true }),
+        installedRecord,
+      },
+    });
+
+    await waitFor(() => {
+      expect(installedRecord).toHaveResolvedTimes(1);
+    });
+    await act(() => Promise.resolve());
+    expect(screen.queryByTestId("settings-quit-after-uninstall")).toBeNull();
+    expect(screen.getByTestId("settings-remove-traycer")).not.toBeNull();
+  });
+
+  it("offers the retry for a removal that was saved as unfinished", async () => {
+    renderDangerZone({
+      admittedAs: null,
+      management: {
+        ...buildManagement(() =>
+          Promise.reject(new Error("must not run in this test")),
+        ),
+        getRemovalState: () =>
+          Promise.resolve({ removedByUser: true, removalIncomplete: true }),
+      },
+    });
+
+    expect(
+      await screen.findByTestId("settings-retry-uninstall"),
+    ).not.toBeNull();
+    expect(screen.queryByTestId("settings-quit-after-uninstall")).toBeNull();
   });
 });

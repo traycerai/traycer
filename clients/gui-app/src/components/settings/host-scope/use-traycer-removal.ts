@@ -4,6 +4,7 @@ import type {
   TraycerRemoved,
   TraycerUninstallResult,
 } from "@traycer-clients/shared/platform/runner-host";
+import { useRunnerHostInstalledRecordQuery } from "@/hooks/runner/use-runner-host-installed-record-query";
 import { useRunnerHostRemovalStateQuery } from "@/hooks/runner/use-runner-host-removal-state-query";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useLocalHostForegroundRun } from "@/hooks/host/use-local-host-foreground-run";
@@ -39,11 +40,34 @@ const interruptedRemoval: TraycerRemoved = {
   serviceWarning: null,
 };
 
+// The desktop saves a removal as complete only once the host is gone.
+const finishedRemoval: TraycerRemoved = {
+  kind: "removed",
+  removedHost: true,
+  deregisteredService: true,
+  removedLoginItem: true,
+  serviceRegistrationRetained: false,
+  serviceWarning: null,
+};
+
+/** What the saved state says of a removal this view did not run. */
+function useSavedRemoval(enabled: boolean): TraycerRemoved | null {
+  const saved = useRunnerHostRemovalStateQuery({ enabled }).data;
+  const finished =
+    saved?.removedByUser === true && saved.removalIncomplete !== true;
+  // A host installed from a terminal leaves the saved state as it was.
+  const installed = useRunnerHostInstalledRecordQuery({
+    enabled: enabled && finished,
+  }).data;
+  if (saved?.removalIncomplete) return interruptedRemoval;
+  return finished && installed === null ? finishedRemoval : null;
+}
+
 /** Uninstalling Traycer from this computer, over the local CLI bridge. */
 export function useTraycerRemoval(canEdit: boolean): TraycerRemoval {
   const canEditNow = useLiveFlag(canEdit);
   const uninstall = useRunnerUninstallTraycer();
-  const persisted = useRunnerHostRemovalStateQuery({ enabled: canEdit });
+  const saved = useSavedRemoval(canEdit);
   const blockedReason = useLocalHostForegroundRun()
     ? HOST_FOREGROUND_REMOVE_TRAYCER_REASON
     : null;
@@ -58,9 +82,7 @@ export function useTraycerRemoval(canEdit: boolean): TraycerRemoval {
   }
   return {
     uninstall,
-    removed:
-      removed ??
-      (persisted.data?.removalIncomplete ? interruptedRemoval : null),
+    removed: removed ?? saved,
     blockedReason,
     reasonId: useId(),
     canEdit,
