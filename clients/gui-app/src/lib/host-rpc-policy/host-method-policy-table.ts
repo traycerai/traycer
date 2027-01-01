@@ -2041,6 +2041,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // Deleting a worktree removes a host-side binding and directory.
   "worktree.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "worktree.listAllForHost": { ...LATEST_SCHEDULING, poll: null },
+  "worktree.getRepoScripts": { ...LATEST_SCHEDULING, poll: null },
   "worktree.setRepoScripts": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

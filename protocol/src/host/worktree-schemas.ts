@@ -1811,19 +1811,58 @@ export const worktreeSetRepoScriptsRequestSchema = lazySchema(() =>
      * `updated: false`: Git resolves a plain folder to the checkout around it.
      */
     requireWorktreeRoot: z.boolean().optional(),
+    /**
+     * The scripts the form showed, null for none. The host writes nothing when
+     * the file now holds others, and answers `reason: "changed"`.
+     */
+    openedWith: worktreeEntryScriptsSchema.nullable().optional(),
   }),
 );
 export type WorktreeSetRepoScriptsRequest = z.infer<
   typeof worktreeSetRepoScriptsRequestSchema
 >;
 
-export const worktreeSetRepoScriptsResponseSchema = lazySchema(() =>
+export const worktreeSetRepoScriptsResponseSchemaV10 = lazySchema(() =>
   z.object({
     updated: z.boolean(),
   }),
 );
+
+export const worktreeSetRepoScriptsResponseSchema = lazySchema(() =>
+  worktreeSetRepoScriptsResponseSchemaV10.extend({
+    reason: z.literal("changed").optional(),
+  }),
+);
 export type WorktreeSetRepoScriptsResponse = z.infer<
   typeof worktreeSetRepoScriptsResponseSchema
+>;
+
+/**
+ * `worktree.getRepoScripts` reads the file that `worktree.setRepoScripts` would
+ * write for the same folder. With `requireWorktreeRoot` that is the folder's
+ * own file, never the one of a checkout around it.
+ */
+export const worktreeGetRepoScriptsRequestSchema = lazySchema(() =>
+  z.object({
+    workspacePath: z.string(),
+    requireWorktreeRoot: z.boolean(),
+  }),
+);
+export type WorktreeGetRepoScriptsRequest = z.infer<
+  typeof worktreeGetRepoScriptsRequestSchema
+>;
+
+/**
+ * `null` means that there are no scripts. A host that could not look, or could
+ * not make sense of the file, fails the call instead.
+ */
+export const worktreeGetRepoScriptsResponseSchema = lazySchema(() =>
+  z.object({
+    scripts: worktreeEntryScriptsSchema.nullable(),
+  }),
+);
+export type WorktreeGetRepoScriptsResponse = z.infer<
+  typeof worktreeGetRepoScriptsResponseSchema
 >;
 
 /**

@@ -9,7 +9,9 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import type { WorktreeSetRepoScriptsResponse } from "@traycer/protocol/host/worktree-schemas";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { useWorktreeSetRepoScriptsFor } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
 
 const script = { default: "", macos: null, windows: null, linux: null };
@@ -18,21 +20,26 @@ const request = {
   workspacePath: "/repo/trees/one",
   setup: script,
   teardown: script,
-  requireWorktreeRoot: true,
 };
-const requirement = {
-  method: "worktree.setRepoScripts",
-  version: { major: 1, minor: 1 },
+const checks = {
+  method: "worktree.getRepoScripts",
+  version: { major: 1, minor: 0 },
 };
+const READS = [
+  "worktree.listByWorkspacePaths",
+  "worktree.listAllForHost",
+  "worktree.getRepoScripts",
+] as const;
+const FAILED = "Couldn't save the scripts.";
 
-function renderSave() {
+function renderSave(answer: WorktreeSetRepoScriptsResponse) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "req-save",
-    handlers: { "worktree.setRepoScripts": () => ({ updated: true }) },
+    handlers: { "worktree.setRepoScripts": () => answer },
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -47,6 +54,13 @@ function renderSave() {
     }),
   );
   const client = spine.createRequester(mockLocalHostEntry);
+  const keys = READS.map((method) => [
+    ...hostQueryKeys.methodScope(mockLocalHostEntry.hostId, method),
+    "read",
+  ]);
+  for (const key of keys) queryClient.setQueryData(key, {});
+  const stale = () =>
+    keys.map((key) => queryClient.getQueryState(key)?.isInvalidated);
   const { result } = renderHook(() => useWorktreeSetRepoScriptsFor(client), {
     wrapper: (props: { readonly children: ReactNode }) =>
       createElement(
@@ -55,7 +69,7 @@ function renderSave() {
         props.children,
       ),
   });
-  return { messenger, save: result.current.mutateAsync };
+  return { messenger, stale, save: result.current.mutateAsync };
 }
 
 describe("useWorktreeSetRepoScriptsFor", () => {
@@ -64,38 +78,58 @@ describe("useWorktreeSetRepoScriptsFor", () => {
   });
 
   it.each([
-    [true, requirement],
-    [false, null],
+    [{ openedWith: { setup: script, teardown: script } }, checks],
+    [{ openedWith: null }, checks],
+    [{}, null],
   ])(
-    "with refuseOlderHost %s requires %o of the host",
-    async (refuseOlderHost, required) => {
-      const { messenger, save } = renderSave();
-      await save({ ...request, refuseOlderHost });
+    "a save with %o asks the host for the checks it needs",
+    async (opened, required) => {
+      const { messenger, save } = renderSave({ updated: true });
+      await save({ ...request, ...opened });
       expect(messenger.calls).toHaveLength(1);
-      expect(messenger.calls[0]?.params).toEqual(request);
+      expect(messenger.calls[0]?.params).toEqual({ ...request, ...opened });
       expect(messenger.calls[0]?.requiredHostMethodVersion).toEqual(required);
     },
   );
 
-  it("says that the computer needs an update when its host is too old", async () => {
+  it.each<[WorktreeSetRepoScriptsResponse, string[][]]>([
+    [{ updated: true }, []],
+    [
+      { updated: false, reason: "changed" },
+      [
+        [
+          "The scripts changed since you opened this window. Copy your text, then close and open it again.",
+        ],
+      ],
+    ],
+    [{ updated: false }, [[FAILED]]],
+  ])(
+    "after the answer %o says so and reads the scripts again",
+    async (answer, messages) => {
+      const shown = vi.spyOn(toast, "error");
+      const { save, stale } = renderSave(answer);
+      expect(stale()).toEqual([false, false, false]);
+      await save({ ...request, openedWith: null });
+      expect(shown.mock.calls).toEqual(messages);
+      expect(stale()).toEqual([true, true, true]);
+    },
+  );
+
+  it("says that a host which is too old couldn't save", async () => {
     const shown = vi.spyOn(toast, "error");
-    const { messenger, save } = renderSave();
+    const { messenger, save } = renderSave({ updated: true });
     vi.spyOn(messenger, "request").mockRejectedValue(
       new HostMethodVersionUnsatisfiedError({
-        requirement,
-        negotiated: { major: 1, minor: 0 },
+        requirement: checks,
+        negotiated: undefined,
         requestId: "req-save",
         method: "worktree.setRepoScripts",
         hostId: mockLocalHostEntry.hostId,
       }),
     );
-    await expect(save({ ...request, refuseOlderHost: true })).rejects.toThrow(
+    await expect(save({ ...request, openedWith: null })).rejects.toThrow(
       HostMethodVersionUnsatisfiedError,
     );
-    expect(shown.mock.calls).toEqual([
-      [
-        "Update Traycer on the computer with this worktree to save its scripts.",
-      ],
-    ]);
+    expect(shown.mock.calls.map((call) => call[0])).toEqual([FAILED]);
   });
 });

@@ -1,11 +1,10 @@
 import { toast } from "sonner";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
-import {
-  HostMethodVersionUnsatisfiedError,
-  type HostRpcError,
-  type RequestOfMethod,
-  type RequiredHostMethodVersion,
-  type ResponseOfMethod,
+import type {
+  HostRpcError,
+  RequestOfMethod,
+  RequiredHostMethodVersion,
+  ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -18,27 +17,23 @@ export interface SetRepoScriptsMutationContext {
   readonly hostId: string | null;
 }
 
-export type SetRepoScriptsVariables = RequestOfMethod<
-  HostRpcRegistry,
-  "worktree.setRepoScripts"
-> & {
-  /** Send nothing to a host that would not check `requireWorktreeRoot`. */
-  readonly refuseOlderHost: boolean;
-};
-
-/** The first host version that checks `requireWorktreeRoot`. */
-const WORKTREE_ROOT_CHECK: RequiredHostMethodVersion = {
-  method: "worktree.setRepoScripts",
-  version: { major: 1, minor: 1 },
+/** Only a host that answers this method also checks `openedWith`. */
+const SAVE_CHECKS: RequiredHostMethodVersion = {
+  method: "worktree.getRepoScripts",
+  version: { major: 1, minor: 0 },
 };
 
 // Scripts ride pre-epic workspace summaries and the host worktrees list
 // (`WorktreeHostEntry.scripts`, which the Environment footer prefills an
 // existing worktree from), so a save must refresh both so the next read
-// reflects the edit.
+// reflects the edit. So must a refused save: what the app showed is old then.
 const SET_REPO_SCRIPTS_INVALIDATIONS: ReadonlyArray<
   keyof HostRpcRegistry & string
-> = ["worktree.listByWorkspacePaths", "worktree.listAllForHost"];
+> = [
+  "worktree.listByWorkspacePaths",
+  "worktree.listAllForHost",
+  "worktree.getRepoScripts",
+];
 
 /**
  * Persists per-repo setup/teardown scripts to `<repoRoot>/.traycer/environment.json`
@@ -57,39 +52,42 @@ export function useWorktreeSetRepoScriptsFor(
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "worktree.setRepoScripts">,
   HostRpcError,
-  SetRepoScriptsVariables,
+  RequestOfMethod<HostRpcRegistry, "worktree.setRepoScripts">,
   SetRepoScriptsMutationContext
 > {
   const queryClient = useQueryClient();
   return useHostMutation<
     HostRpcRegistry,
     "worktree.setRepoScripts",
-    SetRepoScriptsMutationContext,
-    SetRepoScriptsVariables
+    SetRepoScriptsMutationContext
   >({
     client,
     method: "worktree.setRepoScripts",
-    mapVariables: ({ refuseOlderHost: _, ...request }) => request,
+    mapVariables: (variables) => variables,
     requiredHostMethodVersion: (variables) =>
-      variables.refuseOlderHost ? WORKTREE_ROOT_CHECK : null,
+      variables.openedWith === undefined ? null : SAVE_CHECKS,
     options: {
       mutationKey: worktreeMutationKeys.setRepoScripts(),
       onMutate: () => ({
         hostId: client === null ? null : client.getActiveHostId(),
       }),
       onSuccess: (data, _variables, mutationContext) => {
-        if (!data.updated) {
-          toast.error("Couldn't save the scripts.");
-          return;
+        if (data.updated) {
+          Analytics.getInstance().track(AnalyticsEvent.SetupScriptsSaved, {
+            script_count: [_variables.setup, _variables.teardown].filter(
+              (script) =>
+                Object.values(script).some(
+                  (command) => command !== null && command.trim().length > 0,
+                ),
+            ).length,
+          });
+        } else {
+          toast.error(
+            data.reason === "changed"
+              ? "The scripts changed since you opened this window. Copy your text, then close and open it again."
+              : "Couldn't save the scripts.",
+          );
         }
-        Analytics.getInstance().track(AnalyticsEvent.SetupScriptsSaved, {
-          script_count: [_variables.setup, _variables.teardown].filter(
-            (script) =>
-              Object.values(script).some(
-                (command) => command !== null && command.trim().length > 0,
-              ),
-          ).length,
-        });
         if (mutationContext.hostId === null) return;
         for (const method of SET_REPO_SCRIPTS_INVALIDATIONS) {
           void queryClient.invalidateQueries({
@@ -97,15 +95,8 @@ export function useWorktreeSetRepoScriptsFor(
           });
         }
       },
-      onError: (error) => {
-        if (error instanceof HostMethodVersionUnsatisfiedError) {
-          toast.error(
-            "Update Traycer on the computer with this worktree to save its scripts.",
-          );
-          return;
-        }
-        toastFromHostError(error, "Couldn't save the scripts.");
-      },
+      onError: (error) =>
+        toastFromHostError(error, "Couldn't save the scripts."),
     },
   });
 }
