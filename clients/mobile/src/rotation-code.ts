@@ -152,12 +152,13 @@ export class RotationCodeStore {
       this.shared === null
         ? null
         : await readSavedRotationCode(this.shared).catch(() => null);
-    const own =
-      shared?.spentTokenDigest === spentTokenDigest
-        ? shared
-        : await readAgainWhileUnreadable(this.storage);
+    if (shared?.spentTokenDigest === spentTokenDigest) {
+      await writeRotationCode(this.storage, shared);
+      return { ...shared, saved: true };
+    }
+    const own = await readAgainWhileUnreadable(this.storage);
     const found = own?.spentTokenDigest === spentTokenDigest ? own : null;
-    if (found !== null && (this.shared === null || found === shared)) {
+    if (found !== null && this.shared === null) {
       return { ...found, saved: true };
     }
     const next = found ?? {

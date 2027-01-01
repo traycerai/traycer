@@ -28,6 +28,7 @@ export interface ShareExtensionPluginSlice {
     readonly expected: string | null;
     readonly value: string;
   }): Promise<{ replaced: boolean }>;
+  remove(options: { readonly key: string }): Promise<void>;
   /** Removes every shared item and the suggestion, for a sign-out. */
   clear(): Promise<void>;
   donateTracy(options: { readonly userId: string }): Promise<void>;
@@ -46,6 +47,7 @@ export const ShareExtension =
 export class MobileSharedSignIn implements IShareExtensionHost {
   private choices: ShareChoices | null = null;
   private choicesShared = false;
+  private lastWrite: Promise<void> = Promise.resolve();
 
   /** The code the extension spends a refresh token with too. */
   readonly rotationCodes: RotationCodeStorage;
@@ -69,36 +71,41 @@ export class MobileSharedSignIn implements IShareExtensionHost {
     if (this.choices?.userId === credentials.user.id) await this.shareChoices();
   }
 
-  async clear(): Promise<void> {
-    this.choicesShared = false;
-    await this.plugin.clear();
+  clear(): Promise<void> {
+    return this.inTurn(async () => {
+      this.choicesShared = false;
+      await this.plugin.clear();
+    });
   }
 
   /** Tries again what an earlier write of the choices did not save. */
-  async shareChoices(): Promise<void> {
-    const { choices } = this;
-    if (choices === null || this.choicesShared) return;
-    const context: SharedContext = { version: 1, ...choices };
-    if (!choices.tracyEnabled) {
-      await this.attempt("withdrawing the suggestion", () =>
-        this.plugin.withdrawTracy(),
-      );
-    }
-    const saved = await this.attempt("sharing the choices", async () => {
-      await this.plugin.set({
-        key: SHARED_CONTEXT_KEY,
-        value: JSON.stringify(context),
+  shareChoices(): Promise<void> {
+    return this.inTurn(async () => {
+      const { choices } = this;
+      if (choices === null || this.choicesShared) return;
+      const context: SharedContext = { version: 1, ...choices };
+      const key = SHARED_CONTEXT_KEY;
+      const saved = await this.attempt("sharing the choices", async () => {
+        await this.plugin.set({ key, value: JSON.stringify(context) });
+        return true;
       });
-      return true;
+      if (saved === true) {
+        this.choicesShared = this.choices === choices;
+        return;
+      }
+      // The ones still there may allow what these no longer do. Without any,
+      // the extension asks to open the app.
+      await this.attempt("removing the choices", () =>
+        this.plugin.remove({ key }),
+      );
     });
-    if (this.choices !== choices) return;
-    if (saved === true) {
-      this.choicesShared = true;
-      return;
-    }
-    // The choices still there may allow what these no longer do. Without any,
-    // the extension asks to open the app, which shares all of it again.
-    await this.attempt("clearing the choices", () => this.plugin.clear());
+  }
+
+  /** One write at a time, so the last choices made are the ones that stay. */
+  private inTurn(write: () => Promise<void>): Promise<void> {
+    const turn = this.lastWrite.then(write);
+    this.lastWrite = turn.catch(() => undefined);
+    return turn;
   }
 
   /** The later pair of `current`'s login, or `null` when there is none. */
@@ -125,6 +132,11 @@ export class MobileSharedSignIn implements IShareExtensionHost {
     this.choices = choices;
     this.choicesShared = false;
     await this.shareChoices();
+    if (!choices.tracyEnabled) {
+      await this.attempt("withdrawing the suggestion", () =>
+        this.plugin.withdrawTracy(),
+      );
+    }
   }
 
   async messagedTracy(userId: string): Promise<void> {

@@ -67,10 +67,13 @@ struct SharedKeychain {
 
     /// Tries every item, also after one that stays, and then says so.
     func removeAll() throws {
-        let failed = SharedItem.allCases
-            .map { SecItemDelete(query(for: $0) as CFDictionary) }
-            .first { $0 != errSecSuccess && $0 != errSecItemNotFound }
-        if let failed { throw Failure(status: failed) }
+        let results = SharedItem.allCases.map { item in Result { try remove(item) } }
+        for result in results { try result.get() }
+    }
+
+    func remove(_ item: SharedItem) throws {
+        let status = SecItemDelete(query(for: item) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure(status: status) }
     }
 
     /// An item carries a mark of its value, since a keychain query cannot ask

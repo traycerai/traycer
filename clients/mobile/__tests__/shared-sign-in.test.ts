@@ -52,6 +52,10 @@ class FakeShareExtension implements ShareExtensionPluginSlice {
   choicesFail = false;
   /** Runs after a rotation code is read, before the answer is handed back. */
   afterCodeRead: () => Promise<void> = () => Promise.resolve();
+  /** Runs before the choices are written. */
+  beforeChoicesWrite: () => Promise<void> = () => Promise.resolve();
+  /** Runs before the suggestion is withdrawn. */
+  beforeWithdraw: () => Promise<void> = () => Promise.resolve();
   /** Runs before a `replace`. */
   beforeReplace: () => Promise<void> = () => Promise.resolve();
 
@@ -83,7 +87,13 @@ class FakeShareExtension implements ShareExtensionPluginSlice {
     if (this.choicesFail && key === SHARED_CONTEXT_KEY) {
       throw new Error("the choices cannot be written");
     }
+    if (key === SHARED_CONTEXT_KEY) await this.beforeChoicesWrite();
     await this.items.set(key, value);
+  }
+
+  async remove({ key }: { readonly key: string }) {
+    this.check();
+    this.items.values.delete(key);
   }
 
   async clear() {
@@ -99,6 +109,7 @@ class FakeShareExtension implements ShareExtensionPluginSlice {
 
   async withdrawTracy() {
     this.check();
+    await this.beforeWithdraw();
     this.suggestion = null;
   }
 
@@ -327,6 +338,26 @@ describe("one rotation code for the app and the extension", () => {
     expect(authn.requests).toHaveLength(2);
     expect(authn.requests[1]).toEqual(authn.requests[0]);
   });
+
+  it("keeps the extension's code in the app's own item once the app has read it", async () => {
+    const app = host();
+    await signIn(app, SIGNED_IN);
+    const sheet = await ShareSignIn.open(extension.items, AUTHN_BASE_URL);
+    authn.loseReplies = true;
+    await expect(sheet.refresh(SIGNED_IN.token)).rejects.toMatchObject({
+      code: "offline",
+    });
+    await rotate(app, SIGNED_IN);
+    extension.items.values.delete(SHARED_ROTATION_CODE_KEY);
+    authn.loseReplies = false;
+
+    await expect(rotate(host(), SIGNED_IN)).resolves.toMatchObject({
+      outcome: "applied",
+    });
+
+    expect(authn.requests).toHaveLength(3);
+    expect(authn.requests[2]).toEqual(authn.requests[0]);
+  });
 });
 
 describe("a rotation code the shared item cannot take", () => {
@@ -468,16 +499,19 @@ describe("the choices a share follows", () => {
     await expect(sheet.choices()).resolves.toMatchObject(CHOICES);
   });
 
-  it("take everything shared with them when turning Tracy off cannot be saved, until resume", async () => {
+  it("are removed alone when turning Tracy off cannot be saved, until resume", async () => {
     const app = host();
     await signIn(app, SIGNED_IN);
     await app.shareExtension?.setChoices(CHOICES);
     await app.shareExtension?.messagedTracy(ME);
+    await extension.items.set(SHARED_ROTATION_CODE_KEY, "a saved code");
     extension.choicesFail = true;
 
     await app.shareExtension?.setChoices({ ...CHOICES, tracyEnabled: false });
 
-    expect([...extension.items.values.keys()]).toEqual([]);
+    expect([...extension.items.values.keys()].sort()).toEqual(
+      [SHARED_CREDENTIALS_KEY, SHARED_ROTATION_CODE_KEY].sort(),
+    );
     expect(extension.suggestion).toBeNull();
 
     extension.choicesFail = false;
@@ -489,7 +523,64 @@ describe("the choices a share follows", () => {
         tracyEnabled: false,
       });
     });
-    expect(extension.shared()).toMatchObject({ token: SIGNED_IN.token });
+  });
+
+  it("stay the last ones made while an earlier write is still under way", async () => {
+    const app = host();
+    await signIn(app, SIGNED_IN);
+    const sheet = await ShareSignIn.open(extension.items, AUTHN_BASE_URL);
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    extension.beforeChoicesWrite = () => {
+      extension.beforeChoicesWrite = () => Promise.resolve();
+      return held;
+    };
+
+    const first = app.shareExtension?.setChoices(CHOICES);
+    const last = app.shareExtension?.setChoices({
+      ...CHOICES,
+      accountContext: { type: "TEAM", teamId: "team-1" },
+    });
+    release();
+    await Promise.all([first, last]);
+
+    await expect(sheet.choices()).resolves.toMatchObject({
+      accountContext: { type: "TEAM", teamId: "team-1" },
+    });
+  });
+
+  it("are not held back or undone by a slow withdrawal of the suggestion", async () => {
+    const app = host();
+    await signIn(app, SIGNED_IN);
+    const sheet = await ShareSignIn.open(extension.items, AUTHN_BASE_URL);
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reached = (): void => undefined;
+    const withdrawing = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    extension.beforeWithdraw = () => {
+      reached();
+      return held;
+    };
+    const off = app.shareExtension?.setChoices({
+      ...CHOICES,
+      tracyEnabled: false,
+    });
+
+    await withdrawing;
+
+    await app.shareExtension?.setChoices(CHOICES);
+    release();
+    await off;
+
+    await expect(sheet.choices()).resolves.toMatchObject({
+      tracyEnabled: true,
+    });
   });
 
   it("are tried again on resume when saving them failed", async () => {

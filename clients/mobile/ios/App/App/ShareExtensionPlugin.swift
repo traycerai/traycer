@@ -12,6 +12,7 @@ public class ShareExtensionPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "get", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "set", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "replace", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "remove", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clear", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "donateTracy", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "withdrawTracy", returnType: CAPPluginReturnPromise),
@@ -50,6 +51,16 @@ public class ShareExtensionPlugin: CAPPlugin, CAPBridgedPlugin {
             let replaced = try SharedKeychain.shared.replace(
                 item, expected: call.getString("expected"), with: value)
             call.resolve(["replaced": replaced])
+        } catch {
+            call.reject(error.localizedDescription)
+        }
+    }
+
+    @objc func remove(_ call: CAPPluginCall) {
+        guard let item = item(call) else { return }
+        do {
+            try SharedKeychain.shared.remove(item)
+            call.resolve()
         } catch {
             call.reject(error.localizedDescription)
         }

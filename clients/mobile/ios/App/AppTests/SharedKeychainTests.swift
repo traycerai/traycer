@@ -57,6 +57,19 @@ final class SharedKeychainTests: XCTestCase {
         XCTAssertEqual(try keychain.read(.credentials), "second")
     }
 
+    func testRemoveTakesOneItemAndAcceptsAnAbsentOne() throws {
+        for item in SharedItem.allCases {
+            try keychain.write(item, item.rawValue)
+        }
+
+        try keychain.remove(.rotationCode)
+
+        for item in SharedItem.allCases {
+            XCTAssertEqual(try keychain.read(item), item == .rotationCode ? nil : item.rawValue, item.rawValue)
+        }
+        XCTAssertNoThrow(try keychain.remove(.rotationCode))
+    }
+
     func testRemoveAllRemovesEveryItemAndAcceptsAnEmptyGroup() throws {
         for item in SharedItem.allCases {
             try keychain.write(item, item.rawValue)

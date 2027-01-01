@@ -192,7 +192,9 @@ export class ShareEngine {
     // that was just made.
     const recorded = (
       await this.recordedChats(asked, taskId).catch((error: unknown) => {
-        if (cloud.length === 0) throw error;
+        const signedOutNow =
+          error instanceof ShareFailure && error.code === "sign-in";
+        if (cloud.length === 0 || signedOutNow) throw error;
         return [];
       })
     ).filter((chat) => !listed.has(chatKey(chat)));

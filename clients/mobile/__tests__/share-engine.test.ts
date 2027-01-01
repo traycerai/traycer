@@ -986,6 +986,24 @@ describe("the chats a task offers", () => {
     expect(listed(await engine.chats(LISTED))).toEqual(["bot"]);
   });
 
+  it("are refused once signed out, though the cloud had listed some", async () => {
+    const target = serving("records", CHAT);
+    const items = signedInItems(false);
+    // Signed out after the cloud's answer, so asking for records finds it.
+    target.relay.unaryResponseFor = () => {
+      items.values.delete(SHARED_CREDENTIALS_KEY);
+      return {
+        result: { chats: [cloudChat("bot", "bot", null)] },
+        error: null,
+      };
+    };
+    const engine = await engineOver(items, [target]);
+
+    await expect(engine.chats(LISTED)).rejects.toMatchObject({
+      code: "sign-in",
+    });
+  });
+
   it("show a computer that came online since the last list", async () => {
     const reader = computer({
       hostId: "my-laptop",
@@ -1017,6 +1035,53 @@ describe("the chats a task offers", () => {
 });
 
 describe("the tasks a share offers", () => {
+  it("name the computer that listed them", async () => {
+    const team = computer({
+      hostId: "team-box",
+      owner: TEAMS,
+      connectivity: "connectable",
+    });
+    const own = computer({
+      hostId: "my-mac",
+      owner: MINE,
+      connectivity: "connectable",
+    });
+    own.relay.unaryResult = {
+      tasks: [
+        {
+          epic: {
+            light: {
+              id: "task-1",
+              title: "Ship it",
+              initialUserPrompt: "",
+              ticketCount: 0,
+              specCount: 0,
+              storyCount: 0,
+              reviewCount: 0,
+              status: "active",
+              createdAt: 1,
+              updatedAt: 2,
+              createdBy: ME,
+              version: "1",
+            },
+            permission: null,
+            repos: [],
+            workspaces: [],
+            roomInfo: null,
+          },
+          pinned: false,
+        },
+      ],
+      hasMore: false,
+    };
+    const engine = await engineOver(signedInItems(false), [team, own]);
+
+    await expect(engine.tasks("", null)).resolves.toEqual({
+      tasks: [{ taskId: "task-1", title: "Ship it", hostId: "my-mac" }],
+      cursor: null,
+    });
+  });
+
   it("are read once a computer has come online", async () => {
     const target = computer({
       hostId: "my-mac",

@@ -128,20 +128,33 @@ final class ShareModel: ObservableObject {
     }
 
     func discardUnconfirmed() async {
-        guard phase == .editing, await account() != nil else { return }
+        guard phase == .editing else { return }
+        // Nothing else can start while the sign-in is checked.
+        phase = .opening
+        guard await account() != nil else { return }
         store.remove()
         unconfirmed = nil
         unreadable = false
         failure = nil
+        phase = .editing
     }
 
     func tasks(matching query: String, after cursor: String?) async throws -> ([ShareTask], String?) {
-        let page: TaskPage = try await engine.call("tasks", ["query": query, "cursor": cursor ?? NSNull()])
+        let page: TaskPage = try await list("tasks", ["query": query, "cursor": cursor ?? NSNull()])
         return (page.tasks, page.cursor)
     }
 
     func chats(in task: ShareTask) async throws -> [ShareChat] {
-        try await engine.call("chats", ["taskId": task.taskId, "hostId": task.hostId])
+        try await list("chats", ["taskId": task.taskId, "hostId": task.hostId])
+    }
+
+    private func list<Value: Decodable>(_ name: String, _ input: [String: Any]) async throws -> Value {
+        do {
+            return try await engine.call(name, input)
+        } catch let failure as ShareFailure where failure.code == .signIn {
+            phase = .blocked(failure.message)
+            throw failure
+        }
     }
 
     func cover() { covered = true }
@@ -155,7 +168,14 @@ final class ShareModel: ObservableObject {
     /// what it shows is that account's, and a pending share stays stored.
     private func account() async -> Account? {
         do {
-            return try await engine.call("account", [:])
+            let account: Account = try await engine.call("account", [:])
+            // The script starts over when WebKit ends it, for whoever is
+            // signed in by then.
+            guard userId.isEmpty || account.userId == userId else {
+                throw ShareFailure(
+                    code: .signIn, message: "You switched accounts in Traycer. Close this and share again.")
+            }
+            return account
         } catch {
             phase = .blocked(Self.failure(error).message)
             return nil
@@ -185,7 +205,12 @@ final class ShareModel: ObservableObject {
                     unconfirmed?.clientActionId = UUID().uuidString.lowercased()
                 }
             }
-            if phase == .sending, await account() != nil { phase = .editing }
+            guard phase == .sending else { return }
+            if failure.code == .signIn {
+                phase = .blocked(failure.message)
+            } else if await account() != nil {
+                phase = .editing
+            }
         }
     }
 
