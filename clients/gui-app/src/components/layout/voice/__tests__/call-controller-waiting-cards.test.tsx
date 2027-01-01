@@ -316,6 +316,8 @@ it("reads the approval that holds Tracy for what's waiting, and still tells her"
 });
 
 it("does not swallow what's waiting while Tracy's confirm is being read", async () => {
+  bot().pendingApprovals = [MIGRATION];
+  bot().activeTurn = runningTurn("turn-before", "message-before");
   await openTracy([]);
   act(() => {
     callbacksOf(bot()).onRequestFrame({
@@ -326,12 +328,13 @@ it("does not swallow what's waiting while Tracy's confirm is being read", async 
       request: permissionRequest("p1", {}),
     });
   });
-  await hear();
+  const reading = await hear();
 
-  await answer("what's waiting", { outcome: "other" });
-  await quiet();
+  await answer("what's waiting", { outcome: "repeat" });
 
-  expect(sentTexts(bot())).toEqual(["what's waiting"]);
+  expect(await hear()).toBe(reading);
+  expect(appendedTexts().filter((line) => line === reading)).toHaveLength(2);
+  expect(sentTexts(bot())).toEqual([]);
 });
 
 it.each(["what are my open questions", "what are my choices"])(

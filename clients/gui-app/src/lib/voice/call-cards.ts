@@ -496,6 +496,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
 
   const takeUp = (card: SpokenCard, lead: string): void => {
     taken.add(card.key);
+    heldCards = heldCards?.filter(({ key }) => key !== card.key) ?? null;
     const from = deps.inputHeard();
     if (card.kind === "onScreen") {
       const held = activeOf(card, from);
@@ -734,7 +735,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       heldCards = [];
       waiting = [...cards, ...waiting];
       hearBlockers(state);
-      return true;
+      return active !== null;
     }
     if (active !== null) return false;
     if (cards.length === 0) {

@@ -698,6 +698,8 @@ it("reads the card being read again for what's waiting while words are kept", as
 it.each([
   {
     card: "raised during the call",
+    reading: questionReading("r1"),
+    saidTimes: 2,
     arrange: async () => {
       await goLive();
       holdRequests([question("r1")]);
@@ -705,22 +707,107 @@ it.each([
   },
   {
     card: "asked for from before the call",
+    reading: MIGRATION_READING,
+    saidTimes: 1,
     arrange: async () => {
-      bot().focused = true;
-      bot().pendingRequests = [question("r1")];
       await goLive();
       await say("what's waiting");
     },
   },
 ])(
   "does not swallow what's waiting while a card $card is being read",
-  async ({ arrange }) => {
+  async ({ arrange, reading, saidTimes }) => {
+    runningBeforeTheCall();
+    bot().pendingApprovals = [MIGRATION];
     await arrange();
     await hear();
 
-    await answer("what's waiting", { outcome: "other" });
+    await answer("what's waiting", { outcome: "repeat" });
+
+    expect(await hear()).toBe(reading);
+    expect(timesSaid(reading)).toBe(saidTimes);
+    expect(sentTexts(bot())).toEqual([]);
+  },
+);
+
+it.each([
+  {
+    how: "later",
+    line: WILL_HEAR,
+    leave: async () => {
+      await answer("later", { outcome: "skip" });
+      expect(await hear()).toBe(WILL_HEAR);
+    },
+  },
+  {
+    how: "two mishearings",
+    line: LEFT_ON_SCREEN_LINE,
+    leave: async () => {
+      await answer("mm", { outcome: "unclear" });
+      await hear();
+      await answer("mm", { outcome: "unclear" });
+      expect(await hear()).toBe(LEFT_ON_SCREEN_LINE);
+    },
+  },
+])(
+  "does not read the card again after $how, when what's waiting came before any chat update",
+  async ({ line, leave }) => {
+    await keptBehindApproval();
+    await hear();
+    await say("what's waiting");
+    expect(await hear()).toContain(MIGRATION_READING);
+
+    await leave();
     await quiet();
 
-    expect(sentTexts(bot())).toEqual(["what's waiting"]);
+    expect(appendedTexts().at(-1)).toBe(line);
+  },
+);
+
+it("says the on-screen notice only once more for what's waiting before any chat update", async () => {
+  runningBeforeTheCall();
+  bot().pendingApprovals = [WORDLESS_APPROVAL];
+  await goLive();
+  await say(WORDS);
+  await soon();
+  expect(timesSaid(ON_SCREEN)).toBe(1);
+
+  await say("what's waiting");
+  await hear();
+  await quiet();
+
+  expect(timesSaid(ON_SCREEN)).toBe(2);
+  expect(sentTexts(bot())).toEqual([]);
+});
+
+it.each([
+  { answered: "is on its way", accepted: false },
+  { answered: "was accepted", accepted: true },
+])(
+  "keeps what's waiting when the holding card's answer on screen $answered",
+  async ({ accepted }) => {
+    await keptBehindApproval();
+    await hear();
+    const session = getChatSessionRegistry().peek(
+      CALL.epicId,
+      CALL.chatId,
+      CALL.hostId,
+    );
+    if (session === null) throw new Error("Expected chat session");
+    act(() => {
+      session.store
+        .getState()
+        .approvalDecision("approval-1", { approved: true });
+    });
+    if (accepted) answerCardAction(bot(), "accepted");
+
+    await say("what's waiting");
+    await quiet();
+    expect(sentTexts(bot())).toEqual([]);
+    if (!accepted) answerCardAction(bot(), "accepted");
+    settledOnHost();
+    await quiet();
+
+    expect(sentTexts(bot())).toEqual([WORDS, "what's waiting"]);
   },
 );
