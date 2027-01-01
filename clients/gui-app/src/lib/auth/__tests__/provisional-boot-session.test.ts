@@ -8,6 +8,11 @@ import {
 } from "@traycer-clients/shared/auth/auth-validation";
 import { authenticatedUserResponseRecordV100 } from "@traycer/protocol/auth/registry";
 import type { SubscriptionStatus } from "@traycer/protocol/auth";
+import { authenticatedUser31Schema } from "@traycer/protocol/environment/multi-environment";
+import {
+  directory,
+  user31Bytes,
+} from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
 import { authUserQueryOptions } from "@/hooks/auth/use-auth-user-query";
 import {
   AuthService,
@@ -552,6 +557,32 @@ describe("AuthService provisional boot session", () => {
     vi.useRealTimers();
     restoreFetch();
   });
+
+  it.each(SHELLS)(
+    "$shell consumes an empty 3.1 directory without persisting it",
+    async ({ hasLocalHost }) => {
+      const { service, host } = makeShellService(hasLocalHost);
+      await signInStoredCredentials(host, "person", "persisted-token");
+      const parsed = authenticatedUser31Schema.parse(JSON.parse(user31Bytes));
+      const user = authenticatedUser31Schema.parse({
+        ...parsed,
+        environments: {
+          ...parsed.environments,
+          directory: { ...directory, authorized: [] },
+        },
+      });
+      vi.spyOn(host, "validateAuthTokenIdentity").mockResolvedValue({
+        kind: "valid",
+        user,
+      });
+      await service.start();
+      const fetched = await service.fetchAuthenticatedUser();
+      expect(fetched?.environments.teams).toEqual([]);
+      const persisted = host.secureStorageEntries.get(SNAPSHOT_KEY);
+      expect(persisted).toBeDefined();
+      expect(persisted).not.toContain("directory");
+    },
+  );
 
   describe("A - the fast path exists", () => {
     it("A1: start() resolves signed-in from the snapshot before /api/v3/user ever answers", async () => {
