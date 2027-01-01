@@ -100,10 +100,7 @@ vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
   // tests exercising the pin/unpin CONTRACT itself construct their own
   // per-hook bindings instead of relying on this default.
   useHostStreamClientBindingFor: () => {
-    // The early-returns this replaced used to skip the `useEffect` call
-    // below on some renders (rules-of-hooks violation: a hook can't be
-    // called conditionally) - resolving the binding into a local instead,
-    // falling through to an UNCONDITIONAL `useEffect` call every render.
+    // Resolve the binding without skipping the effect on any render.
     const bindingRef = useRef<TestStreamBinding | null>(null);
     if (bindingRef.current === null) {
       const factory = perHookBindingFactoryRef.value;

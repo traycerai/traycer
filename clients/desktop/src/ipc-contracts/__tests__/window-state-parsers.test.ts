@@ -31,9 +31,7 @@ describe("parseJsonValue", () => {
   });
 
   it("drops only the unrepresentable keys of an otherwise valid object", () => {
-    // `JSON.stringify` omits these three, so dropping the key (rather than
-    // failing the record, which is reserved for depth exhaustion) keeps a
-    // round-trip equal to what the sender meant.
+    // Omit unsupported properties but fail the whole object on excess depth.
     expect(
       parseJsonValue({
         keep: "yes",
@@ -47,9 +45,8 @@ describe("parseJsonValue", () => {
 
 describe("parseLandingDraft", () => {
   it("rejects a legacy prompt-only entry (no `content`)", () => {
-    // T6 dropped the `prompt` bridge: a draft that carries only the old
-    // text `prompt` has no `content` object and must fail the new parser.
-    // No back-compat — this is a dev feature, so the stale entry is dropped.
+    // Drop prompt-only drafts from this development feature. The parser
+    // requires content.
     expect(
       parseLandingDraft({
         id: "draft-a",
@@ -271,6 +268,8 @@ describe("parseLandingDraft", () => {
       ruleHostId: "host-sandbox",
       keptWorkspace: kept,
     });
+    const held = { heldComputerId: "host-local", computerChoice: "model" };
+    expect(parseLandingDraft({ ...base, ...held })).toMatchObject(held);
     const plain = parseLandingDraft(base);
 
     expect(placed).toMatchObject({

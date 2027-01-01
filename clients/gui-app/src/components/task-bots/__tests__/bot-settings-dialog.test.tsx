@@ -5,6 +5,7 @@ import {
   signInFor,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { ReactNode } from "react";
+import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   afterEach,
   beforeEach,
@@ -51,6 +52,7 @@ import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-co
 import {
   closeBotSettings,
   openBotConfirm,
+  openBotOverSettings,
   openBotSettings,
   openUsageBotSettings,
   useBotSettingsDialogStore,
@@ -250,6 +252,7 @@ interface Scenario {
 }
 
 interface Mounted {
+  readonly setFocused: (focused: boolean) => void;
   /** The connector server's requests, where the scenario answers `inUseRead`. */
   readonly connectorRequests: BotConnectorSettingsRequest[];
   /** Every request the host received, by method, in order. */
@@ -454,7 +457,7 @@ function mountScenario(scenario: Scenario): Mounted {
             ? Promise.resolve({ kind: "unauthorized" })
             : connectors.client.send(request, origin);
         });
-  render(
+  const editor = (
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={client}>
         <EpicSessionContext value={epic}>
@@ -472,8 +475,14 @@ function mountScenario(scenario: Scenario): Mounted {
           </EpicSessionHostClientContext>
         </EpicSessionContext>
       </BotConnectorSettingsClientContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const pane = (focused: boolean) => (
+    <PaneSurfaceActivityContext.Provider value={{ visible: focused, focused }}>
+      {editor}
+    </PaneSurfaceActivityContext.Provider>
+  );
+  const { rerender } = render(pane(true));
   act(() => {
     if (scenario.usageBot === null) {
       openBotSettings(TASK_ID, BOT_ID, null, null);
@@ -486,6 +495,7 @@ function mountScenario(scenario: Scenario): Mounted {
     }
   });
   return {
+    setFocused: (focused) => rerender(pane(focused)),
     connectorRequests,
     requested,
     renames,
@@ -606,6 +616,42 @@ describe("a bot's settings dialog, with no Memory field", () => {
     expect(within(dialog).queryByText("Runs on")).toBeNull();
   });
 
+  it("lets another bot open after the bot being edited disappears from the loaded list", async () => {
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await screen.findByRole("dialog");
+    const opening = useBotSettingsDialogStore.getState().target;
+    act(() => {
+      mounted.store.setState({ snapshotLoaded: false });
+      seedTask(
+        mounted.store,
+        [botChat({ id: SIBLING_ID, title: "Docs helper" })],
+        [],
+      );
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useBotSettingsDialogStore.getState().target).toBe(opening);
+
+    act(() => mounted.store.setState({ snapshotLoaded: true }));
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    act(() => {
+      openBotOverSettings({
+        bot: {
+          taskId: TASK_ID,
+          botChatId: SIBLING_ID,
+          botOwnerKey: OWNER_ID,
+          title: "Docs helper",
+        },
+        initialTab: "channels",
+        triggersOn: null,
+        opener: null,
+        releaseAnchor: null,
+      });
+    });
+    expect(useBotSettingsDialogStore.getState().target?.botChatId).toBe(
+      SIBLING_ID,
+    );
+  });
+
   it("keeps Save off until something changes, with no read to wait on", async () => {
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
@@ -619,7 +665,42 @@ describe("a bot's settings dialog, with no Memory field", () => {
     expect(save.hasAttribute("disabled")).toBe(false);
   });
 
-  function editNameAndMascot(): void {
+  it("keeps the unsaved profile when its pane loses and regains focus", async () => {
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await screen.findByRole("dialog");
+    const swatch = changeNameAndMascot();
+    fireEvent.change(screen.getByLabelText("Description"), {
+      target: { value: "Triages releases" },
+    });
+    const swatchName = swatch.getAttribute("aria-label");
+    if (swatchName === null) throw new Error("mascot colour has no label");
+    mounted.setFocused(false);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    mounted.setFocused(true);
+    await screen.findByRole("dialog");
+
+    expect(screen.getByLabelText("Name")).toHaveProperty(
+      "value",
+      "Release captain",
+    );
+    expect(screen.getByLabelText("Description")).toHaveProperty(
+      "value",
+      "Triages releases",
+    );
+    expect(
+      screen
+        .getByRole("button", { name: swatchName })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(false);
+    expect(mounted.renames).toEqual([]);
+    expect(mounted.descriptions).toEqual([]);
+    expect(mounted.appearances).toEqual([]);
+  });
+
+  function changeNameAndMascot(): HTMLElement {
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Release captain" },
     });
@@ -629,6 +710,11 @@ describe("a bot's settings dialog, with no Memory field", () => {
       .find((button) => button.getAttribute("aria-pressed") === "false");
     if (swatch === undefined) throw new Error("no other mascot colour");
     fireEvent.click(swatch);
+    return swatch;
+  }
+
+  function editNameAndMascot(): void {
+    changeNameAndMascot();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
   }
 

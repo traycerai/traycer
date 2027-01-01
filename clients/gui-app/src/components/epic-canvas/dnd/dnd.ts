@@ -144,6 +144,12 @@ export interface EpicCanvasSidebarNodeDragData {
    * `teammate-bot` row can only be (see {@link isBotOrderOnlySource}).
    */
   readonly rowKind: TaskPanelDragRowKind | null;
+  /** Captured on activation, before the bot row can move. */
+  readonly botGrab?: {
+    readonly rowKey: string;
+    readonly offset: number;
+    readonly touchId?: number;
+  };
   /** The row's title, for the chip of a row this window holds no chat for. */
   readonly title: string | null;
   /** Where in the chat a click on the dragged name goes. */
@@ -260,7 +266,7 @@ export interface EpicCanvasLeftPanelRailDragData {
 }
 
 /**
- * What a rail drag carries (L-181): the rail's icon stands for its whole
+ * The rail's icon stands for its whole
  * stack, and a section header is one panel, which is how a member leaves.
  */
 export function railDragCarry(
@@ -274,7 +280,7 @@ export function railDragCarry(
  * card or an inline chip). Self-describing: it carries the artifact's
  * IDENTITY so `sourceToTileRef` builds the tile ref directly, with no
  * lookup against the sidebar-tree projection or open-epic registry. No
- * `instanceId` - that is minted per drop at commit time (constraint C2).
+ * `instanceId` travels with the drag. It is minted per drop at commit time.
  */
 export interface EpicCanvasChatArtifactDragData {
   readonly kind: typeof CHAT_ARTIFACT_DND_TYPE;
@@ -345,17 +351,18 @@ export interface ComposerAttachmentDropTargetData {
   readonly attach: (source: EpicCanvasDragSourceData) => void;
 }
 
-/**
- * Where a bot row dropped on its Bots list lands: before the bot whose rank
- * key is `before`, or at the end (`null`). The insertion line is drawn on the
- * `lineEdge` of the row `lineRowKey`. For a thread, "inside" highlights
- * the parent row itself and never changes the bot order.
- */
-export interface TaskBotOrderDrop {
-  readonly before: string | null;
-  readonly lineRowKey: string;
-  readonly lineEdge: "top" | "bottom" | "inside";
+/** One list lifts the row even when releasing would save nothing. */
+export interface TaskBotLift {
+  readonly type: "bot";
+  readonly rowKey: string;
+  readonly rowKeys: readonly string[];
+  readonly order: "home" | readonly string[];
+  readonly offsets: ReadonlyMap<string, number>;
 }
+
+export type TaskBotOrderDrop =
+  | TaskBotLift
+  | { readonly type: "thread"; readonly rowKey: string };
 
 /**
  * A task's Bots list as the target of a bot row dragged to reorder it. Like a
@@ -368,7 +375,7 @@ export interface TaskBotOrderDropTargetData {
   readonly epicId: string;
   /**
    * The mounted list: one task's list can be drawn twice in a view tab, and
-   * only the one under the pointer draws the line.
+   * only the one under the pointer previews a drop.
    */
   readonly listId: string;
   /** Whether the list takes this drag as a reorder now. */
@@ -378,17 +385,18 @@ export interface TaskBotOrderDropTargetData {
    * not laid out: a point outside it is not over the list.
    */
   readonly viewport: () => RectLike | null;
+  /** Move an already lifted head ahead of the drag sensor's next render. */
+  readonly follow: (point: PointLike) => void;
   /**
-   * Where a release at `point` would land, `null` where it moves nothing:
-   * the place the line is drawn at.
+   * The lifted bot or highlighted parent at `point`.
    */
   readonly preview: (
     source: EpicCanvasDragSourceData,
     point: PointLike,
   ) => TaskBotOrderDrop | null;
   /**
-   * Releases the drag at `point`. It saves only the place the line was
-   * showing (`displayed`), and only if a fresh look at `point` lands there.
+   * A bot's final pointer movement acts on the displayed slot. A thread
+   * requires the same parent to still be under the release point.
    */
   readonly drop: (
     source: EpicCanvasDragSourceData,
@@ -400,11 +408,9 @@ export interface TaskBotOrderDropTargetData {
 }
 
 /**
- * What a drop on a rail icon means (L-168).
- *
- * `before` and `after` only reorder. `combine` is the middle band: it adds the
- * carried panel to the target's STACK, which shares the sidebar body (L-166,
- * L-181), or makes a stack of the two.
+ * On a rail icon, `before` and `after` reorder. The middle band (`combine`)
+ * joins the carried panel or stack to the target unless they already share
+ * a stack.
  */
 export type LeftPanelRailDropPosition = "before" | "after" | "combine";
 
@@ -530,7 +536,7 @@ export type EpicCanvasDropPreview =
   | {
       /**
        * A stacked section's header dropped inside its own stack's body: it
-       * changes place in the stack, before or after `panelId` (L-181).
+       * changes place in the stack, before or after `panelId`.
        */
       readonly kind: "left-panel-section";
       readonly viewTabId?: string;
@@ -670,7 +676,7 @@ export function getWorkspaceFileDragId(fileId: string): string {
  * The same artifact can appear many times in one thread (repeated update
  * cards, multiple inline mentions), so the drag id keys on a per-occurrence
  * value the caller supplies (a `useId()`), NOT the artifact id - otherwise
- * dnd-kit's registry collides on duplicate ids (constraint C3).
+ * dnd-kit's registry collides on duplicate ids.
  */
 export function getChatArtifactDragId(occurrenceKey: string): string {
   return `chat-artifact:${occurrenceKey}`;
@@ -1051,6 +1057,7 @@ function isTaskBotOrderDropTargetData(
     isNonEmptyString(value.listId) &&
     typeof value.accepts === "function" &&
     typeof value.viewport === "function" &&
+    typeof value.follow === "function" &&
     typeof value.preview === "function" &&
     typeof value.drop === "function" &&
     typeof value.leave === "function"
@@ -1255,11 +1262,8 @@ export function getArtifactTabDropIndexFromPoint(
 
 /**
  * The rail's own drop bands, along whichever axis the slots are laid out on:
- * the outer 30% at each end reorders, the middle 40% stacks (L-168).
- *
- * The third band is back because the thing it commits is back: not the group
- * model L-155 deleted, but one explicit join between two adjacent panels
- * (L-166). Every surface that lays those slots out resolves through here - the
+ * the outer 30% at each end reorders, the middle 40% stacks.
+ * Every surface that lays those slots out resolves through here - the
  * rail down a column (`"y"`) or across a row (`"x"`) - so the same gesture
  * reads the same way wherever it is made.
  */
@@ -1328,7 +1332,7 @@ export function getEpicCanvasDropPreview(
     );
     // Whether the middle band joins is the rail's answer, not the target's:
     // it depends on the source too, so the rail draws the join from
-    // `railStackJoin` and the commit obeys the same answer (L-181).
+    // `railStackJoin` and the commit obeys the same answer.
     return {
       kind: "left-panel-rail",
       viewTabId: target.viewTabId,
@@ -1344,7 +1348,7 @@ export function getEpicCanvasDropPreview(
   }
   if (target.kind === "left-panel-body") {
     // The open body is the stack it draws, so a drop anywhere on it means
-    // INTO that stack (L-182): the same middle-band join its rail icon takes,
+    // INTO that stack, the same middle-band join its rail icon takes,
     // aimed at the stack's top panel, which is the icon that stands for it.
     // What the join does with what is carried (join, or already there) is
     // the rail's own `railStackJoin`, read by the rail, the body and the

@@ -47,30 +47,10 @@ import type { HostRpcRegistry } from "@/lib/host";
  * renders as nothing at all.
  *
  * ────────────────────────────────────────────────────────────────────────────
- * ONE QUERY PER HOST, not one for the fleet — and the first version had it the
- * other way round.
- *
- * A single fleet-shaped query looked cheaper: one key, one map, one schedule.
- * But a cache entry is also a SCHEDULING UNIT, and one schedule for the fleet
- * means one cadence for the fleet. The old `sweepCadence` took the fastest
- * cadence any listed host had earned and applied it to all of them, with a
- * comment acknowledging exactly that. The cost is not theoretical: twenty
- * borrowable hosts and one ten-minute download had nineteen quiet machines read
- * roughly three hundred times each instead of roughly ten — one person's update
- * setting the transport cost of everybody else's computer, which is the precise
- * inversion of "two seconds only while the host itself reports an active
- * operation".
- *
- * The batch loop that used to bound the burst went with it, because four
- * `Promise.all`s of one host each bound nothing. That job now belongs to
- * `fleet-read-gate.ts`, which caps concurrent reads across the whole fleet.
- *
- * Host-keyed entries buy two more things the fleet map could not express:
- * per-host RETENTION (a declined read keeps that host's last observation
- * instead of vanishing from a rebuilt map) and COALESCING with the canonical
- * `host.status` query — the selected host and the local host are already being
- * read by the Overview and the landing banner, and reading them a second time
- * over a borrow was pure duplication.
+ * Give each host its own schedule so an active update's two-second poll
+ * doesn't accelerate quiet machines. Retain observations on declined reads
+ * and reuse canonical host.status data from Overview or the landing banner.
+ * fleet-read-gate.ts limits concurrent reads across hosts.
  * ────────────────────────────────────────────────────────────────────────────
  */
 export function useFleetUpdateViews(
@@ -158,10 +138,7 @@ export function useFleetUpdateViews(
         // DERIVED from the observation rather than asserted beside it. A
         // reading we can still present as current is itself the evidence of a
         // live route, whichever leg produced it — so this cannot disagree with
-        // the freshness the same object carries. The previous `connected: true`
-        // was a constant, and a constant claiming a live connection is the same
-        // shape of mistake as the infinite freshness deadline this round
-        // removed from the Overview.
+        // the freshness the same object carries.
         //
         // It matters for exactly one thing: a host that said `restarting` and
         // then went quiet reads as `reconnecting`, which is what waiting for it
@@ -198,9 +175,7 @@ function nonEmpty(value: string): boolean {
  *
  * The final fallback is what makes an offline row able to say "last seen
  * downloading": a declined read means we learned NOTHING this round, which is
- * not the same as learning that there is nothing. Dropping the host from a
- * rebuilt map — as the fleet sweep did — threw away the last thing we knew at
- * the exact moment it became the only thing we had.
+ * not the same as learning that there is nothing.
  */
 async function observeHostUpdate(input: {
   readonly hostId: string;
@@ -234,9 +209,6 @@ async function observeHostUpdate(input: {
  * ages past its deadline and projects the qualified `unknown`, which is the
  * same demotion every other leg gets and needs no second opinion to reach.
  *
- * An errored entry is treated as absent rather than as evidence — a failed
- * `host.status` says nothing about the update.
- *
  * ⚠ THE EXACT KEY, not the method scope, because `getQueryState` matches a key
  * rather than a prefix — and that couples this lookup to how `useHostQuery`
  * builds it: `[...hostMethod(hostId, method, params), ...cacheKeyIdentity]`.
@@ -247,9 +219,7 @@ async function observeHostUpdate(input: {
  * coalescing degrades silently — every coalesced host quietly reverts to a
  * borrowed read, correct in every answer it gives and paying for a round trip
  * that was already paid.
- * A silent efficiency regression is the kind nobody reports, so: the
- * call-count test that proves coalescing is what would catch it, and it is
- * load-bearing for that reason rather than for its own assertion.
+ * The call-count test guards against redundant reads.
  */
 function canonicalObservation(input: {
   readonly hostId: string;
@@ -326,8 +296,7 @@ function cadenceFor(observation: FleetUpdateObservation | null): number {
  *
  * Scoped to the hosts that actually CHANGED. Invalidating the whole set on any
  * readiness wake would turn one host's session going live into a fleet-wide
- * read — a smaller version of the cross-host coupling this hook was rewritten
- * to remove.
+ * read.
  */
 function useRefetchHostsThatBecameBorrowable(
   borrowableStamp: string,

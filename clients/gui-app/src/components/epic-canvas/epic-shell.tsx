@@ -19,14 +19,6 @@ import { useFirstLanding } from "./first-landing-state";
 import { FirstLandingWait } from "./first-landing";
 import { FirstChatScope, TaskWait } from "./first-chat-wait";
 import { FirstCanvasFallback } from "./first-canvas-fallback";
-/**
- * Canvas-only since the sidebar hoist: the left sidebar is ONE app-level
- * instance mounted by the `/epics` layout route (`epic-sidebar-column.tsx`),
- * not part of each keep-alive pane. This shell renders the tile canvas for its
- * pane, so sidebar collapse/resize can never remount canvas content. The
- * canvas starts at the top of its column: how the task is syncing, and the
- * task's Usage and cleanup, are in the task panel's More menu.
- */
 import { DashboardDraftedRequests } from "@/components/factory-dashboard/changes/dashboard-drafted-requests";
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
@@ -236,7 +228,6 @@ export function EpicShell(props: EpicShellProps) {
   );
 }
 
-/** Names this task's store as the one on display while its surface is active. */
 function DisplayedTaskStore(props: { readonly tabId: string }): null {
   const { tabId } = props;
   const active = useEpicSurfaceActive();
@@ -478,12 +469,9 @@ function EpicShellSessionBody(
         }
         canvas={
           <div
-            // `h-full min-h-0` is load-bearing, not decoration: `TileCanvas`
-            // sizes itself with `h-full`, so every element between it and
-            // `CanvasColumn`'s `min-h-0 flex-1` slot must carry a definite
-            // height forward. A wrapper left at `height: auto` gives that
-            // percentage nothing to resolve against, and the canvas collapses
-            // to its tab strip (~36px) with the tile body at 0.
+            // Pass a definite height from `CanvasColumn` to `TileCanvas` so
+            // `h-full` resolves. An auto-height wrapper collapses the tile body
+            // to zero, leaving only the tab strip.
             className="h-full min-h-0"
             data-epic-repoint-read-only={props.readOnly ? "true" : "false"}
             inert={props.blockAll}
@@ -593,10 +581,8 @@ function EpicShellFallback(props: {
 }
 
 /**
- * The full-bleed presentation, for the gate's FALLBACK arm only - there is no
- * session handle there, so the card is legitimately the whole content. The
- * resolved arm overlays {@link EpicRepointFailureCard} on a mounted body
- * instead; see the comment at that call site.
+ * Only the fallback lacks a session body to preserve and uses the whole
+ * surface for the failure card.
  */
 function EpicRepointFailure(props: {
   readonly presentation: EpicSessionPresentation;
@@ -617,10 +603,8 @@ function EpicRepointFailure(props: {
 }
 
 /**
- * The card itself, carrying the `epic-repoint-failure` test id so "the failure
- * is being shown" is ONE query whichever arm rendered it - a second id per arm
- * is how a test comes to assert the copy appeared while missing that the
- * canvas behind it did not survive.
+ * Keep one test id across both paths so tests can check failure visibility
+ * and whether the canvas survived independently.
  */
 function EpicRepointFailureCard(props: {
   readonly presentation: EpicSessionPresentation;

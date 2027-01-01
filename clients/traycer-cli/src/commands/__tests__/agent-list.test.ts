@@ -155,7 +155,6 @@ function buildCommandWith(flags: { live: boolean; compact: boolean }) {
   });
 }
 
-/** The legacy listing with the caller row plus one extra row per entry. */
 function listingWith(
   callerArchived: boolean | null,
   extra: ReadonlyArray<{
@@ -258,14 +257,8 @@ describe("agent list run config", () => {
 
 describe("agent list session facet", () => {
   it("renders an archived row with its marker and legend line, and keeps the not-over wording", async () => {
-    // `archived` is a wire field since `agent.list@9.2`, so the schema this
-    // command parses through keeps it: an archived agent reaches a CLI reader
-    // with `[archived]` on the row, the legend line explaining it, and
-    // `archived: true` in `--json`.
-    //
-    // The `stopped` clause still may not assert finality: it shipped as "the
-    // agent is over as a record", which is an unqualified death claim about an
-    // agent a message would wake.
+    // agent.list@9.2 carries the archived flag on the wire. A message
+    // can wake an archived agent, so "stopped" cannot imply it is gone.
     rpcMock.mockResolvedValue({
       ...LEGACY_LIST_RESPONSE,
       agents: [
@@ -436,7 +429,6 @@ describe("agent list run tuple", () => {
 
     const lines = (result.human ?? "").split("\n");
     const unknown = lines.find((line) => line.startsWith("unknown "));
-    expect(unknown).toBeDefined();
     expect(unknown).toContain("profile: unobservable mode: unobservable");
     expect(result.human).toContain(
       "unobservable means the answering host cannot report that value",

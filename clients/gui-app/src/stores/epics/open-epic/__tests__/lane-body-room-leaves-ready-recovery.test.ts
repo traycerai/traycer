@@ -6,50 +6,17 @@ import type { EpicArtifactRecord } from "@traycer/protocol/host/epic/state-subsc
  *
  * ## The defect this pins
  *
- * A room leaving `ready` (a non-terminal `unavailable`, `terminal: false`)
- * runs `dropBodiesWhoseRoomIsGone`, which calls `bodyLeases.forget(docKey)`.
- * Before the fix, `forget` deleted the bridge's `entries` record for that
- * docKey and posted NOTHING to either side - it did not move the still-held
- * lease into `awaiting`, and it did not release the worker's retained demand
- * either. Two locks on the same door:
- *
- *   - `retryBodiesWhoseRoomBecameReady` only ever walks the bridge's
- *     `awaiting` map. A docKey `forget` had deleted outright was invisible to
- *     it, so the next `doc` frame for a room that came back never triggered a
- *     re-materialize.
- *   - Even if something else HAD asked again, `attachBodyObserver` used to
- *     early-return when a binding already existed for that docKey - but the
- *     `Y.Doc` it was bound to had just been destroyed
- *     (`tier.invalidate` -> `discardEverythingFor`). The observer stayed
- *     attached to a dead object, so a re-materialized replica's updates never
- *     reached main even in the one path that WOULD have re-asked.
- *
- * The symptom: a tile that never released its lease sat on "Reconnecting to
- * this document..." forever once its room flapped, even though the host went
- * on to serve the body again on the very next snapshot.
- *
- * The fix, read from the diff: `forget` now moves a still-held body back into
- * `awaiting` with its lease count intact (the same state a cold open is in),
- * so `retryBodiesWhoseRoomBecameReady` finds it the moment the room reads
- * `ready` again; and `attachBodyObserver` unconditionally detaches whatever
- * it was bound to before rebinding, so a re-materialized doc's updates always
- * reach the observer that is watching it now, not whichever one happened to
- * attach first.
+ * On a non-terminal room drop, forget must move held leases back into
+ * awaiting with their count intact. Only awaiting bodies retry on ready.
+ * The worker must detach the observer from the destroyed document and
+ * bind it to the replacement so live updates reach the renderer.
  *
  * ## What each case pins
  *
- *   1. A still-held body re-materializes when its room becomes ready again -
- *      the `forget` -> `awaiting` -> retry path, driven end to end through the
- *      real store, host and (in-process) worker.
- *   2. The recovered body keeps receiving live updates - the OBSERVER-REBIND
- *      proof. Without it case 1 could pass on a re-materialize that installs
- *      once and then goes silent, which is indistinguishable from the fix at
- *      a single snapshot but is exactly the old defect one edit later.
- *   3 & 4. A lease that never comes back releases the worker's demand anyway
- *      - once from a fresh unmount, once from a lingering doc the drop
- *      catches before its cooldown would have. Both must reach zero WITHOUT
- *      the fix leaving a phantom holder that pins the subscription for the
- *      rest of the session.
+ * Exercise recovery through the store, host and in-process worker without
+ * reacquiring. A snapshot alone cannot prove the new observer works.
+ * Demand must also reach zero on unmount or if a room disappears during
+ * linger, even if the room never returns.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -176,7 +143,6 @@ interface RecoveryRig {
   /** The room leaves `ready` - a non-terminal `unavailable` on the open lane. */
   dropRoom(): Promise<void>;
   closeCount(): number;
-  /** Whether the arm still holds an open subscription for the body. */
   subscriptionIsOpen(): boolean;
   /** Simulate independent records and body socket loss. */
   disconnect(): Promise<void>;
@@ -260,7 +226,6 @@ interface HeldBodyUpdate {
   runWorker(): Promise<BodyUpdateResponse>;
   /** Deliver that worker's response to the renderer-side caller. */
   deliver(): Promise<BodyUpdateResponse>;
-  /** Reject before the worker receives this call. */
   rejectBeforeWorker(error: Error): void;
   /** Let B answer, then make the renderer-side caller lose that reply. */
   rejectAfterWorker(error: Error): Promise<BodyUpdateResponse>;
@@ -550,9 +515,7 @@ function createRecoveryRig(input: {
           recordQuestions.push({ docGuid, requestId, sessions, heldSince });
         return takesRecordQuestions;
       },
-      // COUNTED: "the demand came off" is a claim about something NOT
-      // happening on its own, and a close is the only event that could
-      // falsify it.
+      // Count closes to detect premature releases and leaked demand.
       close: () => {
         closes += 1;
       },
@@ -786,10 +749,7 @@ function createRecoveryRig(input: {
     },
     async mountTile(): Promise<TileLeases> {
       const state = handle.store.getState();
-      // TWO, not one - the fragment hook and the awareness hook, exactly as
-      // `CollabTileBody` takes them. Held for the whole test unless the case
-      // itself releases them: the point is recovery of a lease that was NEVER
-      // let go, which is what a mounted-and-still-open tile actually does.
+      // Keep both leases through recovery unless the case unmounts.
       const releaseFragment = state.acquireArtifactBodyLease(ARTIFACT);
       const releaseAwareness = state.acquireArtifactBodyLease(ARTIFACT);
       await settle();
@@ -1112,10 +1072,7 @@ function createRecoveryRig(input: {
         artifactId: ARTIFACT,
         code: "bodyUnavailable",
         reason: "test: the room stopped being ready",
-        // NON-TERMINAL. This is the defect's whole precondition: a terminal
-        // refusal is a different (already-covered) recovery contract, and
-        // "retrying" is the availability value a room flapping out of `ready`
-        // actually produces (`lane-body-translation.ts`).
+        // A non-terminal drop reports retrying. Terminal refusal differs.
         terminal: false,
       });
       if (parsed.kind !== "unavailable") {
@@ -1431,11 +1388,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
   });
 
   it("the recovered body keeps receiving live updates", async () => {
-    // The observer-rebind proof. A re-materialize that installs once and then
-    // goes silent is indistinguishable from case 1 above at a single
-    // snapshot, and is exactly what the old `attachBodyObserver` early-return
-    // produced: bound to a `Y.Doc` the tier had already destroyed, so a
-    // second recovery's updates never reached main.
+    // A live edit distinguishes observer rebinding from a one-off seed.
     const rig = rigUnderTest();
     await rig.announceEpoch();
     const tile = await rig.mountTile();
@@ -3254,14 +3207,8 @@ describe("a body whose room leaves ready while a lease is still held", () => {
   });
 
   it("a last release must not drop the worker's demand while another acquire is still resolving it", async () => {
-    // The recipe: A holds the body, the room drops, and a SECOND
-    // mount (B) starts acquiring the same artifact while A's release is still
-    // in flight. Before the fix, the last KNOWN holder's release posted
-    // `body/release` (or the equivalent awaiting release) as soon as its own
-    // count hit zero, with no regard for an acquire that was ABOUT to be told
-    // it shared that exact demand - so B's materialize resolved to a body the
-    // worker had already dropped: no subscription, no observer, nothing a
-    // later seed could ever reach.
+    // A's last release must preserve the shared demand while B acquires,
+    // or the later seed has no subscription to reach.
     const rig = rigUnderTest();
     await rig.announceEpoch();
     const a = await rig.mountTile();
@@ -3278,13 +3225,9 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const b = await bPending;
     await rig.handle.flush();
 
-    // THE REDDENING ASSERTION pre-fix: a release posted the instant A's own
-    // count reached zero, regardless of B's still-resolving acquire.
     expect(rig.subscriptionIsOpen()).toBe(true);
     expect(rig.closeCount()).toBe(0);
 
-    // B recovers exactly like a fresh cold open does - the room being ready
-    // again is what completes its still-retained demand.
     await rig.seed("recovered");
     const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
     if (fragment === null) {
@@ -3292,15 +3235,8 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     }
     expect(fragment.toJSON()).toContain("recovered");
 
-    // NOT asserted closed here: B recovered while its ORIGINAL two leases are
-    // still both live (a genuine single-holder resident body), so `b.release()`
-    // is an ordinary last-holder release under "linger" retention - it arms the
-    // cooldown exactly as `lane-body-lease-survives-mount.test.ts` and case 4
-    // above do, and does not itself post anything. Confirmed empirically
-    // (`closeCount()` stays 0, `subscriptionIsOpen()` stays true immediately
-    // after this release+flush): this is not the defect under test, which is
-    // already proven above by the "no extra close" assertions around A's
-    // release while B's acquire was in flight.
+    // B still holds its original leases. Releasing them starts the normal
+    // linger cooldown, so immediate closure isn't expected.
     b.release();
     await rig.handle.flush();
   });
@@ -3312,11 +3248,8 @@ describe("a body whose room leaves ready while a lease is still held", () => {
 
     await rig.seed("hello");
 
-    // Released while the room is STILL ready: this arms the cooldown rather
-    // than posting anything immediately - the doc stays hot, on the bet that
-    // the same lease comes back soon. Deliberately no timer is advanced: the
-    // point of this case is that the room leaving `ready` must not wait for
-    // that cooldown to notice demand is gone.
+    // Release while ready to start linger. Drop the room before cooldown
+    // expires to prove it releases demand without waiting for the timer.
     tile.release();
     await rig.handle.flush();
     expect(rig.subscriptionIsOpen()).toBe(true);
@@ -3356,7 +3289,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       await rig.applyAndAcknowledgeWrite(i, DOC_GUID, oldAuthority, EPOCH);
     }
 
-    // Now delete "i" and "h" and type "his" without an acknowledgement.
+    // Keep the replacement unacknowledged.
     localText.delete(localText.length - 2, 2);
     localText.insert(localText.length, "his");
     const holds = Y.snapshot(localDoc);

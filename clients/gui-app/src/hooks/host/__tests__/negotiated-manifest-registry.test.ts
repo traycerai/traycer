@@ -8,13 +8,8 @@ import {
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
-/**
- * Direct unit tests for the per-host negotiated-method registry that backs
- * optional-capability gates (including `epic.setChatArchived` / B4).
- *
- * Unknown hosts must fail closed; a recorded manifest must answer; re-recording
- * an identical set must not churn listeners (referential stability).
- */
+// Capability gates must fail closed for unknown hosts. Recording an identical
+// manifest must preserve method set identity without waking listeners.
 describe("negotiated-manifest-registry", () => {
   afterEach(() => {
     resetNegotiatedManifests();
@@ -31,7 +26,6 @@ describe("negotiated-manifest-registry", () => {
     ]);
 
     const methods = getNegotiatedHostMethods("host-1");
-    expect(methods).not.toBeNull();
     if (methods === null) throw new Error("expected recorded methods");
     expect(methods.has("epic.setChatArchived")).toBe(true);
     expect(methods.has("epic.listChats")).toBe(true);
@@ -88,20 +82,14 @@ describe("negotiated-manifest-registry", () => {
     expect(
       getNegotiatedHostMethodVersion("host-1", "epic.setChatArchived"),
     ).toEqual({ major: 1, minor: 0 });
-    // Still unknown for a method absent from the manifest.
     expect(
       getNegotiatedHostMethodVersion("host-1", "epic.missingMethod"),
     ).toBeNull();
   });
 
   it("notifies but keeps the method set stable when only a VERSION changes", () => {
-    // The branch the fork dialog's capability healing rides on: a host upgraded
-    // in place answers the same methods at a higher minor, so `methodsChanged`
-    // is false and `versionsChanged` is true. `recordNegotiatedHostManifest`
-    // handles the two independently - it must still notify (or the gate never
-    // re-reads and the row keeps its stale "needs update" word), while leaving
-    // the method Set's REFERENCE alone (or every presence consumer's
-    // `getSnapshot` churns for a change that did not touch presence).
+    // Notify version gates so they can detect upgrades. Keep the same Set
+    // so presence-only useSyncExternalStore snapshots remain stable.
     recordNegotiatedHostManifest("host-1", {
       "epic.createChat": { major: 1, minor: 1 },
     });
@@ -133,7 +121,6 @@ describe("negotiated-manifest-registry", () => {
     });
 
     const methods = getNegotiatedHostMethods("host-1");
-    expect(methods).not.toBeNull();
     expect(methods?.has("epic.listChats")).toBe(true);
   });
 });

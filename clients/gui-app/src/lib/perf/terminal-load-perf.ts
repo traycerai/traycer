@@ -137,14 +137,13 @@ function finishTerminalLoad(
           markName(sessionId, phase),
         );
       } catch (error) {
+        // Missing performance marks must not prevent reporting the table.
         appLogger.debug("[terminal-perf] span measure skipped", {
           sessionId,
           fromPhase: previousPhase,
           toPhase: phase,
           error: error instanceof Error ? error.name : typeof error,
         });
-        // A mark may be missing if a phase was skipped; the table still
-        // reports the spans we did capture.
       }
     }
     previous = at;

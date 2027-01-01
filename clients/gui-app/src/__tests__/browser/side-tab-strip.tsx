@@ -198,7 +198,6 @@ const BOTS_UNDER_TASKS =
 /** `?tasks=marks`: the task list with every combination of marks a row holds. */
 const MARKS =
   new URLSearchParams(window.location.search).get("tasks") === "marks";
-/** `?theme=dark` draws the page dark. */
 /** `?names=1` adds rows of a short name and of long ones to the marks list. */
 const MARK_NAMES =
   new URLSearchParams(window.location.search).get("names") === "1";

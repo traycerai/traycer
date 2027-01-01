@@ -18,7 +18,6 @@ import { useSystemBackClaim } from "@/lib/system-back-claims";
 
 const ZOOM_STEP = 1.2;
 
-/** Back and Home's state on an artifact with another page to be on. */
 export interface PageNavigationState {
   readonly canGoBack: boolean;
   readonly canGoHome: boolean;

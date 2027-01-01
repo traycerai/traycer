@@ -326,11 +326,9 @@ import { cloudQueryKeys } from "@/lib/query-keys";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 
 // ── Mocks needed only by the React mount test ───────────────────────────────
-// `TestEpicSessionTab` renders the real `<EpicSessionProvider>`, which reads
-// `useNavigate()` and (through `useHostClientForHostId`) `useHostClient()` /
-// `useHostBinding()` - all of which throw outside their real providers. Every
-// OTHER test in this file drives the controller directly and never mounts
-// anything, so these mocks are inert for them.
+// TestEpicSessionTab mounts EpicSessionProvider without the app's router
+// or host providers. EpicSessionProvider reads useNavigate and the test
+// environment reads the host hooks.
 const authServiceStub = vi.hoisted(() => ({
   revalidateCurrentContext: vi.fn(() =>
     Promise.resolve({ kind: "valid" as const }),
@@ -1509,7 +1507,6 @@ interface OrdinaryBodyUpdateCallGate {
   hasObservedResponse(): boolean;
 }
 
-/** Post a test-only body/update unary to the real worker and parse its reply. */
 async function postBodyUpdateToWorker(
   worker: RuntimeWorkerLike,
   flush: () => Promise<void>,
@@ -1557,7 +1554,6 @@ async function postBodyUpdateToWorker(
   }
 }
 
-/** Hold one real ordinary body/update at the bridge, then observe its real reply. */
 function gateNextOrdinaryBodyUpdateCall(
   worker: RuntimeWorkerLike,
 ): OrdinaryBodyUpdateCallGate {
@@ -3191,7 +3187,6 @@ async function holdFencedPoolCandidate(
   };
 }
 
-/** A closed tab's unanswered write stays, once, on its original session. */
 function expectClosedTabToKeepWrite(input: {
   readonly registry: OpenEpicSessionRegistry;
   readonly epicId: string;
@@ -4367,9 +4362,7 @@ function createTestDesktopBridge(
   // what the registry's release listener
   // (`releaseDesktopEpicOwnershipForEpic` in
   // `@/lib/windows/desktop-epic-ownership`) reads to release every entry for
-  // an evicted/disposed epic - an unconditional `[]` here silently defeated
-  // that release path for every suite in this file, because `snapshot()`
-  // never reported the grant that a cap eviction or a sign-out needed to walk.
+  // an evicted/disposed epic.
   const records = new Map<string, DesktopOwnershipEntry>();
   return {
     windowId: "window-under-test",
@@ -12456,9 +12449,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     };
   }
 
-  // host-3's w3: a window that was synced and only showed the document stayed
-  // "syncing" after both pools restarted. The old pool's handle stayed kept as
-  // a carry source with nothing to carry, and nothing released it.
   it.each([
     { head: "first-pool-fold" as const, seed: "the first pool's fold" },
     { head: "same-head" as const, seed: "the computer's unchanged head" },
@@ -14462,8 +14452,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(state.getArtifactBodyAvailability(restoredTicketId)).toBe("ready");
     });
 
-    // On 9c85 the unrelated capture barrier prevents this until the line above
-    // releases the writer; keep the post-release proof so the failure is local.
+    // After confirming recovery, check what finished before writer release.
     expect({
       subscribedBeforeWriterRelease,
       materializedBeforeWriterRelease,
@@ -18608,7 +18597,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       "Reboot Title",
     );
 
-    // Boot a fresh controller over the persisted (now-named) tab record.
     __resetEpicSessionControllerForTests();
     __getOpenEpicRegistryForTests().disposeAll();
     resetFakeDurableStreamTransports();
@@ -18638,11 +18626,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     // is - and a session that is not live writes nothing; see "a session that
     // is not live never reverts a History rename, and writes what changed
     // once it is live again".
-    //
-    // Within that, it overwrites unconditionally, as the mounted `renameTab`
-    // effect it replaces did for the one tab it could see, once a real title
-    // landed. Stage 3 widens that to every open tab record of the epic, named
-    // or not.
+    // A live title updates every open tab for the epic, even named tabs.
     const EPIC_ID = "epic-metadata-hold-mixed-names";
     const TAB_UNNAMED = "tab-metadata-hold-mixed-unnamed";
     const TAB_NAMED = "tab-metadata-hold-mixed-named";
@@ -18861,7 +18845,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     }
   });
 
-  /** Main applies an admission to this window, as its landing snapshot does. */
   function applyLandingAdmission(admission: number): void {
     observeDesktopLandingRoute({
       epicTabs: [],
@@ -19318,7 +19301,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(isEpicParked(EPIC_ID)).toBe(true);
     expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBeNull();
 
-    // Showing it again and attaching a surface acquires a fresh session.
     act(() => {
       setEpicSurfaceVisibility(EPIC_ID, TAB_ID, true);
       controller.attachSurface(EPIC_ID, TAB_ID);
@@ -21273,15 +21255,8 @@ describe("session-owned write-throughs", () => {
   }
 
   /**
-   * A live, TITLED session with no surface ever attached: an unnamed tab
-   * acquires for its metadata, then the store is written directly - the exact
-   * observable `attachTabNameSync` / `attachTitleCacheSync` react to,
-   * whichever pipeline produced it. The Yjs pipeline that actually generates a
-   * title from a stream is pinned elsewhere in this file ("the hold ends when
-   * a real title is observed…") and by test (a) below through the same
-   * mechanism as every other "hold ends" test in this suite; these tests are
-   * about the write-throughs the controller attaches around a title change,
-   * not about how a title is generated.
+   * Write the store title directly to test tab and cache synchronization
+   * without generating a title via Yjs or attaching a surface.
    */
   function acquireLiveTitledSession(
     epicId: string,
@@ -21385,11 +21360,8 @@ describe("session-owned write-throughs", () => {
   }
 
   /**
-   * A worker that answers the handshake and can then die ON COMMAND - the
-   * same rig the provider suite's `installWorkerWithFatalOnFirstSpawn` uses
-   * for its own Retry pins, reused here with no React mounted at all: the
-   * controller reaches `failConstruction` from a session a metadata hold
-   * held, with no surface ever involved.
+   * Complete the handshake before triggering a fatal error so a metadata
+   * hold can reach failConstruction without a mounted surface.
    */
   function installFatalWorkerRig(): FatalWorkerRig {
     let deliverFatal: (() => void) | null = null;
@@ -23373,8 +23345,8 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     await waitFor(() =>
       expect(poolHandle.store.getState().poolTaskStatus).toBe("failed"),
     );
-    // The pool watcher presents the pool failure at once (the presentation was
-    // ready on the pool); it is never ready again.
+    // The pool was already serving this tab, so its failure must appear
+    // before the successor deadline.
     expect(read().presentation).toMatchObject({
       kind: "failed",
       targetHostId: POOL_HOST_ID,
@@ -24016,8 +23988,6 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       }),
     );
 
-    // A write attempted on the fenced pool is refused at the store (no
-    // command id) and nothing is sent on the pool lane.
     const commandId = await poolHandle.store.getState().enqueueWriteCommand({
       kind: "update-epic-title",
       title: "typed on a fenced pool",
@@ -24044,7 +24014,6 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
     expect(registry.peek(EPIC_ID)).toBe(poolHandle);
 
-    // The candidate was kept: its snapshot, however late, moves the window.
     const candidate = spy.sessions.at(-1);
     assertTestFixture(candidate, "expected the live computer candidate");
     openLanes(candidate, "return-replace-computer-epoch");
@@ -24306,7 +24275,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
     );
   }
 
-  /** The window's sync pill, as the tile's header reads it. */
   function readSyncPill(handle: OpenEpicStoreHandle) {
     return renderHook(() => useEpicSyncPillState(), {
       wrapper: epicWrapper(handle),
@@ -24400,7 +24368,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
     };
   }
 
-  /** The held body's source and its carry sources, as the registry reads them. */
   function expectHeldFrom(
     rig: DirtyComputerBodyRig,
     source: OpenEpicStoreHandle,
@@ -24452,8 +24419,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
           await t.worker.flush();
         });
 
-      // No seed has come. The window reads as served by the pool, the pill
-      // is not synced, and the tile keeps showing the outgoing body's text.
       expect(
         controller.readTabSnapshot(t.epicId, t.tabId).presentation,
       ).toEqual({
@@ -24478,7 +24443,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
       );
       expect(outgoingText).toHaveLength(1);
 
-      // The seed comes later: the display is released and reads synced.
       const lane = liveBodyLane(t.session, t.artifactId, t.epoch);
       assertTestFixture(lane, "expected the successor body lane");
       deliverArtifactDoc(lane, t.epoch, "never-seeds-guid", t.servedSeed(1106));
@@ -24571,7 +24535,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
       await act(async () => {
         await t.worker.flush();
       });
-      // Held, with the seed still to come.
       expectHeldFrom(t.rig, t.rig.sourceHandle);
       const lane = liveBodyLane(t.session, t.artifactId, t.epoch);
       assertTestFixture(lane, "expected the successor body lane");
@@ -25000,7 +24963,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
       expect(owedAfterKeystroke).toBe(true);
       expectHeldFrom(rig, pool.handle);
       await serveComputerSeed(returned);
-      // The seed is not adopted without the word.
       const fragment = returned.computerHandle.store
         .getState()
         .getArtifactFragment(rig.artifactId);
@@ -25092,8 +25054,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
         expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([
           pool.handle,
         ]);
-        // The editor still bound to the outgoing body is typeable: nothing
-        // sealed it.
         expect(suspensions).not.toContain(true);
         appendArtifactParagraph(poolFragment, word);
         await pool.worker.flush();
@@ -25163,7 +25123,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
     vi.useRealTimers();
   });
 
-  /** The vector of the source's copy after it took the window's updates. */
   function sourceCopy(rig: DirtyComputerBodyRig, clientId: number): Y.Doc {
     const copy = paragraphBodyDoc(rig.artifactId, PUBLISHED, clientId);
     onTestFinished(() => copy.destroy());
@@ -25309,7 +25268,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
     return { pool, epoch, guid, seed };
   }
 
-  /** The acknowledged word settled: nothing kept, nothing sent, synced. */
   async function expectSettled(
     rig: DirtyComputerBodyRig,
     successor: PoolCarrySuccessorRig,
@@ -25473,7 +25431,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       let acknowledged = 0;
       let position = 5;
 
-      /** The host takes the window's next write and confirms it. */
       async function confirmNextWrite(): Promise<void> {
         await waitFor(() =>
           expect(rig.sourceLane.updates.length).toBeGreaterThan(acknowledged),
@@ -25514,7 +25471,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
 
       // The window's first write is the rig's own word.
       await confirmNextWrite();
-      // Several edits in a row, each with its own acknowledged entry.
       await confirm(["w1", "w2", "w3", "w4"].map(add));
       expect(archivedTexts(rig)).toEqual([
         PUBLISHED,
@@ -25525,7 +25481,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         "w4",
       ]);
 
-      // More independently acknowledged edits, then delete a previously read word.
       await confirm([
         add("x1"),
         (body) => removeParagraphNamed(body, "w2"),
@@ -25555,7 +25510,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         ...many,
       ]);
 
-      // A word confirmed in the last group and deleted, then a fourth read.
       await confirm([(body) => removeParagraphNamed(body, "y3"), add("z1")]);
       expect(archivedTexts(rig)).toEqual([
         PUBLISHED,
@@ -26291,7 +26245,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       return placedBody;
     }
 
-    /** The tile's writer registration, recording each suspension. */
     function registerWriter(rig: DirtyComputerBodyRig) {
       const suspensions: boolean[] = [];
       const stop = rig.sourceHandle.registerBodyWriter?.(

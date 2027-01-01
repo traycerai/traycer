@@ -102,12 +102,8 @@ describe("composer toolbar model slug drift", () => {
     ];
     store.getState().setCatalog(catalog(models));
 
-    // The pre-fix failure was healing to Default. The fix is NOT to heal to the
-    // decorated row instead: the read resolves it, so the stored slug is left
-    // exactly as the user pinned it.
     expect(store.getState().selection.modelSlug).toBe("claude-fable-5");
     expect(store.getState().values.selection.modelSlug).toBe("claude-fable-5");
-    expect(store.getState().selection.modelSlug).not.toBe("default");
     expect(emitted).toEqual([]);
     expect(findSelectedModel(models, store.getState().selection)).toMatchObject(
       { slug: "claude-fable-5[1m]", label: "Fable 5 (1M)" },
@@ -184,7 +180,7 @@ describe("composer toolbar model slug drift", () => {
     );
   });
 
-  it("still presents Default for a slug no row claims, even with a tier marker", () => {
+  it("still presents the default model for a slug no row claims, even with a tier marker", () => {
     const emitted: string[] = [];
     const store = createStore("retired-model[1m]", (modelSlug) => {
       emitted.push(modelSlug);
@@ -201,7 +197,7 @@ describe("composer toolbar model slug drift", () => {
 
     // The tier-tolerant match must not turn "a model the catalog dropped" into
     // "any model": only an id that agrees once the marker is ignored is held.
-    expect(store.getState().selection.modelSlug).toBe("default");
+    expect(store.getState().selection.modelSlug).toBe("opus");
     expect(store.getState().selectionHealedForDisplay).toBe(true);
     expect(store.getState().values.selection.modelSlug).toBe(
       "retired-model[1m]",
@@ -247,8 +243,8 @@ describe("composer toolbar model slug drift", () => {
     // present, coverage returns first and the `catalogLoadedForHarness` guard
     // this test is named for never executes - it would pass with the guard
     // deleted. An unresolvable slug is held ONLY because the catalog is still
-    // loading; "heals a genuinely delisted slug" below feeds an equally
-    // unresolvable slug to a loaded catalog and gets Default, so the two pin
+    // loading; "presents a genuinely delisted slug" below feeds an
+    // equally unresolvable slug to a loaded catalog and gets a substitute, so the two pin
     // opposite directions of the same guard.
     const emitted: string[] = [];
     const store = createStore("remembered-slug", (modelSlug) => {
@@ -282,7 +278,23 @@ describe("composer toolbar model slug drift", () => {
     expect(store.getState().values.selection.modelSlug).toBe("");
   });
 
-  it("presents a genuinely delisted slug as Default for display only", () => {
+  it("resolves an empty slug to the named model Claude's default stands for", () => {
+    const store = createStore("", null);
+
+    store
+      .getState()
+      .setCatalog(
+        catalog([
+          model("default", "claude-opus-5[1m]", "Default"),
+          model("sonnet", "claude-sonnet-5", "Sonnet 5"),
+          model("opus[1m]", "claude-opus-5[1m]", "Opus 5"),
+        ]),
+      );
+
+    expect(store.getState().selection.modelSlug).toBe("opus[1m]");
+  });
+
+  it("presents a genuinely delisted slug as the default model for display only", () => {
     // The substitute is what renders and what a Send launches on; the raw
     // sticky slug is untouched and nothing is emitted, so one catalog that
     // fails to list the model never rewrites the chat's persisted model.
@@ -300,7 +312,7 @@ describe("composer toolbar model slug drift", () => {
         ]),
       );
 
-    expect(store.getState().selection.modelSlug).toBe("default");
+    expect(store.getState().selection.modelSlug).toBe("current");
     expect(store.getState().selectionHealedForDisplay).toBe(true);
     expect(store.getState().selectionCatalogConfirmed).toBe(false);
     expect(store.getState().values.selection.modelSlug).toBe("delisted-slug");

@@ -1096,7 +1096,7 @@ describe("<ChatTileErrorNoticeToasts />", () => {
     expect(sonnerToastWarning).not.toHaveBeenCalled();
   });
 
-  // `-oRs`: the recovery STRING is verbatim, but Sonner renders
+  // The recovery string is verbatim, but Sonner renders
   // it as ordinary HTML - so the newlines and indentation the byte guarantee
   // exists to protect collapse on screen and on copy. The presentation layer
   // has to preserve them or the guarantee stops at the store boundary.
@@ -1264,10 +1264,7 @@ describe("<ChatTileErrorNoticeToasts />", () => {
       });
     });
 
-    // Exactly one toast, and it is the PROTECTED speaker - not the stale
-    // warning resurrected out of the ring. Both assertions matter: an earlier
-    // version of this test used two messages that shared a phrase, so it
-    // passed while showing the wrong one.
+    // Require one toast with exact protected text to rule out stale warnings.
     expect(sonnerToastWarning).toHaveBeenCalledTimes(1);
     expect(toastText(sonnerToastWarning.mock.lastCall?.[0])).toBe(
       "PROTECTED-ACCOUNT-TEXT",
@@ -1322,7 +1319,7 @@ describe("<ChatTileErrorNoticeToasts />", () => {
     expect(toastText(sonnerToastWarning.mock.lastCall?.[0])).toBe("FRESH-TEXT");
   });
 
-  // `-IfOj`: a toast with NO lifetime needs an owner. The app-level
+  // A toast with no lifetime needs an owner. The app-level
   // `<Toaster />` is mounted outside the auth-dependent tree, so an infinite
   // last-copy toast survives sign-out and user-switch - and its body is the
   // previous account's full draft, readable by whoever signs in next on a
@@ -1387,7 +1384,7 @@ describe("<ChatTileErrorNoticeToasts />", () => {
     expect(retainedDraftToastCountForTests()).toBe(0);
   });
 
-  // `-CbBV`: the report affordance must not destroy what it reports about.
+  // Reporting must preserve the last copy of the draft.
   //
   // Sonner's CANCEL button calls `deleteToast()` unconditionally once its
   // `onClick` returns - `preventDefault` is not consulted on that path - so
@@ -1427,7 +1424,6 @@ describe("<ChatTileErrorNoticeToasts />", () => {
     // The report affordance rides the ACTION slot instead.
     expect(options.action).toMatchObject({ label: "Report issue" });
 
-    // Using it opens the report dialog...
     const preventDefault = vi.fn();
     act(() => {
       const action = options.action;
@@ -1444,7 +1440,7 @@ describe("<ChatTileErrorNoticeToasts />", () => {
       title: "Agent action failed",
       source: "Agent",
     });
-    // ...and suppresses sonner's dismissal, so the only copy stays on screen.
+    // Prevent dismissal so the only copy stays on screen.
     expect(preventDefault).toHaveBeenCalled();
   });
 });

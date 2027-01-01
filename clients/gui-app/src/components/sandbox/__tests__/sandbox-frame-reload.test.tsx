@@ -1307,10 +1307,12 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     },
   );
 
-  it("presents a replacement whose mount failed, and says it crashed", async () => {
+  it("reports a failed replacement registration as unreachable", async () => {
     const { host, owner, first, reload } = await mountBoard(primed);
     const bridge = host.sandboxArtifacts;
     if (bridge === null) throw new Error("the host serves no artifacts");
+    const onDocumentRead = vi.fn();
+    Object.assign(owner.props, { onDocumentRead });
     vi.spyOn(bridge, "register").mockRejectedValue(new Error("refused"));
     const before = owner.log.length;
 
@@ -1318,7 +1320,8 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
 
     expect(first.iframe.isConnected).toBe(false);
     expect(iframes(TITLE)).toEqual([]);
-    expect(owner.log.slice(before)).toContain("status:crashed");
+    expect(owner.log.slice(before)).not.toContain("status:crashed");
+    expect(onDocumentRead).toHaveBeenLastCalledWith("unreachable");
   });
 
   it("replaces the waiting page on a newer source, ignoring the earlier one's late answer", async () => {

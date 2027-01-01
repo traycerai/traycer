@@ -67,6 +67,7 @@ import {
   isConnectorsNotice,
   type NotificationPayload,
 } from "@/lib/notifications/payload";
+import type { CommentNotice } from "@/lib/notifications/comment-notice";
 import { isLiveAnnouncedNotification } from "@/lib/notifications/dropped-notification-kinds";
 import {
   notificationChimeEventTypeForSeverities,
@@ -528,6 +529,7 @@ export function displayForwardedForegroundNotification(
     ? createElement(NotificationToastTitle, {
         title: eligible.title,
         body: eligible.body,
+        comment: isSingleRelay(eligible) ? envelopeCommentOf(parsed) : null,
         onOpen,
       })
     : eligible.title;
@@ -558,16 +560,24 @@ function relayedToastLook(
   display: NotificationForegroundDisplay,
   parsed: ParsedNotificationActivationPayload | null,
 ): ToastLook {
-  // A relay without occurrences says it is a batch only by its key.
-  const single =
-    display.feedOccurrences === undefined
-      ? display.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
-      : display.feedOccurrences.length === 1;
-  if (!single) return PLAIN_TOAST;
+  if (!isSingleRelay(display)) return PLAIN_TOAST;
   return toastLook(
     activationRoute(parsed),
     parsed?.kind === "v1" ? parsed.envelope.sender : null,
   );
+}
+
+function isSingleRelay(display: NotificationForegroundDisplay): boolean {
+  // A relay without occurrences says it is a batch only by its key.
+  return display.feedOccurrences === undefined
+    ? display.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
+    : display.feedOccurrences.length === 1;
+}
+
+function envelopeCommentOf(
+  parsed: ParsedNotificationActivationPayload | null,
+): CommentNotice | null {
+  return parsed?.kind === "v1" ? (parsed.envelope.comment ?? null) : null;
 }
 
 function eligibleForegroundDisplay(
@@ -772,6 +782,7 @@ async function displayNotificationRowsAwaitNative(
           chimeEventType: content.chimeEventType,
           originHostId: options.originHostId,
           sender: toastChatSender(content),
+          comment: toastComment(content),
         });
   let nativeDisplay: Promise<NotificationShowOutcome>;
   try {
@@ -830,6 +841,11 @@ function toastChatSender(
   content: NotificationToastContent,
 ): HostNotificationChatSender | null {
   return content.single ? (content.row.chatSender ?? null) : null;
+}
+
+/** The comment a toast is about; a batch is about no one comment. */
+function toastComment(content: NotificationToastContent): CommentNotice | null {
+  return content.single ? (content.row.comment ?? null) : null;
 }
 
 /**
@@ -931,6 +947,7 @@ function renderNotificationToast(
     ? createElement(NotificationToastTitle, {
         title: content.title,
         body: content.body,
+        comment: toastComment(content),
         onOpen,
       })
     : content.title;
@@ -1015,6 +1032,7 @@ function activationRoute(
       return parsed.envelope.route;
     case "legacy":
       return parsed.payload;
+    case "taskLink":
     case "chatLink":
     case "connectorLink":
     case "unknown":
@@ -1202,6 +1220,7 @@ function feedOccurrenceDisplay({
             chimeEventType: content.chimeEventType,
             originHostId,
             sender: toastChatSender(content),
+            comment: toastComment(content),
           }),
     feedSource,
     originHostId,

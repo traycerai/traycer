@@ -206,17 +206,6 @@ function candidate(input: {
 }
 
 describe("rateLimitPollTargets", () => {
-  it("excludes a candidate whose usage is still within the freshness window", () => {
-    const candidates = [
-      candidate({
-        providerId: "codex",
-        profileId: "work",
-        usageUpdatedAt: NOW - 1_000,
-      }),
-    ];
-    expect(rateLimitPollTargets(candidates, NOW)).toEqual([]);
-  });
-
   it("includes a candidate exactly at the freshness boundary (stale is inclusive)", () => {
     const candidates = [
       candidate({

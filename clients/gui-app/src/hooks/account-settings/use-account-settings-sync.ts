@@ -5,7 +5,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
-import { usePoolDraftClient } from "@/hooks/drafts/use-pool-draft-client";
+import { usePoolViewerClient } from "@/hooks/host/use-pool-viewer-client";
 import {
   claimAccountSettings,
   startAccountSettingsSync,
@@ -78,7 +78,7 @@ function settingsCloud(
 
 /** Keeps the settings that follow the account in step while a person is in. */
 export function AccountSettingsSyncMount(): null {
-  const { client, viewer } = usePoolDraftClient();
+  const { client, viewer } = usePoolViewerClient();
   const queryClient = useQueryClient();
   // Moves on when the session ends, so signing in again as the same person
   // starts over even when no render saw the time between.

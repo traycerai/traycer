@@ -196,10 +196,9 @@ export function readEpicCreateSeed(
  * Whether an optimistic binding seed written by a create on THIS host is still
  * authoritative for this epic - the `worktree.changed` burst guard's question.
  *
- * Host-aware because a deferred create's mark now outlives the response for the
- * whole hold: a host-blind read would downgrade another host's listing of the
- * same epic to mark-only for the entire window, where today's blindness lasts
- * one round trip.
+ * A deferred create's mark outlives the response. Ignoring the host would
+ * downgrade another host's listing of the same epic to mark-only for the
+ * entire hold.
  */
 export function isEpicCreateSeedPending(
   hostId: string,

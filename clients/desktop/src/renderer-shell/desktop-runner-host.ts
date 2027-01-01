@@ -300,7 +300,9 @@ export interface DesktopPreloadBridge {
   readonly sentryRendererDsn: string;
   validateAuthTokenIdentity(
     token: string,
+    requestId: string,
   ): Promise<AuthIdentityValidationResult>;
+  cancelAuthTokenValidation(requestId: string): Promise<void>;
   listRegisteredHosts(
     bearerToken: string,
     read: ListRead | "arrival" | void,
@@ -466,8 +468,6 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  // Credentials-file token store (tech plan §3): an IPC client of the main
-  // `FileTokenStore`. Replaces the renderer-local encrypt-storage token slots.
   tokenStore: ITokenStore;
   hostTokens: HostTokensBridgeSurface;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
@@ -571,11 +571,9 @@ export interface DesktopPreloadBridge {
   menu: DesktopMenuBridge;
   appUpdates: DesktopAppUpdatesBridge;
   globalShortcuts: DesktopGlobalShortcutsBridge;
-  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  // main.tsx reads the next three bridges before load. The host uses none.
   desktopState: DesktopStateBridge;
-  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
   undeliveredSends: UndeliveredSendsBridge;
-  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
   landingSends: LandingSendsBridge;
   support: DesktopSupportBridge;
   windows: DesktopWindowsBridge;
@@ -1241,11 +1239,8 @@ export class DesktopRunnerHost implements IRunnerHost {
       },
     };
 
-    // Credentials-file token store (tech plan §3): the auth token store now
-    // round-trips through Electron main - it is the single machine-local
-    // credentials file owned by `FileTokenStore` (lock + WAL), shared with the
-    // CLI and read by the host, reached here over IPC. The old renderer-local
-    // encrypted-localStorage token slots are retired (their migration is §6).
+    // IPC reaches main's FileTokenStore, which owns the lock and WAL for
+    // the credentials file shared with the CLI and read by the host.
     this.tokenStore = options.bridge.tokenStore;
     this.hostTokens = createDesktopHostTokenSource(options.bridge.hostTokens);
 
@@ -1402,10 +1397,22 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.getRegisteredUrlSchemes(schemes);
   }
 
-  validateAuthTokenIdentity(
+  async validateAuthTokenIdentity(
     token: string,
+    signal: AbortSignal | null,
   ): Promise<AuthIdentityValidationResult> {
-    return this.bridge.validateAuthTokenIdentity(token);
+    const requestId = crypto.randomUUID();
+    const result = this.bridge.validateAuthTokenIdentity(token, requestId);
+    const cancel = (): void => {
+      void this.bridge.cancelAuthTokenValidation(requestId);
+    };
+    if (signal?.aborted === true) cancel();
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await result;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   verifyHostKey(hostId: string, code: string): Promise<boolean> {
@@ -2144,7 +2151,6 @@ function isEphemeralDropPath(filePath: string): boolean {
 function buildDesktopFileSave(bridge: DesktopFileDropsBridge): IFileSaveHost {
   return {
     saveFile: (request) => bridge.saveFile(request),
-    // The native dialog writes the file the user named.
     saveRoute: "download" as const,
     openSavedFile: (path) => bridge.openSavedFile(path),
     // The save dialog already writes the file the user named, so there is no
@@ -2164,13 +2170,7 @@ function buildDesktopFileDrops(bridge: DesktopFileDropsBridge): IFileDropHost {
       const resolved = await Promise.all(
         files.map(async (file) => {
           const existingPath = bridge.getPathForFile(file);
-          // A stable on-disk path (Finder drag) is pasted as-is so the agent
-          // sees the user's real file. But macOS stages drag-promised files -
-          // notably the floating screenshot thumbnail - under an ephemeral
-          // `…/TemporaryItems/…screencaptureui_…` path that the OS reclaims
-          // moments after the drag. Pasting that path lets the terminal program
-          // read it only after it is gone. Since the drop carries the File's
-          // bytes, materialize them into a durable temp copy instead.
+          // Preserve the original path when the file will outlive the drag.
           if (existingPath.length > 0 && !isEphemeralDropPath(existingPath)) {
             return existingPath;
           }

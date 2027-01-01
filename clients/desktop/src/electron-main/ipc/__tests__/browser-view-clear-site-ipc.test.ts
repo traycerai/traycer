@@ -96,11 +96,9 @@ const fixture = vi.hoisted(() => ({
   /** Resolves the site clear currently held open, when there is one. */
   releaseSiteClear: null as (() => void) | null,
   /**
-   * A userData path for `app.getPath`, which `createLoginImportService`
-   * needs at registration. The forget ledger never calls
-   * `initBrowserForgetLedger` here, so its module-level `store` stays
-   * `null` and nothing is written to this directory; `vi.resetModules()`
-   * alone is what clears the ledger's in-memory state between tests.
+   * Registration needs a userData path for login import. By default the ledger
+   * stays in memory and vi.resetModules clears it. The held-write case
+   * initializes a disk ledger separately.
    */
   userDataDir: "/tmp/traycer-desktop-test-0",
   /** Holds the write of the file at `path`, once entered, until `release`. */
@@ -515,10 +513,8 @@ function makeBridge() {
     safeSendToWindow: vi.fn(),
     fanOut: vi.fn(),
     resolveSenderWindowId: vi.fn(() => "window-1"),
-    // The jar-plane registry is built during registration (H10), so a bridge
-    // double now has to answer for the host snapshot it subscribes to and the
-    // auth session its bearer comes from. Nothing here dials: no stream is
-    // opened unless a renderer asks for one.
+    // Registration subscribes to host and auth changes. The registry
+    // gets its bearer from the auth session.
     options: {
       authnBaseUrl: "https://authn.test",
       host: {
@@ -1023,11 +1019,8 @@ describe("clear-site IPC jar targeting", () => {
   });
 
   it("confirms in main before clearing ONE saved login, and refuses a cancelled dialog", async () => {
-    // H05's residual, closed by H10: a renderer looping the saved-sites list
-    // used to reproduce forget-all one domain at a time with no dialog, because
-    // it minted the `clearSite` frames itself. Main owns them now, so the ask
-    // and the act are separated by a native dialog the renderer cannot draw
-    // over.
+    // Main requires a native confirmation the renderer cannot cover or bypass
+    // by looping over individual saved sites.
     fixture.confirmAnswer = 0;
 
     const cancelled = await invokeHandler("browserViewClearSavedLoginSite", {
@@ -1179,11 +1172,8 @@ describe("clear-site IPC jar targeting", () => {
     expect(fixture.forgottenOrigins).toEqual(["example.com"]);
   });
 
-  // Settings' row and the tile menu are ONE act with one implementation. The
-  // row used to send `clearSite` to whichever hosts happened to be attached
-  // and touch neither the ledger nor this machine's jar, so the cookies were
-  // still here and the next whole-jar capture taught every host the login
-  // back. Three effects, and no frame.
+  // Settings and the tile menu share one clear operation. Clear local cookies
+  // too or the next whole-jar capture can restore the login on every host.
   it("empties the jar, bumps the ledger and pushes a digest when Settings clears one site", async () => {
     const ledger = await watchForgetLedger();
     const before = ledger.revision();

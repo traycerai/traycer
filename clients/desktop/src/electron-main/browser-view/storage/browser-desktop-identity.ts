@@ -39,9 +39,8 @@ import { syncDirectory } from "../../app/durable-file-write";
  * whole basis on which a host decides that the connection in front of it is a
  * master-jar desktop rather than a script holding the CLI credentials file.
  *
- * The private key never leaves this process: the renderer gets one IPC method
- * that returns a signature, never a key. After H10 moves the jar plane into
- * main, even that hop disappears.
+ * Main signs challenges here. The attestation returns the signature and
+ * public identity details without sending the private key.
  *
  * Minted lazily, on the first challenge. A machine with no keystore still gets
  * an identity, with the private half written in the CLEAR and the attestation
@@ -255,9 +254,8 @@ async function publishIdentityIfAbsent(
 }
 
 /**
- * The record on disk, minting one on first use. `null` whenever this machine
- * cannot hold a private key safely - the refusal and the wrap refusal are one
- * cause, so there is no second rule to keep in step.
+ * Load or mint the identity. Invalid or unreadable records, including a
+ * concurrent publisher’s record, and key wrapping failures return `null`.
  */
 function loadOrMintIdentity(): Promise<DesktopIdentityRecord | null> {
   // Neither a refusal nor a REJECTION is memoised: a null answer clears the
@@ -289,8 +287,6 @@ function loadOrMintIdentity(): Promise<DesktopIdentityRecord | null> {
  * because the host has nothing to place a session on until something attests.
  * What the plaintext key buys is exactly placement; the attestation says
  * `jarEligible: false`, so the host still never hands it the encrypted slice.
- *
- * `null` only when the keystore claims it can encrypt and then fails to.
  */
 async function mintIdentity(): Promise<DesktopIdentityRecord | null> {
   const file = await readIdentityFile(browserDesktopIdentityFilePath());

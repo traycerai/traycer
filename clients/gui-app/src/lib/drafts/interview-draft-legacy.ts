@@ -9,8 +9,8 @@ import {
  * Moves each retired per-(chat, block) key onto its task's key and removes
  * it. A row moves under the task it names (`targetEpicId`, dropped from the
  * value: the key holds it). A row that names no task, or does not parse, is
- * deleted: the mirror never published it and nothing listed it (Tanveer's
- * ruling, 30 Nov 2026). A row already saved under its task, chat and block
+ * deleted because the mirror never published it and nothing listed it.
+ * A row already saved under its task, chat and block
  * stays and the retired row is dropped, so a second run, or a second window
  * doing the same at once, changes nothing that moved, and a row an older build
  * wrote after a downgrade moves on the next upgrade. Retired keys are what an
@@ -24,7 +24,6 @@ export function adoptRetiredInterviewDrafts(storage: Storage): void {
   }
 }
 
-/** Every key `storage` holds now. */
 export function storageKeys(storage: Storage): ReadonlyArray<string> {
   const keys: string[] = [];
   for (let index = 0; index < storage.length; index += 1) {

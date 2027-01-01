@@ -3490,14 +3490,10 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       tabStripLayout: null,
       activeRoute: null,
     };
-    // In-memory snapshot is gone -> get falls back to the empty snapshot.
     expect(perWindowState.get("window-a")).toEqual(empty);
-    // Disk entry removed via the store.
     expect(deleteSpy).toHaveBeenCalledWith("window-a", false);
-    // The change event carries the empty snapshot.
     expect(emitted).toEqual([empty]);
 
-    // The cleared window does not survive a persisted reload.
     await store.flush();
     const reloaded = new DesktopStateStore({ filePath, logger });
     await reloaded.load();

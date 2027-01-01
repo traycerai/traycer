@@ -67,9 +67,7 @@ describe("useProviderRateLimitFetchScope", () => {
       90_000,
     );
 
-    // No `hostId` first argument any more - the scope's own `hostId` is what
-    // names the target, and `request` forwards straight to
-    // `requestWithOptions` on the already-pinned client.
+    // The client is already pinned to the scope's host.
     expect(mocks.requestWithOptions).toHaveBeenCalledWith(
       "host.getRateLimitUsage",
       {

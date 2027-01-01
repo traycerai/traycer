@@ -18,21 +18,9 @@ import { prefersReducedMotion } from "@/lib/layout/editor-motion";
  *
  * ## Why the loop never parks (L-90)
  *
- * The loop runs for as long as a region is selected and re-reads the tracked
- * rect every frame. It used to park once the springs settled and be woken by a
- * LIST - a `ResizeObserver` on the node, window `scroll` and `resize`, a preset
- * preview, a layout-store write - and the owner found the hole in that list
- * live: switching the inspector's dock side writes the EDITOR store and moves
- * the app column 380px sideways without resizing anything, so none of the four
- * fired and the ring stayed at its old viewport coordinates, drawn around the
- * inspector's "Discard changes".
- *
- * A dock switch is not a special case, it is the first one noticed. A float
- * toggle, a float edge-snap, a ghost materialising beside the selection, the
- * inspector arriving or leaving and the region's own host remounting all move
- * a box without resizing it and without passing through either store. Reading
- * the rect is the only mechanism under which none of them has to be enumerated,
- * and it is what the approved prototype does (`startRingLoop`).
+ * Read the tracked rect every frame. Dock changes, floating or snapping
+ * the inspector, ghosts and host remounts can move the selection without
+ * resizing it or notifying the layout store.
  *
  * The G1-04 budget this replaced a wake list to protect is still honoured, and
  * measured rather than assumed: a frame on which the target has not moved and

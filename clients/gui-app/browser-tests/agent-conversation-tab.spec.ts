@@ -47,7 +47,6 @@ async function scrollTo(scroller: Locator, top: number): Promise<void> {
   }, top);
 }
 
-/** Resolves once `count` pages have been asked for. */
 async function pagesAsked(page: Page, count: number): Promise<void> {
   await expect
     .poll(() => page.evaluate(() => window.__pairPageRequests?.length))

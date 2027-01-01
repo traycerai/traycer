@@ -278,7 +278,6 @@ function createAcknowledgingViewport(
 const SCREEN_LOCKED_MESSAGE =
   "The screen is locked, so the browser cannot show a new viewport until it is unlocked.";
 
-/** Sends presentations like the real window but never acknowledges one. */
 function createUnacknowledgedViewport(
   readback: BrowserViewportGeometry,
   isScreenLocked: () => boolean,

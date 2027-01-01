@@ -5,13 +5,9 @@ import { EPIC_REPLICAS_MAX_LIVE } from "./budget-limits";
  * elsewhere, plus the byte allowances for image prefetch and caching, chosen
  * once per shell.
  *
- * All four used to be bare module constants with no platform branch, so the
- * phone ran the desktop numbers: five hidden-but-mounted top-level surfaces
- * (each a full React tree, DOM, editors and chat tiles), five live epic
- * runtimes (each a dedicated worker), six warm chats, six lingering
- * terminals. A desktop renderer has a 4 GB ceiling for that; iOS kills the
- * WebContent process at 2 GB, and the 2026-09-03 field report reached it by
- * opening tasks one after another (lag by six, kill by eight).
+ * Keep phone retention below desktop levels. Mounted surfaces hold React
+ * trees and editors, and live epic runtimes each hold a worker. The desktop
+ * renderer has a 4 GB ceiling while iOS can kill WebContent at 2 GB.
  *
  * The retained-surface count is the heavier lever and is lowered furthest.
  * The live-epic cap stays ABOVE it on purpose: a surface past the retention
@@ -109,7 +105,7 @@ export const MOBILE_RETENTION_PROFILE: RetentionProfile = Object.freeze({
 /**
  * How long an epic must have had NO visible pane in ANY window before its tabs
  * are parked - every host subscription they cause released, the tabs themselves
- * left open (plan C, decision C6).
+ * left open.
  *
  * A TIME cap beside the four count caps above, and it belongs with them: the
  * counts bound how much stays resident while the user is elsewhere, this bounds

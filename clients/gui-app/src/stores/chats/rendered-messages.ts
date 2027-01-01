@@ -1,3 +1,9 @@
+import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
+import {
+  connectorOmissions,
+  type ConnectorOmissionGroup,
+} from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import { decodedLocalImageSource } from "@/lib/images/assistant-image-resolution";
 import {
   isKnownInterviewDisplayToolName,
@@ -171,6 +177,7 @@ import {
 } from "@/stores/chats/optimistic-queue";
 import type { AgentSenderDisplay } from "@/lib/chat/sender-display";
 import {
+  isConnectorCard,
   sessionContinuation,
   CONTINUATION_STARTED,
 } from "@/stores/chats/hidden-transcript-notices";
@@ -325,8 +332,9 @@ export interface RenderedMessagesInput extends RecordProjection {
   readonly unansweredSendIds?: ReadonlySet<string>;
   /**
    * The queued items the transcript draws rather than the queue panel
-   * (`splitWaitingPersonSends`): reactions, and in a bot's conversation its
-   * waiting service messages. Absent: none.
+   * (`splitWaitingPersonSends`): reactions, and in a bot's conversation what
+   * people sent into the running turn and its waiting service messages.
+   * Absent: none.
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
   /**
@@ -826,7 +834,109 @@ function stopsWithEarlierReplies(
   return result;
 }
 
+function omissionMessage(group: ConnectorOmissionGroup): string {
+  if (group.reason === "settings") {
+    return (
+      PROVIDER_DISPLAY_NAMES[group.provider] + "'s settings could not be read."
+    );
+  }
+  if (group.keys.length === 1) {
+    const why =
+      group.reason === "name"
+        ? "Traycer uses that name itself."
+        : "Traycer can't use that name here.";
+    return why + " Give the connector another name.";
+  }
+  const why =
+    group.reason === "name"
+      ? "Traycer uses those names itself."
+      : "Traycer can't use those names here.";
+  return why + " Give the connectors different names.";
+}
+
+const connectorNames = new Intl.ListFormat("en");
+
+function connectorCard(
+  group: ConnectorOmissionGroup,
+  id: string,
+): MessageSegment {
+  const { keys, reason } = group;
+  const single = keys.length === 1;
+  const settings = reason === "settings";
+  const catalogueId = (key: string) =>
+    group.services && Object.hasOwn(group.services, key)
+      ? group.services[key]
+      : null;
+  const labels = keys.map((key) => {
+    if (key === "A connector") return key;
+    if (!settings) return '"' + key + '"';
+    const id = catalogueId(key);
+    return id ? (connectorCatalogueName(id) ?? key) : key;
+  });
+  const names = connectorNames.format(labels);
+  let subject = names;
+  if (!settings && !keys.includes("A connector")) {
+    subject = (single ? "The connector " : "The connectors ") + names;
+  }
+  const title =
+    subject +
+    (single ? " isn't" : " aren't") +
+    (settings ? " available for this message." : " available in this chat.");
+  const message = omissionMessage(group);
+  return {
+    kind: "provider_notice",
+    id,
+    title,
+    message,
+    connectorMark: {
+      name: keys[0],
+      catalogueId: catalogueId(keys[0]),
+    },
+    status: "completed",
+    noticeKind: "harness_message",
+    tone: "info",
+    details: [],
+    receipt: null,
+    parentId: null,
+  };
+}
+
+function startCards(
+  seen: Set<string>,
+  event: OpenChatEvent,
+  previous: TurnLifecycleTiming | undefined,
+): readonly MessageSegment[] {
+  const groups = connectorOmissions(event.metadata?.["connectorOmissions"]);
+  const earlier = cardsFor(previous);
+  if (groups.length === 0) return earlier;
+  const cards = [...earlier];
+  for (const [i, group] of groups.entries()) {
+    const reason = group.reason === "alias" ? "name" : group.reason;
+    const keys = group.keys.filter((key) => {
+      const pair = JSON.stringify([event.turnId, reason, key]);
+      if (seen.has(pair)) return false;
+      seen.add(pair);
+      return true;
+    });
+    if (keys.length)
+      cards.push(
+        connectorCard(
+          { ...group, keys },
+          "connector:" + event.eventId + ":" + i,
+        ),
+      );
+  }
+  return cards;
+}
+
+function cardsFor(
+  lifecycle: TurnLifecycleTiming | null | undefined,
+): readonly MessageSegment[] {
+  return lifecycle?.connectorCards ?? [];
+}
+
 interface TurnLifecycleTiming {
+  readonly connectorCards?: readonly MessageSegment[];
   readonly first: string | null;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -872,6 +982,7 @@ function turnLifecycleTimingFromEvents(
   events: ReadonlyArray<OpenChatEvent>,
 ): ReadonlyMap<string, TurnLifecycleTiming> {
   const out = new Map<string, TurnLifecycleTiming>();
+  const seenConnectors = new Set<string>();
   let moved: string | null = null;
   for (const event of events) {
     if (event.turnId === null) continue;
@@ -883,6 +994,7 @@ function turnLifecycleTimingFromEvents(
         }
         const previous = out.get(event.turnId);
         out.set(event.turnId, {
+          connectorCards: startCards(seenConnectors, event, previous),
           first:
             previous && previous.first !== event.messageId
               ? null
@@ -910,8 +1022,7 @@ function turnLifecycleTimingFromEvents(
         };
         if (current.endedAt === null) {
           out.set(event.turnId, {
-            first: current.first,
-            startedAt: current.startedAt,
+            ...current,
             endedAt: event.timestamp,
             completed: event.type === "turn.completed",
           });
@@ -1311,10 +1422,7 @@ function walkTurnProfiles(input: {
     }
     const turnKey = assistantTurnKey(message);
     const existing = turns.get(turnKey);
-    // Last-write-wins across a turn's records for both derived values, which is
-    // what the single-pass `labels.set` per record used to do. A mid-turn steer
-    // can move `currentAnchor`, and preserving that resolution keeps this
-    // change to the absent-snapshot rule alone.
+    // A steer can change the anchor, so the last anchor and harness win.
     const walkedAnchor =
       input.contextByTurnKey.get(turnKey)?.sessionAnchor ?? currentAnchor;
     if (existing === undefined) {
@@ -1909,8 +2017,7 @@ export function useRenderedMessages(
     ],
   );
 
-  // Event-derived views change only when the event log changes, never per
-  // streamed delta - memoize them so a delta doesn't re-scan the events.
+  // Rescan on event or row-context changes, skipping pure streamed deltas.
   const checkpointViews = useMemo(
     () => checkpointManifestViewsFromEvents(input.events, contextByTurnKey),
     [input.events, contextByTurnKey],
@@ -2250,6 +2357,11 @@ export function useRenderedMessages(
   const live = useMemo(
     () =>
       renderLiveAssistant({
+        connectorCards:
+          (liveAssistant &&
+            turnLifecycleTimingByTurnKey.get(liveAssistant.turnId)
+              ?.connectorCards) ||
+          [],
         first:
           liveAssistant === null
             ? null
@@ -2282,11 +2394,9 @@ export function useRenderedMessages(
   );
 
   const rows = useMemo(() => {
-    // A withdrawn opening has left the conversation - its prompt is back in the
-    // composer - so neither its row nor an optimistic copy of it is drawn, from
-    // the moment the host's delivery view says so. The host's own removal
-    // follows (on the windowed line, a reindex and a resnapshot later); this is
-    // the one place that gap is closed, and every row below reads these.
+    // Keep a withdrawn prompt visible during draft restoration. Then hide
+    // persisted and optimistic copies until the host removes the row,
+    // which can take a reindex and a new snapshot.
     const requeued = waitingDeliveries(waiting);
     const shownPersisted = withoutWithdrawnUserRow(
       withoutRequeued(persisted, requeued),
@@ -3363,6 +3473,7 @@ interface PersistedMessagesRenderInput {
 }
 
 interface RenderLiveAssistantInput {
+  readonly connectorCards: readonly MessageSegment[];
   readonly first: string | null;
   readonly liveAssistant: LiveAssistantMessage | null;
   /** Snapshot-wide user lookup for steer rows nested in the live turn. */
@@ -3867,10 +3978,6 @@ function assistantCompletionCacheToken(
 
 /**
  * The projection's own anchor for this turn, or `null` when it carried none.
- *
- * A named lookup rather than an inline chain: the turn renderer is at its
- * complexity budget, and two more branches inside it is what a lint gate reads
- * rather than what a reader does.
  */
 function legacyRowAnchorFor(
   contextByTurnKey: ReadonlyMap<string, TranscriptRowContext>,
@@ -4069,6 +4176,7 @@ function renderPersistedAssistantMessageTurn(
   );
   const { first, signature } = turnStarter(lifecycle, input.userMessagesById);
   const hideMovedEnding = hideMoveEnding(args, lifecycle);
+  const connectorCards = cardsFor(lifecycle);
   const cacheKey = [
     acc.messageId,
     turnBlocksSignature(acc),
@@ -4091,6 +4199,7 @@ function renderPersistedAssistantMessageTurn(
     // the thing a stale render drops.
     acc.envCredentialVar ?? "envcred:none",
     turnPauseSignature(pause),
+    JSON.stringify(connectorCards),
     stoppedSignature(stopped),
     questionSignature(acc.question),
     surfaceSignature(acc.surface),
@@ -4101,6 +4210,7 @@ function renderPersistedAssistantMessageTurn(
     return cached.models;
   }
   const models = renderAssistantTurnRows({
+    connectorCards,
     first,
     acc: displayTurnEnding(acc, continued),
     hideMovedEnding,
@@ -4593,11 +4703,9 @@ const NO_PERSISTED_IMAGE_RESOLUTIONS: OpenAssistantMessage["imageResolutions"] =
  * parse path, which validates `chat.messages` with
  * `z.custom<Message>(isStructuralRecord)` - a structural check only, so none of
  * the zod defaults run and `imageResolutions: z.array(...).default([])` never
- * fills. A host replaying a record stored before the field existed hands it
- * straight through, typed as present and genuinely `undefined`. Reading it
- * blind threw "Invalid value used as weak map key" out of
- * `imageResolutionsIdentityToken` and took the whole chat tile down through its
- * error boundary.
+ * fills. When a host replays a record that predates the field, the record
+ * reaches us unchanged. Its `imageResolutions` is `undefined`, which cannot
+ * serve as the WeakMap key for `imageResolutionsIdentityToken`.
  *
  * The tolerance belongs here and not in the transport: the shallow path is
  * structural by design - that is what makes it cheap - and a contract test in
@@ -4680,6 +4788,7 @@ function turnBlocksSignature(acc: AssistantTurnAccumulator): string {
 }
 
 interface AssistantTurnRenderInput {
+  readonly connectorCards: readonly MessageSegment[];
   readonly hideMovedEnding: boolean;
   readonly first: string | null;
   readonly acc: AssistantTurnAccumulator;
@@ -4895,7 +5004,14 @@ function renderAssistantTurnRows(
           ),
         }
       : slice;
-    return outsideInputs ? { ...visible, outsideInputs } : visible;
+    const decorated = outsideInputs ? { ...visible, outsideInputs } : visible;
+    if (entry.chunkIndex !== 0 || !input.connectorCards.length)
+      return decorated;
+    hiddenSliceIds.delete(slice.id);
+    return {
+      ...decorated,
+      segments: [...input.connectorCards, ...decorated.segments],
+    };
   });
 
   // Visibility never renumbers the shared plan. A hidden trailing slice must
@@ -4981,13 +5097,8 @@ function withSavedReactionOrder(
  * Names the ONE error segment of this turn that carries the manual recovery
  * actions, and stamps it on the single row that contains it.
  *
- * This is the seam the anchor walk had to move to. `planAssistantTurnRows`
- * splits a steered turn into several assistant rows that all carry the same
- * `turnId`, and the walk used to run per-ROW inside `AssistantMessageBody` -
- * so a turn whose failure straddled a steer got an anchor on each side and
- * rendered two Retry / Switch… / Wait groups for one failed attempt. Here the
- * turn is still whole, so the predicate is asked the question it was written
- * to answer.
+ * Steers can split a failure across assistant rows. Choose once per turn
+ * so the same failure never gets two sets of recovery actions.
  *
  * Rows that do not contain the anchor are returned by REFERENCE, unchanged -
  * `chat-stable-rows.ts` compares `manualRungAnchorId` like every other field,
@@ -5031,19 +5142,8 @@ function withManualRungAnchor(
  * exactly. Steer rows are skipped: they are user rows, and their content is
  * the steer bubble, not the turn's blocks.
  *
- * The ordering is load-bearing rather than incidental - the predicate picks
- * the LAST candidate, so a concatenation out of turn order would pick a
- * different segment and be wrong silently. Checked at the source:
- * `planAssistantTurnRows` walks `blocks.forEach((block, index) => …)` pushing
- * ascending indices into a chunk and flushing that chunk at each steer, so
- * entries are emitted in block order and each `blockIndices` ascends.
- *
- * The copy `flat()` makes is deliberate rather than tolerated - the
- * alternative is a second copy of the anchor predicate that walks rows and
- * segments together, and this module's own history is that the rule which
- * exists in two places gets fixed in one. It is also the cheapest thing in
- * this call: `renderAssistantTurnSlice` has just CONSTRUCTED every segment
- * object in the list.
+ * Preserve block order because the predicate chooses the last candidate.
+ * Flatten the rows so we can reuse that predicate across a split turn.
  */
 function assistantTurnSegments(
   rows: ReadonlyArray<ChatMessageModel>,
@@ -5086,7 +5186,9 @@ function withTurnCompletion(
   // having produced nothing, and its copy button would have no text to copy
   // (the boundary row's own segments are empty).
   const turnReplySegments = rows.flatMap((row) =>
-    row.role === "assistant" ? row.segments : [],
+    row.role === "assistant"
+      ? row.segments.filter((segment) => !isConnectorCard(segment))
+      : [],
   );
   const turnHasOnlyAutonomousResumeSegments =
     turnReplySegments.length > 0 &&
@@ -5489,28 +5591,30 @@ function attachRunStateToTrailingAssistantSlice(
     input.runState !== null
       ? rows.reduce((latest, row) => Math.max(latest, row.createdAt), 0) + 1
       : input.rowAnchorAt;
-  return [
-    ...rows,
-    renderAssistantTurnSlice({
-      acc: input.acc,
-      turnKey: input.turnKey,
-      checkpointView: input.checkpointView,
-      turnComplete: input.turnComplete,
-      retryTurnEnded: input.retryTurnEnded,
-      runState: input.runState,
-      pause: input.pause,
-      ctx: input.ctx,
-      epicId: input.epicId,
-      chatId: input.chatId,
-      blocks: [],
-      chunkIndex: plan.nextChunkIndex,
-      split: true,
-      rowAnchorAt: createdAt,
-      elapsedStartedAt: input.elapsedStartedAt,
-      rowIdByBlockId,
-      parentKey: blockKey,
-    }),
-  ];
+  const trailing = renderAssistantTurnSlice({
+    acc: input.acc,
+    turnKey: input.turnKey,
+    checkpointView: input.checkpointView,
+    turnComplete: input.turnComplete,
+    retryTurnEnded: input.retryTurnEnded,
+    runState: input.runState,
+    pause: input.pause,
+    ctx: input.ctx,
+    epicId: input.epicId,
+    chatId: input.chatId,
+    blocks: [],
+    chunkIndex: plan.nextChunkIndex,
+    split: true,
+    rowAnchorAt: createdAt,
+    elapsedStartedAt: input.elapsedStartedAt,
+    rowIdByBlockId,
+    parentKey: blockKey,
+  });
+  // A steer before any output leaves the plan with only user rows.
+  if (plan.nextChunkIndex === 0 && input.connectorCards.length > 0) {
+    return [...rows, { ...trailing, segments: input.connectorCards }];
+  }
+  return [...rows, trailing];
 }
 
 function lastAssistantRowIndex(rows: ReadonlyArray<ChatMessageModel>): number {
@@ -6232,6 +6336,7 @@ function renderLiveAssistant(
   };
   addLiveAssistantImageProjection(acc, liveAssistant);
   return renderAssistantTurnRows({
+    connectorCards: input.connectorCards,
     first: input.first,
     acc,
     hideMovedEnding: false,
@@ -7888,12 +7993,8 @@ const BLOCK_HANDLERS: {
   }),
   // Artifact-operation cards render top-level regardless of the authoring agent
   // (main or subagent) and are intentionally NOT folded into a subagent's
-  // children. Subagent children are summary-only / non-rendered (SubagentSegment
-  // does not render them; chat-activity-groups only counts isActivitySegment
-  // kinds, which excludes artifact_operation), so nesting would make the card
-  // vanish — and these cards are meant to be prominent + clickable semantic
-  // outcomes. The block's `parentBlockId` is therefore intentionally not
-  // propagated to the segment (it would be dead state).
+  // children. Subagent summaries omit artifact operations, so nesting would
+  // hide the clickable card. Leave parentBlockId off the segment.
   artifact_operation: (block) => ({
     kind: "artifact_operation",
     operation: block.operation,

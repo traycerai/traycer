@@ -53,23 +53,16 @@ export function showErrorNoticeToast(
     toast.warning(text);
     return;
   }
-  // A last-copy notice's newlines and indentation ARE the guarantee - the
-  // store went to some trouble to keep the bytes verbatim, and default HTML
-  // whitespace collapsing undoes all of it on screen and on copy. Rendering
-  // it pre-wrap is what makes the byte promise reach the user. Ordinary
-  // notices stay plain strings; nothing about them needs preserving, except
-  // the line break a removed-account notice puts after "Was removed".
+  // Preserve indentation and newlines when displaying or copying the only
+  // remaining draft, and the line break in a removed-account notice.
   const message: ReactNode =
     noticeCarriesOnlyCopy(notice) || keepsLineBreaks ? (
       <span className="whitespace-pre-wrap break-words">{text}</span>
     ) : (
       text
     );
-  // A `SEND_NOT_RECORDED` notice INLINES the user's message body because the
-  // client was its last holder (see `unrecoverableSendNotice`). Letting that
-  // expire on the default timer would put the only remaining copy of someone's
-  // text on a few-second fuse - so it stays until dismissed. The `Toaster`
-  // renders a close button by default, so this can always be dismissed.
+  // Keep the only copy of a failed send until dismissed. The toaster
+  // provides a close button.
   //
   // Its report affordance moves to the ACTION slot, and the CANCEL slot is
   // explicitly emptied. Sonner dismisses unconditionally on a cancel click, so
@@ -78,11 +71,9 @@ export function showErrorNoticeToast(
   // `rememberErrorNotice` has already retained this id so nothing replays it.
   // See `createRetainingReportAction`.
   //
-  // A toast with no lifetime needs an owner: the app-level `<Toaster />` sits
-  // outside the auth-dependent tree, so without one this outlives sign-out and
-  // shows the previous account's draft to the next person on the machine. The
-  // id is registered so the identity boundary can take it down, and dropped
-  // again when the toast goes on its own.
+  // The app-level toaster survives sign-out. Track a toast that holds the
+  // only copy of a draft until dismissal so the identity boundary can
+  // remove it before someone else signs in.
   const retained = noticeCarriesOnlyCopy(notice);
   const options: ExternalToast | undefined = retained
     ? {

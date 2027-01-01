@@ -85,12 +85,6 @@ describe("the edit firewall (4.4)", () => {
     expect(heard).toEqual([]);
   });
 
-  /**
-   * L-129. `contextmenu` used to be on the swallowed list, which made quick
-   * verbs - the mode-less half of the model (L-19) - unreachable from inside a
-   * session: the menu's own trigger never saw the event. The rule is now a
-   * named region WITH a mounted menu, so these three are the halves of it.
-   */
   it("lets a right-click on a named region reach its menu (L-129)", () => {
     const { control, heard } = mountColumn();
     control.setAttribute("data-layout-region", "mic");
@@ -111,14 +105,8 @@ describe("the edit firewall (4.4)", () => {
   });
 
   it("still swallows a right-click on a region with no menu to open", () => {
-    // A named region whose menu host is not there: unmounted, not mounted
-    // yet, or a region a call site never gave one. Naming a region is not on
-    // its own a reason to let the event by - with no trigger above it the
-    // press reaches nothing in the app and goes on to Electron's own menu
-    // over sample content, which is the class of thing the firewall exists to
-    // prevent. (L-144 has since put a trigger over every region a user can
-    // point at, so this branch guards the gap rather than a standing set of
-    // surfaces.)
+    // A named region may still be mounting its trigger. Until then, block
+    // the press to keep Electron's own menu off sample content.
     const { control, heard } = mountColumn();
     control.setAttribute("data-layout-region", "changedFiles");
 

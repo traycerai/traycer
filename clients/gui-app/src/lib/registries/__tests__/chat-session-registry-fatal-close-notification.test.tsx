@@ -3,9 +3,7 @@ import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote
  * Which sessions raise the app's "Agent stream closed unexpectedly"
  * notification on a fatal close: an epic's chat does, a bot's channel or
  * thread (opened through `useChatSessionHandleForContainer`) does not, because
- * its view says the failure itself. Seen as the option the registry hands the
- * session store, with everything around the registry as in the owner-identity
- * suite.
+ * its view says the failure itself.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";

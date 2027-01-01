@@ -1,7 +1,4 @@
-/**
- * authn's stored rows and session record list for one account that several
- * `managed_profile` items name.
- */
+/** Several `managed_profile` items share one authn account record. */
 import {
   teamProfileRecord,
   teamProfileRecordsBodyWithHistory,
@@ -351,7 +348,6 @@ export const AMBIGUOUS_WITH_REMOVED = {
   ),
 };
 
-/** The session list for one account record and the ids aliased into it. */
 export function oneAccountRecordList(input: {
   readonly profileId: string;
   readonly name: string;

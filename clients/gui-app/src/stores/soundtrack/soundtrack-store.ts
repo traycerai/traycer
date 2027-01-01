@@ -70,7 +70,6 @@ export type SoundtrackRecording =
   /** Nothing could be kept. */
   | { readonly kind: "failed" };
 
-/** What a recording is started with, from the person's choices. */
 export interface RecordingChoices {
   readonly limitSeconds: number | null;
   readonly quality: RecordingQuality;

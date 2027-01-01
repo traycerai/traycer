@@ -1,5 +1,5 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import type { StoreApi } from "zustand";
 import {
@@ -46,6 +46,8 @@ import {
   indexChanged,
   snapshot,
 } from "./held-records-host-fixture";
+import { queuedPrompt } from "./reaction-store-harness";
+import { pendingLocalSend } from "./unaccepted-local-send";
 
 interface Props {
   readonly handle: ChatSessionStoreHandle;
@@ -339,6 +341,173 @@ describe("useTranscriptOnScreen", () => {
       handle.dispose();
     },
   );
+
+  describe("when another computer takes over serving the chat", () => {
+    const chat = chatOf(60, () => false);
+
+    function takenOver() {
+      const before = createHarness("detailed", true);
+      const after = createHarness("detailed", true);
+      const drawn = draw(
+        { handle: before.handle, wanted: "detailed" },
+        AT_ROW_5,
+      );
+      act(() => deliver(streamAt(before.session, 0), "detailed", chat, 0));
+      expect(drawn.result.current.loaded).toBe(true);
+      const stream = streamAt(after.session, 0);
+      act(() => deliver(stream, "detailed", chat, 30));
+      drawn.rerender({ handle: after.handle, wanted: "detailed" });
+      onTestFinished(() => {
+        before.handle.dispose();
+        after.handle.dispose();
+      });
+      return { before, after, stream, ...drawn };
+    }
+
+    it("keeps the rows on screen until the new session has those it opens on", () => {
+      const { before, after, stream, renders, result } = takenOver();
+      expect(result.current.session).toBe(before.handle.store);
+      expect(result.current.sendSession).toBe(after.handle.store);
+
+      act(() => before.handle.dispose());
+      expect(result.current.session).toBe(before.handle.store);
+
+      act(() => answerLastAsk(stream, chat));
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      expect(result.current.session).toBe(after.handle.store);
+      const first = renders.findIndex(({ loaded }) => loaded);
+      expect(renders.slice(first).every(({ loaded }) => loaded)).toBe(true);
+    });
+
+    it("stops waiting for a new session that never brings those rows", () => {
+      vi.useFakeTimers();
+      const { before, after, result } = takenOver();
+
+      act(() => {
+        vi.advanceTimersByTime(9_000);
+      });
+      expect(result.current.session).toBe(before.handle.store);
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+
+      expect(result.current.session).toBe(after.handle.store);
+      expect(result.current.loaded).toBe(false);
+    });
+
+    it("waits no longer for it when the view is switched meanwhile", () => {
+      vi.useFakeTimers();
+      const { before, after, result, rerender } = takenOver();
+      act(() => {
+        vi.advanceTimersByTime(9_000);
+      });
+
+      const asked = result.current.sendSession;
+      rerender({ handle: after.handle, wanted: "focused" });
+      act(() => deliver(streamAt(after.beside, 0), "focused", chat, 30));
+      expect(result.current.sendSession).not.toBe(asked);
+      expect(result.current.session).toBe(before.handle.store);
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+
+      expect(result.current.session).not.toBe(before.handle.store);
+    });
+
+    it.each(["directly", "through the queue"] as const)(
+      "lets go of the rows once a message sent meanwhile %s is saved",
+      (way) => {
+        const { before, after, result } = takenOver();
+        const { messages } =
+          before.handle.store.getState().transcriptWindow.records;
+        const [record] = messages.values();
+        const messageId = "sent-meanwhile";
+        const sent = pendingLocalSend(
+          { messageId, text: "Hello", timestamp: 1 },
+          true,
+        );
+        act(() =>
+          after.handle.store.setState(({ queue }) =>
+            way === "directly"
+              ? {
+                  pendingUserMessages: [sent],
+                }
+              : {
+                  queue: {
+                    ...queue,
+                    items: [
+                      queuedPrompt({
+                        messageId,
+                        content: sent.content,
+                        userId: "owner-1",
+                        status: "pending",
+                      }),
+                    ],
+                  },
+                },
+          ),
+        );
+        expect(result.current.session).toBe(before.handle.store);
+
+        act(() =>
+          after.handle.store.setState(({ transcriptWindow }) => ({
+            transcriptWindow: {
+              ...transcriptWindow,
+              records: {
+                ...transcriptWindow.records,
+                messages: new Map([[messageId, record]]),
+              },
+            },
+          })),
+        );
+
+        expect(result.current.session).toBe(after.handle.store);
+        expect(result.current.loaded).toBe(false);
+      },
+    );
+
+    it.each(["before", "after"] as const)(
+      "lets go of the rows once the session %s says the person lost the task",
+      (which) => {
+        const taken = takenOver();
+
+        act(() =>
+          taken[which].handle.store.setState({
+            accessVerdict: { kind: "refused", code: "task-denied" },
+            accessVerdictEpoch: 1,
+          }),
+        );
+
+        expect(taken.result.current.session).toBe(taken.after.handle.store);
+        expect(taken.result.current.loaded).toBe(false);
+      },
+    );
+
+    it("lets go of the rows when the new session is refused", () => {
+      const { after, stream, result } = takenOver();
+
+      act(() =>
+        stream.callbacks.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "FORBIDDEN",
+              reason: "No access",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        ),
+      );
+
+      expect(after.handle.store.getState().fatalClose).not.toBeNull();
+      expect(result.current.session).toBe(after.handle.store);
+    });
+  });
 
   it("waits for the saved Detailed screen when the snapshot only covers the end", () => {
     const harness = createHarness("detailed", true);

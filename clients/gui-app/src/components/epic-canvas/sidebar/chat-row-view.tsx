@@ -1,15 +1,6 @@
 import type { ReactNode } from "react";
 
-/**
- * What a chat row draws inside its row element: chevron, optional selection
- * box, the leading status glyph, then the title line with its badges.
- *
- * Presentational on purpose: the chat tree passes its store-bound pieces (the
- * status glyph, session and role badges, resource chip, idle time) as slots and
- * keeps every data and dnd concern, and the sample workspace's sidebar draws
- * the same row from sample data, so the two pictures of an agent row cannot
- * drift.
- */
+/** Sample workspace row with caller-supplied status and badges. */
 export function ChatRowView(props: {
   readonly chevron: ReactNode;
   readonly selection: ReactNode;
@@ -49,14 +40,8 @@ export function ChatRowLeadingIconSlot(props: {
   readonly children: ReactNode;
 }) {
   return (
-    // NOT `aria-hidden`. This slot was hidden while a trailing status chip
-    // existed, because the two announced the same state and a read-only row
-    // said "Read-only agent" twice. The row now carries no trailing chip, so
-    // this icon is the row's ONLY status surface (`ChatProgressIcon` for chats,
-    // the spinner / rollup for agents) - hiding it would drop running,
-    // approval, failure, and read-only from the a11y tree entirely rather than
-    // de-duplicating them. The status elements inside own their own
-    // `role="status"` and accessible names; nothing here is focusable.
+    // Keep the icon accessible. Its children supply the status roles and
+    // names, and no trailing chip repeats them.
     <span className="inline-flex h-3.5 w-[1.125rem] shrink-0 items-center">
       {props.children}
     </span>

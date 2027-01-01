@@ -253,9 +253,7 @@ function FieldChecksList(props: {
   const currentList = readControlValue(regionValues, valueKey);
   const selected = Array.isArray(currentList) ? currentList : [];
   // The list cannot be emptied. An empty pinned breakdown is not a state the
-  // card has - it would draw an empty box - so the resolver drops it, and
-  // before this guard the user emptied the list, watched the card go blank for
-  // the session and found every row back on the next launch.
+  // card can display, so the resolver drops empty selections.
   const last = selected.length <= 1;
   const ordered = [
     ...order.filter((value) =>

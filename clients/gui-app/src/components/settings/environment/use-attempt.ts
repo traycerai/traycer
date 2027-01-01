@@ -25,7 +25,6 @@ export interface OpenAttempt {
   readonly back: (() => void) | null;
 }
 
-/** Null for an attempt that failed. */
 export function useAttempt(view: ReturnView, name: string): OpenAttempt | null {
   const { byCodeOnly, asked, entering, enterCode, back } = useCodeEntry(view);
   const phase = attemptPhase(view);

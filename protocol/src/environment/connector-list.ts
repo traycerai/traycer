@@ -237,7 +237,6 @@ export function disconnectedFrom(
     : entry;
 }
 
-/** A connector's bot with the computer it answers from, where that is known. */
 interface BotOnComputer {
   readonly botChatId: string;
   readonly computer?: {
@@ -507,7 +506,6 @@ function connectorPlaceNoun(catalogueId: string | null): string {
   }
 }
 
-/** The accounts a refusal is about, by name. */
 export interface ConnectorRefusedAccounts {
   readonly signedIn: string;
   /** The one the bots use, when it is another one. */
@@ -651,7 +649,6 @@ function pagerDutyFailureLine(
   }
 }
 
-/** A failed connection's line in the list, and what its row offers. */
 export function connectorFailureLine(
   failure: ConnectorFailure,
   connector: ConnectorEnvironment & {
@@ -824,7 +821,6 @@ export function sentryAdminMessage(
   return url === null ? request : `${request}\n${url}`;
 }
 
-/** What a person sends to the owner a GitHub request waits for. */
 export function githubOwnerMessage(login: string | null): string {
   return login === null
     ? "Can you approve Traycer on GitHub?"

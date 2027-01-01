@@ -130,8 +130,6 @@ describe("hostIdentitySetRequestSchema", () => {
     expect(
       hostIdentitySetRequestSchema.safeParse({ customName: "   " }).success,
     ).toBe(true);
-    // ...but an empty override can never come BACK, so the two are not
-    // symmetric and a resolver that skipped normalization would be caught.
     expect(
       hostIdentitySchema.safeParse({
         systemName: "box",

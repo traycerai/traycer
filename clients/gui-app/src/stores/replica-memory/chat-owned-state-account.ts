@@ -14,6 +14,7 @@ import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-har
 type TextBlock = Extract<OpenContentBlock, { readonly type: "text" }>;
 
 export const CHAT_PRIVATE_STRING_SET_NAMES = [
+  "openingWires",
   "watchedMessageDeliveryIds",
   "handledMessageDeliveryIds",
   "deliveredNoticeClientActionIds",
@@ -125,7 +126,6 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   preSnapshotReloadStartedAt: "timestamp included in the fixed store charge",
   transcriptBaselineEpoch: "counter included in the fixed store charge",
   connectionEpoch: "counter included in the fixed store charge",
-  adoptOpeningStop: "one action included in the fixed store charge",
   pendingResume: "one request callback included in the fixed store charge",
   transcriptHydrationSequence: "counter included in the fixed store charge",
   transcriptRowContext:

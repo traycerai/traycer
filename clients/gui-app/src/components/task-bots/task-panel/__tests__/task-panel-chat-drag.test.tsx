@@ -31,7 +31,6 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ComposerAttachmentDropZone } from "@/components/chat/composer/composer-attachment-drop-zone";
 import {
@@ -338,7 +337,7 @@ function MessageBox(): ReactNode {
             editorRef.current = handle;
             mounted.editor = handle;
           }}
-          initialContent={emptyContent()}
+          initialContent={{ type: "doc", content: [{ type: "paragraph" }] }}
           initialSelection={null}
           pickerStore={pickerStore}
           placeholder="test"
@@ -389,13 +388,19 @@ function startDrag(chatId: string, pointerType: "mouse" | "pen"): void {
     });
   });
   act(() => {
-    fireEvent.pointerMove(document, { pointerId: 1, clientX: 30, clientY: 10 });
+    fireEvent.pointerMove(document, {
+      isPrimary: true,
+      pointerId: 1,
+      clientX: 30,
+      clientY: 10,
+    });
   });
 }
 
 async function moveOverMessageBox(): Promise<void> {
   act(() => {
     fireEvent.pointerMove(document, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 300,
       clientY: 20,
@@ -408,7 +413,12 @@ async function moveOverMessageBox(): Promise<void> {
 
 function release(): void {
   act(() => {
-    fireEvent.pointerUp(document, { pointerId: 1, clientX: 300, clientY: 20 });
+    fireEvent.pointerUp(document, {
+      isPrimary: true,
+      pointerId: 1,
+      clientX: 300,
+      clientY: 20,
+    });
   });
 }
 
@@ -575,7 +585,12 @@ describe("a task panel row dragged to a message box", () => {
     });
     expect(keptSourceForLastActive()).toBeNull();
     act(() => {
-      fireEvent.pointerUp(document, { pointerId: 1, clientX: 30, clientY: 10 });
+      fireEvent.pointerUp(document, {
+        isPrimary: true,
+        pointerId: 1,
+        clientX: 30,
+        clientY: 10,
+      });
     });
 
     startDrag(THREAD_ID, "mouse");
@@ -707,10 +722,6 @@ function rect(left: number, top: number, right: number, bottom: number) {
     height: bottom - top,
     toJSON: () => ({}),
   };
-}
-
-function emptyContent(): JsonContent {
-  return { type: "doc", content: [{ type: "paragraph" }] };
 }
 
 const SESSION_HOST_ID = "session-host";

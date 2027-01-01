@@ -101,7 +101,6 @@ import {
 
 interface FakeQuit extends IHostQuitDecisionHost {
   readonly respondCalls: HostQuitDecisionResponse[];
-  respondImpl: (response: HostQuitDecisionResponse) => Promise<void>;
 }
 
 function createFakeQuit(): FakeQuit {
@@ -111,9 +110,8 @@ function createFakeQuit(): FakeQuit {
     onQuitState: () => ({ dispose: () => undefined }),
     respondToQuitRequest: (response) => {
       respondCalls.push(response);
-      return fake.respondImpl(response);
+      return Promise.resolve();
     },
-    respondImpl: () => Promise.resolve(),
     respondCalls,
   };
   return fake;
@@ -132,10 +130,7 @@ function request(
   return { requestId: "req-1", mode, round };
 }
 
-function baseProps(
-  quitRequest: HostQuitDecisionRequest,
-  overrides: Partial<HostQuitDialogProps>,
-): HostQuitDialogProps {
+function baseProps(quitRequest: HostQuitDecisionRequest): HostQuitDialogProps {
   return {
     request: quitRequest,
     stopping: false,
@@ -143,7 +138,6 @@ function baseProps(
     remember: false,
     onRememberChange: vi.fn(),
     onDone: vi.fn(),
-    ...overrides,
   };
 }
 
@@ -232,7 +226,7 @@ describe("<HostQuitDialog /> - Stop must never force a stop the person never saw
     const quit = createFakeQuit();
     localHostQuitStatusMock.current = idleStatus();
     const req = request("ask", "initial");
-    const { rerenderDialog } = renderDialog(baseProps(req, {}), quit);
+    const { rerenderDialog } = renderDialog(baseProps(req), quit);
     const body = expectScrollableDialogLayout(
       await screen.findByTestId("host-quit-dialog"),
     );
@@ -241,7 +235,7 @@ describe("<HostQuitDialog /> - Stop must never force a stop the person never saw
     // The 10s status poll lands here, turning the SAME request's list busy
     // without the person having re-opened or re-confirmed anything.
     localHostQuitStatusMock.current = busyStatus();
-    rerenderDialog(baseProps(req, {}));
+    rerenderDialog(baseProps(req));
     expect(screen.getByTestId("host-quit-dialog").dataset.quitState).toBe(
       "busy",
     );
@@ -263,7 +257,7 @@ describe("<HostQuitDialog /> - Stop must never force a stop the person never saw
   it("control: busy from the very first render sends force:true", async () => {
     const quit = createFakeQuit();
     localHostQuitStatusMock.current = busyStatus();
-    renderDialog(baseProps(request("ask", "initial"), {}), quit);
+    renderDialog(baseProps(request("ask", "initial")), quit);
     await screen.findByTestId("host-quit-dialog");
 
     act(() => {
@@ -284,20 +278,20 @@ describe("<HostQuitDialog /> - Stop must never force a stop the person never saw
     const quit = createFakeQuit();
     localHostQuitStatusMock.current = idleStatus();
     const req = request("ask", "initial");
-    const { rerenderDialog } = renderDialog(baseProps(req, {}), quit);
+    const { rerenderDialog } = renderDialog(baseProps(req), quit);
     await screen.findByTestId("host-quit-dialog");
 
     localHostQuitStatusMock.current = {
       ...idleStatus(),
       verdict: { kind: "checking" },
     };
-    rerenderDialog(baseProps(req, {}));
+    rerenderDialog(baseProps(req));
     expect(screen.getByTestId("host-quit-stop").hasAttribute("disabled")).toBe(
       true,
     );
 
     localHostQuitStatusMock.current = busyStatus();
-    rerenderDialog(baseProps(req, {}));
+    rerenderDialog(baseProps(req));
 
     act(() => {
       screen.getByTestId("host-quit-stop").click();
@@ -317,13 +311,13 @@ describe("<HostQuitDialog /> - Stop must never force a stop the person never saw
     const quit = createFakeQuit();
     localHostQuitStatusMock.current = idleStatus();
     const { rerenderDialog } = renderDialog(
-      baseProps(request("ask", "initial"), {}),
+      baseProps(request("ask", "initial")),
       quit,
     );
     await screen.findByTestId("host-quit-dialog");
 
     rerenderDialog(
-      baseProps({ requestId: "req-2", mode: "ask", round: "busy-retry" }, {}),
+      baseProps({ requestId: "req-2", mode: "ask", round: "busy-retry" }),
     );
 
     act(() => {
@@ -343,10 +337,10 @@ describe("<HostQuitDialog /> - Stop must never force a stop the person never saw
     const quit = createFakeQuit();
     localHostQuitStatusMock.current = idleStatus();
     const req = request("ask", "initial");
-    const { rerenderDialog } = renderDialog(baseProps(req, {}), quit);
+    const { rerenderDialog } = renderDialog(baseProps(req), quit);
     await screen.findByTestId("host-quit-dialog");
 
-    rerenderDialog(baseProps(req, {}));
+    rerenderDialog(baseProps(req));
 
     act(() => {
       screen.getByTestId("host-quit-stop").click();
@@ -368,7 +362,7 @@ describe("<HostQuitDialog /> - Keep is focused on open, so Enter keeps rather th
     const user = userEvent.setup();
     const quit = createFakeQuit();
     localHostQuitStatusMock.current = busyStatus();
-    renderDialog(baseProps(request("ask", "initial"), {}), quit);
+    renderDialog(baseProps(request("ask", "initial")), quit);
     await screen.findByTestId("host-quit-dialog");
 
     await waitFor(() => {
@@ -391,14 +385,12 @@ describe("<HostQuitDialog /> - unbound arm and click-time host-changed recheck",
   it("useHostBinding() null renders the unknown/no-connection state and never calls useLocalHostQuitStatus", async () => {
     const quit = createFakeQuit();
     hostBindingMock.current = null;
-    renderDialog(baseProps(request("ask", "initial"), {}), quit);
+    renderDialog(baseProps(request("ask", "initial")), quit);
 
     const dialog = await screen.findByTestId("host-quit-dialog");
     expect(dialog.dataset.quitState).toBe("unknown");
-    expect(screen.getByText(HOST_QUIT_TITLE_UNKNOWN)).not.toBeNull();
-    expect(
-      screen.getByText(hostQuitUnknownDescription("no-connection")),
-    ).not.toBeNull();
+    screen.getByText(HOST_QUIT_TITLE_UNKNOWN);
+    screen.getByText(hostQuitUnknownDescription("no-connection"));
     expect(localHostQuitStatusMock.calls).toBe(0);
   });
 
@@ -416,7 +408,7 @@ describe("<HostQuitDialog /> - unbound arm and click-time host-changed recheck",
       liveLocalHostIdNow: () => "host-b",
       recheck,
     };
-    renderDialog(baseProps(request("ask", "initial"), {}), quit);
+    renderDialog(baseProps(request("ask", "initial")), quit);
     await screen.findByTestId("host-quit-dialog");
 
     act(() => {
@@ -446,7 +438,7 @@ describe("<HostQuitDialog /> - not-running verdict (a directory entry that is do
       liveLocalHostIdNow: () => "host-a",
       recheck: vi.fn(),
     };
-    renderDialog(baseProps(request("ask", "initial"), {}), quit);
+    renderDialog(baseProps(request("ask", "initial")), quit);
 
     await waitFor(() => {
       expect(quit.respondCalls).toHaveLength(1);
@@ -479,16 +471,14 @@ describe("<HostQuitDialog /> - the terminals-in-use round", () => {
   it("renders the count in the title and no counts line, even beside an idle verdict", async () => {
     const quit = createFakeQuit();
     localHostQuitStatusMock.current = idleStatus();
-    renderDialog(baseProps(TERMINALS_REQUEST, {}), quit);
+    renderDialog(baseProps(TERMINALS_REQUEST), quit);
 
     const dialog = await screen.findByTestId("host-quit-dialog");
     expect(dialog.dataset.quitState).toBe("terminals-in-use");
-    expect(screen.getByText("2 terminals are still in use")).not.toBeNull();
-    expect(
-      screen.getByText(
-        "Stopping the host ends them. Quitting Traycer can keep the host running so they carry on, or stop it now.",
-      ),
-    ).not.toBeNull();
+    screen.getByText("2 terminals are still in use");
+    screen.getByText(
+      "Stopping the host ends them. Quitting Traycer can keep the host running so they carry on, or stop it now.",
+    );
     expect(screen.queryByTestId("host-quit-counts")).toBeNull();
     expect(screen.queryByText(/Nothing is running/)).toBeNull();
     expect(screen.getByTestId("host-quit-stop").textContent).toBe(
@@ -500,7 +490,7 @@ describe("<HostQuitDialog /> - the terminals-in-use round", () => {
     it(`${label} status: Stop answers the idle-only stop {stop, force:false, remember:false} and is enabled`, async () => {
       const quit = createFakeQuit();
       localHostQuitStatusMock.current = status;
-      renderDialog(baseProps(TERMINALS_REQUEST, {}), quit);
+      renderDialog(baseProps(TERMINALS_REQUEST), quit);
       await screen.findByTestId("host-quit-dialog");
 
       expect(
@@ -526,14 +516,11 @@ describe("<HostQuitDialog /> - the terminals-in-use round", () => {
   it("a poll that turns the status busy under the open question still sends force:false", async () => {
     const quit = createFakeQuit();
     localHostQuitStatusMock.current = idleStatus();
-    const { rerenderDialog } = renderDialog(
-      baseProps(TERMINALS_REQUEST, {}),
-      quit,
-    );
+    const { rerenderDialog } = renderDialog(baseProps(TERMINALS_REQUEST), quit);
     await screen.findByTestId("host-quit-dialog");
 
     localHostQuitStatusMock.current = busyStatus();
-    rerenderDialog(baseProps(TERMINALS_REQUEST, {}));
+    rerenderDialog(baseProps(TERMINALS_REQUEST));
     expect(screen.getByTestId("host-quit-dialog").dataset.quitState).toBe(
       "terminals-in-use",
     );
@@ -555,7 +542,7 @@ describe("<HostQuitDialog /> - the terminals-in-use round", () => {
   it("Keep answers keep", async () => {
     const quit = createFakeQuit();
     localHostQuitStatusMock.current = idleStatus();
-    renderDialog(baseProps(TERMINALS_REQUEST, {}), quit);
+    renderDialog(baseProps(TERMINALS_REQUEST), quit);
     await screen.findByTestId("host-quit-dialog");
 
     act(() => {

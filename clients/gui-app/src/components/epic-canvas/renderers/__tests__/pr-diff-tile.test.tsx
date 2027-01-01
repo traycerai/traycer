@@ -510,8 +510,7 @@ describe("PrDiffTile range-drift recovery", () => {
     const afterFirstRecovery = summaryCalls;
 
     // Quiescence: a still-mounted section must not re-report on render churn
-    // after the failed recovery released the token. The old remount-raced
-    // version could not pin this; the hot-loop defect passed it.
+    // after the failed recovery released the token.
     mounted.view.rerender(
       tileTree({
         queryClient,

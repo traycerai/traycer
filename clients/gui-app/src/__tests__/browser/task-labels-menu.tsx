@@ -39,8 +39,7 @@ import { createPageQueryClient } from "./page-query-client";
  * command rows a task tab's menu has beside it ("Duplicate Tab", "Close Tab").
  * Those two are recorded, not performed: what a press on one of them would
  * have done is `ranCommands()`, and the organization commands the panel sent
- * are `organizationCommands()`. Only the host messenger is faked, and no
- * computer connects, so the Type choices are drawn disabled.
+ * are `organizationCommands()`.
  *
  * `window.__taskLabelsMenuProbe.ready` gates all of it.
  */

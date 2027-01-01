@@ -285,10 +285,6 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
     expect(copy.primary).toBe(
       "Update waits for Traycer's command-line tools to be updated — see installation help",
     );
-    // The floor sentence must replace the count entirely. This assertion
-    // prevents a partial substitution that keeps a session claim alongside
-    // the remedy.
-    expect(copy.primary).not.toContain("session");
     // The accessible label is built from the same sentence, so a screen reader
     // gets the substitution too rather than the one rendering that quietly
     // kept reading the old branch.
@@ -459,8 +455,6 @@ describe("describeUpdateOperation — work the session total does not name", () 
   });
 });
 
-// Q11. The sentence itself, at the module that owns it — the Overview card's
-// suite pins that the card MOUNTS it, which is a different failure.
 describe("describeUpdateOperation — finalizing-record", () => {
   function finalizingView(targetVersion: string | null): FleetUpdateView {
     return {
@@ -499,10 +493,6 @@ describe("describeUpdateOperation — finalizing-record", () => {
     // `attemptOperationView` — the only producer of this kind — copies it
     // unmodified. The branch is genuinely live for other kinds, which reach
     // this module from the record and coarse legs with a null target.
-    //
-    // It was titled "when the host named no target" and that was wrong, in the
-    // AA3 class: a claim of reachability the wire contract forbids. Both null
-    // rows in this file carried it, from the same production comment.
     expect(
       describeUpdateOperation({
         view: finalizingView(null),
@@ -530,8 +520,6 @@ describe("describeUpdateOperation — finalizing-record", () => {
   });
 });
 
-// Q19/Q23. Pinned at the module that owns the sentence — the card suite pins
-// that the card mounts it, and the banner suite pins the affordances.
 describe("describeUpdateOperation — verification-refused", () => {
   function refusedView(targetVersion: string | null): FleetUpdateView {
     return {
@@ -544,21 +532,14 @@ describe("describeUpdateOperation — verification-refused", () => {
   }
 
   it("names what the host DID, and carries no terminal punctuation", () => {
-    // "Installed", never "Updated": Q11's sentence may claim the update landed
-    // because the version proves it; this one may not.
+    // Use "Installed" here. In `finalizing-record` the version proves the
+    // update landed, so that message can say "Updated".
     //
     // UNTERMINATED, and that is the module's convention rather than an
     // oversight: of the strings this module returns, fourteen end without a
     // full stop and exactly one — `finalizing-record` — does not. The closest
     // structural precedent is the floor park, a full sentence with an
     // affordance tail, also unterminated.
-    //
-    // The mixed punctuation here was raised as a nit, then withdrawn
-    // on that count: the comparison had been against this string's two
-    // NAMED neighbours instead of against the whole set, and "match
-    // `finalizing-record`, not `unavailable`" is a choice between neighbours,
-    // not a convention. Adding the period would have moved a conforming string
-    // toward the single deviation.
     expect(
       describeUpdateOperation({
         view: refusedView("2.1.0"),
@@ -571,7 +552,6 @@ describe("describeUpdateOperation — verification-refused", () => {
   });
 
   it("the null-target arm of the pure function — not a host state on this route", () => {
-    // The `versionLabel(null)` arm: reviewed by eye, never exercised until now.
     // Same standing as `finalizing-record`'s `to === ""` row above, and the
     // same caveat — the signature admits null so the function must handle it,
     // but `targetVersion` is `z.string().min(1)` on the wire and

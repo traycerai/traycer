@@ -27,20 +27,13 @@ import { railBadgeOf } from "./side-strip/rail-badge-kind";
 import { useSideTabLiveAgents } from "./side-strip/side-tab-live-agents";
 
 /**
- * The active session tab's label and icon (L-163).
+ * The active session tab needs background-coloured text and icons on its
+ * full-strength `--warning-foreground` fill. Reversing the warning pair
+ * preserves contrast. layout-editor/__tests__/layout-editor-contrast.test.ts
+ * reads this constant to check 4.5:1 across palettes.
  *
- * `headerTabClassName` gives every active tab `text-foreground`, which is the
- * one colour that cannot sit on this tab: its fill is `--warning-foreground`
- * at full strength. The pair here is that fill's own counterpart, and contrast
- * is symmetric, so the label has exactly the ratio the palette already
- * guarantees for warning text on the background - measured per palette in
- * `layout-editor/__tests__/layout-editor-contrast.test.ts`, which reads this
- * constant rather than restating it.
- *
- * On the content wrapper rather than in `headerTabClassName`, because that
- * helper takes no session input and four call sites pass its two, while this
- * element is inside the visual that already knows - so the drag overlay and
- * the split preview, which render the same visual, are right for free.
+ * Apply it on the content wrapper because headerTabClassName lacks session
+ * state. The drag overlay and split preview share this visual.
  */
 export const SESSION_TAB_LABEL_CLASS = "text-background";
 
@@ -186,21 +179,10 @@ export function HeaderTabVisual(props: HeaderTabVisualProps) {
 }
 
 /**
- * The marker on the one tab that is a MODE rather than a place (L-87): while
- * the sample workspace tab is open the user is customizing the layout, and
- * this is the editor's own chrome rather than another tab's colour.
- *
- * `data-layout-session-tab` is the half `layout-editor.css` reads, and it is
- * the reason this element exists at all: the tab strip's scroller dims its
- * members while a session is live, and the member holding this marker is the
- * one that stays lit. Without it the one signal that says "you are
- * customizing" was drawn at 45% opacity and 45% saturation (L-132). `:has()`
- * matches a `display: none` element, so one marker covers both states.
- *
- * What it PAINTS depends on the state, because only one of the two leaves it
- * anything to draw (L-138). At rest the tab wears the colour as a cap inside
- * its bottom edge, and this is that cap. Active, `TabChrome` fills the tab's
- * own silhouette with the same colour, so there is nothing left here to draw.
+ * The sample workspace tab marks layout editing. layout-editor.css uses
+ * :has([data-layout-session-tab]) to exempt it from strip dimming even
+ * when the mark is hidden. TabChrome normally fills the active tab.
+ * Forced colours keep a visible mark on the active tab too.
  */
 function SessionTabMark(props: {
   readonly color: string;
@@ -312,12 +294,8 @@ export function TabChrome(props: {
       </>
     );
   }
-  // A coloured tab joins like any other: the join is what draws the tab cap -
-  // the box opening into its sheet, the bridge's sides and its two concave
-  // feet - and it draws that whole outline in `borderColor` below, so a
-  // coloured active tab traces the pre-#2021 cap in its own colour (see
-  // `TabChromeBackground`). The editor's own tab is a mode, not a place: it
-  // keeps its coloured box and never joins the sheet.
+  // When a coloured tab joins its sheet, borderColor traces the cap,
+  // bridge and feet. The editor tab marks a mode and keeps its separate box.
   const joined = props.session ? null : props.joined;
   return (
     <>
@@ -327,18 +305,10 @@ export function TabChrome(props: {
         <InactiveColorMark color={props.color} session={props.session} />
       ) : null}
       <TabChromeBackground
-        // ACTIVE, the editor's tab is the colour and wears none of it on its
-        // edge (L-163): the fill is the token at full strength and the stroke is
-        // the sheets' border, so the frame around the screen owns the only
-        // amber LINE while a session is live and this tab is the only amber
-        // OBJECT. A dilution cannot do that job: every share of the token over
-        // `--background` trades the tab reading as coloured against its own
-        // label staying legible on it, and the largest that clears 4.5:1 on all
-        // the built-in palettes is 4.5% - a tab indistinguishable from the strip
-        // it sits in. Nor can a stroke in the colour, because the frame's dotted
-        // run and the tab's top edge share a line to within a quarter of a pixel
-        // and read as one broken stroke.
-        // `layout-editor-contrast.test.ts` measures the label on this fill.
+        // Keep the full warning fill and the sheet's border. A tint that
+        // keeps 4.5:1 for ordinary text in built-in palettes (at most 4.5%)
+        // nearly disappears. An amber stroke would merge with the dotted
+        // frame within a quarter pixel.
         fill={
           props.session
             ? (props.color ?? "var(--color-background)")

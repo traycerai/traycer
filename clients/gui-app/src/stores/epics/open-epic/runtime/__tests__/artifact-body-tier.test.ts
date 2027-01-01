@@ -2,23 +2,9 @@
  * Behavioural coverage for `createArtifactBodyTier` — the hot/cold artifact
  * room lease registry.
  *
- * Pins, per the module doc and the invariants written down beside each
- * closure in `artifact-body-tier.ts`:
- *
- *  1. `isPinned`'s three independent arms (lease / local divergence / remote
- *     awareness peers), each verified via `demoteIdle()` against an otherwise
- *     identical unpinned control room that DOES demote.
- *  2. The cooldown timer demotes an unpinned room after
- *     `ARTIFACT_BODY_LEASE_POLICY.cooldownMs`, driven by the injected
- *     `RuntimeEnvironment` scheduler rather than vitest fake timers, and
- *     releasing a lease re-arms it.
- *  3. `applySnapshot`'s three outcomes: `"filed-cold"` / `"seeded"` /
- *     `"merged"`.
- *  4. `materialize` (via `acquireSync`) returns nothing to `peek` for a
- *     never-seeded room — no fabricated empty doc, and the grant is
- *     `"awaiting-seed"` WITH a lease rather than a refusal.
- *  5. Cold awareness frames are bounded at `COLD_ROOM_AWARENESS_FRAMES` (32)
- *     and replayed on materialization.
+ * A control room must demote under `demoteIdle()` without a lease, local
+ * divergence or remote peers. The injected `RuntimeEnvironment` scheduler
+ * drives cooldown timers.
  *
  * Real `Y.Doc` / `Awareness` objects throughout; fakes only at the
  * `RuntimeEnvironment` / `EpicSessionFacts` / transport boundary, matching
@@ -174,11 +160,8 @@ interface TestHarness {
   };
 }
 
-// No override parameter. It was an unused `overrides?: Partial<...>` - both an
-// ESLint-banned optional parameter and dead surface, since no call site ever
-// passed one. A test that needs a different source builds the tier directly;
-// re-adding a spread-over-defaults hole would let a future override silently
-// replace a source this harness is asserting through.
+// Takes no override parameter so tests needing custom sources build the tier
+// directly rather than shadowing sources the harness asserts against.
 function createHarness(): TestHarness {
   const environment = createFakeEnvironment();
   const session = createFakeSession();
@@ -499,9 +482,7 @@ describe("isPinned — three independent arms, verified via demoteIdle()", () =>
   });
 
   it("does not replay the relayed identity back as a peer after a demote", () => {
-    // The GHOST-CURSOR twin, and it has its own ablation: `encodePeerAwareness`
-    // filters by the same helper, and reverting THAT call site alone (leaving
-    // `hasRemoteEditor` correct) reds only this test.
+    // Exercises `encodePeerAwareness` filtering independently of `hasRemoteEditor`.
     //
     // The demote replay exists so a peer who was present before a room cooled
     // is still visible after it comes back. The relayed identity must be
@@ -823,13 +804,9 @@ describe("applySnapshot — doc identity (seed/docGuid) and null-vector watermar
     const entryAfter = requireHotEntry(tier, "room-replace");
     expect(entryAfter).not.toBe(entryBefore);
 
-    // A splice would leave BOTH texts in the doc (interleaved or
-    // concatenated). Assert the new content is present AND the old content
-    // is explicitly absent - not just that "beta" appears somewhere, which a
-    // splice would also satisfy.
+    // Exact equality rules out a splice that retained "alpha" alongside "beta".
     const finalText = entryAfter.doc.getText("body").toJSON();
     expect(finalText).toBe("beta");
-    expect(finalText).not.toContain("alpha");
 
     leaseOf(leaseGrant).release();
   });
@@ -974,11 +951,8 @@ describe("applySnapshot — doc identity (seed/docGuid) and null-vector watermar
 
 // ─── 9. the doc-identity fence on INCREMENTAL frames ──────────────────────
 //
-// `applySnapshot` has always fenced on identity: a stated change REPLACES
-// everything held, because a deleted-and-recreated artifact shares no ancestor
-// with what this client holds. The incremental frames had no fence at all -
-// their guid was dropped one layer up, in `laneBodyTranslationOf`, so nothing
-// down here could compare it.
+// Like `applySnapshot`, incremental frames fence on `docGuid` at the replica so
+// a deleted-and-recreated artifact shares no history with superseded frames.
 //
 // `DocUpdateEvent.docGuid` names the owner of this check in its own words:
 // "REQUIRED, and the replica - not the adapter - owns the drop", because
@@ -1093,7 +1067,6 @@ describe("incremental frames naming a superseded doc identity", () => {
       undefined,
     );
 
-    // THE REDDENING ASSERTION.
     expect(entry.dirtyWatermarkStateVectorBase64).not.toBeNull();
     expect(tier.hasDivergence()).toBe(true);
 
@@ -1178,23 +1151,6 @@ describe("applyCoverage — the body lane's own retirement path for local diverg
   });
 });
 
-/**
- * The settle path REFUSES a pinned room — ruling (c).
- *
- * The hot doc's lifetime moved to the main thread, but two of the three pin
- * arms read TIER state (local divergence, remote presence). Rather than copy
- * the predicate across the bridge — where it would be a stale snapshot of an
- * output — the predicate stays with the state it reads and reaches main
- * through the refusal the demote contract already has. One predicate, one
- * owner.
- *
- * The divergence arm is the one with a data-loss cost, and it is still real
- * after the relocation: `flushPending` reads `replicas.get(artifactRoomId)`
- * and RETURNS when the entry is absent, so the reconnect reconcile ships only
- * from a LIVE replica. Settling a divergent room would move exactly those
- * bytes into cold state, where the reconcile never looks — the edits are not
- * dropped loudly, they are filed somewhere nothing reads.
- */
 describe("zero-byte carry authority coverage", () => {
   function withUntrackedLiveBatch() {
     const { tier, sent } = createHarness();
@@ -1686,6 +1642,13 @@ describe("permission-loss fallback receipt fence", () => {
   );
 });
 
+/**
+ * Main owns the hot document lifetime. The tier refuses settlement when
+ * its own state pins the room, including local divergence or remote presence.
+ * Copying that predicate across the bridge would risk a stale decision.
+ * `flushPending` only reconciles from a live replica (`replicas.get`), so
+ * settling a divergent room into cold state would leave edits unsent.
+ */
 describe("settleColdState refuses a pinned room", () => {
   const GUID = "guid-settle";
 

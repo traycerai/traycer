@@ -2,7 +2,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   expectFixtureMessageButtonsPosition,
   fixture,
+  isHitAtCentre,
   nextFrames,
+  wheelsDelivered,
 } from "./support/fixtures.ts";
 import {
   boxOf,
@@ -16,6 +18,8 @@ const SCROLL_PILL = "[data-chat-scroll-pill]";
 const FIND_BAR = '[data-testid="tile-find-bar"]';
 
 async function openRoom(page: Page, height: number): Promise<void> {
+  // June messages have a month and day, with no year, on this date.
+  await page.clock.install({ time: new Date("2026-07-01T12:00:00Z") });
   await page.setViewportSize({ width: 1440, height });
   await page.goto(
     `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=16&messageButtons=beside`,
@@ -555,10 +559,47 @@ test.describe("message actions clear of overlays", () => {
         () => getComputedStyle(document.documentElement).fontSize,
       ),
     ).toBe("20px");
+    // A resize can turn follow off before the wheel moves the list. Only
+    // accept rest at an offset we saw the transcript scroll up to.
+    const scroller = page.locator(SCROLLER);
+    await scroller.hover();
+    await page.waitForFunction((selector) => {
+      const node = document.querySelector<HTMLElement>(selector);
+      if (!node || node.clientHeight === 0) return false;
+      const start = node.scrollTop;
+      if (start <= 0 || node.scrollHeight - node.clientHeight - start > 1)
+        return false;
+
+      let reported = start;
+      node.addEventListener("scroll", () => {
+        reported = node.scrollTop;
+        node.removeAttribute("data-list-settled");
+      });
+      node.addEventListener("legend-list-scroller-settled", (event) => {
+        if (
+          event instanceof CustomEvent &&
+          event.target === node &&
+          event.detail === "scroll" &&
+          reported < start &&
+          node.scrollHeight - node.clientHeight - reported > 1 &&
+          reported === node.scrollTop
+        )
+          node.setAttribute("data-list-settled", "");
+      });
+      return true;
+    }, SCROLLER);
+    const height = await scroller.evaluate((node) => node.clientHeight);
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: -height }], 0);
+    await expect(
+      page.locator(`${SCROLLER}[data-list-settled]`),
+    ).toHaveAttribute("data-scroll-mode", "free-scrolling");
+
     const group = groupOf(page, "block:w-long-bot");
     const dots = group.getByRole("button", { name: "Message actions" });
-    await dots.focus();
+    await group.locator("[data-courier-bubble-box]").focus();
+    await tabUntilFocused(page, "Message actions");
     await expect(dots).toBeFocused();
+    await expect(dots).toBeInViewport({ ratio: 1 });
     await page.keyboard.press("Enter");
     await page.getByRole("menuitem", { name: "React" }).focus();
     await page.keyboard.press("ArrowRight");
@@ -568,19 +609,7 @@ test.describe("message actions clear of overlays", () => {
     const count = await reactions.count();
     expect(count).toBe(6);
     for (let index = 0; index < count; index += 1) {
-      const reaction = reactions.nth(index);
-      const box = await boxOf(reaction);
-      const onReaction = await reaction.evaluate(
-        (button, point) => {
-          const hit = document.elementFromPoint(point.x, point.y);
-          return hit === button || (hit !== null && button.contains(hit));
-        },
-        {
-          x: box.left + (box.right - box.left) / 2,
-          y: box.top + (box.bottom - box.top) / 2,
-        },
-      );
-      expect(onReaction).toBe(true);
+      expect(await isHitAtCentre(reactions.nth(index))).toBe(true);
     }
   });
 

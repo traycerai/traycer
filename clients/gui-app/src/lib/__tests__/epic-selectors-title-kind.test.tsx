@@ -174,7 +174,6 @@ describe("epicTreeRecordForNodeId names an untitled chat by its kind", () => {
       "host-a",
     );
 
-    // Another chat arrives; the held chat object is the same.
     handle.store.setState({
       chats: chatsOf([
         held,

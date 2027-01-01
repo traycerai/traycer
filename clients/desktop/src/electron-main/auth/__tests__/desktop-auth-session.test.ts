@@ -192,11 +192,8 @@ describe("DesktopAuthSession.revokeVerification", () => {
   });
 
   it("lets an older valid set commit when the newer set never committed (refused, or still verifying)", () => {
-    // Two windows publish at once. A's set begins, then B's begins and is
-    // REFUSED by verification (or is simply still awaiting JWKS). Fencing on
-    // "a newer set began" dropped A as stale while telling A's sender it was
-    // accepted - main stayed on the previous or empty session and nobody
-    // retried. Only a set that COMMITTED supersedes.
+    // A newer set supersedes an older one only on commit. A refused or
+    // pending set must leave the older window free to commit.
     const session = new DesktopAuthSession();
     const generationA = session.beginSet();
     session.beginSet(); // B: refused by authn, never reaches setVerified.
@@ -215,10 +212,8 @@ describe("DesktopAuthSession.revokeVerification", () => {
   });
 
   it("keeps a revocation for the bearer's lifetime, however many other revocations arrive", () => {
-    // The revoke IPC takes any string from any renderer. The eight-entry ring
-    // this replaces evicted the oldest revocation on the ninth revoke, so a
-    // compromised renderer could push a real bearer's revocation out and let
-    // a pending set for that still-unexpired bearer verify clean again.
+    // The revoke handler accepts any string from a trusted IPC sender.
+    // A flood must not evict a live revocation while a set is verifying.
     const session = new DesktopAuthSession();
     session.revokeVerification(BEARER_2);
     for (let i = 0; i < 64; i += 1) {
@@ -457,7 +452,6 @@ describe("DesktopAuthSession retirement", () => {
   });
 });
 
-/** How many removed bearers the session still keeps a guard for. */
 function removedBearerCount(session: DesktopAuthSession): number {
   const removed: unknown = Reflect.get(session, "removedBearers");
   if (removed instanceof Map || removed instanceof Set) return removed.size;

@@ -95,6 +95,12 @@ const projections = {
   available: true,
   layout: null as RecordsCanvasLayoutStore | null,
 };
+const epicHandle = {
+  store: createStore(() => ({
+    chats: {},
+    artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
+  })),
+};
 vi.mock("@/lib/epic-selectors", async (original) => ({
   ...(await original<typeof import("@/lib/epic-selectors")>()),
   useArtifactById: () => (projections.available ? artifact : null),
@@ -138,12 +144,7 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/providers/use-open-epic-handle")
   >()),
-  useOpenEpicHandle: () => ({
-    store: createStore(() => ({
-      chats: {},
-      artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
-    })),
-  }),
+  useOpenEpicHandle: () => epicHandle,
 }));
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
   useCoarsePointer: () => false,
@@ -469,7 +470,6 @@ describe("a comment on an item drawn on the canvas", () => {
     fireEvent.click(drawnItem("box"), { clientX: 40, clientY: 30 });
     typeIntoEditor(composerEditorAt(0), "about the box");
     const first = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
-    // The item is rewritten between the two clicks.
     act(() => layout.updateNote("box", { text: "Start here" }, false));
 
     fireEvent.click(drawnItem("box"), { clientX: 90, clientY: 70 });
@@ -495,7 +495,6 @@ describe("a comment on an item drawn on the canvas", () => {
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toEqual(kept);
   });
 
-  /** The drawn items that have an outline on them. */
   function outlinedItems(): (string | null | undefined)[] {
     return Array.from(
       document.querySelectorAll("[data-canvas-selection-outline]"),

@@ -1970,7 +1970,6 @@ export class DesktopStateStore {
     return this.changes;
   }
 
-  /** No change waits to be written and no write is running. */
   isDrained(): boolean {
     return !this.dirty && this.inFlight === null;
   }
@@ -3437,7 +3436,6 @@ function accountSectionTasks(
   return Object.keys(windows).length > 0 ? { windows, lineage: {} } : undefined;
 }
 
-/** What a Clear leaves of each account's section: its task tabs, no drafts. */
 function sectionTasks(
   sections: Readonly<Record<string, AccountLandingSection>>,
 ): Record<string, AccountLandingSection> {

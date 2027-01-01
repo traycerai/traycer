@@ -7,27 +7,11 @@ import {
 } from "react";
 
 /**
- * A row's keyboard-focus hold over the status glyph inside it. A status
- * glyph's sentence is tooltip-only, and its trigger is not a tab stop on
- * purpose (a row is one target, not one per mark), so a keyboard user reaches
- * the row and sees the glyph unexplained: `aria-describedby` reads it to a
- * screen reader and opens nothing. A row that knows its target is
- * keyboard-focused provides a hold here, and the glyph under it keeps its
- * tooltip open for as long as the hold lasts.
- *
- * A held-open tooltip must still be dismissable: Radix reports Escape as
- * `onOpenChange(false)`, and the glyph answers by calling `dismiss`, after
- * which the hold reads `dismissed` until focus leaves and comes back - a new
- * `session`. The dismissal is recorded in the PROVIDER's state, not the
- * glyph's, on purpose: the glyph under a slot is swapped for another as the
- * task's state moves (a running spinner becomes a completion mark), and a
- * dismissal kept in the glyph would leave with it, so the next glyph would
- * open uninvited in the same focus session. `useStatusGlyphFocusHold` owns
- * that state for the slot.
- *
- * Keyboard, not any focus: a pointer click also parks focus on the row
- * target, and a tooltip that opened on every click would be noise.
- * Default `null` - a glyph outside such a row behaves as it always has.
+ * The glyph has no tab stop of its own. A description alone cannot open
+ * its tooltip, so hold it open on keyboard focus of the row target.
+ * Pointer clicks also focus the row and must not start a hold.
+ * Keep dismissal on the slot so a replacement glyph stays dismissed until
+ * focus leaves and returns. Outside a row the hold defaults to null.
  */
 export interface StatusGlyphFocusHold {
   /** The keyboard-focus session this hold belongs to; a new id per focus. */
@@ -42,9 +26,7 @@ export const StatusGlyphFocusContext =
   createContext<StatusGlyphFocusHold | null>(null);
 
 /**
- * The hold a slot provides for the row's current keyboard-focus session, or
- * `null` while there is none. Owns the dismissal for the session, so a glyph
- * swapped in mid-session inherits it.
+ * The slot owns dismissal for one keyboard focus session.
  */
 export function useStatusGlyphFocusHold(
   session: number | null,
@@ -61,15 +43,9 @@ export function useStatusGlyphFocusHold(
 }
 
 /**
- * The document event Radix's tooltip sends when one of its tooltips opens
- * through its own path (hover, focus on the trigger), and on which every
- * other open tooltip's content closes - `TOOLTIP_OPEN` in
- * `@radix-ui/react-tooltip`, which has no public name for it. A controlled
- * `open` never sends it, so a hold that opens a glyph's tooltip while a
- * hovered one is still up would show both. A row sends this itself, BEFORE
- * it starts a hold, so the hold arrives alone. The name is pinned by the
- * history list's tests: a Radix release that renames it reddens them rather
- * than silently letting two tooltips overlap again.
+ * Controlled opening skips Radix's private TOOLTIP_OPEN event. Dispatch it
+ * before starting a hold to close any hovered tooltip first. History tests
+ * pin the event name because Radix does not export it.
  */
 export const RADIX_TOOLTIP_OPEN_EVENT = "tooltip.open";
 
@@ -84,14 +60,9 @@ export interface StatusGlyphTooltipOpen {
 }
 
 /**
- * The controlled open state for a status glyph's tooltip: the hover state
- * Radix drives through `onOpenChange`, OR'd with the containing row's
- * keyboard-focus hold. Always controlled, so the tooltip never switches
- * between Radix's controlled and uncontrolled modes as focus comes and goes.
- *
- * A close reported while the hold is on (Escape, the pointer leaving a glyph
- * it had hovered, or another tooltip opening) dismisses the hold for the
- * current focus session.
+ * Keep the tooltip controlled across focus changes. Hover or a keyboard
+ * hold opens it. Any Radix close, including Escape or another tooltip
+ * opening, dismisses the hold for this focus session.
  */
 export function useStatusGlyphTooltipOpen(): StatusGlyphTooltipOpen {
   const hold = useContext(StatusGlyphFocusContext);

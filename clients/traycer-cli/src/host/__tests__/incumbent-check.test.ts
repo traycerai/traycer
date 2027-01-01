@@ -91,10 +91,8 @@ describe("findLiveIncumbentHost", () => {
       version: "1.1.8",
       websocketUrl: "ws://127.0.0.1:58036/rpc",
     });
-    // The kernel creation stamp, NOT `startedAt`. Passing the publication
-    // timestamp here is what made this verdict answer "mismatch" for healthy
-    // hosts whose machine adjusted its clock (traycerai/traycer#740), so the
-    // operand itself is worth pinning.
+    // A clock adjustment can make the publication time disagree with
+    // the kernel creation stamp. Verify against the kernel stamp.
     expect(mocks.identityVerdictMock).toHaveBeenCalledWith(
       4242,
       "linux:boot-a 4242",

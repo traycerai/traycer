@@ -319,7 +319,6 @@ describe("resources.subscribe@1.0 client frames", () => {
 describe("resources.subscribe@1.0 registry membership", () => {
   it("is registered on the stream registry at major 1 / minor 0", () => {
     const entry = hostStreamRpcRegistry["resources.subscribe"];
-    expect(entry).toBeDefined();
     expect(entry[1].latestMinor).toBe(8);
     expect(entry[1].versions[0].contract).toBe(resourcesSubscribeV10);
     expect(entry[1].versions[1].contract).toBe(resourcesSubscribeV11);
@@ -334,6 +333,7 @@ describe("resources.subscribe@1.0 registry membership", () => {
     expect(resourcesSubscribeV11.schemaVersion).toEqual({ major: 1, minor: 1 });
     expect(resourcesSubscribeV12.schemaVersion).toEqual({ major: 1, minor: 2 });
     expect(resourcesSubscribeV13.schemaVersion).toEqual({ major: 1, minor: 3 });
+    expect(resourcesSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
     expect(resourcesSubscribeV16.schemaVersion).toEqual({ major: 1, minor: 6 });
   });
 });
@@ -519,13 +519,6 @@ describe("resources.subscribe@1.4 managed-command owners", () => {
     );
     if (framedV13.kind !== "snapshot") throw new Error("expected snapshot");
     expect(framedV13.owners[0]).not.toHaveProperty("managedCommand");
-  });
-
-  it("keeps @1.4 registered after later minors become latest", () => {
-    const entry = hostStreamRpcRegistry["resources.subscribe"];
-    expect(entry[1].latestMinor).toBe(8);
-    expect(entry[1].versions[4].contract).toBe(resourcesSubscribeV14);
-    expect(resourcesSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
   });
 });
 
@@ -757,7 +750,6 @@ describe("resources.subscribe@1.5 demand control", () => {
 describe("resources.kill@1.0 registry membership", () => {
   it("is registered as a brand-new unary method that degrades unsupported", () => {
     const entry = hostRpcRegistry["resources.kill"];
-    expect(entry).toBeDefined();
     expect(entry.degrade).toEqual({ kind: "unsupported" });
     expect(entry[1].versions[0].contract).toBe(resourcesKillV10);
     expect(resourcesKillV10.schemaVersion).toEqual({ major: 1, minor: 0 });

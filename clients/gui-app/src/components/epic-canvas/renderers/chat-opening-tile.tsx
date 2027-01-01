@@ -198,10 +198,6 @@ function useFirstMessage(sent: SentOpening): FirstMessage {
   );
 }
 
-/**
- * Whether the first message is still to be delivered. Once it was, or the
- * person stopped it, or it is on its way back, no delivery is left to wait for.
- */
 function useStillGoesOut(sendId: string): boolean {
   return usePendingSandboxSendStore((state) => {
     if (!Object.hasOwn(state.sends, sendId)) return false;

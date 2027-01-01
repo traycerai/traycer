@@ -92,7 +92,6 @@ export function browserGuestRegistrationOf(
   );
 }
 
-/** Marks `surface` as the tile the guest is drawn over. */
 export function markBrowserGuestTile(
   surface: HTMLElement,
   registrationId: string,
@@ -1739,7 +1738,6 @@ function isPresented(wrapper: Element): boolean {
   return wrapper.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) === "presented";
 }
 
-/** The registration of the presented guest `element` is inside, if any. */
 export function presentedGuestOf(element: Element): string | null {
   const wrapper = element.closest(`[${BROWSER_GUEST_REGISTRATION_ATTRIBUTE}]`);
   if (wrapper === null || !isPresented(wrapper)) return null;

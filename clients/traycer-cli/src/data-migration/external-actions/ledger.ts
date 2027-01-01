@@ -15,11 +15,9 @@ import {
   readRegularFileBytesNoFollowProvingAbsence,
 } from "@traycer/protocol/config/host-update-attempt-fs";
 
-/**
- * Shared vocabulary of the data-root migration's external-action adapters
- * (issue 718, ticket 5). The ledger contract itself - the journal's
- * `ExternalAction` record and the before/after reconciliation rule - is
- * `@traycer/protocol/config/data-migration-contracts`; this module only adds
+/*
+ * The journal’s `ExternalAction` record and reconciliation rule live in
+ * `@traycer/protocol/config/data-migration-contracts`. This module adds
  * what every concrete adapter shares: plan results, blockers, the conflict
  * error a compare-and-set write raises, root rebasing and exact-bytes file
  * images.

@@ -2,11 +2,7 @@ import { rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   readHostInstallRecordAtPath,
-  type HostInstallArch,
-  type HostInstallPlatform,
   type HostInstallRecord,
-  type HostInstallSource,
-  type HostInstallSourceKind,
 } from "@traycer/protocol/config/installation";
 import { ZodError } from "zod";
 import type { Environment } from "../runner/environment";

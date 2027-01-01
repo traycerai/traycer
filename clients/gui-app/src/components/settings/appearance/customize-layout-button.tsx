@@ -11,25 +11,12 @@ import { activateTabIntent } from "@/lib/tab-navigation";
 import { cn } from "@/lib/utils";
 
 /**
- * The way from the page into the canvas editor (5.1), and the only entry in
- * Settings: at the end of the tab row, on the Layout tab.
- *
- * On that tab only, because it is the editor's own other half: the same
- * components, drawn full width, and the place the door itself lands when the
- * window is too narrow for a canvas (L-03, L-64). Below that threshold the
- * button is withheld rather than disabled - pressing it would navigate to the
- * page the user is already reading - and says so in its place, because the
- * search result "Customize layout" lands on it.
- *
- * In the installed app it is nothing at all: no window there is ever wide
- * enough, so "needs a wider window" names a remedy that does not exist. The
- * search result is withheld by the same predicate.
- * The windows share one editor lease, so while another window holds it the
- * button is disabled and says so under the tab row, through the same door every
- * other entry reads.
- *
- * Its parts are items of the tab row (`TabsRow`): the button at the row's end,
- * and the reason on a line of its own.
+ * The only Settings entry sits at the end of the Layout tab row. Narrow
+ * windows already show the fallback page, so replace the button with a
+ * width hint and keep its search target. The installed mobile app omits
+ * both entry and result at every width. When the button fits but another
+ * window holds the editor lease, disable it and show the shared reason
+ * below the tab row.
  */
 export function CustomizeLayoutButton(props: {
   /** The area on screen, which the editor opens on and its Done returns to. */
@@ -53,9 +40,6 @@ export function CustomizeLayoutButton(props: {
           <Button
             type="button"
             size="sm"
-            // Another window holds the editor's one lease: the door says so in
-            // place, in the palette's words, rather than taking a press it
-            // cannot act on.
             disabled={heldElsewhere}
             aria-describedby={heldElsewhere ? reasonId : undefined}
             onClick={(event) => {

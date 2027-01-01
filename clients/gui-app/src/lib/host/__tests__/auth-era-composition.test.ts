@@ -7,14 +7,10 @@
  * real `RequestContextProvider`. The only seams are the shell (`MockRunnerHost`
  * calls the shared HTTP helpers directly) and `fetch` itself.
  *
- * WHY it is written this way. Four consecutive rounds of fixes to these two
- * defects shipped green, because each round's tests supplied the very thing
- * under question: a fake directory that modelled the lagging identity but not
- * the lagging bearer, and a fence driven by a counter the test incremented by
- * hand. Every assertion below is therefore on the `Authorization` header that
- * reached `fetch` — the credential ACTUALLY USED — and on the production
- * generation accessor moving across a real rotation. A stamp can be right
- * while the request underneath it is wrong; that is precisely the bug.
+ * A fake directory or hand-driven counter can mask a stale bearer or a missed
+ * rotation. Check the Authorization header received by fetch and the real
+ * generation accessor across a rotation. A correct stamp can still accompany
+ * a request using the wrong credential.
  */
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
@@ -107,11 +103,7 @@ const ACCOUNT_BY_BEARER = new Map<string, string>([
 /**
  * The plan each account is on, as `/api/v3/user` reports it.
  *
- * The second axis of the host projection: `connectivity` on the wire is pure
- * liveness, and whether a route may be used is that AND the account's
- * entitlement, read at fetch time from the same `AuthService` that owns the
- * bearer. A is on the free plan, B is paid - so the SAME `connectable` registry
- * row projects differently for each.
+ * Free and paid accounts must both be able to dial a connectable host.
  */
 const SUBSCRIPTION_BY_ACCOUNT = new Map<string, SubscriptionStatus>([
   ["user-a", "FREE"],
@@ -471,9 +463,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       ]);
     });
 
-    // THE ASSERTION THIS TEST EXISTS FOR. Not "the refresh was stamped B" -
-    // it was, in the version that shipped this bug - but which credential the
-    // request carried. B's refresh must go out under B's bearer; issuing it
+    // A refresh stamped B can still carry the wrong credential. Issuing it
     // under A's returns A's machine names, ids and platforms, and the identity
     // guard then waves them through because by the time they land the ambient
     // profile really is B.
@@ -536,10 +526,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       );
     });
 
-    // The production accessor the directory's fence is wired to - not a local
-    // counter standing in for it. This is the assertion the previous round's
-    // test could not make, and its absence is why an identity-transition
-    // counter sat in that slot unnoticed.
+    // Check the production fence across rotation without an identity change.
     expect(composition.auth.getCredentialGeneration()).toBe(
       credentialBefore + 1,
     );
@@ -604,13 +591,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
   });
 
   it("retains the directory when the registry 401s a STILL-CURRENT bearer", async () => {
-    // This used to also assert the bound remote SELECTION survived the 401
-    // (`directory.selectById` / `.getSelected()`). P4.2 deleted selection
-    // from `HostDirectoryService` entirely - it now lives in the selection
-    // authority store, a subsystem this composition test doesn't construct -
-    // so that half of the claim has no post-slot equivalent to migrate to
-    // and is dropped. What survives is the directory's own retention
-    // contract, already covered below by the `directoryHostIds` assertions.
+    // Selection belongs to a separate authority outside this harness.
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
     const composition = buildComposition(undefined);
@@ -832,17 +813,15 @@ describe("HostRuntime proactively renews live host credentials", () => {
     const endpoint = hostsEndpoint();
     const mintedBearers: string[] = [];
     const mintedAtMs: number[] = [];
-    let mintIndex = 0;
     restoreTestFetch = installFetch((input, init) => {
       const url = requestUrl(input);
       if (url.endsWith(`/${RENEWAL_HOST_ID}/session-grant`)) {
         mintedBearers.push(bearerOf(init));
         mintedAtMs.push(Date.now());
-        mintIndex += 1;
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              session_grant: `fresh-host-token-${mintIndex}`,
+              session_grant: `fresh-host-token-${mintedBearers.length}`,
               session_grant_expires_in: 3_600,
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
@@ -1120,17 +1099,7 @@ describe("auth-era composition — an unverified session promotes to signed-in a
   });
 });
 
-/**
- * The PLAN half of the same composition.
- *
- * `connectivity` on the wire is pure liveness; whether a client may use the
- * route is that fact AND the account's entitlement. The projection reads the
- * entitlement from `AuthService` - the same object that owns the bearer and the
- * era the fetch was issued for - rather than from the UI store, so the two can
- * never describe different accounts. Asserted through the real
- * `buildDefaultRemoteFetcher`, on entries the production wiring actually
- * produced, for exactly that reason.
- */
+// Check plan parity through the production directory and remote fetcher.
 describe("auth-era composition — remote hosts are available on every plan", () => {
   let restoreFetch: () => void = () => undefined;
 

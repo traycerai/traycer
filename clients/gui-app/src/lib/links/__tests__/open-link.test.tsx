@@ -587,12 +587,10 @@ describe("useOpenLink", () => {
     });
     const { current: openLink } = renderOpenLink();
 
-    // Configured external + alt -> in-app.
     void openLink(DOCS_URL, "markdown", click({ altKey: true }));
     await waitFor(() => expect(openTab).toHaveBeenCalledWith(null, DOCS_URL));
     expect(harness.bridged).toEqual([]);
 
-    // Configured in-app + alt -> external.
     void openLink(
       "https://example.test/terminal",
       "terminal",
@@ -617,7 +615,7 @@ describe("useOpenLink", () => {
     void openLink(DOCS_URL, "markdown", click({ altKey: true }));
 
     await waitFor(() => expect(harness.intents).toHaveLength(1));
-    // `alt` already inverted external -> in-app (A3); leaking it into the
+    // `alt` already inverted external -> in-app; leaking it into the
     // intent would ALSO invert tab<->split in the resolver.
     expect(harness.intents[0].modifiers).toEqual({
       shift: false,
@@ -634,7 +632,7 @@ describe("useOpenLink", () => {
     expect(harness.bridged).toEqual([DOCS_URL]);
     expect(openTab).not.toHaveBeenCalled();
     expect(harness.intents).toEqual([]);
-    // Nothing was attempted, so nothing failed: this is not the A5 toast.
+    // No in-app open was attempted, so there is no failure to report.
     expect(toastError).not.toHaveBeenCalled();
   });
 
@@ -644,7 +642,7 @@ describe("useOpenLink", () => {
     ]);
     const { current: openLink } = renderOpenLink();
 
-    // Trailing slash is not a different page (B4).
+    // Trailing slash is not a different page.
     void openLink("https://example.test/docs", "markdown", null);
 
     await waitFor(() => expect(harness.intents).toHaveLength(1));

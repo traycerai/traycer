@@ -41,7 +41,6 @@ import {
 
 const OTHER_SECRET_ID = "22222222-2222-4222-8222-222222222222";
 
-/** Add or Save pressed on a form that nothing is missing from. */
 function saved(form: CustomConnectorForm): CustomConnectorForm {
   const result = submitCustomConnector(form, []);
   expect(result.form.errors).toEqual({});
@@ -49,7 +48,6 @@ function saved(form: CustomConnectorForm): CustomConnectorForm {
   return result.form;
 }
 
-/** The body of a test before the save, held to the wire schema. */
 function trial(form: CustomConnectorForm) {
   const body = trialBody(form);
   if (body !== null)
@@ -57,7 +55,6 @@ function trial(form: CustomConnectorForm) {
   return body;
 }
 
-/** The credential part of an edit, held to the wire schema. */
 function patch(form: CustomConnectorForm) {
   const body = patchCredential(form);
   if (Object.keys(body).length > 0)

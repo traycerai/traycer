@@ -209,6 +209,7 @@ interface ServedFile {
   readonly base64: string;
 }
 interface CommentModeProbe {
+  readonly brokenReads: () => number;
   readonly serve: (url: string) => Promise<ServedFile>;
   /** What the comments panel calls: select the thread, then ask its editor to reveal it. */
   readonly revealThread: (threadId: string) => void;
@@ -299,9 +300,13 @@ let stampCount = 0;
 let createdCount = 0;
 let lastCreatedThreadId: string | null = null;
 
+let brokenReads = 0;
 const readSpan: ArtifactReadSpan = (hash, offset, length, signal) => {
   signal.throwIfAborted();
-  if (hash === BROKEN_SHA) return Promise.resolve({ unavailable: "failed" });
+  if (hash === BROKEN_SHA) {
+    brokenReads += 1;
+    return Promise.resolve({ unavailable: "failed" });
+  }
   const bytes = bytesBySha.get(hash);
   if (bytes === undefined) return Promise.resolve({ unavailable: "missing" });
   return Promise.resolve({
@@ -407,6 +412,7 @@ const SURFACE_TILE = {
   registerAdapter: () => () => undefined,
 };
 probeWindow.__commentModeProbe = {
+  brokenReads: () => brokenReads,
   serve: (url) => artifactBridge.serve(url),
   revealThread: (threadId) => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
@@ -870,8 +876,9 @@ function Placement(props: { readonly children: ReactNode }): ReactNode {
         data-message-id="card-turn"
         data-row-key="card-turn"
         className="mx-auto w-full px-6 pb-2 [contain:layout_paint_style]"
+        style={{ height: CARD_HEIGHT_PX }}
       >
-        {props.children}
+        <div className="flex h-full min-h-0 flex-col">{props.children}</div>
       </div>
       <div style={{ height: 1600 }} />
     </div>
@@ -924,9 +931,7 @@ export function CommentModeFixture(): ReactNode {
                             resolveOutsideReference: NO_OUTSIDE_REFERENCE,
                           }}
                           caption={null}
-                          height={CHAT_ROW ? CARD_HEIGHT_PX : null}
-                          className={CHAT_ROW ? "w-full" : "h-full w-full"}
-                          onSize={() => undefined}
+                          preview={CHAT_ROW ? { open: null } : undefined}
                           onStatus={() => undefined}
                           toolbarControls={null}
                           menuItems={null}

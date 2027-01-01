@@ -23,11 +23,8 @@ import {
  * (`awayComputerNotice`). It is information, not a blocker, so it is a status
  * rather than an alert.
  *
- * The G4 `repointed` kind used to share this slot. It is a toast now
- * (`toastRepointedStagingReset`), and only when the move actually reset
- * staged worktree/branch intent: a derivation move is informational, not a
- * blocker, and the persistent banner outlived the condition it described -
- * after a failover round trip it announced the user's own host as news.
+ * Use a toast only when a host move resets staged worktree or branch intent. A
+ * persistent notice can outlast a failover.
  */
 export interface ComposerHostNoticeState {
   readonly kind: "refused" | "mirror";

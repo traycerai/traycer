@@ -258,6 +258,48 @@ describe("notification activation envelope", () => {
     expect(parsed).toMatchObject({ kind: "v1", envelope: { sender: null } });
   });
 
+  it("carries a comment's notice through JSON", () => {
+    const comment = {
+      kind: "collab_comment_added",
+      epicId: "epic-1",
+      artifactId: "artifact-1",
+      artifactType: "ticket",
+      threadId: "thread-1",
+      actorName: "Alice",
+    } as const;
+    const envelope = buildNotificationActivationEnvelope({
+      route: { kind: "epic", epicId: "epic-1" },
+      feed: { source: "cloud", id: "comment-1" },
+      chimeEventType: "done",
+      originHostId: null,
+      sender: null,
+      comment,
+    });
+
+    const parsed = parseNotificationActivationPayload(
+      JSON.parse(JSON.stringify(envelope)),
+    );
+
+    expect(parsed).toMatchObject({ kind: "v1", envelope: { comment } });
+  });
+
+  it("drops a malformed comment and keeps the rest of the envelope", () => {
+    const envelope = buildNotificationActivationEnvelope({
+      route: { kind: "epic", epicId: "epic-1" },
+      feed: { source: "cloud", id: "comment-1" },
+      chimeEventType: "done",
+      originHostId: null,
+      sender: null,
+    });
+
+    const parsed = parseNotificationActivationPayload({
+      ...envelope,
+      comment: { kind: "collab_comment_added", epicId: "epic-1" },
+    });
+
+    expect(parsed).toStrictEqual({ kind: "v1", envelope });
+  });
+
   it("migrates the former collaboration chime lane in an in-flight envelope", () => {
     const legacyEnvelope = {
       kind: "notificationActivation",

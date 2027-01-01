@@ -25,6 +25,8 @@ import {
   listChatRecordsResponseV113Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { threadWritten } from "@/components/task-bots/chat-authority";
+import { botGroup } from "@/components/task-bots/task-panel/task-bots-model";
+import { taskChatRows } from "@/components/task-bots/task-panel/use-task-bots";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   answeringWorkspaceContext,
@@ -108,6 +110,21 @@ function record(overrides: Partial<ListedRow>): ListedRow {
 /** The row a team host serves to an admitted member. */
 function envRecord(overrides: Partial<ListedRow>): ListedRow {
   return record({ ownerUserId: ENV, ...overrides });
+}
+
+function workerRecord(
+  ownerUserId: string,
+  originHostId: string,
+  title: string,
+): ChatRecordSummaryV113 {
+  return currentListRecord({
+    chatId: "worker",
+    ownerUserId,
+    originHostId,
+    title,
+    parentChatId: "parent",
+    chatKind: "agent",
+  });
 }
 
 function currentListRecord(
@@ -1724,9 +1741,8 @@ describe("an environment-owned `own` row, through the record table", () => {
     signedInAs("synthetic-editor");
     const list18 = parseCapturedPoolListRow(CAPTURED_POOL_LIST_1_8);
     const list19 = parseCapturedPoolListRow(CAPTURED_POOL_LIST_1_9);
-    // These literals are the exact captured listAt(8) and listAt(9) answers
-    // from the real pool producer, parsed through the shared 1.8/1.9 wire
-    // response schema (both minors use the same row shape).
+    // The real pool producer supplied the listAt(8) and listAt(9) rows.
+    // The adapter adds ownerEpoch 0 and parses each in a 1.13 snapshot.
     const handle = newSession();
     try {
       const store = handle.store;
@@ -2057,6 +2073,137 @@ describe("doc-resident chat record snapshots", () => {
         docResident: true,
         title: "After document refresh",
       });
+    } finally {
+      handle.dispose();
+    }
+  });
+});
+
+describe("equal-ranked same-id worker records in the projected chat slice", () => {
+  const personalWorker = workerRecord(
+    "user-b",
+    "host-personal",
+    "Personal worker",
+  );
+  const environmentWorker = workerRecord(ENV, HOST, "Environment worker");
+
+  it.each([
+    {
+      order: "environment then personal",
+      first: environmentWorker,
+      last: personalWorker,
+    },
+    {
+      order: "personal then environment",
+      first: personalWorker,
+      last: environmentWorker,
+    },
+  ])(
+    "keeps one worker row through viewer change when $order",
+    ({ first, last }) => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        const store = handle.store;
+        store.getState().applyChatRecords(
+          [
+            first,
+            currentListRecord({
+              chatId: "parent",
+              chatKind: "bot",
+              title: "Parent",
+            }),
+            last,
+          ],
+          null,
+        );
+        expect(store.getState().chats.byId.worker.hostId).toBe("host-personal");
+
+        useAuthStore.getState().setSignedOut();
+        const chats = store.getState().chats;
+        const agents = botGroup({
+          botId: "parent",
+          chats: taskChatRows(chats, {}),
+          uncheckedChatIds: [],
+        }).agents;
+        expect.soft(chats.allIds).toEqual(["worker", "parent"]);
+        expect
+          .soft(agents)
+          .toEqual([
+            { id: "worker", title: last.title, hostId: last.originHostId },
+          ]);
+        expect(chats.byId.worker.userId).toBe(last.ownerUserId);
+
+        store.getState().applyChatRecordDeltas([
+          {
+            kind: "remove",
+            epicId: "epic-test",
+            chatId: "worker",
+            ownerUserId: last.ownerUserId,
+            originHostId: last.originHostId,
+            ownerEpoch: 0,
+            reason: "deleted",
+          },
+        ]);
+        expect(store.getState().chats.allIds).toEqual(["worker", "parent"]);
+        expect(store.getState().chats.byId.worker).toMatchObject({
+          title: first.title,
+          hostId: first.originHostId,
+        });
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it("reveals the last retained environment worker after removing the personal one", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      const store = handle.store;
+      const envAWorker = workerRecord("env_team_a", "host-a", "Environment A");
+      const envBWorker = workerRecord("env_team_b", "host-b", "Environment B");
+      store.getState().applyChatRecords(
+        [
+          envAWorker,
+          personalWorker,
+          currentListRecord({
+            chatId: "parent",
+            chatKind: "bot",
+            title: "Parent",
+          }),
+          envBWorker,
+        ],
+        null,
+      );
+      expect(store.getState().chats.allIds).toEqual(["worker", "parent"]);
+      expect(store.getState().chats.byId.worker).toMatchObject({
+        hostId: "host-personal",
+        userId: "user-b",
+      });
+
+      store.getState().applyChatRecordDeltas([
+        {
+          kind: "remove",
+          epicId: "epic-test",
+          chatId: "worker",
+          ownerUserId: personalWorker.ownerUserId,
+          originHostId: personalWorker.originHostId,
+          ownerEpoch: 0,
+          reason: "deleted",
+        },
+      ]);
+
+      const { chats } = store.getState();
+      expect.soft(chats.allIds).toEqual(["worker", "parent"]);
+      expect(chats.byId.worker.userId).toBe(envBWorker.ownerUserId);
+      expect(
+        botGroup({
+          botId: "parent",
+          chats: taskChatRows(chats, {}),
+          uncheckedChatIds: [],
+        }).agents,
+      ).toEqual([{ id: "worker", title: "Environment B", hostId: "host-b" }]);
     } finally {
       handle.dispose();
     }

@@ -53,7 +53,8 @@ import {
   releaseTerminalRequestLive,
 } from "@/lib/sandboxes/pending-stage-storage";
 import {
-  dropSandboxCreateTiming,
+  takeSandboxCreateTiming,
+  type SandboxCreateTiming,
   finishSandboxCreateTiming,
   recordStartTiming,
   markSandboxCreate,
@@ -84,6 +85,7 @@ import {
   type RowTrigger,
 } from "./new-sandbox-start";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
+import { askListing } from "@/lib/perf/remote-connect-marks";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import {
@@ -397,9 +399,15 @@ export async function runStagedSandbox(
     clearPendingHold(surfaceKey, runToken);
     enteredRun = true;
     running.set(surfaceKey, clientRequestId);
-    markSandboxCreate(pendingId, "run");
     await drivePreparedRun(
-      { surfaceKey, clientRequestId, session, terminal, ...request },
+      {
+        surfaceKey,
+        clientRequestId,
+        session,
+        terminal,
+        ...request,
+        createTiming: takeSandboxCreateTiming(pendingId),
+      },
       stage,
       freshCreate,
       deps,
@@ -409,7 +417,6 @@ export async function runStagedSandbox(
     if (enteredRun) {
       if (running.get(surfaceKey) === clientRequestId) {
         running.delete(surfaceKey);
-        dropSandboxCreateTiming(pendingId);
       }
       void releaseTerminalRequestLive(surfaceKey, clientRequestId);
     }
@@ -435,9 +442,7 @@ function prepareStagedPress(
 } | null {
   const anchor = terminalRequestAnchor(surfaceKey, picked);
   // A task tab's picker sends its terminal with the task; a draft's goes
-  // before any task exists. A run without them keeps no saved request: main's
-  // picker and mobile dialog tests drive a tab's run with no task and no Web
-  // Locks, and their expectations hold.
+  // before any task exists. Other runs keep no saved terminal request.
   const ownRun = isTaskTerminalSurface(surfaceKey)
     ? taskId !== null && picked.sendTaken
     : taskId === null;
@@ -798,7 +803,7 @@ async function prepareRun(
     !sandboxSessionCurrent(run.session, deps.auth)
   )
     return null;
-  markSandboxCreate(pendingSendIdOfSurfaceKey(run.surfaceKey), "environment");
+  markSandboxCreate(run.createTiming, "environment");
   const startedAt = run.resume
     ? (attempt?.startedAt ?? stage.startedAt ?? deps.now())
     : deps.now();
@@ -826,7 +831,7 @@ function openRunBudget(
     createAttempt: { budgetMs: budget.ms, startedAt },
   });
   void prepared.catalogueBudgetMs?.then((budgetMs) => {
-    markSandboxCreate(pendingSendIdOfSurfaceKey(run.surfaceKey), "catalogue");
+    markSandboxCreate(run.createTiming, "catalogue");
     if (budgetMs !== null) raiseRunBudget(run, budget, budgetMs, deps);
   });
   return budget;
@@ -1231,6 +1236,7 @@ export interface StagedRunRequest {
 
 /** Which run a step belongs to, and what its create adds. */
 interface StagedRun extends StagedRunRequest {
+  readonly createTiming: SandboxCreateTiming | null;
   readonly surfaceKey: string;
   readonly clientRequestId: string;
   readonly session: SandboxSession;
@@ -1322,12 +1328,11 @@ async function startTarget(
     clientRequestId,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
-  const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
-  markSandboxCreate(pendingId, "boundary");
+  markSandboxCreate(run.createTiming, "boundary");
   const { result, missingRowAfter } = await createSandbox(run, request, deps);
   const createAnsweredAt = deps.now();
-  markSandboxCreate(pendingId, "answered");
-  finishSandboxCreateTiming(pendingId);
+  markSandboxCreate(run.createTiming, "answered");
+  finishSandboxCreateTiming(run.createTiming);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -1471,7 +1476,7 @@ function createSandbox(
         }
         let result: SandboxCreateFetchResult;
         const pendingId = pendingSendIdOfSurfaceKey(run.surfaceKey);
-        markSandboxCreate(pendingId, "issued");
+        markSandboxCreate(run.createTiming, "issued");
         const draft =
           pendingId === null
             ? undefined
@@ -1500,7 +1505,7 @@ function createSandbox(
       },
       onSettled: (result) => {
         if (!sandboxSessionCurrent(run.session, auth)) return;
-        void directory.refresh();
+        void askListing("create-settled", () => directory.refresh());
         void invalidateListAfterMutation(queryClient, {
           queryKey: authQueryKeys.registeredHostsAll(),
         });
@@ -1956,7 +1961,9 @@ async function settleRow(
 
 function settleRegistration(input: SandboxSettlement) {
   const { started, deps } = input;
-  const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
+  const refreshed = askListing("registration", () =>
+    refreshDirectoryPaced(deps.directory, deps.now()),
+  );
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
     started.newSend?.needsListing(deps.directory, refreshed, "registration");
@@ -2182,7 +2189,9 @@ function driveBeforeAdmission(
   // it is admitted, and only a newer listing lifts that. Nothing else asks
   // for one before the directory's own slow poll.
   if (setup.setupFor(row.hostId)?.proof === null) {
-    const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
+    const refreshed = askListing("stamp", () =>
+      refreshDirectoryPaced(deps.directory, deps.now()),
+    );
     newSend?.needsListing(deps.directory, refreshed, "proof");
     return;
   }

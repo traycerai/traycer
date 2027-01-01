@@ -124,15 +124,9 @@ describe.skipIf(process.platform === "win32")("vetPathCliCandidate", () => {
     expect(vetted).toEqual({ version: "1.2.3", source: "npm" });
   });
 
-  // `probeCliVersion` now returns a discriminated union, and the path-probe
-  // cache deliberately drops "timeout" verdicts - a `timeout` describes the
-  // probe's PATIENCE, not the binary, and the very slot-refresh that made a
-  // real packaged CLI's first `--version` slow is what repairs it for the
-  // next one. Caching it would pin a real CLI as unusable for the rest of
-  // the desktop session. Driven with a real `sleep`-based fixture past the
-  // probe's 2s timeout rather than a mocked `execFile`, so this exercises
-  // the actual kill/verdict plumbing - which costs a bit over 2 seconds per
-  // spawn. Accepted once, here, as the direct pin for this exact branch.
+  // A slot refresh may slow the first probe and fix the next. Caching a
+  // timeout would reject a working CLI for the session. Use a real process
+  // to exercise termination and the timeout verdict after 2 seconds.
   it("a timed-out probe is not cached - the next vet re-probes", async () => {
     const dir = await makeTempDir();
     const candidate = join(dir, "traycer");
@@ -164,13 +158,6 @@ describe.skipIf(process.platform === "win32")("vetPathCliCandidate", () => {
     expect(count).toBe(2);
   }, 10_000);
 
-  // "a not-a-cli verdict IS cached" is already pinned above by "caches a
-  // NEGATIVE verdict too (an unresponsive imposter is probed once, not per
-  // status poll)" - that test's fixture exits non-zero (the `not-a-cli`
-  // verdict) and asserts exactly one exec across two `vetPathCliCandidate`
-  // calls, which is this same property under a different name. Not
-  // duplicated here.
-
   // The deadline belongs to the CALLER. Not caching a timeout was only half
   // the fix: the launch reconcile's fall-through installs the bundled CLI
   // and writes a Desktop-owned manifest, and a manifest outranks PATH in
@@ -193,14 +180,9 @@ describe.skipIf(process.platform === "win32")("vetPathCliCandidate", () => {
     ).toEqual({ version: "1.2.3" });
   }, 20_000);
 
-  // The same join, the other way round, and the direction that actually
-  // costs something. A status poll's 2s probe can be in flight when the
-  // detached reconcile arrives - on the very machine this matters for
-  // there is no manifest, so both paths walk PATH - and joining it would
-  // hand the reconcile a verdict about someone else's patience. Its
-  // verdicts are not recoverable: a dropped PATH candidate becomes a
-  // Desktop-owned manifest that outranks PATH from then on. It must get a
-  // probe that can actually run for 15s.
+  // With no manifest, both callers search PATH. Reconcile needs its own
+  // 15 s probe. Joining a status poll’s 2 s probe could install the bundled
+  // CLI and leave a manifest that outranks PATH on later launches.
   it("a patient caller does not inherit a shorter in-flight deadline", async () => {
     const dir = await makeTempDir();
     const candidate = join(dir, "traycer");

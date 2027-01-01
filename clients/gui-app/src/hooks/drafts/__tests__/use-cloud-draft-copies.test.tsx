@@ -32,8 +32,8 @@ const cloud = vi.hoisted(() => ({
   // One function, as the query's own `refetch` is across renders.
   refetch: () => undefined,
 }));
-vi.mock("@/hooks/drafts/use-pool-draft-client", () => ({
-  usePoolDraftClient: () => ({ client: cloud.client, viewer: "viewer" }),
+vi.mock("@/hooks/host/use-pool-viewer-client", () => ({
+  usePoolViewerClient: () => ({ client: cloud.client, viewer: "viewer" }),
 }));
 vi.mock("@/hooks/drafts/use-pool-drafts", () => ({
   usePoolDraftList: () => ({ refetch: cloud.refetch }),

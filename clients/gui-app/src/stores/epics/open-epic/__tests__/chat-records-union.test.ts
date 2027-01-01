@@ -174,12 +174,10 @@ describe("chats.byId projects the host's listed records", () => {
       docResident: false,
       pendingMove: false,
       settings: null,
-      // The row's `runSettingsSummary`, which the fixture sets to "claude".
       listedHarnessId: "claude",
       runSettingsSummary: "claude",
       archivedAt: null,
     });
-    // Tree position, which is what a store-only chat lost entirely.
     expect(state.tree.nodeById.swept.parentId).toBe("parent");
     expect(state.tree.childrenByParent.parent).toEqual(["swept"]);
     expect(state.tree.rootIds).toEqual(["parent"]);
@@ -232,7 +230,6 @@ describe("chats.byId projects the host's listed records", () => {
       );
     expect(store.getState().chats).toBe(afterFirst);
 
-    // A deleted chat simply stops being served.
     store.getState().applyChatRecords([record({ chatId: "a" })], null);
     expect(store.getState().chats.allIds).toEqual(["a"]);
     expect(store.getState().tree.nodeById.b).toBeUndefined();
@@ -307,24 +304,15 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
     const state = store.getState();
     expect(state.chats.allIds.slice().sort()).toEqual(["existing", "pushed"]);
     expect(state.chats.byId.pushed.title).toBe("Pushed chat");
-    // The record channel's whole point: a store-only chat with a tree row.
     expect(state.tree.nodeById.pushed.parentId).toBe("existing");
     expect(state.tree.childrenByParent.existing).toEqual(["pushed"]);
     session.handle.dispose();
   });
 
   it("never lets a collaborator's SAME-ID row evict the viewer's own chat", () => {
-    // Record identity is `(epicId, ownerUserId, chatId)`: the id is host-minted,
-    // so two users can hold the same one inside one task. Ablation: key
-    // `chatRecordRows` on `chatId` alone and the second delta below overwrites
-    // the first - the viewer's own chat vanishes from their own sidebar because
-    // somebody else created a chat whose id happened to collide.
-    //
-    // The collaborator's row carries a HIGHER revision, which is the realistic
-    // case and the one that matters: revisions are monotonic PER RECORD, so two
-    // owners' revisions for the same id are incomparable. Under id-only keying
-    // the staleness guard would compare them anyway - and the bigger number
-    // wins, whoever it belongs to.
+    // Identity includes epicId, ownerUserId, originHostId and chatId.
+    // A collaborator can have the same chatId and a higher revision.
+    // Revisions are comparable only within one record.
     signedInAs("user-a");
     const session = newLaneSession();
     const store = session.handle.store;
@@ -365,9 +353,7 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
   it("retains a held-back row and re-derives the table when the signed-in user changes", () => {
     // The reason selecting one owner AT INGEST is safe: the raw rows are all
     // retained, so a user switch rebuilds the table rather than re-filtering a
-    // selection that was already frozen. Ablation: drop the
-    // `republishChatRecordsForCurrentUser` call from the auth subscription and
-    // user-b signs in to user-a's chat list.
+    // selection frozen for the previous viewer.
     //
     // The host's `own` word is trusted only for the identity its snapshot
     // answered: user-a's stamp does not carry over to user-b, so A's `mine`
@@ -441,8 +427,7 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
 
     const state = store.getState();
     expect(state.chats.allIds).toEqual(["elsewhere"]);
-    // The MINTING host, carried through - a chat is bound to its host for life,
-    // so a tab opened from this row must dial host-2 and not this one.
+    // A tab opened from this copy must dial the host named by its row.
     expect(state.chats.byId.elsewhere.hostId).toBe("host-2");
     // A replica carries no settings tuple; the row only ever held a summary.
     expect(state.chats.byId.elsewhere.settings).toBeNull();
@@ -453,8 +438,7 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
   it("reads a foreign ARCHIVED row as archived, though it carries no timestamp", () => {
     // The two planes disagree about the TYPE of this fact: the host registry
     // stores a timestamp, the cloud row (which a foreign row replicates) stores
-    // a boolean. Ablation: copy `archivedAt` straight through in
-    // `chatProjectionFromRecord` and this row renders as an ACTIVE chat.
+    // a boolean. Using only archivedAt would make the replica look active.
     const session = newLaneSession();
     session.handle.store.getState().applyChatRecordDeltas([
       {
@@ -497,9 +481,7 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
   });
 
   it("rejects a STALE-revision upsert and accepts the next fresh one", () => {
-    // Ablation: drop the `record.revision <= held.revision` guard and the
-    // replayed frame below reinstates "Old title" - a rename that undoes itself
-    // whenever the transport redelivers, reorders or duplicates a delta.
+    // Reordered or replayed frames must not undo a rename.
     const session = newLaneSession();
     const store = session.handle.store;
     store
@@ -565,8 +547,6 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
 
     const state = store.getState();
     expect(state.chats.allIds).toEqual(["a"]);
-    // What makes the sidebar row disappear: nothing in the sidebar is asked to
-    // do anything, the row simply stops being in the tree it renders from.
     expect(state.tree.rootIds).toEqual(["a"]);
     expect(state.tree.nodeById.gone).toBeUndefined();
     expect(state.chatRetractions).toEqual({
@@ -630,9 +610,7 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
   });
 
   it("is absorbing: neither a later upsert nor a stale poll resurrects the row", () => {
-    // Ablation: drop the retraction check from `applyChatRecords` and the
-    // in-flight poll below puts the chat straight back, seconds after its tab
-    // announced it was gone.
+    // A stale poll cannot restore a deleted row at the same owner epoch.
     const session = newLaneSession();
     const store = session.handle.store;
     store
@@ -834,7 +812,6 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
     ]);
     expect(store.getState().chats).toBe(afterFirstRemove);
 
-    // And an unchanged poll answer still writes nothing, as it always has.
     store
       .getState()
       .applyChatRecords([record({ chatId: "a", revision: 2 })], null);
@@ -873,7 +850,6 @@ describe("a chat's changed place reaches task panel views", () => {
       bots,
       chats,
       census,
-      state,
     };
   }
 
@@ -1067,22 +1043,11 @@ describe("a chat's changed place reaches task panel views", () => {
   });
 });
 
-/**
- * `beginPendingChatCreation` / `clearPendingChatCreation` (chat-sync-v2
- * ticket A5) - the registry that makes a just-created chat visible before its
- * record completes the round trip. These drive the SAME store the two
- * describe blocks above do, so a pending row and a record row are exercised
- * through the one seam (`publishChatRecords`) both the poll and the push path
- * share.
- */
+// Keep pending creations visible while poll and push results catch up.
 describe("pending chat creations", () => {
   it("survives the poll's omission retraction when the answer does not include it yet", () => {
     signedInAs("user-a");
-    // Ablation: this is the whole point of the test. Fold the union out of
-    // `publishChatRecords` and the second `applyChatRecords` below - which
-    // reconciles `chatRecordRows` against what the answer carries and knows
-    // nothing about "just-created" - evicts it exactly like any other stale
-    // entry would be.
+    // An omitting poll must preserve a just-created row.
     const session = newLaneSession();
     const store = session.handle.store;
     store.getState().applyChatRecords([record({ chatId: "existing" })], null);
@@ -1553,18 +1518,6 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     publishedAt: 1_000,
   };
 
-  /** A `@1.2` list row - `record()` plus whatever it says about a head. */
-  function published(overrides: Partial<ListedRow>): ListedRow {
-    const { head, ...rest } = overrides;
-    return { ...record(rest), head };
-  }
-
-  const keyOf = (
-    ownerUserId: string,
-    originHostId: string,
-    chatId: string,
-  ): string => chatRecordKey(ownerUserId, originHostId, chatId);
-
   it("keys a served head on the record identity, not the chat id alone", () => {
     const session = newLaneSession();
     const store = session.handle.store;
@@ -1573,8 +1526,8 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
       .getState()
       .applyChatRecords(
         [
-          published({ chatId: "shared", ownerUserId: "user-a", head: HEAD }),
-          published({ chatId: "shared", ownerUserId: "user-b", head: null }),
+          record({ chatId: "shared", ownerUserId: "user-a", head: HEAD }),
+          record({ chatId: "shared", ownerUserId: "user-b", head: null }),
         ],
         null,
       );
@@ -1582,7 +1535,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     // `chatId` is host-minted and two owners can hold the same one, so keying
     // on it alone would let one collaborator's row answer for the other's.
     expect(store.getState().chatRecordHeads).toEqual({
-      [keyOf("user-a", "host-1", "shared")]: HEAD,
+      [chatRecordKey("user-a", "host-1", "shared")]: HEAD,
     });
     session.handle.dispose();
   });
@@ -1604,7 +1557,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
       {
         kind: "upsert",
         epicId: "epic-test",
-        record: published({
+        record: record({
           chatId: "c",
           revision: 4,
           title: "ignored",
@@ -1614,10 +1567,9 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     ]);
 
     expect(
-      store.getState().chatRecordHeads[keyOf("user-a", "host-1", "c")],
+      store.getState().chatRecordHeads[chatRecordKey("user-a", "host-1", "c")],
     ).toEqual(next);
-    // Ablation: the metadata half must still be governed by `revision`, so the
-    // stale title on that same frame is still refused.
+    // A newer head does not override the revision check on metadata.
     expect(store.getState().chats.byId["c"].title).toBe(titleBefore);
     session.handle.dispose();
   });
@@ -1630,12 +1582,12 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     const store = session.handle.store;
     store
       .getState()
-      .applyChatRecords([published({ chatId: "c", head: HEAD })], null);
+      .applyChatRecords([record({ chatId: "c", head: HEAD })], null);
 
     store
       .getState()
       .applyChatRecords(
-        [published({ chatId: "c", revision: 2, head: null })],
+        [record({ chatId: "c", revision: 2, head: null })],
         null,
       );
     store
@@ -1643,7 +1595,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
       .applyChatRecords([record({ chatId: "c", revision: 3 })], null);
 
     expect(
-      store.getState().chatRecordHeads[keyOf("user-a", "host-1", "c")],
+      store.getState().chatRecordHeads[chatRecordKey("user-a", "host-1", "c")],
     ).toEqual(HEAD);
     session.handle.dispose();
   });
@@ -1653,14 +1605,14 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     const store = session.handle.store;
     store
       .getState()
-      .applyChatRecords([published({ chatId: "c", head: HEAD })], null);
+      .applyChatRecords([record({ chatId: "c", head: HEAD })], null);
     const held = store.getState().chatRecordHeads;
 
     store.getState().applyChatRecordDeltas([
       {
         kind: "upsert",
         epicId: "epic-test",
-        record: published({
+        record: record({
           chatId: "c",
           revision: 9,
           head: { ...HEAD, headSha256: "b".repeat(64), publishedAt: 500 },
@@ -1679,7 +1631,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     const store = session.handle.store;
     store
       .getState()
-      .applyChatRecords([published({ chatId: "c", head: HEAD })], null);
+      .applyChatRecords([record({ chatId: "c", head: HEAD })], null);
 
     store.getState().applyChatRecordDeltas([
       {
@@ -1742,12 +1694,6 @@ describe("chatRecordStarters follows the served chat rows", () => {
     };
   }
 
-  const keyOf = (
-    ownerUserId: string,
-    originHostId: string,
-    chatId: string,
-  ): string => chatRecordKey(ownerUserId, originHostId, chatId);
-
   it("folds starter ids from both the list answer and a stream upsert", () => {
     const session = newLaneSession();
     const store = session.handle.store;
@@ -1777,8 +1723,8 @@ describe("chatRecordStarters follows the served chat rows", () => {
     ]);
 
     expect(store.getState().chatRecordStarters).toEqual({
-      [keyOf("owner-list", "host-1", "listed")]: "u-priya",
-      [keyOf("owner-stream", "host-1", "streamed")]: "u-kai",
+      [chatRecordKey("owner-list", "host-1", "listed")]: "u-priya",
+      [chatRecordKey("owner-stream", "host-1", "streamed")]: "u-kai",
     });
     session.handle.dispose();
   });
@@ -1886,8 +1832,8 @@ describe("chatRecordStarters follows the served chat rows", () => {
       },
     ]);
 
-    const keyB1 = keyOf("owner-b", "host-1", "shared-chat-id");
-    const keyA2 = keyOf("owner-a", "host-2", "shared-chat-id");
+    const keyB1 = chatRecordKey("owner-b", "host-1", "shared-chat-id");
+    const keyA2 = chatRecordKey("owner-a", "host-2", "shared-chat-id");
     expect(store.getState().chatRecordHeads).toEqual({
       [keyB1]: headB1,
       [keyA2]: headA2,
@@ -2558,102 +2504,110 @@ describe("same-copy first-message-without-time evidence", () => {
     }
   });
 
-  it("refines a stream-first empty thread from its same-copy registry snapshot", () => {
-    const { session, store, current } = threadTable();
-    const emptyStream = emptyThreadStream();
+  it.each([null, "user-a"])(
+    "refines a stream-first empty thread for viewer %s",
+    (viewer) => {
+      if (viewer !== null) signedInAs(viewer);
+      const { session, store, current } = threadTable();
+      const emptyStream = emptyThreadStream();
 
-    try {
-      pushChatRecord(store, emptyStream);
-      expect(current().docResident).toBeNull();
-      expect(current().firstMessageAt).toBeNull();
-      expect(threadWritten(current())).toBe(false);
+      try {
+        pushChatRecord(store, emptyStream);
+        expect(current().docResident).toBeNull();
+        expect(current().firstMessageAt).toBeNull();
+        expect(threadWritten(current())).toBe(false);
 
-      store.getState().applyChatRecordTouches([
-        {
-          id: "chat-1",
-          ownerUserId: emptyStream.ownerUserId,
-          updatedAt: 21,
-          revision: 8,
-        },
-      ]);
-      const snapshotIssuedAtSeq = store.getState().peekChatIngestSeq();
-      const registryRow = {
-        ...record({
-          revision: 7,
-          title: "B",
-          updatedAt: 20,
-          docResident: false,
-        }),
-        chatKind: "thread" as const,
-        threadOf: "bot",
-        firstMessageWithoutTime: true as const,
-      };
-      store.getState().applyChatRecords([registryRow], snapshotIssuedAtSeq);
-
-      expect(current().docResident).toBe(false);
-      expect(current().firstMessageAt).toBeUndefined();
-      expect(threadWritten(current())).toBe(true);
-      expect(current()).toMatchObject({ title: "A", updatedAt: 21 });
-
-      store.getState().applyChatRecordTouches([
-        {
-          id: "chat-1",
-          ownerUserId: emptyStream.ownerUserId,
-          updatedAt: 20,
-          revision: 8,
-        },
-      ]);
-      expect(current().updatedAt).toBe(21);
-    } finally {
-      session.handle.dispose();
-    }
-  });
-
-  it("rejects a lower-revision empty snapshot and replay while the row home is unknown", () => {
-    const { session, store, current } = threadTable();
-    const heldRow = emptyThreadStream();
-
-    try {
-      pushChatRecord(store, heldRow);
-      expect(current().docResident).toBeNull();
-      expect(threadWritten(current())).toBe(false);
-      const heldSeq = store.getState().peekChatIngestSeq();
-
-      store.getState().applyChatRecords(
-        [
+        store.getState().applyChatRecordTouches([
           {
-            ...record({
-              revision: 6,
-              title: "Stale snapshot",
-              updatedAt: 5,
-              docResident: false,
-            }),
-            chatKind: "thread" as const,
-            threadOf: "bot",
-            firstMessageAt: null,
+            id: "chat-1",
+            ownerUserId: emptyStream.ownerUserId,
+            updatedAt: 21,
+            revision: 8,
           },
-        ],
-        heldSeq,
-      );
-      pushChatRecord(store, {
-        ...threadStream({
-          revision: 6,
-          title: "Replay at 6",
-          updatedAt: 4,
-        }),
-        firstMessageWithoutTime: true,
-      });
+        ]);
+        const snapshotIssuedAtSeq = store.getState().peekChatIngestSeq();
+        const registryRow = {
+          ...record({
+            revision: 7,
+            title: "B",
+            updatedAt: 20,
+            docResident: false,
+          }),
+          chatKind: "thread" as const,
+          threadOf: "bot",
+          firstMessageWithoutTime: true as const,
+        };
+        store.getState().applyChatRecords([registryRow], snapshotIssuedAtSeq);
 
-      expect(store.getState().peekChatIngestSeq()).toBe(heldSeq);
-      expect(current()).toMatchObject({
-        title: "A",
-        updatedAt: 19,
-        docResident: null,
-        firstMessageAt: null,
-      });
-      expect(threadWritten(current())).toBe(false);
-    } finally {
-      session.handle.dispose();
-    }
-  });
+        expect(current().docResident).toBe(false);
+        expect(current().firstMessageAt).toBeUndefined();
+        expect(threadWritten(current())).toBe(true);
+        expect(current()).toMatchObject({ title: "A", updatedAt: 21 });
+
+        store.getState().applyChatRecordTouches([
+          {
+            id: "chat-1",
+            ownerUserId: emptyStream.ownerUserId,
+            updatedAt: 20,
+            revision: 8,
+          },
+        ]);
+        expect(current().updatedAt).toBe(21);
+      } finally {
+        session.handle.dispose();
+      }
+    },
+  );
+
+  it.each([null, "user-a"])(
+    "rejects a lower-revision snapshot and replay for viewer %s",
+    (viewer) => {
+      if (viewer !== null) signedInAs(viewer);
+      const { session, store, current } = threadTable();
+      const heldRow = emptyThreadStream();
+
+      try {
+        pushChatRecord(store, heldRow);
+        expect(current().docResident).toBeNull();
+        expect(threadWritten(current())).toBe(false);
+        const heldSeq = store.getState().peekChatIngestSeq();
+
+        store.getState().applyChatRecords(
+          [
+            {
+              ...record({
+                revision: 6,
+                title: "Stale snapshot",
+                updatedAt: 5,
+                docResident: false,
+              }),
+              chatKind: "thread" as const,
+              threadOf: "bot",
+              firstMessageAt: null,
+            },
+          ],
+          heldSeq,
+        );
+        pushChatRecord(store, {
+          ...threadStream({
+            revision: 6,
+            title: "Replay at 6",
+            updatedAt: 4,
+          }),
+          firstMessageWithoutTime: true,
+        });
+
+        expect(store.getState().peekChatIngestSeq()).toBe(heldSeq);
+        expect(current()).toMatchObject({
+          title: "A",
+          updatedAt: 19,
+          docResident: null,
+          firstMessageAt: null,
+        });
+        expect(threadWritten(current())).toBe(false);
+      } finally {
+        session.handle.dispose();
+      }
+    },
+  );
 });

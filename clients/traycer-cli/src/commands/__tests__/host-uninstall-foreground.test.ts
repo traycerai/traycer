@@ -20,43 +20,13 @@ import {
 import type { CommandContext } from "../../runner/runner";
 import type { buildHostUninstallCommand as BuildHostUninstallCommandType } from "../host-uninstall";
 
-// `traycer host uninstall --all` sibling to the other foreground-run
-// guards in this family (`host-restart-foreground.test.ts`,
-// `service-install-plain-foreground.test.ts`, etc). Ruling: under DESKTOP
-// origin, `--all` over a live FOREGROUND run must refuse
-// `E_HOST_NOT_SERVICE_RUN` FIRST under the command's contender lock - before
-// any deregister (`controller.uninstall`), byte removal (`uninstallHost`),
-// or the unconditional stop (`controller.stop`,
-// `commands/host-uninstall.ts:231-245` in the pre-fix numbering). Terminal
-// origin `--all` is UNCHANGED - it still stops that host. Bare
-// `host uninstall` (no `--all`) also stops a running host, so it asks the
-// same guard.
+// Under the contender lock, desktop `host uninstall` must refuse a live
+// foreground run with `E_HOST_NOT_SERVICE_RUN` before deregistration, stop
+// intent, stop or byte removal. Bare uninstall also stops the host, so the
+// guard applies with or without `--all`. A terminal can still stop it.
 //
-// Design this suite targets (production not yet changed for THIS command -
-// verified by reading `../host-uninstall.ts` in full: `HostUninstallArgs` is
-// still `{ readonly all: boolean }`, no `lifecycleOrigin` field, and nothing
-// in it calls `refuseDesktopDisruptionOfForegroundRun`):
-// `HostUninstallArgs` gains `lifecycleOrigin`, and `buildHostUninstallCommand`
-// calls `refuseDesktopDisruptionOfForegroundRun("host uninstall", environment,
-// origin)` inside its contender callback when `args.all`, before touching the
-// controller. `vitest` here runs through esbuild transforms only (no
-// `test.typecheck`), so passing the new `lifecycleOrigin` field on an object
-// literal against current bytes is not a compile-time error - it is an inert
-// extra field current code never reads, which is exactly what makes this a
-// behavioural RED rather than a type error.
-//
-// Note: `refuseDesktopDisruptionOfForegroundRun` and its remedy text already
-// exist in `../../host/foreground-host-run.ts` (added by a sibling task in
-// this same family for OTHER commands - `host stop`/`host restart`/
-// `host service install`/etc), but `"host uninstall"` is not yet one of its
-// `ForegroundRunRefusingVerb` members and `foregroundRunRemedy` has no
-// `"then remove Traycer"` arm yet either - both are part of the production
-// fix this suite is written against, not something already wired for this
-// command.
-//
-// HOME isolation: the same hoisted `node:os` + real `store/paths` +
-// `vi.resetModules()` fixture as this suite's other foreground files, with a
-// `rmSync(hostHomeDir("production"))` sweep in `beforeEach` from the start.
+// Redirect `homedir()` before reloading the real `store/paths`. Clear the
+// isolated host home before each test so supervisor records cannot leak.
 //
 // "Live foreground run": real records via the production
 // `writeSupervisorRecords` helper (`../../host/lifecycle-files.ts`), naming
@@ -66,14 +36,8 @@ import type { buildHostUninstallCommand as BuildHostUninstallCommandType } from 
 // process that is actually alive. `findLiveIncumbentHost` (a live *host*,
 // not a live *supervisor*) is mocked to report a fake reachable host.
 //
-// PID.JSON: NOT written for these tests. Reading `../host-uninstall.ts` in
-// full shows `actuators.stop(controller, label, { stagedUpdate: false, force })` is called
-// UNCONDITIONALLY on the `--all` path, right after `actuators.uninstall` -
-// it is never gated on `readPublishedHost`/`pid.json` at all (that read only
-// feeds the POST-stop liveness probe, which is best-effort and never gates
-// the stop call itself). Confirmed empirically below: test 2 (the
-// terminal-origin control) reaches `controller.stop` with no `pid.json` on
-// disk at all.
+// The terminal `--all` control needs no `pid.json`. A missing published
+// host does not prevent the stop after deregistration.
 //
 // `uninstallHostServiceWithAttempt`/`stopHostServiceWithAttempt`
 // (`../../host/update-mutation.ts`) are left REAL - only
@@ -272,11 +236,6 @@ afterEach(() => {
 });
 
 describe("buildHostUninstallCommand --all - refusal over a foreground run (desktop origin only)", () => {
-  // Test 1 (RED): desktop origin, `--all`, live foreground run - must refuse
-  // before any write: no deregister, no byte removal, no stop, no
-  // stop-intent file. RED on current code: `HostUninstallArgs` has no
-  // `lifecycleOrigin` and nothing calls the guard, so the whole `--all`
-  // sequence proceeds through the real facade unconditionally.
   it("desktop-origin --all over a live foreground run refuses E_HOST_NOT_SERVICE_RUN before any write", async () => {
     await writeLiveForegroundRun();
 
@@ -335,11 +294,6 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run (deskt
     });
   });
 
-  // Test 2 (control, GREEN): terminal origin, `--all`, same live foreground
-  // run - UNCHANGED behaviour: proceeds through deregister, stop AND byte
-  // removal. No `pid.json` is written for this test - see the file header:
-  // `controller.stop` is called unconditionally on the `--all` path, never
-  // gated on a published-host read.
   it("(control) terminal-origin --all over the same live foreground run still proceeds through uninstall, stop, and uninstallHost", async () => {
     await writeLiveForegroundRun();
 
@@ -359,9 +313,6 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run (deskt
     expect(result.exitCode).toBe(0);
   });
 
-  // Test 3 (control, GREEN): desktop origin, `--all`, NO foreground run
-  // present. Positive premise proven first, then the sequence proceeds
-  // exactly as today.
   it("(control) desktop-origin --all with no foreground run present still proceeds through the actuators", async () => {
     const { readLiveSupervisorRun } =
       await import("../../host/live-supervisor-run");
@@ -382,9 +333,6 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run (deskt
     expect(result.exitCode).toBe(0);
   });
 
-  // Test 4: desktop origin, BARE `host uninstall` (no `--all`), live
-  // foreground run - the bare form stops a running host too, so it refuses
-  // the same way before any write.
   it("desktop-origin bare uninstall (no --all) over a live foreground run refuses E_HOST_NOT_SERVICE_RUN before any write", async () => {
     await writeLiveForegroundRun();
 

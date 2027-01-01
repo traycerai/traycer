@@ -128,11 +128,8 @@ function readSnapshotFromMeta(
 }
 
 /**
- * Tiptap extension that paints thread-anchor visual state via ProseMirror
- * inline decorations. The React layer drives state by calling
- * `applyCommentDecorationSnapshot(editor, snapshot)` whenever the Zustand
- * comments store fires. The plugin recomputes decorations on every doc
- * change so newly-typed text inside an anchored range stays highlighted.
+ * Rebuild decorations on document changes so newly typed text within
+ * a thread anchor stays highlighted.
  */
 export const CommentDecorationsExtension = Extension.create({
   name: "commentDecorations",
@@ -176,11 +173,7 @@ export const CommentDecorationsExtension = Extension.create({
   },
 });
 
-/**
- * Push a new presentation snapshot into the decorations plugin. Implemented
- * as a free helper (not a Tiptap `addCommands` augmentation) so we don't
- * need to merge into Tiptap's `Commands<ReturnType>` interface.
- */
+/** A helper avoids augmenting Tiptap’s Commands interface. */
 export function applyCommentDecorationSnapshot(
   editor: Editor,
   snapshot: CommentDecorationSnapshot,

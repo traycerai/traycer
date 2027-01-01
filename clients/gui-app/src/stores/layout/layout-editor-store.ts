@@ -23,8 +23,7 @@ import {
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
- * Everything that is true only while the editor is open, and nothing else
- * (L-01, L-21).
+ * Editor session state and dock preferences.
  *
  * The split from `layout-store.ts` is the load-bearing part: this store holds
  * NO layout values. A gesture mutates the layout store and lands one snapshot
@@ -38,12 +37,9 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
  */
 
 /**
- * The gesture that reached the door (L-30, L-54).
- *
- * A session fact rather than a property of the opening gesture, because both
- * readers are at the other end of the session: the exit motion, which falls
- * back for a session that was entered from the keyboard exactly as the entry
- * did, and `layout_editor_session.entry` at exit.
+ * Keep the entry method for the whole session. Keyboard entry needs the
+ * same motion fallback at exit, when we also report the method in
+ * `layout_editor_session.entry`.
  */
 export type LayoutEditorEntryMethod = "pointer" | "keyboard";
 
@@ -186,11 +182,8 @@ export interface LayoutEditorState {
    * Whether the layout differs from {@link entrySnapshot}, which is what the
    * Discard button is enabled by.
    *
-   * Derived in the ONE place that sees every layout write - the session's
-   * layout-store watcher - rather than in a selector or by hand at each gesture
-   * path. As a selector it serialised the whole triple TWICE on every
-   * editor-store notification, which on a pointer sweep is hundreds of times a
-   * second; by hand it was five call sites that had to stay in step.
+   * Watch layout writes during the session so pointer updates alone
+   * do not serialize both snapshots in an editor selector.
    */
   readonly dirty: boolean;
   readonly lockedBy: LayoutEditorLock;
@@ -517,8 +510,6 @@ export const useLayoutEditorStore = create<LayoutEditorState>()(
     {
       ...basePersistOptions(persistKey(STORE_KEYS.layoutEditorDock)),
       storage: createJSONStorage(() => preferenceStorage),
-      // The dock is a preference about the instrument panel; everything else
-      // in this store describes one session and dies with it.
       partialize: (state) => ({
         dockMode: state.dockMode,
         floatPosition: state.floatPosition,
@@ -540,10 +531,7 @@ export const useLayoutEditorStore = create<LayoutEditorState>()(
  * registers nothing from a surface whose `PaneVisibilityContext` is false; the
  * editor's canvas is always the sample workspace, which is a plain top-level
  * tab and `splitEligibility: "ineligible"`, so while a session is live that
- * tab is the only visible surface. This used to be a PIN on the sample tile,
- * carried on the session, back when the editor decorated the user's own
- * screen in place (L-15) and two tiles could both be looking at it; L-87
- * removed the second tile, and the pin with it.
+ * tab is the only visible surface.
  *
  * The transcript's regions are the exception (L-178): a timestamp is drawn on
  * every message, and the first one registered is the oldest - scrolled out of
@@ -642,9 +630,7 @@ function watchExternalLayoutWrites(): void {
     }
     // Every snapshot the session can restore moves onto the external write:
     // Discard's baseline and each Undo/Redo step, so none of them puts back
-    // what another window changed. The stacks themselves are kept - the old
-    // editor wiped them on any external write, which lost the user's own work
-    // to someone else's.
+    // what another window changed. Keep both stacks to preserve local work.
     const rebase = (snapshot: LayoutSnapshot): LayoutSnapshot =>
       rebaseLayoutSnapshot(snapshot, before, next);
     const { history } = useLayoutEditorStore.getState();

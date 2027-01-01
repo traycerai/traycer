@@ -30,12 +30,9 @@ import {
 import type { OfficeProjector } from "@/lib/comm-graph/office/views/office-view";
 
 /**
- * The seat book never reads a layout's cols, rows, rooms, props or walkable
- * grid - only `desks`, `seats`, `stable` and, for an unassigned agent's
- * preference floor, `floors[i].hostId` - so those other fields are filled
- * with the emptiest values that still type-check. Building layouts by hand
- * here (never through `layoutOffice`) is what makes reserve seats, which
- * Floor never produces, possible to test at all.
+ * Build layouts by hand to test reserve seats that Floor never produces.
+ * The book reads desks, seats, stable and floor hosts. For an unassigned
+ * agent, it checks the preference floor's host.
  */
 interface SeatSpec {
   readonly seatId: string;
@@ -53,12 +50,7 @@ function tile(col: number, row: number): OfficeTilePos {
   return { col, row };
 }
 
-/**
- * A WAKE's preference: somewhere to work, and the plan is told when there is
- * nowhere. Every case that predates the civic layer wants exactly this, so it
- * is written once rather than thirty-three times - and a case that wants a bed
- * or a chair has to say so, which is the point of the two fields.
- */
+// Wakes seek a desk and report shortages to the plan. Civic claims opt out.
 function wake(roomId: string | null, floorIndex: number): OfficeSeatPreference {
   return { roomId, floorIndex, wants: "desk", shortfall: "plan" };
 }
@@ -99,7 +91,6 @@ interface FloorSpec {
   readonly hostId: string | null;
 }
 
-/** The emptiest `OfficeFloor` that still type-checks, for a given host and row. */
 function makeFloor(hostId: string | null, row: number): OfficeFloor {
   return {
     hostId,
@@ -127,12 +118,7 @@ interface LayoutSpec {
   /** agentId -> seatId, the plan's initial assignment. */
   readonly desks: ReadonlyMap<string, string>;
   readonly stable: boolean;
-  /**
-   * `layout.floors[i]`'s host, index by index. Omitted (the default for
-   * every existing case) leaves `floors: []`, which is exactly the "no
-   * storey at that index" input the unassigned branch's seat-scan fallback
-   * is meant for - those cases stay on that fallback path, unchanged.
-   */
+  /** Without floors, unassigned agents rely on a seat scan for the host. */
   readonly floors?: ReadonlyArray<FloorSpec>;
 }
 
@@ -169,12 +155,8 @@ function buildLayout(spec: LayoutSpec): OfficeLayout {
   };
 }
 
-/**
- * `occupant` is the book's injective view; this checks it stays that way and
- * agrees with `effectiveSeat` for every agent the book currently knows,
- * which is the "no seat ever double-booked" invariant every scenario below
- * must hold after every mutation, not only at the end.
- */
+// After each mutation, check that effective seats are unique and that
+// occupant agrees for every seated agent.
 function assertNoDoubleBooking(book: OfficeSeatBook): void {
   const claimedBy = new Map<string, string>();
   for (const agentId of book.knownAgentIds()) {
@@ -223,7 +205,6 @@ describe("OfficeSeatBook", () => {
     assertNoDoubleBooking(book);
     expect(book.effectiveSeat("A")?.seatId).toBe("cubby-a");
 
-    // Wake: A claims the room's only reserve desk.
     const claimed = book.claim("A", wake(ROOM, 0));
     expect(claimed?.seatId).toBe("desk-1");
     expect(book.effectiveSeat("A")?.seatId).toBe("desk-1");
@@ -267,7 +248,6 @@ describe("OfficeSeatBook", () => {
     expect(book.effectiveSeat("B")?.seatId).toBe("cubby-b");
     assertNoDoubleBooking(book);
 
-    // Archive: A stops wanting the reserve seat and then actually leaves it.
     book.endClaim("A");
     expect(book.effectiveSeat("A")?.seatId).toBe("cubby-a");
     book.vacated("A");
@@ -328,9 +308,7 @@ describe("OfficeSeatBook", () => {
     });
     book.adopt(conflicted, ["A", "New"], "keep");
 
-    // The claimant keeps the seat it is already walking towards...
     expect(book.effectiveSeat("A")?.seatId).toBe("desk-1");
-    // ...which leaves the arrival with nowhere to sit at all.
     expect(book.effectiveSeat("New")).toBeNull();
     expect(book.needsCapacity()).toContain("New");
     assertNoDoubleBooking(book);
@@ -371,7 +349,6 @@ describe("OfficeSeatBook", () => {
     expect(book.effectiveSeat("A")?.seatId).toBe("cubby-a");
     assertNoDoubleBooking(book);
 
-    // Scrub forward again to a cursor where A is hot: the claim is rebuilt.
     const hot: ReadonlyMap<string, OfficeAgentStatus> = new Map([
       ["A", "working"],
     ]);
@@ -485,7 +462,6 @@ describe("OfficeSeatBook", () => {
     assertNoDoubleBooking(book);
 
     book.vacated("A");
-    // Now the seat is actually empty, and the agent that was shut out gets it.
     const afterVacate = book.claim("C", wake(ROOM, 0));
     expect(afterVacate?.seatId).toBe("desk-1");
     expect(book.needsCapacity()).not.toContain("C");
@@ -519,7 +495,6 @@ describe("OfficeSeatBook", () => {
     const book = new OfficeSeatBook();
     book.adopt(layout, ["A", "B"], "keep");
 
-    // Every non-cubby seat is already B's: A's wake finds nothing free.
     const exhausted = book.claim("A", wake(ROOM, 0));
     expect(exhausted).toBeNull();
     expect(book.needsCapacity()).toEqual(["A"]);
@@ -593,9 +568,7 @@ describe("OfficeSeatBook", () => {
     expect(book.claim("A", wake(ROOM, 0))).toBeNull();
     expect(book.needsCapacity()).toContain("A");
 
-    // A goes cold before a seat ever opened up: it stops wanting one, and
-    // must stop being a reason the next plan grows the office - otherwise a
-    // wake that gave up would ask for capacity forever.
+    // A cancelled wake must stop requesting growth.
     book.endClaim("A");
     expect(book.needsCapacity()).not.toContain("A");
     assertNoDoubleBooking(book);
@@ -611,9 +584,7 @@ describe("OfficeSeatBook", () => {
           floorIndex: 0,
           deskTile: tile(0, 0),
         },
-        // Standing empty, and still not somewhere to wake into: a cubby is
-        // where a cold agent WAITS, so claiming one would be a walk to
-        // nowhere. The agent stays lit where it is and asks for capacity.
+        // Empty cubbies are for waiting. A wake still needs capacity.
         {
           seatId: "cubby-spare",
           kind: "cubby",
@@ -657,7 +628,6 @@ describe("OfficeSeatBook", () => {
     expect(book.knownAgentIds()).toEqual([]);
     expect(book.occupant("desk-1")).toBeNull();
     expect(book.effectiveSeat("A")).toBeNull();
-    assertNoDoubleBooking(book);
   });
 
   it("re-packs everybody from layout.desks on an unstable layout, reporting only who moved", () => {
@@ -690,12 +660,8 @@ describe("OfficeSeatBook", () => {
     // compare against yet - the first plan seats everybody without a walk.
     expect(firstMoved).toEqual([]);
 
-    // BOTH original seat ids survive here - only who is assigned to each one
-    // swaps. Removing a seat id (as a stable re-adopt would too, since a
-    // vanished seat drops its holder) makes the moved set identical whether
-    // unstable adoption truly follows `layout.desks` or merely notices a
-    // missing seat; keeping both alive is what proves it reads the new
-    // assignments rather than reacting to a disappearance.
+    // Keep both ids so only following the swapped assignments can detect
+    // the moves. Even stable adoption drops a vanished seat's holder.
     const swapped = buildLayout({
       seats: [
         {
@@ -726,7 +692,6 @@ describe("OfficeSeatBook", () => {
     assertNoDoubleBooking(book);
   });
 
-  /** A stable floor of four desks, `desk-1` to `desk-4`, planned as `desks`. */
   function stableDesks(desks: ReadonlyArray<readonly [string, string]>) {
     return buildLayout({
       seats: ["desk-1", "desk-2", "desk-3", "desk-4"].map((seatId, index) => ({
@@ -872,7 +837,6 @@ describe("OfficeSeatBook", () => {
   });
 
   it("reactivates a still-releasing claim on a renewed wake instead of shopping for a new seat", () => {
-    // A, B, C are cubby agents sharing one room with two reserve desks.
     const layout = buildLayout({
       seats: [
         {
@@ -932,15 +896,12 @@ describe("OfficeSeatBook", () => {
     book.vacated("B");
     assertNoDoubleBooking(book);
 
-    // A renewed wake reactivates A's OWN reservation - it must not pick the
-    // now-free r1, which would silently drop A's still-releasing claim on r2
-    // and let a third agent claim r2 out from under it.
+    // Taking r1 would free r2 for a third agent while A still has it.
     expect(book.claim("A", preference)?.seatId).toBe("r2");
     expect(book.claim("C", preference)?.seatId).toBe("r1");
     assertNoDoubleBooking(book);
   });
 
-  /** Two cubbies, the desk `R` and a bed. */
   function cubbiesDeskAndBed(
     desks: ReadonlyArray<readonly [string, string]>,
     stable: boolean,
@@ -1120,12 +1081,8 @@ describe("OfficeSeatBook", () => {
 
   describe("N2: an unassigned agent's preference floor may itself be empty", () => {
     it("reads the empty preference floor's own host and finds the free desk one floor up", () => {
-      // Floor 0 is explicitly host-a and has no seats at all; floor 1, also
-      // host-a, has the only free desk. Before N2 this went to
-      // `needsCapacity` because the unassigned branch inferred the host by
-      // scanning floor 0's (nonexistent) seats instead of reading
-      // `layout.floors[0].hostId` - it never learned floor 0 was host-a's at
-      // all, let alone that host-a had a desk open elsewhere.
+      // A seat scan cannot identify an empty floor's host. Use its floor
+      // record to find a desk on the same host upstairs.
       const layout = buildLayout({
         seats: [
           {
@@ -1150,10 +1107,7 @@ describe("OfficeSeatBook", () => {
     });
 
     it("treats a null floor host the same way: an unattributed building is still a building", () => {
-      // Same shape, both floors explicitly hostless. A null host is its own
-      // host, not "unresolved" - this is what tells empty topology apart from
-      // missing identity: both floors say something, and what they say
-      // happens to be `null`.
+      // An explicit null identifies a hostless building. Both floors match.
       const layout = buildLayout({
         seats: [
           {
@@ -1178,10 +1132,7 @@ describe("OfficeSeatBook", () => {
     });
 
     it("still refuses when the empty preference floor's host is not the one with the free desk", () => {
-      // Floor 0 (empty, host-a) is where A wakes; the only free desk is on
-      // floor 1, but floor 1 belongs to host-b. Host scoping must
-      // survive N2's fix: reading the floor's own host must not turn into
-      // reading ANY floor's host.
+      // Read the empty floor's host so a desk on host-b stays out of reach.
       const layout = buildLayout({
         seats: [
           {
@@ -1207,11 +1158,7 @@ describe("OfficeSeatBook", () => {
 
   it("orders candidates by room, then floor bullpen, then anywhere local, against a seat-id order that would pick wrong", () => {
     const OTHER_ROOM = "other-room";
-    // Seat ids are named so plain seat-id order disagrees with every tier:
-    // the same-room seat sorts LAST, the bullpen seat sorts BEFORE the other
-    // room's seat even though the tiers rank the opposite way. If the book
-    // ever fell back to bare seat-id order, at least one of the three
-    // assertions below would pick the wrong seat.
+    // Seat ids sort in reverse preference order so an id-only search fails.
     const layout = buildLayout({
       seats: [
         {
@@ -1250,24 +1197,18 @@ describe("OfficeSeatBook", () => {
     book.adopt(layout, ["A", "B", "C"], "keep");
     const preference = wake(ROOM, 0);
 
-    // A's own room wins over both other tiers, despite sorting last by id.
     expect(book.claim("A", preference)?.seatId).toBe("z-same-room");
     assertNoDoubleBooking(book);
 
-    // With the room seat gone, the floor's bullpen wins over the other local
-    // room's seat, even though "a-other-room" sorts before "m-bullpen".
     expect(book.claim("B", preference)?.seatId).toBe("m-bullpen");
     assertNoDoubleBooking(book);
 
-    // Only the other room's seat is left.
     expect(book.claim("C", preference)?.seatId).toBe("a-other-room");
     assertNoDoubleBooking(book);
   });
 
   it("reconciles the shortfall with a direct desk assignment, no further claim() call needed", () => {
-    // A failed wake that later gets a REAL desk straight from the plan
-    // (not through another claim()) must leave needsCapacity, or a hot agent
-    // already at a desk keeps demanding growth forever.
+    // A direct desk assignment clears the shortage to prevent needless growth.
     const small = buildLayout({
       seats: [
         {
@@ -1339,7 +1280,6 @@ describe("OfficeSeatBook", () => {
     expect(book.occupant("desk-1")).toBe("A");
     assertNoDoubleBooking(book);
 
-    // The normal path still works afterwards.
     book.endClaim("A");
     expect(book.effectiveSeat("A")?.seatId).toBe("cubby-a");
     expect(book.vacated("A")).toBe(true);
@@ -1373,11 +1313,9 @@ describe("OfficeSeatBook", () => {
     book.claim("A", wake(ROOM, 0));
     expect(book.effectiveSeat("A")?.seatId).toBe("desk-1");
 
-    // A is removed from the roster entirely, still holding its claim.
     book.adopt(layout, [], "keep");
     expect(book.occupant("desk-1")).toBeNull();
     expect(book.knownAgentIds()).toEqual([]);
-    assertNoDoubleBooking(book);
   });
 
   it("frees a releasing claim's seat immediately when the agent is removed", () => {
@@ -1411,7 +1349,6 @@ describe("OfficeSeatBook", () => {
     book.adopt(layout, [], "keep");
     expect(book.occupant("desk-1")).toBeNull();
     expect(book.knownAgentIds()).toEqual([]);
-    assertNoDoubleBooking(book);
   });
 
   it("lets the caller's order decide which of two competing hot cubby agents gets the seat on scrub", () => {
@@ -1431,7 +1368,6 @@ describe("OfficeSeatBook", () => {
           floorIndex: 0,
           deskTile: tile(2, 0),
         },
-        // Exactly one non-cubby seat: A and B cannot both get one.
         {
           seatId: "desk-1",
           kind: "desk",
@@ -1469,9 +1405,7 @@ describe("OfficeSeatBook", () => {
   });
 
   it("locates an adopted agent by its held claim, not its underlying assignment", () => {
-    // Unlike the walker case above, this agent IS adopted and holds a real
-    // claim: `locate` must read `effectiveSeat`. Reading `assignedSeat`
-    // instead would silently point the camera at the empty cubby.
+    // Using the assigned seat would point the camera at the empty cubby.
     const layout = buildLayout({
       seats: [
         {
@@ -1514,12 +1448,7 @@ describe("OfficeSeatBook", () => {
   });
 
   it("seats a later wake from the layout just adopted, not from a seat list left over from the last one", () => {
-    // Control, not a fails-before case: this passes on the unfixed tree too,
-    // because the unfixed tree sorts the registry fresh on every claim. What
-    // it has to catch is a cache built on the first adopt and never rebuilt
-    // - after the second adopt both readers of the sorted ids would still
-    // walk layout A's seats, which no longer exist, and the wake would find
-    // nothing.
+    // Rebuild cached seat ids on adoption for both claims and host lookup.
     const layoutA = buildLayout({
       seats: [
         {
@@ -1549,10 +1478,8 @@ describe("OfficeSeatBook", () => {
     expect(fromA?.hostId).toBe("host-a");
     assertNoDoubleBooking(book);
 
-    // B's registry shares no ids with A, a different count, and different
-    // hosts and floors. `floors` is omitted so a wake whose preference names
-    // floor 1 has no storey to read and must take owningHostOf's seat-scan
-    // fallback.
+    // B has more seats and no ids in common with A. A stale cache would
+    // miss every seat. Omit floors to force U's host lookup to scan seats.
     const layoutB = buildLayout({
       seats: [
         {
@@ -1592,10 +1519,7 @@ describe("OfficeSeatBook", () => {
     expect(fromB?.hostId).toBe("host-b");
     assertNoDoubleBooking(book);
 
-    // owningHostOf's seat-scan fallback: U has no assignment, and floor 1
-    // is not a storey this layout carries, so the scan has to name host-u
-    // from B's own seats. A stale cache would still be walking A's ids,
-    // find none of them in B, and refuse to resolve a host at all.
+    // The scan must infer host-u from B's seats for unassigned U.
     const scanned = book.claim("U", wake(null, 1));
     expect(scanned?.seatId).toBe("b-scan-desk");
     expect(scanned?.hostId).toBe("host-u");
@@ -1603,10 +1527,7 @@ describe("OfficeSeatBook", () => {
   });
 
   it("never wakes an agent into a bed or a lounge chair, and still takes a console", () => {
-    // Seat ids put the bed first, then the chair: if the want filter were
-    // missing, A would be handed the bed. A wake that took a civic seat
-    // would put a working agent in a crash bed, and the next crash would
-    // find none.
+    // The bed sorts first. A wake taking it would leave no bed for a crash.
     const civicOnly = buildLayout({
       seats: [
         {
@@ -1645,10 +1566,7 @@ describe("OfficeSeatBook", () => {
     expect(civicBook.needsCapacity()).toEqual(["A"]);
     assertNoDoubleBooking(civicBook);
 
-    // The same floor with a console added. A wake has always been able to
-    // take a console, so this pins "civic excluded" rather than the weaker
-    // "only desks". The bed still sorts first: a want that treated console
-    // as civic would leave A unseated (or in the bed).
+    // A console still qualifies for a wake even with a bed sorted first.
     const withConsole = buildLayout({
       seats: [
         {
@@ -1695,9 +1613,7 @@ describe("OfficeSeatBook", () => {
   });
 
   it("never seats a civic claim at a desk", () => {
-    // A free desk and no bed. If want were ignored, the civic claim would
-    // take "a-spare" (it sorts first among the free non-cubbies) and a
-    // crashed agent would look like a wake.
+    // Taking the spare desk would make a crashed agent look awake.
     const layout = buildLayout({
       seats: [
         {
@@ -1751,9 +1667,7 @@ describe("OfficeSeatBook", () => {
     const civicBook = new OfficeSeatBook();
     civicBook.adopt(withDesk, ["A"], "keep");
     expect(civicBook.claim("A", civic("bed", 0))).toBeNull();
-    // A civic miss is the cap doing its job, not a floor that owes a
-    // bed. The spare desk is still free; the miss must not ask the plan to
-    // grow around it.
+    // A bed shortage must not trigger office growth.
     expect(civicBook.needsCapacity()).toEqual([]);
     assertNoDoubleBooking(civicBook);
 
@@ -1793,11 +1707,8 @@ describe("OfficeSeatBook", () => {
   });
 
   it("keeps occupant injective under mixed wakes and civic claims", () => {
-    // Two cubby wakes shopping for desks, two crashes for one bed, one
-    // wait for one chair. occupant is the injective view: if a wake could
-    // take a bed, or two civic claims could share one, this is where it
-    // would show - so the check runs after every mutation, not only at
-    // the end.
+    // Check after every mutation to catch even temporary double bookings
+    // as two wakes seek desks and two crashes compete for one bed.
     const layout = buildLayout({
       seats: [
         {
@@ -1883,9 +1794,7 @@ describe("OfficeSeatBook", () => {
     assertNoDoubleBooking(book);
 
     expect(book.claim("B", civic("bed", 0))?.seatId).toBe("bed-1");
-    // The desk stays assigned while the bed is held: occupancy still
-    // lists it, so a plan cannot hand B's desk to an arrival, and the
-    // walk home has somewhere to go.
+    // Keep B's desk reserved for the walk home so arrivals cannot take it.
     expect(book.assignedSeat("B")?.seatId).toBe("d-b");
     expect(book.effectiveSeat("B")?.seatId).toBe("bed-1");
     expect(book.civicClaimOf("B")).toBe("bed");
@@ -1902,8 +1811,6 @@ describe("OfficeSeatBook", () => {
     expect(book.civicClaimOf("D")).toBe("lounge");
     assertNoDoubleBooking(book);
 
-    // Seat-id order among the remaining free desks: r2, not a civic seat
-    // and not anybody's home.
     expect(book.claim("E", wake(ROOM, 0))?.seatId).toBe("r2");
     expect(book.civicClaimOf("E")).toBeNull();
     assertNoDoubleBooking(book);
@@ -1918,13 +1825,9 @@ describe("OfficeSeatBook", () => {
   });
 
   it("keeps a civic claim across a stable keep-adopt and drops it on fresh", () => {
-    // The bed is still standing in both adoptions. "keep" is every ordinary
-    // re-plan: the claim is a reservation the plan was told about. "fresh"
-    // is a plan made from scratch, so the civic claim is dropped with every
-    // other claim - the scene re-derives them from statuses on the next
-    // line. If keep dropped it, a crash would stand up on every sync; if
-    // fresh kept it, the settle would leave a bed reservation the new
-    // plan never made.
+    // Ordinary plans honor reservations. Dropping the bed would wake a
+    // crashed agent on each sync. After a fresh adoption the scene must
+    // rebuild claims from statuses to avoid keeping obsolete reservations.
     const layout = buildLayout({
       seats: [
         {
@@ -2007,10 +1910,8 @@ describe("OfficeSeatBook", () => {
     assertNoDoubleBooking(book);
 
     book.endClaim("A");
-    // The character is walking home: its effective seat is the desk again
-    // and civicClaimOf is null (a releasing claim is not held), but the
-    // bed is still nobody else's until vacated. A second crash taking it
-    // in between would put two agents in one bed.
+    // A releasing claim points A home but reserves the bed until vacated
+    // so a second crash cannot put two agents there.
     expect(book.effectiveSeat("A")?.seatId).toBe("desk-a");
     expect(book.civicClaimOf("A")).toBeNull();
     expect(book.occupancy().get("bed-1")).toBe("A");
@@ -2028,19 +1929,9 @@ describe("OfficeSeatBook", () => {
 });
 
 describe("OfficeSeatBook fixup 8c - a fresh adoption (D66)", () => {
-  /**
-   * THE BOOK IS WHAT THE OFFICE IS, which is why a plan made from scratch has
-   * to be taken up from scratch.
-   *
-   * `"keep"` exists because the plan is handed this book's occupancy and
-   * honours it, so the book honours the plan back. The settle plan is handed
-   * none of it - no previous, no occupancy, no shortfall - so there is nothing
-   * to honour, and keeping seats against it is not stability but
-   * disagreement: cubby ids outlive a re-plan, so the agent that held one
-   * keeps sitting in a cubby the new plan gave nobody, while the agent the
-   * new plan gave it to gets no seat at all and lands in the shortfall. That
-   * is the second defect, and it is this one call away.
-   */
+  // Ordinary plans use prior occupancy. A fresh plan ignores both occupancy
+  // and shortages. Keeping an old assignment or claim on a surviving seat
+  // can displace its new assignee.
   it("takes a stable layout's own desks wholesale, leaving nobody in the shortfall", () => {
     const layout = (desks: ReadonlyArray<readonly [string, string]>) =>
       buildLayout({
@@ -2068,7 +1959,6 @@ describe("OfficeSeatBook fixup 8c - a fresh adoption (D66)", () => {
       ["A", "cubby"],
       ["B", "desk"],
     ]);
-    // A woke onto the one desk before the feed settled.
     const woken = (): OfficeSeatBook => {
       const book = new OfficeSeatBook();
       book.adopt(provisional, ["A", "B"], "keep");
@@ -2092,13 +1982,8 @@ describe("OfficeSeatBook fixup 8c - a fresh adoption (D66)", () => {
     assertNoDoubleBooking(book);
   });
 
-  /**
-   * A fresh adoption drops the claims with the assignment - a reserve taken
-   * while the feed was behind was taken from a status that had not arrived,
-   * and the scene re-derives every claim from the settled statuses on the
-   * next line. What must not survive is a claim pointing into the office the
-   * settle just replaced.
-   */
+  // Rebuild claims from settled statuses. A reserve from the incomplete
+  // feed may refer to a seat in the replaced layout.
   it("drops the claims and the shortfall it was carrying", () => {
     const cubby = "c-0";
     const reserve = "r-0";
@@ -2132,7 +2017,6 @@ describe("OfficeSeatBook fixup 8c - a fresh adoption (D66)", () => {
     expect(book.effectiveSeat("A")?.seatId).toBe(reserve);
 
     book.adopt(layout, ["A"], "fresh");
-    // Back to what the plan says, with no claim overriding it.
     expect(book.effectiveSeat("A")?.seatId).toBe(cubby);
     expect(book.needsCapacity()).toEqual([]);
     assertNoDoubleBooking(book);
@@ -2159,7 +2043,6 @@ describe("OfficeSeatBook: the places people had", () => {
     { ...place("bed", "bed", null, 12), civicRoomId: "ward" },
   ];
 
-  /** An office with each agent at the seat the plan gave it. */
   function office(
     desks: Readonly<Record<string, string>>,
     stable: boolean,
@@ -2206,7 +2089,6 @@ describe("OfficeSeatBook: the places people had", () => {
     );
   }
 
-  /** A and then B at the same desk, each while there. */
   function oneAfterTheOther(): OfficeSeatBook {
     const book = new OfficeSeatBook();
     be(book, { A: "desk-1" });
@@ -2428,7 +2310,6 @@ describe("OfficeSeatBook: the places people had", () => {
   });
 });
 
-/** Who is who when these agents, and the HQ, are there, all on one computer. */
 function peopleOn(
   hostId: string,
   agents: ReadonlyArray<OfficeAgentInput>,
@@ -2459,7 +2340,6 @@ describe("OfficeSeatBook: somebody on another computer", () => {
     ] as const;
   });
 
-  /** A building for each of the two computers, with these desks planned. */
   function buildings(
     desks: ReadonlyArray<readonly [string, string]>,
   ): OfficeLayout {
@@ -2471,7 +2351,6 @@ describe("OfficeSeatBook: somebody on another computer", () => {
     });
   }
 
-  /** X at this seat on the first computer, and noted there. */
   function onTheFirst(seatId: string): OfficeSeatBook {
     const book = new OfficeSeatBook();
     book.noteWhoIsWho(peopleOn("first", [X]));

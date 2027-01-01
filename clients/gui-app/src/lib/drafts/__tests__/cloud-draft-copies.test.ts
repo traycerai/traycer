@@ -122,8 +122,8 @@ const local = vi.hoisted(() => ({
   chats: [] as readonly CloudChatSummary[],
   refetch: () => undefined,
 }));
-vi.mock("@/hooks/drafts/use-pool-draft-client", () => ({
-  usePoolDraftClient: () => ({ client: local.client, viewer: USER }),
+vi.mock("@/hooks/host/use-pool-viewer-client", () => ({
+  usePoolViewerClient: () => ({ client: local.client, viewer: USER }),
 }));
 vi.mock("@/hooks/drafts/use-pool-drafts", () => ({
   usePoolDraftList: () => ({ refetch: local.refetch }),

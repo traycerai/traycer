@@ -18,7 +18,6 @@ import { useGitlabConnect } from "./use-gitlab-connect";
 
 export interface GitlabChannel {
   readonly bot: ConnectorBotKey;
-  /** GitLab's last answer. */
   readonly answer: GitlabBotResponse | undefined;
   readonly view: GitlabView;
   readonly descriptorUnread: boolean;
@@ -53,7 +52,6 @@ function isHostTooOld(chatLine: SchemaVersion | null): boolean {
   );
 }
 
-/** What somebody may do here now, of the three things there are to do. */
 function gitlabRights(args: {
   readonly writable: boolean;
   readonly mayChange: boolean;
@@ -125,7 +123,6 @@ export function useGitlabChannel(args: {
   const { query, data, offered, unconnected, unread, reading, retryRead } =
     useGitlabRead(bot);
   const writes = useBotGitlabWrites(bot, removable);
-  /** Why the last press put the bot nowhere. */
   const [refusal, setRefusal] = useState<string | null>(null);
   // A bot in the answer settles that press: once removed, it is offered anew.
   if (refusal !== null && data !== undefined && data.bot !== null)

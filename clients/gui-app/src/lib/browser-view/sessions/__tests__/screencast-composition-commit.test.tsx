@@ -25,17 +25,12 @@ const PRESS_PATHS = ["touch", "mouse"] as const;
 
 type PressType = (typeof PRESS_TYPES)[number];
 
-/** A press and its release at `PRESS_POINT`, as `pointerType` reports them. */
 function press(overlay: HTMLElement, pointerType: PressType): void {
   const pointer = { pointerId: 2, pointerType, ...PRESS_POINT, button: 0 };
   fireEvent.pointerDown(overlay, { ...pointer, buttons: 1, detail: 1 });
   fireEvent.pointerUp(overlay, { ...pointer, buttons: 0, detail: 1 });
 }
 
-/**
- * The keyboard's open composition now reads `text`, not yet committed: the
- * input holds it, as a browser's does while a composition is open.
- */
 function told(conflicts: readonly boolean[]): number {
   return conflicts.filter((shown, index) => shown && !conflicts[index - 1])
     .length;
@@ -54,7 +49,6 @@ function composeTo(imeInput: HTMLTextAreaElement, text: string): void {
   );
 }
 
-/** The keyboard starting a composition that reads `text`. */
 function compose(imeInput: HTMLTextAreaElement, text: string): void {
   fireEvent.compositionStart(imeInput);
   composeTo(imeInput, text);

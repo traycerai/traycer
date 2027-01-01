@@ -92,46 +92,9 @@ describe("the closed method union", () => {
 
 describe("the bridge vocabulary and its version", () => {
   it("names every event kind in both directions, beside the version", () => {
-    // This pin exists because the version constant FAILED to move when 2c
-    // replaced the vocabulary, and no pin could see it: the skew test compares
-    // `VERSION - 1` against `VERSION`, so it stays green at any value. A
-    // relative pin proves the refusal MECHANISM, never the NUMBER.
-    //
-    // Nothing can prove a number should have changed. What this does is couple
-    // the two: editing either union reddens this test, and the comment the
-    // reader lands on is the one telling them to bump. That is a prompt, not a
-    // proof, and it is named as such rather than dressed up as coverage.
-    // 14 since incremental replica-data settlements and provisional root
-    // updates. The worker now reports retained task-row bytes separately, so
-    // an older worker would leave that managed data invisible to main.
-    // 16 since replacement write custody and GUID-scoped body traffic.
-    // 17 sends a pinned body cut and settles carried edits on the target.
-    // 18 carries artifact-scoped seed requirements and body completeness.
-    // 19 publishes exact renderer cut coverage on the body return leg.
-    // 20 reads an outgoing session's pending chat creations and carries them
-    // to its successor.
-    // 21 carries the rows an outgoing session showed into its successor until
-    // the successor's first list answer.
-    // 22 says when a body batch is unanswered.
-    // 23 pauses the sending of body batches.
-    // 24 since every chat record row carries `pendingMove` and the worker takes
-    // no terminal-agent record commands. A v23 worker would project a row the
-    // host is still converting as an openable chat.
-    // 25 states and clears a candidate body's published-position demand.
-    // 26 allows the renderer to repeat an unanswered held-body prepare.
-    // 27 returns only captured bodies and their completeness in a carry
-    // manifest. 28 sends the chat migration's Try again.
-    // 29 removes the root-state transfer and direct root mutations.
-    // 30 separates remote archive confirmation from confirmed removal.
-    // 31 removes the attachment calls.
-    // 32 asks what the server holds of the documents held edits were made in.
-    // 33 reports a refused placing and carries what a placing states.
-    // 34 carries separate state open candidates for the two wire majors.
-    // 35 carries main's pin answers for lane writes to the worker's queue (`observe-lane-pins`).
-    // 36 names, in the activation of a carried prefix, the lane writes whose proof was complete.
-    // 37 carries the required state line for a task-authorized declaration.
-    // 38 carries whether the page supports task state selection.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(41);
+    // The literal lists prompt a version bump when the vocabulary changes.
+    // A relative skew test alone cannot detect a missed bump.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(42);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -163,20 +126,8 @@ describe("the bridge vocabulary and its version", () => {
       "body/placed-refused",
       "body/awareness-in",
     ]);
-    // CALLS too, which this pin did not cover until `mutation/apply` was added
-    // without the version moving. Events were coupled to the version and calls
-    // were not, so the one direction that can silently do nothing was the one
-    // direction nothing watched.
     expect(RUNTIME_WORKER_CALL_KINDS).toEqual([
       "body/materialize",
-      // `body/release` reached the vocabulary in `38b903ca` ("body/release
-      // forward-only lifecycle both sides") and this pin was not moved with it.
-      // It stayed red from that commit until the gate ran the shared suites
-      // again - the pin worked exactly as designed and nobody was reading it,
-      // which is the same failure mode as the `mutation/apply` gap the comment
-      // above records. The rule the pin exists to enforce is that BOTH pins
-      // move on every vocabulary change; the rule that was actually missing is
-      // that the shared suite gets run.
       "body/release",
       "body/demote",
       "body/accept-carry",
@@ -264,11 +215,7 @@ describe("body carry admission bridge response", () => {
 
 describe("the worker->main calls", () => {
   it("names exactly its two members", () => {
-    // BY NAME, not counted. This map went 0 -> 2 -> 0 -> 1 -> 2 across five
-    // rulings; the count alone would have read the same at three of those
-    // points while naming entirely different calls - and the first `2` was
-    // `main/auth-revalidate` + `main/mint-credential`, which share not one
-    // member with today's.
+    // A count alone would miss a call replaced by a different one.
     expect([...MAIN_CALL_KINDS]).toEqual([
       "main/write-command",
       "main/lane-unary",
@@ -625,8 +572,6 @@ describe("stream proxy — opening", () => {
 
   it("re-reads a params provider on every wire subscribe", () => {
     const { recording, worker } = connect();
-    // `resume` is a lane cursor or null, per the contract - the parser rejected
-    // a string here, which is the narrowing doing its job on a real schema.
     let resume: null | {
       readonly authorityEpoch: string;
       readonly position: number;
@@ -737,8 +682,6 @@ describe("stream proxy — opening", () => {
 
     recording.opened()[0]?.emitRetryableReconnect(retryCause);
 
-    // Across the real serialization boundary: the worker's listener gets the
-    // host's details, and still no close reason on a reconnect.
     expect(heard).toEqual([
       { status: "reconnecting", reason: null, retryCause },
     ]);
@@ -983,13 +926,8 @@ describe("stream proxy — messages for something that is gone", () => {
     const { recording, host } = connect();
 
     // Never opened on this host - an older worker generation still draining.
-    //
-    // Asserted on what is OBSERVABLE, now that `handle` answers nothing. The
-    // retired `toBe(false)` looked like the stronger pin and was the weaker
-    // one: its failure mode was "returned true", which no caller read. What
-    // production actually requires is that an unknown id neither throws - a
-    // throw here is an unhandled error inside a `message` listener, with no
-    // route back to anyone - nor mints a session.
+    // An unknown id must neither open a session nor throw. A throw in the
+    // message listener would be unhandled.
     expect(() => {
       host.handle({
         kind: "stream/send",
@@ -1052,12 +990,10 @@ describe("stream proxy — payload validation on receive", () => {
       binaryPayload: new DataView(new ArrayBuffer(4)),
     };
 
-    // main receive path: the worker sends
     pair.worker.post(
       { frame: "event", event: { kind: "stream/send", frame: bad } },
       [],
     );
-    // worker receive path: main delivers
     pair.main.post(
       { frame: "event", event: { kind: "stream/frame", frame: bad } },
       [],
@@ -1095,10 +1031,8 @@ describe("stream proxy — disposal", () => {
         event.kind === "stream/status" && event.status.status === "closed",
     );
     expect(closes).toHaveLength(3);
-    // A frame arriving after disposal hits the same drop rule. With `handle`
-    // answering nothing, the observable claim is stronger than the retired
-    // `toBe(false)`: a post-disposal frame must reach neither a session nor
-    // the worker, so NOTHING new may appear on the outbound queue.
+    // A post-disposal frame must reach neither a session nor the worker,
+    // so nothing new should appear on the outbound queue.
     const settled = toWorker.length;
     expect(() =>
       host.handle({

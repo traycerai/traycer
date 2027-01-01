@@ -1453,6 +1453,9 @@ describe("ArtifactServer.serve — HTML documents", () => {
       readSpan,
       document: DOCUMENT_OPTIONS,
     });
+    expect(await server.prepareDocument("index.html", signal())).toBe(
+      "unreachable",
+    );
 
     const result = await server.serve({
       path: "index.html",
@@ -2553,5 +2556,136 @@ describe("ArtifactServer.serve — a span's representation identity", () => {
         "waiting",
       ]),
     );
+  });
+});
+
+describe("ArtifactServer.replaceReadSpan", () => {
+  const BYTES = new Uint8Array(10).fill(7);
+  const OLD_BYTES = new Uint8Array(10).fill(1);
+  const file = entry({ byteLength: 10 });
+
+  function serverOn(readSpan: ArtifactReadSpan): ArtifactServer {
+    return new ArtifactServer({
+      treePath: "",
+      manifest: manifestWith("a.bin", file),
+      readSpan,
+      document: DOCUMENT_OPTIONS,
+    });
+  }
+
+  function read(server: ArtifactServer): Promise<ArtifactServeResult> {
+    return server.serve({
+      path: "a.bin",
+      offset: 0,
+      length: 10,
+      signal: signal(),
+    });
+  }
+
+  function servedBytes(result: ArtifactServeResult): number[] {
+    if (result.kind !== "bytes") throw new Error("expected bytes");
+    return Array.from(result.bytes);
+  }
+
+  /** A reader whose one read is answered by hand. */
+  function heldReader() {
+    const answer = deferred<ArtifactReadSpanResult>();
+    return { readSpan: vi.fn(() => answer.promise), answer: answer.resolve };
+  }
+
+  it.each([1, 2])(
+    "answers a read under way through the newest reader when the old one fails, after %i replacement(s)",
+    async (replacements) => {
+      const first = heldReader();
+      const between = heldReader();
+      const last = spanOf(BYTES, file.mediaType);
+      const server = serverOn(first.readSpan);
+      const reply = read(server);
+      if (replacements === 2) server.replaceReadSpan(between.readSpan);
+      server.replaceReadSpan(last);
+
+      first.answer({ unavailable: "failed" });
+      between.answer({ unavailable: "failed" });
+
+      const result = await reply;
+      expect(servedBytes(result)).toEqual(Array.from(BYTES));
+      expect(result.isCurrent?.() ?? true).toBe(true);
+    },
+  );
+
+  it("asks the new fenced reader for a read the old one then answers", async () => {
+    const old = heldReader();
+    const next = spanOf(BYTES, file.mediaType);
+    const server = serverOn(fenceArtifactReadSpan(old.readSpan, () => true));
+    const reply = read(server);
+    server.replaceReadSpan(fenceArtifactReadSpan(next, () => true));
+
+    old.answer({
+      bytes: OLD_BYTES,
+      totalBytes: 10,
+      mediaType: file.mediaType,
+    });
+
+    expect(servedBytes(await reply)).toEqual(Array.from(BYTES));
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not serve bytes cached under one fence through another", async () => {
+    const next = spanOf(BYTES, file.mediaType);
+    const server = serverOn(
+      fenceArtifactReadSpan(spanOf(OLD_BYTES, file.mediaType), () => true),
+    );
+    await read(server);
+
+    server.replaceReadSpan(fenceArtifactReadSpan(next, () => true));
+
+    expect(servedBytes(await read(server))).toEqual(Array.from(BYTES));
+  });
+
+  it("reads a cached page again when its reader is replaced while it is being served", async () => {
+    const page = (text: string) => new TextEncoder().encode(`<p>${text}</p>`);
+    const html = entry({
+      byteLength: page("old").length,
+      mediaType: "text/html",
+    });
+    const server = new ArtifactServer({
+      treePath: "",
+      manifest: manifestWith("index.html", html),
+      readSpan: fenceArtifactReadSpan(
+        spanOf(page("old"), html.mediaType),
+        () => true,
+      ),
+      document: DOCUMENT_OPTIONS,
+    });
+    const serve = () =>
+      server.serve({
+        path: "index.html",
+        offset: 0,
+        length: 100_000,
+        signal: signal(),
+      });
+    await serve();
+
+    const reply = serve();
+    server.replaceReadSpan(
+      fenceArtifactReadSpan(spanOf(page("new"), html.mediaType), () => true),
+    );
+
+    const text = new TextDecoder().decode(
+      Uint8Array.from(servedBytes(await reply)),
+    );
+    expect(text).toContain("<p>new</p>");
+    expect(text).not.toContain("<p>old</p>");
+  });
+
+  it("keeps cached bytes, reading nothing again, when neither reader is fenced", async () => {
+    const next = spanOf(BYTES, file.mediaType);
+    const server = serverOn(spanOf(OLD_BYTES, file.mediaType));
+    await read(server);
+
+    server.replaceReadSpan(next);
+
+    expect(servedBytes(await read(server))).toEqual(Array.from(OLD_BYTES));
+    expect(next).not.toHaveBeenCalled();
   });
 });

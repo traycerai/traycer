@@ -863,10 +863,7 @@ describe("terminal sidebar Close", () => {
       fireEvent.keyDown(input, { key: "Enter" });
 
       // Neither rename mock ever calls a settle callback, so the request is
-      // still outstanding here. Both paths used to close only from a
-      // `mutate`-scoped `onSuccess`, which meant this editor stayed mounted for
-      // the whole round trip - and, because no arm called back on rejection,
-      // stayed mounted indefinitely after a failed rename.
+      // still outstanding here.
       expect(mutateSpy()).toHaveBeenCalledTimes(1);
       expect(
         queryByTestId(`epic-terminal-sidebar-rename-input-${SESSION_ID}`),

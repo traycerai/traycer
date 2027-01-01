@@ -45,7 +45,7 @@ interface ElementStamperSurface {
 }
 
 /** One document in a board's frame. A bridge can serve several in turn. */
-interface LivePage {
+export interface LivePage {
   readonly bridge: SandboxBridgeHost;
   readonly generation: number | null;
 }
@@ -65,7 +65,6 @@ export function isLive(page: LivePage, frame: CanvasSelectionFrame): boolean {
   );
 }
 
-/** How long a changed file may take to show as a new page. */
 const RELOAD_WAIT_MS = 15_000;
 
 /** Resolves once another page is shown for the board, or none came in time. */
@@ -91,7 +90,6 @@ function pageReplaced(
   });
 }
 
-/** Keeps what is selected on the board selected as an edit moves its place. */
 export function moveSelection(
   { artifactId, boardPath }: BoardFile,
   sha256: string,
@@ -103,7 +101,50 @@ export function moveSelection(
   if (moved !== null) replace(selection, moved);
 }
 
-/** The change that puts an id on an element of one revision of its file. */
+/**
+ * Makes the live page, which has the element's id by now, the file that has it
+ * too, in one step. `onLost` hears that the page is not that file after all.
+ */
+export function adoptId(
+  revisions: LiveBoardRevisions,
+  adopted: {
+    readonly before: CanvasSelection;
+    readonly page: LivePage;
+    readonly after: {
+      readonly sha256: string;
+      readonly text: string;
+      readonly parsed: HtmlSource | null;
+      readonly authority: number | null;
+    };
+    readonly splice: { readonly at: number; readonly length: number };
+    readonly onLost: () => void;
+  },
+): void {
+  const { registry } = revisions;
+  const { before, page, after, splice, onLost } = adopted;
+  const { boardPath, servedSha256 } = before;
+  const { sha256, text, parsed, authority } = after;
+  recordInsertedId(before, servedSha256, {
+    shifts: [splice],
+    sha256After: sha256,
+    textAfter: text,
+    authority,
+  });
+  const frame = registry.get(boardPath);
+  if (frame.sha256 !== servedSha256 || !isLive(page, frame)) return;
+  // The page takes messages in order, so whatever is asked of it from here on
+  // finds the moved markers. A page that lost the move is not the file.
+  void page.bridge
+    .shiftMarkers({ at: splice.at, delta: splice.length })
+    .catch(() => false)
+    .then((shifted) => {
+      if (!shifted) onLost();
+    });
+  if (parsed !== null) registry.keepParsedText(boardPath, parsed);
+  revisions.adopt(boardPath, { sha256, text, authority });
+  moveSelection(before, sha256);
+}
+
 interface TriedInsertion {
   readonly servedSha256: string;
   readonly result: EditResult;
@@ -168,37 +209,6 @@ function stampOf(
       void page.bridge.unstampTid({ tid: elementId }).catch(() => false);
     useCanvasSelectionStore.getState().dropTid(elementId);
   };
-  /** Makes the live page the file that has the id, in one step. */
-  const adopt = (
-    before: CanvasSelection,
-    after: { readonly sha256: string; readonly source: HtmlSource },
-    splice: { readonly at: number; readonly length: number },
-  ): void => {
-    insertedOn = before.servedSha256;
-    recordInsertedId(before, before.servedSha256, {
-      shifts: [splice],
-      sha256After: after.sha256,
-      textAfter: after.source.text,
-      authority,
-    });
-    const frame = registry.get(boardPath);
-    if (frame.sha256 !== before.servedSha256 || !isLive(page, frame)) return;
-    // The page takes messages in order, so whatever is asked of it from here
-    // on finds the moved markers. A page that lost the move is not the file.
-    void page.bridge
-      .shiftMarkers({ at: splice.at, delta: splice.length })
-      .catch(() => false)
-      .then((shifted) => {
-        if (!shifted) disown();
-      });
-    registry.keepParsedText(boardPath, after.source);
-    revisions.adopt(boardPath, {
-      sha256: after.sha256,
-      text: after.source.text,
-      authority,
-    });
-    moveSelection(before, after.sha256);
-  };
   const insertion = async (): Promise<StampInsertion | StampFailure> => {
     const before = target();
     if (before === null || before.element.marker === null)
@@ -239,14 +249,22 @@ function stampOf(
     const sha256After = await boardTextSha256(inserted.text);
     if (target()?.servedSha256 !== servedSha256) return "page-changed";
     const [splice] = inserted.splices;
-    adopt(
+    insertedOn = servedSha256;
+    adoptId(revisions, {
       before,
-      { sha256: sha256After, source: inserted.after },
-      {
+      page,
+      after: {
+        sha256: sha256After,
+        text: inserted.after.text,
+        parsed: inserted.after,
+        authority,
+      },
+      splice: {
         at: splice.start,
         length: splice.replacement.length - (splice.end - splice.start),
       },
-    );
+      onLost: disown,
+    });
     return {
       insert: { boardPath, servedSha256, startTagOffset, tagName },
       sha256After,
@@ -259,7 +277,6 @@ export function createElementStamper(
   surface: ElementStamperSurface,
 ): ElementStamper {
   const { registry, queryClient } = surface;
-  /** The ids put on the elements of each bridge's page. */
   const stampedTids = new WeakMap<
     SandboxBridgeHost,
     { readonly page: LivePage; readonly tids: Set<string> }

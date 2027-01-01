@@ -334,13 +334,9 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
     letterSpacing: 0,
     lineHeight: 1,
     theme,
-    // The host never answers OSC 10/11 background queries (the terminal is
-    // viewed from multiple clients whose themes can disagree, so there is no
-    // single true answer), which means a TUI probing for light/dark can guess
-    // wrong and paint its opposite-mode palette - e.g. bright-white text on
-    // ANSI black in a light terminal. Have xterm nudge any foreground toward
-    // WCAG AA against its cell background so a wrong guess degrades to a
-    // mismatched-but-readable theme instead of invisible text.
+    // The host answers OSC 10/11 with one theme, and a viewer's can differ.
+    // Aim for WCAG AA contrast against the cell background when a TUI
+    // guesses the wrong palette.
     minimumContrastRatio: 4.5,
     // Programs emit arbitrary/binary bytes; xterm's VT parser logs (and
     // recovers from) every malformed sequence. Under a high-rate binary stream

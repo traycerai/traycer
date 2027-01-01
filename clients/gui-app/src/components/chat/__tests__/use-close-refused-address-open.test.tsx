@@ -744,11 +744,7 @@ describe("the tiles a refusal retires, by the tag they carry", () => {
 });
 
 describe("a refusal of an address opened in more than one place", () => {
-  /**
-   * Chat tiles at `ADDRESS`: the foreground one in `tab-x`'s first pane, a
-   * background tab of a second pane of that tab, and one in another header tab
-   * of the task. Returns the foreground pane's tab ids for the close.
-   */
+  // ADDRESS spans both panes of tab-x and another header tab.
   function openInThreePlaces(): void {
     openChatTile("tab-x", "inst-foreground");
     const store = useEpicCanvasStore.getState();
@@ -1132,7 +1128,8 @@ describe("what a refused open leaves to restore", () => {
     return { routed, navigated: navigate.mock.calls.length > 0 };
   }
 
-  /** `tab-x` holds a bystander, the chat's foreground tile and, in a second pane, a background tile; a second tab holds one more; one older instance was closed before the entry was filed. */
+  // After closing an older instance, file the entry with a bystander in
+  // tab-x and open the chat in its foreground and background panes.
   function openRefusedAddress(entry: EntryState): {
     readonly foreground: string;
     readonly background: string;

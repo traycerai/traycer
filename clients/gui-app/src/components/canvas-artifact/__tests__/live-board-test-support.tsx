@@ -510,10 +510,10 @@ export interface LiveBoards {
     text: string,
     on: { readonly noteId: string; readonly quote: string } | null,
   ) => Promise<void>;
-  /** Closes this tile. */
   readonly close: () => void;
   /** Opens the closed tile again; its pages load until `serve`. */
   readonly reopen: () => Promise<void>;
+  readonly reportStatus: CanvasFrameEvents["onStatus"];
   /** The page of a board reopened in this tile arrives. */
   readonly serve: (path: string) => Promise<void>;
   /** Where the board's play has taken its page; null once play stops. */
@@ -931,6 +931,8 @@ async function openSurfaces(
         await settle();
         setCommenting(tile, true);
       },
+      reportStatus: (path, status) =>
+        act(() => eventsOf(tile).onStatus(path, status)),
       serve: (path) => serve(tile, path),
       play: async (path, hash) => {
         if (hash === null) navigations.delete(path);

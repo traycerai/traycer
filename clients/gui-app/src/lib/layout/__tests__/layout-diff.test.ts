@@ -25,13 +25,9 @@ import {
 } from "@/stores/layout/layout-store";
 
 /**
- * The page's safety net (L-20).
- *
- * The full-width host has no session, so it has no Undo, no Discard and no
- * Cmd+Z, and applying a preset clears the delta by construction. These
- * are the predicates a changed dot and a per-row revert read for the three
- * arrangement fields nothing measured - `hiddenProviders`, `providerLimits`
- * and `mobileFooter` - and the floor underneath all of them.
+ * Without a session the full-width page has no Undo, Discard or Cmd+Z. Presets
+ * clear the delta, so changed dots and row reverts depend on these predicates
+ * for hiddenProviders, providerLimits and mobileFooter.
  */
 
 const PROVIDER: RateLimitProviderId = DEFAULT_ARRANGEMENT.usageProviders[0];
@@ -68,12 +64,9 @@ describe("one provider's own state", () => {
   });
 
   it("never reaches the store at all, so it is not a stored difference either", () => {
-    // The writer deletes the key on the way back to Automatic; a map
-    // rehydrated from an older write can still carry one, but every write
-    // path normalizes it away (`withoutAutomaticLimits`), so a snapshot that
-    // actually went through the store never holds an Automatic entry to
-    // measure - not visibly (R1-03), and not as a stored-record difference
-    // either.
+    // Older maps may contain Automatic. Store writes normalize it away with
+    // withoutAutomaticLimits, so it counts as neither a visible nor a stored
+    // difference.
     useLayoutStore.getState().setArrangement({
       ...DEFAULT_ARRANGEMENT,
       providerLimits: { [PROVIDER]: AUTOMATIC_LIMIT_SELECTION },
@@ -274,7 +267,7 @@ describe("the pinned breakdown's field order (C2)", () => {
 describe("the buttons by the task title", () => {
   const chosen = snapshotWith({
     ...DEFAULT_ARRANGEMENT,
-    taskTitleActions: ["workerOffice"],
+    taskTitleActions: ["dashboard"],
   });
 
   it("is a change while any button is chosen, and none while a list holds nothing", () => {
@@ -282,11 +275,10 @@ describe("the buttons by the task title", () => {
       {
         kind: "field",
         field: "taskTitleActions",
-        current: ["workerOffice"],
+        current: ["dashboard"],
         baseline: [],
       },
     ]);
-    // A list emptied by hand is not the shipped array, and says the same.
     const emptied = snapshotWith({
       ...DEFAULT_ARRANGEMENT,
       taskTitleActions: [],
@@ -307,7 +299,7 @@ describe("the buttons by the task title", () => {
         kind: "changes",
         changes: sessionLayoutChanges(chosen, current).arrangement,
       }).arrangement.taskTitleActions,
-    ).toEqual(["workerOffice"]);
+    ).toEqual(["dashboard"]);
 
     expect(resetLayout(chosen).arrangement.taskTitleActions).toEqual([]);
   });
@@ -328,8 +320,6 @@ describe("Reset layout (L-20)", () => {
         providerLimits: { [PROVIDER]: { limitKeys: ["5h"] } },
         dock: [...DEFAULT_ARRANGEMENT.dock].reverse(),
         usageProviders: [...DEFAULT_ARRANGEMENT.usageProviders].reverse(),
-        // "Reset layout" restores the tab strip placement and the
-        // sidebar side too.
         tabStripPlacement: "right",
         sidebarSide: "left",
         wideReadingWidthPx: 1600,

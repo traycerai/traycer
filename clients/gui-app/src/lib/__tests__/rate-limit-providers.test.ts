@@ -83,8 +83,6 @@ describe("isRateLimitCapableProvider", () => {
   it("accepts rate-limit-capable providers and rejects others", () => {
     expect(isRateLimitCapableProvider("codex")).toBe(true);
     expect(isRateLimitCapableProvider("kilocode")).toBe(true);
-    // Cursor became rate-limit-capable once its dashboard usage arm landed; it
-    // used to be this test's negative example.
     expect(isRateLimitCapableProvider("cursor")).toBe(true);
     expect(isRateLimitCapableProvider("antigravity")).toBe(true);
     expect(isRateLimitCapableProvider("kimi")).toBe(true);
@@ -225,9 +223,8 @@ describe("resolveRateLimitFetchEligibility", () => {
       state({ providerId: "codex", profiles: [disabled] }),
     );
 
-    // Preserved auth keeps the provider-level managed lane visible, but the
-    // per-profile classifier must keep disabled rows out of every automatic
-    // usage lane.
+    // Retained auth keeps the managed lane visible. Skip disabled rows
+    // when fetching usage automatically.
     expect(eligibility.managedProfiles).toBe(true);
     expect(isRateLimitProfileFetchEligible(eligibility, disabled)).toBe(false);
   });

@@ -32,7 +32,7 @@ import {
   draftMirrorSignalWhile,
   draftMirrorWriteIsCurrent,
 } from "@/lib/drafts/draft-mirror-write-lifetime";
-import { usePoolDraftClient } from "@/hooks/drafts/use-pool-draft-client";
+import { usePoolViewerClient } from "@/hooks/host/use-pool-viewer-client";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { isWebApp } from "@/lib/mobile-app";
@@ -288,7 +288,7 @@ function ConnectedCloudDraftCopies(props: {
   readonly onListed: () => void;
   readonly onUnserved: () => void;
 }): null {
-  const { client, viewer } = usePoolDraftClient();
+  const { client, viewer } = usePoolViewerClient();
   const { refetch } = usePoolDraftList({ client, viewer }, "ingest");
   const poolId = client === null ? null : POOL_HOST_ID;
   const directory = useCloudDraftsDirectory(client, poolId, poolId);

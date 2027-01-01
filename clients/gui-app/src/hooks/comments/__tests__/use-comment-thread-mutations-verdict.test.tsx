@@ -94,10 +94,6 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
-function signIn(): void {
-  signInAs("user-1");
-}
-
 function signInAs(userId: string): void {
   useAuthStore
     .getState()
@@ -185,7 +181,7 @@ function queryWithThread(
 
 describe("comment writes re-read the cloud verdict at dispatch", () => {
   it("refuses a cloud-backed room's write after a demotion, before the wire", async () => {
-    signIn();
+    signInAs("user-1");
     epicHandle.store.setState({ durabilityStatus: "cloud" });
     const { result } = renderHook(
       () => useDeleteCommentThreadForClient(client),
@@ -255,7 +251,7 @@ describe("comment writes re-read the cloud verdict at dispatch", () => {
   });
 
   it("lets a cloud-backed room's write through under a verdict (non-vacuity)", async () => {
-    signIn();
+    signInAs("user-1");
     epicHandle.store.setState({ durabilityStatus: "cloud" });
     const { result } = renderHook(
       () => useDeleteCommentThreadForClient(client),
@@ -298,7 +294,7 @@ describe("the comment-thread read re-reads the cloud verdict at dispatch", () =>
   }
 
   it("refuses a cloud-backed room's read after a demotion, before the wire", async () => {
-    signIn();
+    signInAs("user-1");
     epicHandle.store.setState({ durabilityStatus: "cloud" });
     demoteToUnverified();
     const { result } = renderThreadsQuery();
@@ -347,7 +343,7 @@ describe("the comment-thread read re-reads the cloud verdict at dispatch", () =>
   });
 
   it("lets a cloud-backed room's read through under a verdict (non-vacuity)", async () => {
-    signIn();
+    signInAs("user-1");
     epicHandle.store.setState({ durabilityStatus: "cloud" });
     const { result } = renderThreadsQuery();
 

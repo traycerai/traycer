@@ -18,35 +18,15 @@ import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
 /**
- * Dead-tile banners surface the per-tile host binding (CLAUDE.md):
- *
- * - **Terminal banners** replace the tile body. PTYs are
- *   host-pinned state - a terminal whose host is unreachable is
- *   permanently closed. The Close action drops the canvas tab.
- * - **Chat banners** sit above the chat history. The history can still
- *   render from cache. Owners can move an offline chat to another host.
- * - **Workspace-file/git-diff banners** replace the tile body. Their
- *   content is read over the bound host's stream/RPC clients; the
- *   renderer addresses only the active host's client, so a tab bound
- *   to a different (or offline) host cannot fetch content. Unlike a
- *   terminal it is not permanently dead - switching the active host
- *   back makes it readable again - so the banner is informational, with
- *   no Close action (the tab strip already offers close).
+ * Terminal banners replace the body. Chat banners leave cached history
+ * visible. File and diff previews wait for their bound host, so the tab
+ * strip provides the close action.
  */
 
 /**
- * Which entity owns the dead tile. The two have opposite durability semantics
- * and this banner is shared by both, so the copy has to vary by owner:
- *
- *   - `terminal` — a raw PTY. It really is gone; nothing returns when the Host
- *     does.
- *   - `agent` — an Agent using the Terminal interface. The Agent and its
- *     transcript are durable and come back with the Host. Only the tab goes
- *     away when it is closed.
- *
- * Telling an Agent's owner the session is "permanently closed" would say the
- * opposite of the Edge-state contract, so this is a prop rather than one
- * shared string.
+ * A raw PTY lost with an unreachable host is gone, but a listed offline
+ * computer can reconnect. An agent and its transcript survive closing the
+ * tab, so vary the message by owner.
  */
 export type DeadTileOwnerKind = "terminal" | "agent";
 
@@ -148,11 +128,7 @@ function agentReportCopy(reason: DeadTileReason): {
 export interface TerminalDeadTileBannerProps {
   readonly hostLabel: string;
   readonly ownerKind: DeadTileOwnerKind;
-  /**
-   * Which end state this is. REQUIRED rather than defaulted: the two read
-   * differently to a person and name different remedies, and a default would
-   * silently pick one for a call site that had not thought about it.
-   */
+  /** Require a reason so a default cannot silently pick the wrong remedy. */
   readonly reason: DeadTileReason;
   /** Who destroyed the sandbox and when, for `sandbox-destroyed`; else `null`. */
   readonly destroyedLine: string | null;
@@ -468,32 +444,13 @@ export function ChatCatchingUpBanner(
 }
 
 /**
- * Five distinct causes land on this ONE banner, and no two of them are the
- * same sentence (chat-sync-v2):
+ * An offline host may return. CHAT_NOT_VISIBLE means a reachable host
+ * answered without the history. On the serving host, naming the machine
+ * can imply a connection failure when it is the history that's missing.
  *
- * - `host-offline` - the bound host is genuinely unreachable. The owner can
- *   move the chat using the saved messages.
- * - `chat-not-visible` - a reachable host that is NOT this device answered,
- *   and answered that it has nothing for this chat (`chat.subscribe`
- *   terminated `CHAT_NOT_VISIBLE`). "is offline" would be false here.
- * - `chat-not-on-this-host` - the same answer, from the host this device is
- *   connected to (a leased-identity twin, a store this identity never
- *   adopted). Naming that host as a place the history "isn't available"
- *   reads as "your own machine is unreachable" - the lie that sent two live
- *   debugging sessions after a healthy host on 2026-08-11. The host
- *   ANSWERED; the chat is what is missing. The clone it offers also lands on
- *   this same machine, so the "stays bound to <label>" disclosure the other
- *   two carry has nothing left to disclose.
- * - `chat-no-longer-shared` - the record plane RETRACTED this chat from this
- *   viewer (`remove` with reason `revoked`: unshared, flipped back to private,
- *   or epic-membership loss). The one member of this taxonomy that is not about
- *   a host at all - the chat exists, its host is fine, and it is the VIEWER's
- *   entitlement that changed. It is also the only one with nothing to offer:
- *   moving or copying needs read access
- *   to a transcript this viewer no longer has.
- * - `host-gone` - the bound host will not come back, and the viewer may move
- *   the chat: its owner, or any admitted member for a team's chat, so the
- *   sentence is the same for both.
+ * A revoked share removes read access, so moving and copying are unavailable.
+ * Owners can move offline chats using saved messages. When a host is gone,
+ * the owner or, for a team chat, an admitted team member may move it.
  */
 export type ChatDeadTileBannerReason =
   | "host-offline"
@@ -679,39 +636,18 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
 };
 
 /**
- * Whether a reachable host ANSWERED for this reason.
- *
- * Both are selected only after a host replied (`tab-group-view` picks them off
- * a live response), so nothing downstream may describe them as a connectivity
- * failure - that would invert the evidence of a host that just spoke.
- *
- * Shared by the owner-specific sentences and their report metadata deliberately:
- * they were split before, and the report went on claiming a disconnected host
- * under a sentence that said the opposite.
- * One predicate means the two cannot disagree again.
+ * Keep reports and banner text consistent. A reply proving missing history
+ * rules out a connectivity failure as the explanation.
  */
 function hostAnsweredForReason(reason: ChatDeadTileBannerReason): boolean {
   return reason === "chat-not-visible" || reason === "chat-not-on-this-host";
 }
 
 /**
- * The sentence for a collaborator's chat, composed from three independently
- * true clauses rather than one blanket claim (the first
- * cut collapsed presentation state and failure reason into a sentence that
- * could describe content not on screen, or contradict a host that answered).
- *
- * - The FACT varies by reason: the host-unreachable reasons say the owner's
- *   machine "isn't connected here" - deliberately not "is offline", which is
- *   unknowable from this account (see `ownedByViewer`) - while the two
- *   answered-host reasons (`chat-not-visible` / `chat-not-on-this-host`) keep
- *   their missing-history fact, because "isn't connected" would invert the
- *   evidence of a host that just spoke. Both name the collaborator
- *   (`ownerName`), never their host: the label for a foreign machine is a
- *   raw id.
- * - The COPY clause appears only when the mounting surface actually shows one
- *   (`showsPublishedCopy`).
- * - The CLONE clause matches the sharing panel's promise ("Collaborators can
- *   view and clone your agent chats") and names the host the clone lands on.
+ * Name the collaborator because a foreign host label can be a raw ID and
+ * this account cannot tell whether that machine is offline. Preserve an
+ * explicit missing-history reply. Mention a published copy only if visible
+ * and name the clone destination when known.
  */
 function foreignOwnerMessage(input: {
   readonly reason: ChatDeadTileBannerReason;

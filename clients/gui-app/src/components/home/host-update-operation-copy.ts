@@ -136,13 +136,7 @@ function versionSuffix(target: string | null): string {
 /**
  * One phase's sentence, keyed by kind.
  *
- * A TABLE rather than a switch, and the switch is what it replaced. A
- * `Record<FleetUpdateViewKind, …>` keeps exactly the exhaustiveness the switch
- * gave — a new kind is a missing key and a type error — while costing no
- * cyclomatic budget. The switch had spent all of it: oxlint caps a function at
- * 16 and a switch spends one per arm, so the sixteenth view kind put this
- * function over on its own. Same construct the two badge tables and the two
- * gate tables now use, and the same one `STATUS_WORD` has always used.
+ * Record checks exhaustiveness without spending the switch complexity budget.
  *
  * Each arm still takes the kind as data rather than reading `view.kind`, which
  * is what lets the retained-phase sentence reuse this table instead of growing
@@ -184,38 +178,11 @@ const PHASE_SENTENCE: Record<
   // the leftover is bookkeeping. Leading with the bookkeeping would read as a
   // qualification on the success.
   //
-  // A STATE, not an action. This was "Finalizing the update record." —
-  // present-continuous, and wrong, because nothing is in progress: the record is
-  // concluded by the next update RUN, so no work is happening on this host and
-  // the card has no expiry of its own. (`complete` retires when the record goes
-  // terminal and the host moves to `idle`; this kind is DEFINED by a record that
-  // has not concluded.) A card with no Retry, no Diagnostics, no poll and no
-  // affordance could therefore carry a claim of ongoing work indefinitely — the
-  // one sentence on it that gets falser the longer it is shown.
-  //
-  // The closing clause is what makes the fact bearable: naming the record is
-  // right (it is why `traycer host update` just exited non-zero, and a bare
-  // "Updated" would leave that contradiction unexplained), but "still open"
-  // alone is jargon on a surface offering nothing to do about it. Saying what
-  // closes it says nothing is owed of the reader.
-  //
-  // Deliberately true in both worlds: today nothing on this host ever concludes
-  // the record, and once the host reconciler closes that gap the state becomes
-  // transient. This sentence survives that change; a present-continuous one
-  // would only have become correct by accident.
-  //
-  // `to` collapses to "" for a null target, so this can never read "Updated to
-  // v." — but that is a property of the FUNCTION, not a host state on this
-  // route. No such host exists here: `targetVersion` is `z.string().min(1)` on
-  // the wire (`protocol/host/status/contracts.ts`), `attemptOperationView`
-  // copies it unmodified, and it is the only producer of this kind. The null
-  // branch is reachable for other kinds, from the record and coarse legs.
-  //
-  // Stated that way because the earlier wording here claimed "a host that named
-  // no version reads …", asserting a reachability that does not hold — the AA3
-  // class, and with the same downstream cost: it is the sentence a reviewer
-  // would cite to justify writing the null pin as a host scenario, which is
-  // exactly what happened.
+  // The update landed. The record explains a nonzero CLI exit, but no
+  // work is running and the card has no expiry. Explain that the next
+  // update reconciles the record without asking the reader to act.
+  // attemptOperationView supplies a required target version for this kind.
+  // The empty suffix for a null target serves other kinds.
   "finalizing-record": ({ to }) =>
     `Updated${to}. The update record is still open; the next update reconciles it.`,
   // "Installed", not "Updated": the bytes are placed at the target and the host
@@ -335,23 +302,12 @@ export function describeLastSeenUpdateClause(
  * it legible. A zero or unknown session count still allows other work to
  * hold the update.
  */
-function waitingForWorkSentence(
+export function waitingForWorkSentence(
   blockingSessionCount: number | null,
   cliFloorBlocked: boolean,
 ): string {
-  // The FLOOR outranks the count, because on a floor-blocked host the count is
-  // not merely uninformative — it is false. Observed on real hardware: an
-  // rc-era CLI in the slot, a host sitting `Online · Idle`, and the card
-  // reading "Update waits for 0 sessions to finish" while the host's
-  // reconciler refused the resume every tick. Nothing was finishing because
-  // nothing was running; what the park was waiting for was a CLI that could
-  // carry the release at all.
-  //
-  // It points at the affordance rather than restating the fix: the remedy row
-  // is on screen with its own sentence and its own `Show installation help`,
-  // and two full remedies for one blocker is the layered narration this page
-  // keeps deleting — hence the same shape as `Update status unavailable — see
-  // Diagnostics` above.
+  // A CLI version block makes the session count misleading, even at zero.
+  // Point to the existing installation help instead of repeating its remedy.
   //
   // That the row is the ONLY way forward is the CALLER's finding, not a fact
   // about the floor. It holds for a record-derived staged wait, whose Force
@@ -417,10 +373,7 @@ export function operationProgressPercent(view: FleetUpdateView): number | null {
 /**
  * Whether to draw the progress BAR — as distinct from the numbers beside it.
  *
- * Shared by both surfaces rather than re-derived at each, because they had the
- * same expression written out twice and this adds a third condition to it.
- *
- * That third condition: a RETAINED phase never gets a bar. Text under "Last
+ * Both surfaces hide the bar for retained phases. Text under "Last
  * seen: Downloading update to v2" is a claim about the past and reads as one;
  * an indeterminate bar is an animation, and motion is a claim about the
  * present that no amount of qualifying copy beside it can withdraw. A frozen
@@ -429,14 +382,9 @@ export function operationProgressPercent(view: FleetUpdateView): number | null {
  * attempts. The measured numbers still render, because a static "80 MB of
  * 200 MB" under an explicitly past-tense sentence claims nothing.
  *
- * A `restarting` kind projected from the DURABLE RECORD (D13 — an active
- * record whose holder a probe found alive, within the proof's five-second
- * life) draws the bar for the same reason the wire's `restarting` does, and
- * that is consistent rather than an exception: it is not a retained phase.
- * `kind` is the live phase and `qualified` is false, because a live holder is
- * an observation, not a memory. The instant the proof lapses the projection
- * returns to `unknown` + `lastKnownKind`, and the bar goes with it — through
- * the rule above, with no arm of its own here.
+ * A durable record can show a live restart during the five-second holder
+ * proof. Once that proof lapses, a retained phase is unknown and loses
+ * its bar.
  */
 export function showsProgressBar(view: FleetUpdateView): boolean {
   if (view.progress.kind === "none") return false;
@@ -455,16 +403,8 @@ export function showsProgressBar(view: FleetUpdateView): boolean {
  * INDEPENDENT of {@link operationProgressPercent}, which is the whole point.
  * The contract asks for "real percentage/bytes when known" and the wire makes
  * the three fields separately nullable, so a host streaming an unsized body
- * reports bytes with no percentage at all. Gating the counters on the
- * percentage — which both surfaces effectively did by rendering neither —
- * discarded a complete `80 MB of 200 MB` and left an anonymous moving bar.
- *
- * Formatting goes through `formatHostTransfer`, the app's ONE byte vocabulary.
- * This deliberately does not roll its own: the file that owns that helper
- * records what happened when Settings and the boot surface each had their own
- * (the two disagreed on wording AND on units, MB against MiB, for the same
- * download), and a third copy here would be the same mistake with a longer
- * comment.
+ * reports bytes with no percentage. Share formatHostTransfer so Settings
+ * and startup use the same units and wording.
  */
 export function operationProgressBytes(view: FleetUpdateView): string | null {
   const progress = view.progress;

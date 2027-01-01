@@ -21,10 +21,8 @@ const originalToken = process.env[STAGING_RELEASE_TOKEN_ENV];
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  // The release listing is memoized per (repo, tag) for the life of the
-  // PROCESS, which is one CLI command in production and the whole file here.
-  // Without this every case after the first would silently reuse the first
-  // one's listing and assert call counts that no longer describe it.
+  // The per-repo/tag cache spans one CLI command but all cases here.
+  // Clear it so each test measures its own listing calls.
   clearGitHubReleaseListingCache();
   if (originalToken === undefined) {
     Reflect.deleteProperty(process.env, STAGING_RELEASE_TOKEN_ENV);
@@ -148,11 +146,8 @@ describe("GitHub release asset URL resolution", () => {
   });
 
   it("keeps a 404 listing a 404 when the repository IS visible", async () => {
-    // The realistic 404: the tag simply is not published yet (a rolling
-    // discovery tag before its first release, or a manifest naming a deleted
-    // one). The token is fine, so the caller must see the 404 it would have
-    // seen before - telling this user to re-authenticate would be a lie, and
-    // downstream it would discard a resumable partial download.
+    // When the repository is visible, keep a missing tag's 404 so the
+    // caller does not ask for new credentials unnecessarily.
     process.env[STAGING_RELEASE_TOKEN_ENV] = "asset-token";
     const resolver = new GitHubReleaseCredentialResolver();
     const urls: string[] = [];
@@ -181,8 +176,6 @@ describe("GitHub release asset URL resolution", () => {
   it("turns a 404 listing into an auth failure when the repository is invisible", async () => {
     // GitHub masks a private repository the token cannot see behind the same
     // 404 a missing tag returns, so only the repository probe separates them.
-    // Without this the user is told the registry is unavailable and never sees
-    // the remedy that would actually work.
     process.env[STAGING_RELEASE_TOKEN_ENV] = "asset-token";
     const resolver = new GitHubReleaseCredentialResolver();
     vi.stubGlobal(
@@ -195,9 +188,7 @@ describe("GitHub release asset URL resolution", () => {
   });
 
   it("lists the release ONCE across repeated asset fetches", async () => {
-    // A resumed archive download retries up to `MAX_DOWNLOAD_ATTEMPTS` times.
-    // Re-listing per attempt is what turned a slow download into hundreds of
-    // api.github.com calls and, eventually, a rate-limit 403.
+    // Re-listing on each resumed download attempt risks a rate-limit 403.
     process.env[STAGING_RELEASE_TOKEN_ENV] = "asset-token";
     const resolver = new GitHubReleaseCredentialResolver();
     const listingCalls: string[] = [];
@@ -225,7 +216,6 @@ describe("GitHub release asset URL resolution", () => {
       expect(response.status).toBe(200);
     }
     expect(listingCalls).toHaveLength(1);
-    // Three asset fetches, one listing.
     expect(fetch).toHaveBeenCalledTimes(4);
   });
 
@@ -291,12 +281,8 @@ describe("GitHub release asset URL resolution", () => {
 });
 
 describe("a failing probe-body cancellation cannot rewrite the verdict", () => {
-  // The probe reaches its answer from `status` alone and then releases the
-  // socket. That release sat one line ABOVE the verdict, un-guarded, so a
-  // rejecting `cancel()` replaced whatever the probe had just decided. It
-  // rejects precisely when the connection has already errored - the same
-  // condition that makes a probe worth doing - so this is the reachable case,
-  // not a contrived one.
+  // Status decides the verdict. Cancelling the body to free the socket
+  // can reject when the connection has already errored.
   function bodyThatFailsToCancel(): ReadableStream<Uint8Array> {
     return new ReadableStream<Uint8Array>({
       start(controller) {
@@ -339,7 +325,6 @@ describe("a failing probe-body cancellation cannot rewrite the verdict", () => {
         {},
       );
 
-      // The 404 the caller asked about, not the cleanup's exception.
       expect(response.status).toBe(404);
       expect(discard).not.toHaveBeenCalled();
     },
@@ -351,10 +336,8 @@ describe("a failing probe-body cancellation cannot rewrite the verdict", () => {
     const discard = vi.spyOn(resolver, "discardLease");
     stubListing404ThenProbe(404);
 
-    // The severe arm: a rejecting cancel used to skip BOTH the discard and the
-    // throw, so a credential that can no longer see the repository stayed
-    // cached for the process lifetime and the CLI reported a generic registry
-    // failure instead of asking the user to re-authenticate.
+    // Even if cancellation fails, discard the unusable cached credential
+    // and tell the caller to authenticate again.
     await expect(
       fetchGitHubReleaseAssetWithAuth(resolver, testPolicy, releaseUrl, {}),
     ).rejects.toBeInstanceOf(AuthenticationRequiredError);

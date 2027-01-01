@@ -16,6 +16,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import { resolveSettingsTabIntent } from "@/lib/commands/actions/open-system-tab";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { LocalHostRestartFlow } from "@/components/host/local-host-restart-flow";
+import { waitingForWorkSentence } from "@/components/home/host-update-operation-copy";
 import { olderHostBusy } from "@/lib/host/older-host-work";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
@@ -40,25 +41,12 @@ interface TrayBusyState {
 }
 
 /**
- * NP-6: listens for host-scoped tray commands forwarded from the
- * Electron main process and dispatches them against the renderer:
- *   - openSettingsHost → navigate to /settings/host.
- *   - restartHost      → hand off to `LocalHostRestartFlow`: confirm, then
- *                          attempt the claim-gated cooperative restart, and
- *                          only offer the forced bridge respawn when the
- *                          host refuses (busy) or cannot answer.
- *   - openLogs           → navigate to /settings/host (logs surface lives
- *                          inside the host panel) and open the legacy logs
- *                          dialog as a redundant entry point.
- *   - installUpdate      → confirm with the user (preview the version that
- *                          will be installed), then submit `applyStaged` (a
- *                          ready update) or `activateInstalled` (activation
- *                          debt only) - whichever the canonical two-lane
- *                          status is currently offering (update-over-debt
- *                          priority) - with toast feedback. A busy outcome
- *                          opens the shared Force/Defer dialog; any other
- *                          non-`"ok"` outcome (incl. exhausted lock-retry) is
- *                          this surface's own deferred-lock notification.
+ * The renderer handles host tray commands forwarded by Electron main. Keep the
+ * logs dialog available alongside Settings. Confirm restarts and try the
+ * cooperative claim when available. A forced respawn requires an explicit
+ * choice. Preview the version before an update, which restarts the host. Prefer
+ * a ready update over activation debt, matching what the banner and menu offer.
+ * Delegate busy update results to HostUpdateBusyDialog.
  *
  * Shells without a tray expose `hostTray: null` and this listener
  * is a no-op.
@@ -254,8 +242,8 @@ export function HostTrayCommandListener() {
         title="Install host update?"
         description={
           pendingInstallVersion === null
-            ? "Installing will restart the host, ending any running terminal sessions and cancelling in-flight requests."
-            : `Installing host v${pendingInstallVersion} will restart the host, ending any running terminal sessions and cancelling in-flight requests.`
+            ? ""
+            : `v${pendingInstallVersion} — ${waitingForWorkSentence(null, false)}`
         }
         cascadeSummary={null}
         actionLabel="Install update"

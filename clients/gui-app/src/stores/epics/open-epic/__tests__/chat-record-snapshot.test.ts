@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  chatRecordSummaryStreamV115Schema,
+  chatRecordSummaryStreamV116Schema,
+} from "@traycer/protocol/host/epic/chat-records";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatRecordSnapshotWrite } from "../store";
 import {
@@ -141,6 +145,74 @@ describe("applyChatRecordSnapshot", () => {
     for (const store of opened.splice(0)) store.dispose();
     useAuthStore.getState().setSignedOut();
   });
+
+  it("keeps eviction evidence from an equal-revision stream frame over a pending snapshot", () => {
+    const opened = openStore();
+    const state = opened.store.getState();
+    const record = row("worker", {});
+    state.applyChatRecordSnapshot(snapshotOf([record], {}));
+    const refsIssuedAtSeq = opened.store.getState().chatRecordRefs.seq;
+    const delta = {
+      kind: "upsert",
+      epicId: "epic-snapshot",
+      record: chatRecordSummaryStreamV116Schema.parse({
+        ...record,
+        ownerEpoch: 0,
+        parentKind: "none",
+        evicted: true,
+      }),
+    } as const;
+
+    state.applyChatRecordDeltas([delta]);
+    state.applyChatRecordRefDeltas([delta], VIEWER);
+    expect(held(opened).evicted).toEqual(["worker"]);
+
+    state.applyChatRecordSnapshot(
+      snapshotOf([record], {
+        refsIssuedAtSeq,
+        answerSequence: 2,
+      }),
+    );
+    expect(held(opened).evicted).toEqual(["worker"]);
+
+    state.applyChatRecordSnapshot(
+      snapshotOf([record], {
+        refsIssuedAtSeq: opened.store.getState().chatRecordRefs.seq,
+        answerSequence: 3,
+      }),
+    );
+    expect(held(opened).evicted).toEqual([]);
+  });
+
+  it.each([false, true])(
+    "takes snapshot eviction %s after a stream frame that predates the field",
+    (evicted) => {
+      const opened = openStore();
+      const state = opened.store.getState();
+      const record = row("worker", { evicted: !evicted });
+      state.applyChatRecordSnapshot(snapshotOf([record], {}));
+      const refsIssuedAtSeq = opened.store.getState().chatRecordRefs.seq;
+      const delta = {
+        kind: "upsert",
+        epicId: "epic-snapshot",
+        record: chatRecordSummaryStreamV115Schema.parse({
+          ...record,
+          ownerEpoch: 0,
+          parentKind: "none",
+        }),
+      } as const;
+
+      state.applyChatRecordDeltas([delta]);
+      state.applyChatRecordRefDeltas([delta], VIEWER);
+      state.applyChatRecordSnapshot(
+        snapshotOf([{ ...record, evicted }], {
+          refsIssuedAtSeq,
+          answerSequence: 2,
+        }),
+      );
+      expect(held(opened).evicted).toEqual(evicted ? ["worker"] : []);
+    },
+  );
 
   it("ends in the state the four actions leave for rows that move starters, evictions and refs", async () => {
     const snapshot = snapshotOf(

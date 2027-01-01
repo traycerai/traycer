@@ -85,7 +85,7 @@ describe("an environment profile's terminal command", () => {
     ]);
 
     expect(shownCommand()).toBe("local-claude");
-    expect(screen.getByRole("button", { name: "Host: Mac mini" })).toBeTruthy();
+    screen.getByRole("button", { name: "Host: Mac mini" });
   });
 
   it("uses the local host's reported platform in the picker, not the viewer's", async () => {
@@ -127,11 +127,9 @@ describe("an environment profile's terminal command", () => {
     ]);
 
     expect(shownCommand()).toBe("studio-claude");
-    expect(
-      screen.getByText(
-        "Run this command on Studio to open Claude Code with this profile.",
-      ),
-    ).toBeTruthy();
+    screen.getByText(
+      "Run this command on Studio to open Claude Code with this profile.",
+    );
   });
 
   it("changes only the shown and copied command when a computer is picked", async () => {
@@ -163,7 +161,7 @@ describe("an environment profile's terminal command", () => {
     );
 
     expect(shownCommand()).toBe("studio-claude");
-    expect(screen.getByRole("button", { name: "Host: Studio" })).toBeTruthy();
+    screen.getByRole("button", { name: "Host: Studio" });
     await user.click(
       screen.getByRole("button", { name: /^(Copy .*|Copied)$/ }),
     );

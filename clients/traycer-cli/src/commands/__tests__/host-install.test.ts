@@ -27,24 +27,14 @@ import {
   vi,
 } from "vitest";
 
-// `host install` (Host Update Layer Redesign Tech Plan, "Lock-scope
-// restructure" + "--no-service-register" + "--if-idle"): stage/verify/
-// extract into an owner-tokened temp OUTSIDE `cli-lock`
-// (`stageHostInstallSource`), then commit (reconcile -> stop -> swap ->
-// start -> re-reconcile, `commitHostInstallSource`) INSIDE the lock. This
-// suite pins the command-layer wiring around that split - lock scope,
-// flag plumbing, and the busy-abort/discard path - by mocking the
-// installer boundary and the service lifecycle, mirroring host-update.
-// test.ts's mock style. The genuine two-process lock-contention coverage
-// lives in host-install-lock.test.ts.
+// Stage and verify outside the CLI lock. Reconcile, stop, swap, start
+// and reconcile again under the lock. Mock the installer and lifecycle
+// here to check flags and busy cleanup. host-install-lock.test.ts covers
+// real contention.
 
-// HOME is redirected to a private temp dir BEFORE anything reads it: the
-// command runs the REAL update-attempt segment, which takes its lock and
-// reads its attempt record under `hostHomeDir()`, and `store/paths` binds
-// `homedir()` at module load. Without this every row took (and read) this
-// machine's REAL `~/.traycer/host` lock. The dir is made inside the
-// `node:os` factory, so it exists before the first module that asks for
-// `homedir()` is evaluated.
+// Create a temporary home before store/paths captures homedir at import.
+// The update attempt takes a real lock and reads its record there, so a
+// late redirect could touch the operator's host files.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -113,11 +103,8 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
 });
 
 vi.mock("../../installer", () => ({
-  // The two swap barriers this command observes: none. Inlined rather than
-  // re-exported from the real module so this bare factory keeps the installer
-  // out of the module graph entirely, which is what it exists for - and so
-  // that the next export production reaches for fails loudly here rather
-  // than arriving as `undefined`.
+  // Inline the empty hooks to isolate this factory from the installer
+  // and surface any new export the command expects.
   NO_INSTALL_PHASE_HOOKS: {
     beforeSwapCommit: async () => {},
     afterSwap: async () => {},
@@ -167,13 +154,9 @@ vi.mock("../../service/install-lifecycle", () => ({
   createBytesOnlyInstallLifecycle: mocks.createBytesOnlyInstallLifecycleMock,
 }));
 
-// `createServiceController`/`serviceLabelFor` must be mocked here too, not
-// just `createServiceInstallLifecycle` - the bytes-only path
-// (`--no-service-register`) now calls them directly, and the REAL
-// `createServiceController()` builds a `createCliLogger` that does real
-// filesystem I/O against the operator's actual `~/.traycer` home. Leaving
-// this unmocked would run real disk writes from this suite. `formatService
-// LifecycleWarning` is kept genuine (pure string formatting, no I/O).
+// The bytes-only path calls the controller and label helpers directly.
+// Mock both to prevent real logger writes to the user's home. Keep the
+// pure warning formatter.
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
   return {
@@ -192,32 +175,22 @@ vi.mock("../../host/busy-check", () => ({
   },
 }));
 
-// `gateStoreFormatFloor` (unmocked) resolves `hostHomeDir` from
-// `os.homedir()` at module load and walks it for real - the same hazard as
-// `createServiceController`/`resolveHostAuth` above, against the operator's
-// actual `~/.traycer/host`. This suite is not the floor's suite (that is
-// `store-format-floor.test.ts`, against an explicit temp `hostHome`) - it
-// pins the SITE's wiring, so the gate itself is mocked and `ungatedStore
-// FormatFloorEvidence` is kept real (a pure function, nothing to fake).
+// Mock the gate to avoid walking the host home. Keep the pure evidence
+// builder. store-format-floor.test.ts covers resolution.
 vi.mock("../../host/store-format-floor", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/store-format-floor")>();
   return {
     ...actual,
-    // NOT pushed into the shared `callOrder` - several existing tests assert
-    // an exact `callOrder` sequence, and this suite's job is the site's
-    // refusal wiring, not this call's position among the others. `.mock.calls`
-    // on the mock itself is enough to prove it ran and with what.
+    // Inspect mock.calls separately. The exact callOrder tests do not
+    // cover gate position.
     gateStoreFormatFloor: (
       ...callArgs: Parameters<typeof mocks.gateStoreFormatFloorMock>
     ) => mocks.gateStoreFormatFloorMock(...callArgs),
   };
 });
 
-// `readInstalledFloorOperands` reads `install.json` via `readHostInstallRecord`
-// - the same real-`~/.traycer` hazard as `gateStoreFormatFloor` above, and
-// this suite pins the site's wiring, not the floor's own resolution of the
-// installed side (that is `store-format-floor.test.ts`).
+// Stub the installed operands to avoid reading the real install.json.
 vi.mock("../../host/installed-store-formats", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/installed-store-formats")>();
@@ -229,10 +202,7 @@ vi.mock("../../host/installed-store-formats", async (importOriginal) => {
   };
 });
 
-// The real `resolveHostAuth` reads `~/.traycer/cli/credentials` (via
-// `createCliLogger` + `readCredentials`) - genuine filesystem I/O against
-// the operator's actual home, same hazard as the `createServiceController`
-// mock above. Must be mocked even for tests that never care about auth.
+// Stub authentication throughout to avoid reading the user's CLI credentials.
 vi.mock("../../internal/host-auth", () => ({
   resolveHostAuth: async (
     ...callArgs: Parameters<typeof mocks.resolveHostAuthMock>
@@ -312,12 +282,8 @@ vi.mock("../../host/credential-provisioning", () => ({
   },
 }));
 
-// Not otherwise reached by this suite's fixtures (`sampleLifecycleHandle()`
-// has no `setHostStartAdoptionPublisher`, so `commitHostInstallSourceWithAttempt`
-// never registers a publisher) - mocked here only so a fixture that DOES
-// wire one up (the lifecycleOrigin desktop fixture below) never reaches the real handshake, which waits for
-// a service-manager child ack that never comes, against the operator's real
-// `~/.traycer` home.
+// The Desktop fixture registers a publisher. Stub the handshake to avoid
+// touching the real home or waiting for a service child that never starts.
 vi.mock("../../host/host-start-adoption", () => ({
   publishHostStartAdoption: (
     ...callArgs: Parameters<typeof mocks.publishHostStartAdoptionMock>
@@ -594,8 +560,6 @@ function fakeCtx(): CommandContext {
   };
 }
 
-// Sign-in pre-flight tests need to vary `nonInteractive`/`json` without
-// touching every other test's plain `fakeCtx()` call site.
 function fakeCtxWithRuntime(overrides: {
   nonInteractive: boolean;
   json: boolean;
@@ -649,10 +613,8 @@ const RECOVERING_NOTE =
 describe("buildHostInstallCommand", () => {
   beforeEach(() => {
     mocks.legacyHost = null;
-    // Default stand-ins so the bytes-only branch (which now calls these
-    // directly) never falls through to the real, side-effecting
-    // implementations. `resetAllMocks` in `afterEach` wipes these between
-    // tests, so they're re-applied here rather than once at module load.
+    // resetAllMocks clears the bytes-only controller doubles between tests.
+    // Reinstall them here to keep service effects isolated.
     mocks.createServiceControllerMock.mockReturnValue({
       install: vi.fn(),
       uninstall: vi.fn(),
@@ -668,30 +630,19 @@ describe("buildHostInstallCommand", () => {
       devSlot: null,
     });
     mocks.currentInstallPlatformMock.mockReturnValue("darwin");
-    // Pin the prompt gate rather than depending on vitest leaving `isTTY`
-    // absent: a TTY-attached local run would otherwise send the signed-out
-    // tests down the prompt path and fail only on some machines. Tests that
-    // want the prompt call `setStdoutIsTTY(true)` themselves.
+    // Pin TTY state so local terminals cannot send signed-out tests down
+    // the prompt path. Prompt cases opt in.
     setStdoutIsTTY(false);
-    // Every existing test predates the sign-in pre-flight and expects to run
-    // as signed-in with zero prompt/warning noise - default to that so only
-    // the tests that care about auth need to override it.
     mocks.resolveHostAuthMock.mockResolvedValue({
       token: "test-token",
       authnBaseUrl: "https://authn.test",
       userId: "user-1",
     });
-    // Every signed-in, non-JSON, service-started install now also runs
-    // post-install credential provisioning. Default to an outcome that adds
-    // NO human suffix ({ kind: "active", minted: false }) so existing
-    // human/data assertions on other fields stay green; only the tests below
-    // that care about provisioning override this.
+    // An already-active credential adds no suffix to unrelated output checks.
     mocks.provisionInstalledHostCredentialMock.mockResolvedValue({
       kind: "active",
       minted: false,
     });
-    // Default: the floor clears. Individual tests override this to prove
-    // the site's refusal wiring.
     mocks.readInstalledFloorOperandsMock.mockResolvedValue({
       version: null,
       storeFormats: null,
@@ -716,9 +667,7 @@ describe("buildHostInstallCommand", () => {
   });
 
   afterEach(() => {
-    // resetAllMocks (not clearAllMocks) so a mockResolvedValue/
-    // mockRejectedValue configured in one test can't leak into the next -
-    // matches host-update.test.ts's convention.
+    // Reset implementations so configured responses stay local to each test.
     vi.resetAllMocks();
     vi.unstubAllGlobals();
     mocks.callOrder = [];
@@ -1616,10 +1565,7 @@ describe("buildHostInstallCommand", () => {
     });
   });
 
-  // Every existing fixture in this file passes `lifecycleOrigin:
-  // "terminal"` (`baseArgs`'s default), so nothing here pins that an
-  // explicit `--lifecycle-origin desktop` actually reaches the publisher
-  // `commitHostInstallSourceWithAttempt` registers on the lifecycle handle.
+  // Override the terminal default to exercise the Desktop publisher.
   it("threads lifecycleOrigin: desktop into the host-start adoption publisher registered on the lifecycle handle", async () => {
     mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
     const setHostStartAdoptionPublisherMock = vi.fn();
@@ -1677,7 +1623,6 @@ describe("buildHostInstallCommand", () => {
       targetVersion: "1.2.0",
       site: "host install",
     });
-    // Nothing downstream of the refused gate ran.
     expect(mocks.stageHostInstallSourceMock).not.toHaveBeenCalled();
     expect(mocks.commitHostInstallSourceMock).not.toHaveBeenCalled();
   });
@@ -1708,11 +1653,8 @@ describe("buildHostInstallCommand", () => {
   });
 
   it("--no-service-register skips the service lifecycle entirely: no stop, no register, no start (Finding 4)", async () => {
-    // `createServiceInstallLifecycle`'s `bootstrap: null` still rewrites and
-    // re-loads an EXISTING OS registration post-swap (see `service/install-
-    // lifecycle.ts`'s `afterSwap`) - that is NOT the bytes-only contract
-    // `--no-service-register` promises. The fix skips that lifecycle
-    // entirely and uses the bytes-only builder instead.
+    // Even with bootstrap null, the service lifecycle can rewrite and reload
+    // existing registration. A bytes-only install must bypass it.
     const bytesOnlyLifecycle = {
       beforeSwap: vi.fn(async () => {}),
       afterSwap: vi.fn(async () => {}),
@@ -1733,12 +1675,8 @@ describe("buildHostInstallCommand", () => {
     );
     const result = await command(fakeCtx());
 
-    // The stop/register/rewrite/start-capable lifecycle is never built at
-    // all - not built-then-unused, never constructed.
     expect(mocks.createServiceInstallLifecycleMock).not.toHaveBeenCalled();
     expect(mocks.createBytesOnlyInstallLifecycleMock).toHaveBeenCalledTimes(1);
-    // The bytes-only lifecycle - not a `createServiceInstallLifecycle`
-    // handle's lifecycle - is what actually reaches the commit.
     expect(mocks.commitHostInstallSourceMock).toHaveBeenCalledWith(
       expect.objectContaining({ lifecycle: bytesOnlyLifecycle }),
     );
@@ -1784,10 +1722,8 @@ describe("buildHostInstallCommand", () => {
     );
     await command(fakeCtx());
 
-    // No `attemptAdoption` here, deliberately: `host install` mints its own
-    // adoption for the children it spawns rather than forwarding one into the
-    // service-install lifecycle. Production is right; the field was carried in
-    // this assertion from an earlier shape of the call.
+    // Omit attemptAdoption because host install mints its own adoption for
+    // the children it spawns.
     expect(mocks.createServiceInstallLifecycleMock).toHaveBeenCalledWith({
       command: "host install",
       environment: "production",
@@ -1994,8 +1930,6 @@ describe("buildHostInstallCommand", () => {
   });
 
   it("signed in: skips the device-auth flow entirely and reports state=signed-in", async () => {
-    // `resolveHostAuthMock` already resolves non-null via `beforeEach`'s
-    // default - this test just asserts the consequences of that default.
     mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
     mocks.createServiceInstallLifecycleMock.mockReturnValue(
       sampleLifecycleHandle(),
@@ -2039,11 +1973,8 @@ describe("buildHostInstallCommand", () => {
     const command = buildHostInstallCommand(baseArgs({}));
     const result = await command(ctx);
 
-    // The device flow runs, and completes, BEFORE staging ever starts.
-    // `resolveHostAuthMock` stays pinned to `null` for the whole test (it is
-    // never re-armed after the inline sign-in), so the credential-
-    // provisioning re-read also comes back null and skips the mint - only
-    // the extra `auth-resolve` shows up, never `credential-provision`.
+    // Device login must finish before staging. Auth stays null in this
+    // fixture, so the post-install read cannot mint a credential.
     expect(mocks.callOrder).toEqual([
       "auth-resolve",
       "device-login",
@@ -2062,10 +1993,8 @@ describe("buildHostInstallCommand", () => {
   });
 
   it("signed out + interactive: the inline sign-in's OWN credentials provision the started host", async () => {
-    // The end-to-end shape of the whole feature, and the one combination the
-    // test above cannot show: the real device flow persists credentials, so
-    // the post-install re-read succeeds and provisioning runs on the token
-    // the inline sign-in just wrote - not on the pre-flight's (absent) one.
+    // Model persisted device credentials. Provisioning must use the token
+    // from the post-install read.
     mocks.resolveHostAuthMock
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({
@@ -2283,11 +2212,8 @@ describe("buildHostInstallCommand", () => {
   });
 
   it("credentials file unreadable at pre-flight: does not fail the install, continues unauthenticated", async () => {
-    // `resolveHostAuth` only maps ENOENT to `null`; every other fs error
-    // (EACCES on a foreign-owned credentials file, EISDIR, ...) rethrows.
-    // `host install` never read credentials before the pre-flight existed, so
-    // letting that escape would turn an unreadable file into a command that
-    // refuses to install at all.
+    // During file I/O, only ENOENT means absent. Other read errors throw
+    // and must not block installation.
     const eacces = new Error(
       "EACCES: permission denied, open '/home/other/.traycer/cli/credentials'",
     );
@@ -2321,12 +2247,8 @@ describe("buildHostInstallCommand", () => {
   });
 
   it("credentials file unreadable at the provisioning re-read: install still succeeds, but the loss surfaces as unauthorized", async () => {
-    // The nastier half of the same hazard: this read happens AFTER the bytes
-    // are swapped and the service started, so a throw here would report an
-    // install that genuinely succeeded as a failure. The lost credentials are
-    // no longer silently swallowed either - the pre-flight said signed-in, so
-    // `maybeProvisionCredential` reports `unauthorized` rather than skipping
-    // provisioning outright, and the human line names the remedy.
+    // The service has started. Report the lost credentials as unauthorized
+    // with a remedy instead of treating the install itself as failed.
     mocks.resolveHostAuthMock
       .mockResolvedValueOnce({
         token: "test-token",
@@ -2630,11 +2552,8 @@ describe("buildHostInstallCommand", () => {
       });
     });
 
-    // The registration was refused (another user's task) or kept disabled (its
-    // owner's setting): the bytes are in and the install SUCCEEDED, so the exit
-    // is 0 - unlike a post-swap start failure - and the payload and the human
-    // line say why nothing started. Nothing started, so there is no host for the
-    // credential probe to dial.
+    // Refused or disabled registration leaves a successful install with no
+    // host to provision. Explain why nothing started and exit zero.
     it.each([
       {
         name: "another user's task",
@@ -2691,9 +2610,6 @@ describe("buildHostInstallCommand", () => {
       },
     );
 
-    // The positive twins - a clean post-swap start, and the bytes-only
-    // (`--no-service-register`) path where no service lifecycle ran at all -
-    // both exit 0.
     it("no post-swap error exits 0, and a --no-service-register (bytes-only) install exits 0", async () => {
       mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
       mocks.createServiceInstallLifecycleMock.mockReturnValue(

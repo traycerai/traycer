@@ -299,10 +299,8 @@ describe("a unary call to a released host that refuses the person's valid sign-i
 });
 
 describe("a unary call to a team host that refuses a non-member", () => {
-  // A guard: a named TEAM_MEMBERSHIP_REQUIRED prints the generic line c8b3e988
-  // printed, the host's own message.
   it.each(["not_admitted", "membership_removed"] as const)(
-    "rejects with the host's own message, as c8b3e988 did, when the refusal names %s",
+    "rejects with the host's own message when the refusal names %s",
     async (doorReason) => {
       const error = await run(teamRefusal(doorReason));
 
@@ -314,7 +312,7 @@ describe("a unary call to a team host that refuses a non-member", () => {
     },
   );
 
-  // A guard: a refusal with no reason is an older host's, on c8b3e988 too.
+  // Older hosts omit the reason.
   it("keeps a reasonless TEAM_MEMBERSHIP_REQUIRED on the older-host route", async () => {
     const error = await run(teamRefusal(null));
 

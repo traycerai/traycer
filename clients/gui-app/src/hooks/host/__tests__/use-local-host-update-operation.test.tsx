@@ -1,18 +1,6 @@
-// `useLocalHostUpdateOperation` is the LANDING BANNER's whole data source: it
-// resolves this machine's host id, reads the LIVE `host.status` leg over a
-// real client, reads the DURABLE-RECORD leg off `useRunnerHostControllerStatusQuery()`
-// via `recordObservationFromLocalAttempt`, and combines the two through
-// `preferLiveOverRecord` into one `FleetUpdateView` (the
-// host-down window).
-//
-// This is a PRODUCTION-WIRING witness, not a pure-module test: it drives the
-// REAL hook, over a REAL `HostClient` (in-memory messenger, mirroring
-// `host-update-banner-bound.test.tsx`'s harness) for the live leg, and a real
-// `RunnerHostProvider` + `IHostManagement.getHostControllerStatus()` for the
-// record leg. Only `useHostBinding` and `useHostClientForHostId` are mocked —
-// the same two seams `host-update-banner-bound.test.tsx` mocks, and for the
-// same reason: this suite is not about the directory/selection machinery
-// behind them.
+// Exercise the landing banner's live host.status read through a real
+// HostClient and its durable attempt through RunnerHostProvider. Stub host
+// selection so an unreachable host tests fallback to the controller record.
 interface HostBindingFixture {
   readonly directory: {
     readonly getLocalHostId: () => string | null;
@@ -77,7 +65,6 @@ function localAttempt(
     continuation: null,
     updatedAt: "2026-08-27T00:00:00.000Z",
     error: null,
-    // Desktop's probed liveness (D13); `unknown` unless a case is about it.
     liveness: "unknown",
     livenessObservedAtMs: null,
     ...overrides,
@@ -160,14 +147,7 @@ function notImplementedManagement(
   };
 }
 
-/**
- * Binds the local host id and a real `HostClient` whose `host.status`
- * handler always REJECTS — the live leg never resolves a fresh read, so
- * `statusQuery.data` stays `undefined` forever. This is what "the host is
- * unreachable / the wire read is stale or absent" looks like at this seam:
- * `preferLiveOverRecord` then has no fresh wire observation to prefer, and
- * the durable-record leg is what the projector falls through to.
- */
+/** Reject every status read so only the durable record can supply a phase. */
 function bindUnreachableLocalHost(): HostClient<HostRpcRegistry> {
   const fixture = buildOverviewHostFixture({
     hostId: LOCAL_HOST_ID,
@@ -189,11 +169,7 @@ function bindUnreachableLocalHost(): HostClient<HostRpcRegistry> {
   return fixture.client;
 }
 
-/**
- * The other half of the same seam: a REACHABLE local host whose `host.status`
- * answers, with the handler supplied by the caller so a test can control how
- * long an individual poll takes to come back.
- */
+/** Let the test control how long each successful poll takes. */
 function bindReachableLocalHost(
   status: () => Promise<ResponseOfMethod<HostRpcRegistry, "host.status">>,
 ): HostClient<HostRpcRegistry> {
@@ -264,7 +240,6 @@ function renderOperation(management: IHostManagement) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  // The view kind of every render of the hook.
   const renderedKinds: string[] = [];
   const rendered = renderHook(
     () => {
@@ -324,47 +299,18 @@ describe("useLocalHostUpdateOperation — F1 host-down window (Ticket 07 §5.2.7
       expect(result.current.view.targetVersion).toBe("2.5.0");
       expect(result.current.hostId).toBe(LOCAL_HOST_ID);
 
-      // The record's observation time must be stamped by
-      // the CONTROLLER query that actually read it, never by the live
-      // `host.status` query. In this fixture `host.status` throws and never
-      // succeeds, so its `dataUpdatedAt` is `0` — the previous source, which
-      // reported a record freshly read from disk as observed at the Unix epoch.
-      //
-      // Asserted EXACTLY against the frozen controller-read instant rather than
-      // as `> 0`: `> 0` would also pass if someone later routed this through
-      // some other non-zero clock, and the property being pinned is WHICH read
-      // this timestamp describes, not merely that it is non-empty.
+      // The failed status query has dataUpdatedAt zero. Compare with the
+      // frozen controller read time so a different nonzero value fails too.
       expect(result.current.view.lastObservedAtMs).toBe(CONTROLLER_READ_AT_MS);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  /**
-   * ABLATION-RESISTANCE CHECK, actually run (not merely reasoned about):
-   * verified by mocking `recordObservationFromLocalAttempt` to always return
-   * `null` — the exact downstream effect of deleting the `localAttempt` read
-   * in `useLocalHostUpdateOperation` (its own real implementation already
-   * returns `null` whenever `facts === null`) — in a throwaway copy of the
-   * test above. Chose a mocked leaf over editing the production hook file
-   * directly: this worktree is shared with the agent doing the
-   * production wiring, and it was mid-edit on this exact file during this
-   * session, so a live on-disk ablation risked colliding with that work.
-   * The throwaway file was deleted immediately after confirming the result;
-   * it is not part of this suite.
-   *
-   * Result: RED, as expected. With the leg forced `null`, the live leg is
-   * also unreachable (per this fixture), so `preferLiveOverRecord(null,
-   * null, …)` returns `null` and the view collapses to
-   * `UNKNOWN_FLEET_UPDATE_VIEW` — `lastKnownKind: null`, `attemptId: null`,
-   * `targetVersion: null` — failing every assertion in the test above.
-   */
+  // Without either observation, no phase or attempt identity should survive.
   it("positive control — with NO local attempt on the record, the same unreachable host projects a BARE unknown (no retained phase)", async () => {
     bindUnreachableLocalHost();
     const management = notImplementedManagement(CONTROLLER_STATUS_BASE);
-    // `localAttempt: null` on the controller status — the base fixture carries
-    // it explicitly. Proves the test above is discriminating on the attempt's
-    // presence, not merely on the host being unreachable.
     const { result } = renderOperation(management);
 
     await waitFor(() => {
@@ -376,21 +322,10 @@ describe("useLocalHostUpdateOperation — F1 host-down window (Ticket 07 §5.2.7
   });
 });
 
-/**
- * The 1s renderer-tick clock (D13), exercised on the REAL hook. The
- * suite above fakes only `Date` (`toFake: ["Date"]`) because it never needs to
- * drive a timer; this pin needs the 1s `useNowMs` interval to actually fire on
- * a deadline it controls, so it fakes every timer instead
- * (`shouldAdvanceTime: true` so `waitFor`'s own real-timer-shaped polling
- * still makes progress against the fake clock).
- *
- * Falsifies: feeding `useLocalHostUpdateOperation`'s `nowMs` from
- * `statusQuery.dataUpdatedAt` again instead of `useNowMs` — the pure
- * `fleet-update-view.test.ts` suite cannot see this regression because it
- * supplies `nowMs` directly; only a real mounted hook, with a real 1s tick
- * racing a real (frozen) `dataUpdatedAt` that never advances because
- * `host.status` never resolves, can catch it.
- */
+// Exercise the mounted hook because the pure projector receives its clock
+// from the caller. The renderer tick must age the record even when failed
+// status reads leave dataUpdatedAt at zero. Auto-advancing fake timers let
+// waitFor poll while the test controls the liveness deadline.
 describe("useLocalHostUpdateOperation — the 1s renderer tick ages the live-restarting proof out (Ticket 06 D13)", () => {
   // Mirrors the hook's own private `LOCAL_RECORD_TICK_MS`, which is not
   // exported — the tick interval is an implementation detail the hook is free
@@ -431,8 +366,6 @@ describe("useLocalHostUpdateOperation — the 1s renderer tick ages the live-res
 
       const { result } = renderOperation(management);
 
-      // First projection: the proof is fresh, so the live `restarting` kind
-      // holds the lifecycle gate — exactly as a live wire `restarting` would.
       await waitFor(() => {
         expect(result.current.view.kind).toBe("restarting");
       });
@@ -450,21 +383,13 @@ describe("useLocalHostUpdateOperation — the 1s renderer tick ages the live-res
         expect(result.current.view.kind).toBe("unknown");
       });
       expect(holdsLifecycleGate(result.current.view)).toBe(false);
-      // The retained phase, not a bare unknown — the record is still on disk
-      // even though its liveness proof has expired.
+      // Expired proof leaves the recorded phase intact.
       expect(result.current.view.lastKnownKind).toBe("reconnecting");
 
-      // A wall-clock step BACKWARD, well past both the deadline that just
-      // fired and `LOCAL_LIVENESS_CLOCK_SLACK_MS`, must not make the stamp look
-      // fresh again. Falsifies: dropping the lower bound from
-      // `localLivenessProofHolds` — with only `ageMs <= LOCAL_LIVENESS_PROOF_MS`
-      // left a negative age reads as "even fresher than new", and this revives
-      // to `restarting` with the gate re-held.
-      // `act`, not a bare advance: the tick fires either way, but without a
-      // commit boundary `result.current` is still the PREVIOUS render and the
-      // negative assertion below passes vacuously — it would read "unknown"
-      // whether or not the lower bound survived. The forward step above gets
-      // this for free from `waitFor`.
+      // Step back beyond the allowed clock skew. Without an age lower bound
+      // a negative age could revive the proof and hold the gate again.
+      // Use act to commit the tick. Otherwise the previous unknown render
+      // could satisfy the assertion, unlike the waitFor check above.
       await act(async () => {
         wallClockMs = livenessObservedAtMs - 20_000;
         await vi.advanceTimersByTimeAsync(LOCAL_RECORD_TICK_MS * 2);
@@ -611,29 +536,9 @@ describe("useLocalHostUpdateOperation — a record that time cannot change takes
   });
 });
 
-/**
- * The WIRE half of the same clock, at THIS call site (C-H3, banner leg).
- *
- * `projectLocalUpdate` is a shared seam, so the pure suite already pins what
- * the projector DOES with each instant. What no projector pin can see is which
- * value a call site drops into which slot: the projector is handed a
- * `LocalUpdateClock` already filled in, and a consumer that fills both slots
- * from the tick is a perfectly well-typed call it will honour. That mistake has
- * to be caught where it is made, so each of the two consumers needs its own
- * mounted mirror — the Overview's lives in
- * `host-overview-lifecycle-gate.test.tsx`, and the banner's are here.
- *
- * The RECORD slot's mirror is the D13 tick suite above, and it is a mirror in
- * both directions: feeding `recordNowMs` from `statusQuery.dataUpdatedAt`
- * (verified) fails its very first assertion, because in that fixture
- * `host.status` never resolves and `dataUpdatedAt` is `0` — the proof's age
- * comes out hugely negative and the lower bound rejects it, so the live
- * `restarting` never appears at all.
- *
- * This is the WIRE slot's, and it needs the opposite fixture: a host that
- * ANSWERS, slowly. Falsifies `clock: { wireNowMs: nowMs, … }` here — the same defect
- * re-introduced one file over from where it was found.
- */
+// Test the banner's clock wiring separately from Overview and the pure
+// projector. A slow successful poll distinguishes the wire read time from
+// the renderer tick, which must age only the controller record.
 describe("useLocalHostUpdateOperation — the WIRE leg's freshness is its own read's instant (C-H3)", () => {
   it("a slow host.status round trip inside the poll window neither demotes the live attempt nor drops the lifecycle gate", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -652,16 +557,11 @@ describe("useLocalHostUpdateOperation — the WIRE leg's freshness is its own re
         if (statusCalls === 2) await slowPoll;
         return statusWith(attemptOperation({ phase: "downloading" }));
       });
-      // NO durable record on the controller status. The record leg is not what
-      // this pin is about, and leaving it out means the wire arm's own
-      // staleness is the only thing that can move the view — under the
-      // mutation there is nothing else for `preferLiveOverRecord` to fall to,
-      // so a red here is unambiguously the wire clock.
+      // Omit the durable attempt so it cannot mask a stale wire reading.
       const management = notImplementedManagement(CONTROLLER_STATUS_BASE);
 
       const { result } = renderOperation(management);
 
-      // Baseline: the attempt is live and holds the gate.
       await waitFor(() => {
         expect(result.current.view.kind).toBe("downloading");
       });
@@ -674,14 +574,11 @@ describe("useLocalHostUpdateOperation — the WIRE leg's freshness is its own re
       await waitFor(() => expect(statusCalls).toBeGreaterThan(1));
       await vi.advanceTimersByTimeAsync(8_000);
 
-      // THE PIN. The read has not failed and nothing newer has landed — the
-      // request is simply still in flight — so the last frame is still the best
-      // evidence there is and must still be treated as live.
+      // A pending poll leaves the last successful frame authoritative.
       expect(result.current.view.kind).toBe("downloading");
       expect(holdsLifecycleGate(result.current.view)).toBe(true);
 
-      // And it recovers normally once the slow answer lands, so the pin is
-      // about the window rather than about wedging the fixture.
+      // Verify the slow poll can still complete.
       releaseSlowPoll();
       await vi.advanceTimersByTimeAsync(100);
       expect(result.current.view.kind).toBe("downloading");

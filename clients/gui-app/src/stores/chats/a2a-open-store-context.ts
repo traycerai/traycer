@@ -47,9 +47,8 @@ export function createA2AOpenStore(
 
 // The SAME tile instance still fully remounts - evicted past its
 // pane's chat retention cap, evicted with its owning top-level surface, or
-// losing and regaining hosted eligibility. It no longer remounts on every
-// inner tab switch (pane chat retention - see
-// `stores/epics/canvas/retained-pane-chats.ts`). A close is NOT one of these:
+// losing and regaining hosted eligibility (see
+// `stores/epics/canvas/retained-pane-chats.ts`). A close is different:
 // it evicts this entry outright, and a reopen mints a fresh `tileInstanceId`,
 // so nothing here is expected to survive it. Retaining the same store instance
 // across a same-instance remount (instead of always creating a fresh one) is
@@ -115,16 +114,14 @@ export function promoteA2AOpenStoreToDurable(
   if (choices) durableA2AOpenCache.set(identity, choices);
 }
 
-/** Drops the durable chat-key entry - called when the CHAT itself is
- *  deleted, not on an ordinary tab close. */
+/** Called on chat deletion. Ordinary tab closes preserve durable choices. */
 export function evictA2AOpenStoreForChat(
   identity: Pick<ChatTabPersistenceIdentity, "epicId" | "chatId">,
 ): void {
   durableA2AOpenCache.deleteChat(identity);
 }
 
-/** Drops every durable chat-key entry belonging to a deleted/access-lost
- *  epic. */
+/** Called on epic deletion or loss of access. */
 export function evictA2AOpenStoresForEpic(epicId: string): void {
   durableA2AOpenCache.deleteEpic(epicId);
 }

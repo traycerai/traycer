@@ -634,23 +634,8 @@ describe.skipIf(baselines.length === 0)(
 
         // Settle the in-flight request so nothing leaks across tests.
         if (second.kind === "request") {
-          // A RESPONSE VALID AT THE NEGOTIATED VERSION, not a fixed v1.0 body.
-          //
-          // This used to serve `{ ready, hostVersion, protocolVersion }`
-          // whatever the baseline negotiated, which is a valid response only at
-          // host.status@1.0. Against a 1.2 baseline it was already wrong — a
-          // real host advertising 1.2 sends all four 1.2 fields — but nothing
-          // could notice: `upgradeResponseAlongChain` is the only place the
-          // client parses a raw wire result against the negotiated schema, and
-          // it runs ONLY when an upgrade is needed. While the client's own
-          // latest minor was 2, negotiating 2 meant no upgrade, no parse, and a
-          // malformed stub sailed through.
-          //
-          // The moment the client gained @1.3 the 1.2→1.3 upgrade started
-          // firing and the parse rejected it. That is the guard working, not a
-          // regression: the frozen 1.2 wire schema is byte-identical to main's
-          // (this branch's contract change is purely additive), so a real 1.2
-          // peer is unaffected.
+          // The client parses the negotiated response schema only on upgrade.
+          // Check the fixture even when the client needs no upgrade.
           //
           // Serving a superset body is sound because the line is additive and
           // `z.object` is non-strict: extra keys are stripped at the negotiated
@@ -660,10 +645,7 @@ describe.skipIf(baselines.length === 0)(
           // the highest minor a released baseline negotiates. The gate feeds
           // this tree's own surface in as the `working-tree` baseline, so the
           // latest minor is always exercised here - before it becomes a
-          // release tag. The 1.4 stable cut (cli-v1.3.0) found this stub two
-          // minors stale: nothing released negotiated above 1.2 until the
-          // stable cli tag itself did, mid-release, and the rc gate that ran
-          // minutes earlier on the same commit could not see it.
+          // release tag.
           const served = {
             ready: true,
             hostVersion: "0.0.0-smoke",

@@ -444,9 +444,8 @@ describe("/task/$epicId/$tabId route", () => {
 });
 
 /**
- * The loader's History first-page prefetch warms the overlay from inside an
- * epic tab, and admits an unverified local-first session with a matching
- * request context. Invoked directly against `Route.options.loader`.
+ * `requireSignedIn` admits unverified users. The tab loader can warm
+ * History for them so the overlay opens populated.
  */
 describe("/task/$epicId/$tabId loader prefetch admission", () => {
   afterEach(() => {

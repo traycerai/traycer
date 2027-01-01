@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
@@ -17,7 +11,7 @@ import {
   chatLookupVerdictSince,
   chatSettlementSeq,
   ensureChatsHeld,
-  lookUpChatAgain,
+  holdChatForOpen,
   resumeChatLookups,
   subscribeChatLookups,
   type ChatGoneFact,
@@ -46,6 +40,15 @@ export function useChatLookupSender(): void {
   useEffect(() => {
     if (handle !== null) resumeChatLookups(handle);
   }, [handle, canExecute, requestContextUserId, version]);
+}
+
+/** Holds the named chats of the mounted task while their reader is mounted. */
+export function useHoldChats(chatIds: ReadonlySet<string>): void {
+  const handle = useMaybeOpenEpicHandle();
+  useEffect(() => {
+    if (handle === null || chatIds.size === 0) return;
+    return ensureChatsHeld(handle, [...chatIds], handle.hostId);
+  }, [handle, chatIds]);
 }
 
 /** Holds one chat of the mounted session while this is mounted; `null` for none. */
@@ -129,14 +132,8 @@ export function useRequestedChat(
 
   const waiting = optional && chatId !== null && pending && !wait.over;
   const { visit } = wait;
-  const askedVisit = useRef<symbol | null>(null);
   useEffect(() => {
-    if (chatId === null) return;
-    if (askedVisit.current !== visit) {
-      askedVisit.current = visit;
-      lookUpChatAgain(session, chatId);
-    }
-    return ensureChatsHeld(session, [chatId], hostId);
+    if (chatId !== null) return holdChatForOpen(session, chatId, hostId);
   }, [session, visit, chatId, hostId]);
 
   useEffect(() => {

@@ -38,8 +38,8 @@ import {
 
 /**
  * The desktop main process's store of messages sent before they were
- * delivered (`window.runnerHost.undeliveredSends`). Every call is
- * synchronous. A write answered `written` is on disk; after an `undecided`
+ * delivered (`window.runnerHost.undeliveredSends`). `call()` is synchronous.
+ * A write answered `written` is on disk. After an `undecided`
  * answer, a value read back is not proof that it was saved.
  */
 export interface UndeliveredSendsBridge {

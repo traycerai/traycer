@@ -27,11 +27,8 @@ import type { IHostStreamClient } from "./host-stream-client";
  * One chat-record delta, in the two-op grammar the cloud feed, the host's
  * inbox and this stream all speak (`upsert` / `remove`).
  *
- * Modelled as a discriminated union rather than two callbacks with positional
- * arguments because the consumer's own reducer is a switch on exactly this
- * discriminant - the store applies it, the tests build it, and a shape both
- * sides agree on by type is one fewer seam where a chatId and an epicId can be
- * passed in the wrong order.
+ * The discriminant matches the reducer. Naming both string IDs helps
+ * avoid swapping chatId and epicId.
  */
 export type ChatRecordDelta =
   | {
@@ -91,6 +88,7 @@ export interface ChatRecordsStreamCallbacks {
     delta: ChatRecordDelta,
     listRevision: RecordListRevision,
   ) => void;
+  readonly onDecodeLoss: () => void;
   readonly onConnectionStatus: (
     status: StreamConnectionStatus,
     reason: StreamCloseReason | null,
@@ -98,9 +96,7 @@ export interface ChatRecordsStreamCallbacks {
 }
 
 export interface ChatRecordsStreamClientOptions {
-  // `IHostStreamClient`, not the concrete `WsStreamClient`: this client only
-  // calls `.subscribe()`, and every sibling stream client here takes the
-  // interface so a remote host can supply its own transport.
+  // The interface lets a remote host supply its own transport.
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   readonly callbacks: ChatRecordsStreamCallbacks;
 }
@@ -173,13 +169,9 @@ function parseNegotiatedFrame(
  *
  * ## What this owns, and what it deliberately does not
  *
- * It owns exactly one thing: turning wire envelopes into typed deltas. The
- * reconnect loop, its backoff, the ping/pong heartbeat and the per-method
- * version negotiation all live in the session `WsStreamClient.subscribe(...)`
- * hands back - the same arrangement `AgentActivityStreamClient` and
- * `WorktreeChangedStreamClient` have, and the reason none of them re-implements
- * a redial. The session re-declares this method on every reconnect, so a
- * consumer never re-subscribes by hand.
+ * This client turns wire envelopes into typed deltas. The session owns
+ * reconnect, backoff, heartbeat and version negotiation. It re-declares the
+ * method on reconnect so consumers need no manual re-subscription.
  *
  * ## Degrade is the CALLER's decision, not this class's
  *
@@ -226,16 +218,12 @@ export class ChatRecordsStreamClient {
   }
 
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
-    // Parsed against THE NEGOTIATED MINOR, never against a schema the
-    // handshake did not agree on: a plain object schema strips the keys of a
-    // newer minor without failing.
     const negotiated = this.session.getNegotiatedSchemaVersion();
     const parsed = parseNegotiatedFrame(negotiated, envelope);
-    // A frame this build cannot parse is dropped rather than guessed at. The
-    // removal-reason enum is CLOSED for exactly this reason: a widened reason
-    // arrives as an unparseable frame, and the poll - which still sees the row
-    // leave the host's list - is what keeps the table correct meanwhile.
-    if (!parsed.success) return;
+    if (!parsed.success) {
+      this.callbacks.onDecodeLoss();
+      return;
+    }
     const frame = parsed.data;
     switch (frame.kind) {
       case "upsert": {
@@ -265,9 +253,7 @@ export class ChatRecordsStreamClient {
         return;
       }
       case "pong": {
-        // The transport owns the heartbeat: it sends the `ping` client frame
-        // on its own interval and does the pong bookkeeping before this
-        // handler ever runs.
+        // The transport owns the heartbeat's ping and pong bookkeeping.
         return;
       }
     }

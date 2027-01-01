@@ -25,6 +25,8 @@ import {
 
 /** No component: `TopLevelTabHost` draws History, from the tab kind. */
 export const Route = createFileRoute("/epics/")({
+  // The router's loading screen would cover it: see `router.tsx`.
+  pendingMs: Infinity,
   validateSearch: (search: Record<string, unknown>) =>
     historySearchParamsSchema.parse(search),
   loaderDeps: ({ search }) => ({
@@ -58,13 +60,8 @@ export const Route = createFileRoute("/epics/")({
       baseRequest,
     );
     if (listPeerId === null) return { historyNowMs };
-    // SURFACE. `beforeLoad` above already admitted this session through
-    // `requireSignedIn`, which is `admitsLocalPlane` - so an `unverified` user
-    // IS on this route, and skipping the prefetch here handed them exactly the
-    // cold History the local-first path exists to avoid. The prefetched call is
-    // the same local-first `initial` leg `useCloudEpicTasksQuery` issues (see
-    // `resolveCloudTasksUserId`), so admitting it here spends nothing the
-    // component would not spend a moment later.
+    // Match the initial local-first History query so unverified
+    // users admitted to the local plane also get a warm cache...
     if (!admitsLocalPlane(auth.status)) return { historyNowMs };
     // ...but only if the host will actually serve it locally. The hook applies
     // this same gate before ITS leg, and the prefetch is that leg issued

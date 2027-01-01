@@ -123,12 +123,7 @@ describe("useCloudChatTranscript under a withheld cloud verdict", () => {
   });
 
   it("keeps reporting `loading` while a HELD verdict has reads in flight", () => {
-    // The control for the branch this change adds, and it is scoped to that
-    // branch on purpose. The override replaces `loading` with `unauthorized`
-    // only when the verdict is absent, so the property worth pinning is that
-    // an otherwise identical render under a HELD verdict still says `loading`
-    // - the reads are genuinely in flight, and a tile is right to wait.
-    //
+    // Only an absent verdict overrides loading with unauthorized.
     // Deliberately not driven to a settled state: `useCloudChatRead` runs a
     // two-method pipeline (head resolve + part reads) behind a cache and a
     // digest, and standing all of that up would test the pipeline rather than

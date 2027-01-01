@@ -7,7 +7,6 @@ import {
   type StopNote,
 } from "@/stores/settings/stop-notes-store";
 
-/** Every Stop note still waiting for its computer's results. */
 export function StopNotes(): ReactNode {
   const notes = useStopNotesStore((state) => state.notes);
   return notes.map((note) => <StopNoteWatch key={note.id} note={note} />);

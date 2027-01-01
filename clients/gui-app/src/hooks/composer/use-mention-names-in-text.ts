@@ -25,77 +25,10 @@ export function useMentionNamesInText(
   text: string,
   marks: MentionLineMarks,
 ): string {
-  const epicIdsKey = mentionedEpicIds(text).join(" ");
-  const artifactsKey = mentionedArtifacts(text)
-    .map((mention) => `${mention.epicId}${KEY_PART}${mention.artifactId}`)
-    .join(KEY_ENTRY);
+  const { epicIdsKey, artifactsKey } = mentionKeys(text);
   const subscribe = useCallback(
-    (listener: () => void): (() => void) => {
-      if (epicIdsKey.length === 0) return () => undefined;
-      const epicIds = epicIdsKey.split(" ");
-      const artifacts = artifactsKey
-        .split(KEY_ENTRY)
-        .filter((entry) => entry.length > 0)
-        .map((entry): ArtifactMention => {
-          const cut = entry.indexOf(KEY_PART);
-          return {
-            epicId: entry.slice(0, cut),
-            artifactId: entry.slice(cut + KEY_PART.length),
-          };
-        });
-      const registry = getOpenEpicRegistry();
-      const controller = getEpicSessionController();
-      let boundTo: ReadonlyArray<object | null> = [];
-      let unbindStores: ReadonlyArray<() => void> = [];
-      const bindStores = (): boolean => {
-        const handles = epicIds.map((epicId) => registry.peek(epicId));
-        const indexSessions = epicIds.map((epicId) =>
-          controller.readArtifactIndexDisplaySession(epicId),
-        );
-        const next = [...handles, ...indexSessions];
-        if (
-          next.length === boundTo.length &&
-          next.every((bound, index) => bound === boundTo[index])
-        ) {
-          return false;
-        }
-        for (const unbind of unbindStores) unbind();
-        boundTo = next;
-        unbindStores = epicIds.flatMap((epicId, index) => {
-          const handle = handles[index];
-          const bound =
-            handle === null ? [] : [handle.store.subscribe(listener)];
-          // A task read through the index lane names its artifacts from
-          // their pins, held while the text is shown.
-          const indexSession = indexSessions[index];
-          if (indexSession === null) return bound;
-          const pins = artifacts
-            .filter((mention) => mention.epicId === epicId)
-            .map(
-              (mention) =>
-                indexSession.labels?.hold(mention.artifactId) ??
-                indexSession.acquirePin(mention.artifactId, "row"),
-            );
-          return [...bound, indexSession.store.subscribe(listener), ...pins];
-        });
-        return true;
-      };
-      bindStores();
-      // A task opened or closed here, or its index session opening, changes
-      // the names without any store this holds emitting.
-      const unsubscribeRegistry = registry.subscribe(() => {
-        bindStores();
-        listener();
-      });
-      const unsubscribeController = controller.subscribe(() => {
-        if (bindStores()) listener();
-      });
-      return () => {
-        unsubscribeRegistry();
-        unsubscribeController();
-        for (const unbind of unbindStores) unbind();
-      };
-    },
+    (listener: () => void): (() => void) =>
+      subscribeToNames({ epicIdsKey, artifactsKey }, listener),
     [epicIdsKey, artifactsKey],
   );
   const getSnapshot = useCallback(
@@ -108,6 +41,101 @@ export function useMentionNamesInText(
 /** Separators for the mentions key; no task or artifact id holds them. */
 const KEY_PART = "\u0000";
 const KEY_ENTRY = "\u0001";
+
+/**
+ * Calls `listener` when a name `mentionNamesFromOpenTasks` gives a mention in
+ * `text` may have changed, and holds its artifacts' titles until it is stopped.
+ */
+export function subscribeToMentionNames(
+  text: string,
+  listener: () => void,
+): () => void {
+  return subscribeToNames(mentionKeys(text), listener);
+}
+
+/** What `text` mentions, as strings that stand while its mentions do. */
+interface MentionKeys {
+  readonly epicIdsKey: string;
+  readonly artifactsKey: string;
+}
+
+function mentionKeys(text: string): MentionKeys {
+  return {
+    epicIdsKey: mentionedEpicIds(text).join(" "),
+    artifactsKey: mentionedArtifacts(text)
+      .map((mention) => `${mention.epicId}${KEY_PART}${mention.artifactId}`)
+      .join(KEY_ENTRY),
+  };
+}
+
+function subscribeToNames(
+  { epicIdsKey, artifactsKey }: MentionKeys,
+  listener: () => void,
+): () => void {
+  if (epicIdsKey.length === 0) return () => undefined;
+  const epicIds = epicIdsKey.split(" ");
+  const artifacts = artifactsKey
+    .split(KEY_ENTRY)
+    .filter((entry) => entry.length > 0)
+    .map((entry): ArtifactMention => {
+      const cut = entry.indexOf(KEY_PART);
+      return {
+        epicId: entry.slice(0, cut),
+        artifactId: entry.slice(cut + KEY_PART.length),
+      };
+    });
+  const registry = getOpenEpicRegistry();
+  const controller = getEpicSessionController();
+  let boundTo: ReadonlyArray<object | null> = [];
+  let unbindStores: ReadonlyArray<() => void> = [];
+  const bindStores = (): boolean => {
+    const handles = epicIds.map((epicId) => registry.peek(epicId));
+    const indexSessions = epicIds.map((epicId) =>
+      controller.readArtifactIndexDisplaySession(epicId),
+    );
+    const next = [...handles, ...indexSessions];
+    if (
+      next.length === boundTo.length &&
+      next.every((bound, index) => bound === boundTo[index])
+    ) {
+      return false;
+    }
+    for (const unbind of unbindStores) unbind();
+    boundTo = next;
+    unbindStores = epicIds.flatMap((epicId, index) => {
+      const handle = handles[index];
+      const bound = handle === null ? [] : [handle.store.subscribe(listener)];
+      // A task read through the index lane names its artifacts from
+      // their pins, held while the text is shown.
+      const indexSession = indexSessions[index];
+      if (indexSession === null) return bound;
+      const pins = artifacts
+        .filter((mention) => mention.epicId === epicId)
+        .map(
+          (mention) =>
+            indexSession.labels?.hold(mention.artifactId) ??
+            indexSession.acquirePin(mention.artifactId, "row"),
+        );
+      return [...bound, indexSession.store.subscribe(listener), ...pins];
+    });
+    return true;
+  };
+  bindStores();
+  // A task opened or closed here, or its index session opening, changes
+  // the names without any store this holds emitting.
+  const unsubscribeRegistry = registry.subscribe(() => {
+    bindStores();
+    listener();
+  });
+  const unsubscribeController = controller.subscribe(() => {
+    if (bindStores()) listener();
+  });
+  return () => {
+    unsubscribeRegistry();
+    unsubscribeController();
+    for (const unbind of unbindStores) unbind();
+  };
+}
 
 /** {@link useMentionNamesInText} as the names stand now, for a reader outside render. */
 export function mentionNamesFromOpenTasks(

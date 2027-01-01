@@ -13,19 +13,16 @@ export interface ChatUsageDialogTarget {
 }
 
 interface ChatUsageDialogState {
-  /** The chat the dialog is currently open for, or `null` when closed. Global (not tab-scoped) - the dialog is opened from the tab strip's context menu, which sits outside any one tab's own `TabHostProvider`. */
+  /** Null while closed. */
   readonly target: ChatUsageDialogTarget | null;
   readonly open: (target: ChatUsageDialogTarget) => void;
   readonly close: () => void;
 }
 
 /**
- * The chat cost line: the tab strip's "Usage" context-menu item opens
- * this dialog by writing its target here, and `<ChatUsageDialog>` (mounted
- * once, host-agnostic until a target is set) reads it. A store rather than
- * component state because the trigger (tab strip) and the display (mounted
- * elsewhere so it can resolve an explicit, possibly non-active, `hostId` via
- * `useHostClientForHostId`) are not in the same subtree.
+ * The tab strip and dialog live in separate subtrees. Share the target
+ * globally and name its host explicitly because the menu is outside the
+ * tab's provider and the chat can belong to an inactive host.
  */
 export const useChatUsageDialogStore = create<ChatUsageDialogState>((set) => ({
   target: null,

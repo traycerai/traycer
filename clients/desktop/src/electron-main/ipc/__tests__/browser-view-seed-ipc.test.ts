@@ -21,13 +21,8 @@ import type { LoginImportJarCoordination } from "../../browser-view/storage/logi
 
 /**
  * The `createElectronTab` storage seed, through the same lock as the observed
- * applier (browser security review, root cause C).
- *
- * The seed used to be a bare `cookies.set` loop into `persist:traycer-browser`
- * with no domain scope, no expiry classification, no bound, no ledger gate and
- * no serializer, while the very same bytes arriving as `primaryProfileObserved`
- * got all five. These pin that it is now one door with one lock: what reaches
- * the jar is only ever what `applyBrowserObservedProfile` let through.
+ * applier. Both paths must enforce domain scope, expiry, size bounds,
+ * ledger checks and serialization through applyBrowserObservedProfile.
  *
  * The applier itself is REAL here - mocking it would leave nothing under test
  * but the shape of a call. What is faked is the jar underneath it.
@@ -318,10 +313,8 @@ function makeBridge() {
     fanOut: vi.fn(),
     markRendererUnavailable: vi.fn(),
     resolveSenderWindowId: vi.fn(() => "window-1"),
-    // The jar-plane registry is built during registration (H10), so a bridge
-    // double now has to answer for the host snapshot it subscribes to and the
-    // auth session its bearer comes from. Nothing here dials: no stream is
-    // opened unless a renderer asks for one.
+    // Registration reads the host snapshot and subscribes to host and auth
+    // session changes for the registry before the renderer requests a stream.
     options: {
       authnBaseUrl: "https://authn.test",
       host: {

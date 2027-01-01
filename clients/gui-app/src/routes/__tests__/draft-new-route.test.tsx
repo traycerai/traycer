@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 
 const navigationMock = vi.hoisted(() => ({
   failed: false,
-  listener: null as (() => void) | null,
   canStart: false,
   tabHostDrawsPage: false,
   authStatus: "unverified" as "unverified" | "signed-in" | "signed-out",
@@ -29,12 +28,7 @@ vi.mock("@/lib/tab-navigation", () => ({
       return true;
     },
   },
-  subscribeTabNavigationResolutionFailure: (listener: () => void) => {
-    navigationMock.listener = listener;
-    return () => {
-      navigationMock.listener = null;
-    };
-  },
+  subscribeTabNavigationResolutionFailure: () => () => undefined,
   tabNavigationResolutionFailed: () => navigationMock.failed,
 }));
 
@@ -86,7 +80,6 @@ import { DraftNewRoute } from "@/routes/draft-new-route-components";
 afterEach(() => {
   cleanup();
   navigationMock.failed = false;
-  navigationMock.listener = null;
   navigationMock.canStart = false;
   navigationMock.tabHostDrawsPage = false;
   navigationMock.authStatus = "unverified";

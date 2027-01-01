@@ -1,8 +1,3 @@
-/**
- * A canvas on a task that reads its own artifacts keeps drawing its boards
- * from the projected head, mounted at the projected folder and read through
- * the task session's host.
- */
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";

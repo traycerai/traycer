@@ -1,45 +1,23 @@
 /**
  * The `epic.status.subscribe@1.0` adapter - the control lane's decode half.
  *
- * The urgent-delivery sibling of the records adapter. It carries the facts that
- * change what a client is ALLOWED or ABLE to do, and it is the lane that stays
- * alive precisely when the epic does not - a failed migration is reported here
- * INSTEAD of a fatal close, so the retry the modal drives has a channel to
- * arrive on.
+ * Migration failure is a status event. The control lane stays open so the
+ * modal can observe a retry. It also carries access and availability changes.
  *
  * ## No resume cursor, so the snapshot has to be complete
  *
- * There is no cursor at `@1.0` and no delta log behind this lane: the whole
- * control state fits in one `snapshot`, and a client that missed transitions
- * while disconnected converges by reading the next snapshot rather than by
- * replaying them. The contract keeps that honest by requiring every
- * non-`snapshot` frame kind to have a current-state projection on the snapshot,
- * and this adapter's snapshot handler is the client-side half of that rule:
- * every transition kind it can emit, it also emits from a snapshot.
- *
- * The one asymmetry, and it is deliberate - the snapshot's `dirty` is
- * `boolean | null` while the transition's is a plain `boolean`. `null` means
- * the host has NOT ESTABLISHED dirtiness (a snapshot emitted before the epic is
- * open, where nothing on disk can distinguish a seed carrying unsynced offline
- * edits from a reconciled one). The seam's `aggregate-dirty` event carries a
- * boolean and has no third state, so a `null` snapshot emits NO dirty event at
- * all: pre-snapshot silence and an in-band "not established" both map onto the
- * consumer's `unknown`, and the first `dirtyChanged` after a null snapshot is
- * what ESTABLISHES the fact. Synthesising `false` here would be the false-clean
- * claim the lane exists to forbid - "all changes synced" over work the cloud
- * has never seen.
+ * With no delta log, the next snapshot must restore current state after
+ * a disconnect. Project transitions from the snapshot where established.
+ * Before open, the host cannot distinguish offline edits from synced data.
+ * A null `dirty` emits no dirty event. A new consumer stays at unknown
+ * until a boolean arrives.
+ * Emitting false would claim that unsynced work was safe.
  *
  * ## The two replacement reasons only this lane can name
  *
- * The records lane learns of a replica replacement from its snapshot `basis`.
- * This lane learns of it from the epoch stamp, and it knows one thing the
- * records lane does not: whether a migration was running when the epoch moved.
- * Completion is not an event on this lane - there is deliberately no
- * `completed` migration state, because a finished migration leaves the epic in
- * its ordinary condition under a NEW `authorityEpoch` - so
- * `"migration-completed"` is only expressible by remembering what the previous
- * epoch was doing. That is what this adapter remembers, and it is the whole of
- * its state.
+ * Records see a replacement through the snapshot basis. Status also knows
+ * whether the previous authority epoch had a migration in flight. Remember
+ * that fact because completion is an epoch change with no completed frame.
  */
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
@@ -74,19 +52,9 @@ import { isWritablePermissionRole } from "@traycer-clients/shared/epic/permissio
 import { EPIC_STATUS_LANE_ID } from "./lane-events";
 
 /**
- * The durability legs a status frame carries, in the shape the control
- * replica reads.
- *
- * `peerSpeaksDurabilityLegs` comes from the NEGOTIATED minor, which is the
- * only thing that can answer it. This lane carries the legs from `@1.1` on;
- * `@1.0` shipped in cli-v1.3.0 without them. So the same absent `durability`
- * means two different things, and neither reading is safe for the other:
- * against an `@1.1` peer it is the wire's stated UNKNOWN (the absence rule
- * inherited from `epic.subscribe@1.6`), and reporting `false` there would hand
- * every omission to the pre-`@1.4` rendering - silence read as reassurance,
- * the exact defect the legs were put on this lane to end. Against an `@1.0`
- * peer it is a host that never had the datum, and reporting `true` there
- * claims the host answered a question it was never asked.
+ * Read support from the negotiated minor. Missing durability means unknown
+ * from 1.1 onward, while 1.0 cannot report it. Confusing the two can make
+ * an unknown sync state look safe or imply an unsupported host answered.
  */
 function durabilityLegsOf(
   frame: EpicStatusDurabilityLegs &
@@ -170,13 +138,8 @@ export interface EpicStatusLaneAdapter extends LaneAdapter<ControlEvent> {
 }
 
 /**
- * Translate the wire's migration status into the seam's.
- *
- * The two vocabularies are deliberately different words for different things:
- * the wire's `phase` is the STAGE inside a running migration (prepare, upload,
- * finalize) while the seam's `status` is the LIFECYCLE. Calling both `phase`
- * would give one word two meanings across exactly the boundary this function
- * is.
+ * Wire phase describes the stage within a migration. Status describes its
+ * lifecycle.
  *
  * A `running` status with no progress is `"started"` rather than a progress
  * event at `0 / 1`: the window between `migrationStarted` and the first
@@ -223,13 +186,8 @@ export function createEpicStatusLaneAdapter(
   let client: EpicStatusLaneStreamClient | null = null;
   let observedEpoch: string | null = null;
   /**
-   * Whether the epoch this lane last observed had a migration in flight.
-   *
-   * The one fact that lets an epoch change be reported as
-   * `"migration-completed"` rather than as a bare `"authority-epoch-changed"`.
-   * Set from the snapshot's `migration` projection and from the transition
-   * frames alike, because a client that attached mid-migration never sees
-   * `migrationStarted`.
+   * Track migration from snapshots as well as transitions. A client joining
+   * mid-migration misses migrationStarted but still needs to infer completion.
    */
   let migrationInFlight = false;
   /**
@@ -256,19 +214,10 @@ export function createEpicStatusLaneAdapter(
   }
 
   /**
-   * Fold a `securityEpoch` observation, asking for a rebuild only on a genuine
-   * INCREASE within one authority epoch that takes access away or gives it
-   * back.
-   *
-   * The epoch also counts a move between owner and editor. Both read and write
-   * everything in the task, so what this client holds stays right, and a
-   * rebuild would drop the open document and the letters still on their way.
-   *
-   * The first observation establishes the value and asks for nothing - that is
-   * the client learning where it stands, not authorization moving underneath
-   * it. Requesting a replacement there would fire on every cold open, which is
-   * both the most ordinary path and the one where a fabricated recovery request
-   * is hardest to notice.
+   * The first observation sets a baseline for this authority epoch. On an
+   * increase, rebuild unless both observations grant access. Switching
+   * between owner and editor preserves access and rebuilding would discard
+   * the open document and edits in flight.
    */
   function foldSecurityEpoch(
     frame: Pick<EpicStatusSnapshotFrame, "securityEpoch" | "permissionRole">,
@@ -287,24 +236,16 @@ export function createEpicStatusLaneAdapter(
   }
 
   /**
-   * Fold an epoch stamp, asking for a rebuild when the replica was replaced.
-   *
-   * Returns nothing: the caller goes on to emit the frame's own facts either
-   * way, because the fresh snapshot that accompanies a replacement is exactly
-   * what the rebuilt replica needs.
+   * Continue emitting after replacement so the new replica receives the
+   * triggering frame's state.
    */
   function foldAuthorityEpoch(authorityEpoch: string): void {
     const previous = observedEpoch;
     if (previous === authorityEpoch) return;
     observedEpoch = authorityEpoch;
     if (previous === null) return;
-    // A replacement, and this lane is the only one that can say WHICH kind.
-    // Completion is the epoch change; there is no completion event to read.
-    //
-    // The REASON differs from what the records lane will call the very same
-    // transition - only this lane knows a migration was running - so the epoch
-    // is what identifies the occurrence to the runtime. Keyed on the reason,
-    // a completing migration could not be coalesced even in principle.
+    // Coalesce with the records lane by epoch because the two lanes can
+    // report different reasons for the same replacement.
     host?.requestReplacement(
       migrationInFlight ? "migration-completed" : "authority-epoch-changed",
       authorityEpochTransition(authorityEpoch),
@@ -331,38 +272,13 @@ export function createEpicStatusLaneAdapter(
       ) => {
         if (!accepts(generation)) return;
         foldAuthorityEpoch(frame.authorityEpoch);
-        // BOTH folds before any emit, and the second one used to sit in the
-        // middle of them.
-        //
-        // A replacement request is synchronous and RESETS the runtime, so
-        // whatever this handler has already emitted is erased by it. That is
-        // harmless for the authority-epoch fold, which has always run first;
-        // it was not harmless for the security-epoch one. A snapshot under an
-        // unchanged authority epoch carrying a HIGHER `securityEpoch` emitted
-        // `control-snapshot-complete` and the permission, then requested the
-        // replacement - which cleared the very role and freshness gate those
-        // two had just established. Nothing below re-emits either, so writes
-        // were refused for the rest of the session, until some later status
-        // snapshot happened to arrive.
-        //
-        // Ordered after `foldAuthorityEpoch`, not before: that fold clears
-        // `observedSecurityEpoch` on an authority change, so running it first
-        // is what makes the new epoch's first security value an ESTABLISHING
-        // observation rather than a comparison against the old epoch's.
+        // Fold authority first to clear the previous security baseline.
+        // Either fold can synchronously reset the runtime and erase any
+        // permissions or freshness emitted before it.
         foldSecurityEpoch(frame);
-        // The BOUNDARY first, because it is what makes this cycle's answer
-        // authoritative and the facts below are that answer's contents.
-        //
-        // Flattening the snapshot into ordinary events - which the rest of this
-        // handler does, deliberately - drops the fact that a snapshot happened
-        // at all, and that fact is not recoverable downstream: a lane delta and
-        // a lane snapshot arrive as the same event kinds. The legacy arm never
-        // had to say it separately because ONE function
-        // (`applyRootSnapshot`) both landed the snapshot and adopted its role,
-        // so the boundary was implicit in the call. This lane has no such
-        // function, and without this event the open cycle's freshness latch is
-        // never set: every write is refused before dispatch and the reconnect
-        // drain never runs, for the life of the session.
+        // Emit the snapshot boundary before its contents. Individual events
+        // look like deltas, so without this signal the freshness gate would
+        // block writes and prevent the reconnect drain.
         emit({
           kind: "control-snapshot-complete",
           role: grantedRole(frame.permissionRole),
@@ -397,12 +313,8 @@ export function createEpicStatusLaneAdapter(
         }
         if (frame.migration === null) migrationInFlight = false;
         else emitMigration(frame.migration);
-        // The current-state projection of `epicDeleted`. Without it a client
-        // reconnecting after a deletion - a persisted tab list, or a reconnect
-        // that raced the delete - would read a healthy session for an epic
-        // that no longer exists. `"unknown"` and `"none"` both emit nothing:
-        // one is "cannot answer yet" and the other is established
-        // not-deleted, and neither is an event.
+        // Report a deleted epic from the snapshot even if the client missed the
+        // change. Unknown and not-deleted states emit nothing.
         if (frame.deletion.state === "deleted") {
           emit({
             kind: "epic-deleted",
@@ -447,16 +359,8 @@ export function createEpicStatusLaneAdapter(
         foldAuthorityEpoch(frame.authorityEpoch);
         switch (frame.kind) {
           case "permissionChanged": {
-            // Before the emit, for the reason spelled out in `onSnapshot` - and
-            // this path is the WORSE half of that bug, not a second instance of
-            // it. There the erased permission was re-established by the next
-            // status snapshot; here there is no snapshot to wait for. A
-            // security epoch that advances within an unchanged authority epoch
-            // - an upgrade, or any role change that asks for no reseed - would
-            // emit the role and then synchronously reset the runtime that had
-            // just adopted it. The socket stays open and owes nothing further,
-            // so `currentRole` and the control-freshness latch stay cleared and
-            // every write is refused for the life of the session.
+            // Check for a reset before emitting the role. No further snapshot
+            // is guaranteed to restore permissions lost in a reset.
             foldSecurityEpoch(frame);
             emit({
               kind: "permission-changed",
@@ -543,12 +447,7 @@ export function createEpicStatusLaneAdapter(
       openStreamClient();
     },
 
-    /**
-     * Always `null`. The lane has no cursor at `@1.0` and the honest answer is
-     * the one that says so: its whole state is one snapshot frame, and a cursor
-     * would promise a delta history no journal backs. A later additive minor
-     * can add one once there is something to seek in.
-     */
+    /** Resume from a complete snapshot because there is no delta journal. */
     resumeOffer(): ResumeOffer {
       return null;
     },

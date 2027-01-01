@@ -601,15 +601,18 @@ describe("harness model search", () => {
         ?.value,
     ).toBe("default");
 
-    // The collapsed trigger, for the explicit and the unresolved selection.
-    for (const modelSlug of ["default", ""]) {
+    // The collapsed trigger. With no model chosen it shows the named one.
+    for (const [modelSlug, label] of [
+      ["default", "Default"],
+      ["", "Claude Opus 4.7"],
+    ]) {
       expect(
         findModelLabel(claudeModels, {
           harnessId: "claude",
           modelSlug,
           profileId: null,
         }),
-      ).toBe("Default");
+      ).toBe(label);
     }
     expect(
       findModelLabel(claudeModels, {

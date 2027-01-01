@@ -147,7 +147,6 @@ afterEach(() => {
 });
 
 describe("landing paste in-place pending nodes", () => {
-  // Mixed content keeps exact document order; rewrite flips in place.
   it("structured JSON mixed paste keeps text/image order and rewrites b64→hash in place", async () => {
     const jobs: Array<Promise<void>> = [];
     const editor = makeLandingEditor(jobs);
@@ -296,7 +295,6 @@ describe("landing paste in-place pending nodes", () => {
     expect(imageMarkNames(editor)).toEqual([["bold"]]);
   });
 
-  // Non-collapsed selection — image-leading paste lands at paste START.
   // Use raw HTML (open slice) so the paste merges inline into the paragraph,
   // matching a mid-paragraph native copy of an image atom + trailing text.
   it("image-leading paste over a non-collapsed selection places the image at the selection start", async () => {
@@ -360,7 +358,6 @@ describe("landing paste in-place pending nodes", () => {
     expect(imageSnapshots(editor)[0]?.pos).toBe(3);
   });
 
-  // Two image-only rapid pastes keep paste order regardless of IDB order.
   it("two rapid image-only pastes keep document order = paste order under reverse IDB completion", async () => {
     const jobs: Array<Promise<void>> = [];
     const editor = makeLandingEditor(jobs);
@@ -401,7 +398,6 @@ describe("landing paste in-place pending nodes", () => {
     expect(after.map((image) => image.pos)).toEqual(positionsBefore);
   });
 
-  // Failed ingest: image write rejects → remove pending node + toast + reconcile.
   it("failed an image write removes the pending node, toasts, and schedules reconcile", async () => {
     const jobs: Array<Promise<void>> = [];
     const editor = makeLandingEditor(jobs);

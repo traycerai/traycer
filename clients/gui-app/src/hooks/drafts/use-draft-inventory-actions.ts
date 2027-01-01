@@ -38,7 +38,6 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-/** How long the Undo action stays on screen. */
 const UNDO_TOAST_MS = 6000;
 
 function watchUndoExpiry(expireUndo: () => void): {

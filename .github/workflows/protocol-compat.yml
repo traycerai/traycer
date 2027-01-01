@@ -147,7 +147,7 @@ jobs:
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
       - run: bun install --frozen-lockfile
       - name: Resolve released baselines from remote tags

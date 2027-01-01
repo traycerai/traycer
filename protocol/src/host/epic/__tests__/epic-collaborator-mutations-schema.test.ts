@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { epicGrantAccessUpgradeV12ToV13 } from "@traycer/protocol/host/epic/contracts";
 import {
   grantEpicAccessRequestSchema,
   grantEpicAccessResponseSchema,
+  grantEpicAccessResponseSchemaV13,
   batchUpdateEpicRolesRequestSchema,
   batchUpdateEpicRolesResponseSchema,
   revokeEpicCollaboratorRequestSchema,
@@ -216,4 +218,60 @@ describe("epic collaborator mutation schemas", () => {
       }
     },
   );
+
+  it("advertises 1.3 as the latest epic.grantAccess minor using grantEpicAccessResponseSchemaV13", () => {
+    const line = hostRpcRegistry["epic.grantAccess"][1];
+    expect(line.latestMinor).toBe(3);
+    expect(line.versions[3].contract.responseSchema).toBe(
+      grantEpicAccessResponseSchemaV13,
+    );
+  });
+
+  it("keeps missedInviteIndices on 1.3, strips it on 1.2, and rejects negative or fractional indices", () => {
+    const reply = {
+      collaborators: [],
+      collaboratorsAvailable: true,
+      missedInviteIndices: [0, 2],
+    };
+    const schema13 =
+      hostRpcRegistry["epic.grantAccess"][1].versions[3].contract
+        .responseSchema;
+    const schema12 =
+      hostRpcRegistry["epic.grantAccess"][1].versions[2].contract
+        .responseSchema;
+
+    const parsed13 = schema13.parse(reply);
+    expect(parsed13.missedInviteIndices).toEqual([0, 2]);
+
+    expect(schema12.parse(reply)).toStrictEqual({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    });
+
+    expect(
+      schema13.safeParse({
+        collaborators: [],
+        collaboratorsAvailable: true,
+        missedInviteIndices: [-1],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema13.safeParse({
+        collaborators: [],
+        collaboratorsAvailable: true,
+        missedInviteIndices: [1.5],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("upgrades a 1.2 grant response to 1.3 without inventing missedInviteIndices", () => {
+    const upgraded = epicGrantAccessUpgradeV12ToV13.upgradeResponse({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    });
+    expect(upgraded).toStrictEqual({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    });
+  });
 });

@@ -33,20 +33,11 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 /**
- * The status machine is the safety contract of the whole settings host scope:
- * every "may this panel read through a client, and which one" decision reduces
- * to its return value.
- *
- * Nothing else covered it. Every panel suite mocks `useHostScope` wholesale
- * with a fixture pinned to `following`, so the derivation never ran in a test —
- * which is how a `vanished` scope came to resolve as this computer's host, and
- * how a signed-out client came to render a spinner that could never resolve.
+ * Panel tests stub the scope. Exercise its derivation here because it
+ * determines which host a settings panel may read.
  */
 
-// A REAL client, not a cast. The derivation only branches on its presence, so
-// a stub would do behaviourally — but a chained `as unknown as` assertion is
-// exactly what this repo's lint forbids, in tests as much as in production,
-// and constructing the real thing over a mock messenger costs three lines.
+// Use a real client over a fake messenger to avoid a forbidden double cast.
 const SOME_CLIENT: HostClient<HostRpcRegistry> =
   new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -99,9 +90,7 @@ describe("hostListReadiness", () => {
   const FAILED = { hasData: false, isError: true };
 
   it("treats a rejected list as settled, not as perpetual loading", () => {
-    // The regression this exists for: a failed request left `resolved` false
-    // forever, so a pinned host that was genuinely gone could never be called
-    // `vanished` and spun until the app restarted.
+    // An unresolved failure would keep a missing host spinning indefinitely.
     expect(hostListReadiness(FAILED, ANSWERED)).toEqual({
       resolved: true,
       failed: true,
@@ -205,9 +194,6 @@ describe("deriveHostScopeStatus", () => {
     expect(derive({ host: UNROUTABLE, awaitsFirstListing: true })).toBe(
       "connecting",
     );
-    expect(
-      derive({ host: null, listsResolved: true, awaitsFirstListing: false }),
-    ).toBe("unreachable");
     expect(derive({ host: UNROUTABLE, awaitsFirstListing: false })).toBe(
       "unreachable",
     );

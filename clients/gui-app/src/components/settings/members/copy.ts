@@ -189,10 +189,7 @@ export function acceptSeatCopy(paidPlan: boolean): string {
   return "An admin sets how much of the team's credits you can spend.";
 }
 
-/**
- * What a member is called: their name, else their email, else the invite's
- * placeholder. Never their user id; `null` when there is nothing to show.
- */
+/** Never fall back to a user id. */
 function memberName(member: MembersListMember): string | null {
   return member.displayName?.trim() || member.email;
 }

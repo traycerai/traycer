@@ -242,14 +242,12 @@ const fixtures = vi.hoisted(() => {
     startLoginPending: false,
     startLoginSuccess: false,
     startLoginData: undefined as StartLoginData | undefined,
-    // The flow now calls `mutateAsync`, not `mutate` - see the mock below,
-    // which adapts it onto this same recorded `(variables, options)` fake so
-    // every existing `latestStartLoginCall()` assertion keeps working.
     ensurePackMutateAsync: vi.fn<(vars: unknown) => Promise<unknown>>(() =>
       Promise.resolve({}),
     ),
     awaitLoginMutate: vi.fn<AwaitLoginMutate>(),
     awaitLoginReset: vi.fn(),
+    touchLoginMutate: vi.fn(),
     cancelLoginMutate: vi.fn<(vars: CancelLoginVariables) => void>(),
     // Modelled for the same reason `startLogin`'s are: the component derives
     // its "did not authenticate" row message from the mutation RESULT rather
@@ -356,10 +354,8 @@ vi.mock("@/hooks/providers/use-providers-set-enabled-mutation", () => ({
   }),
 }));
 
-// The button now drives the login through `startProviderLoginUntilSettled`,
-// which calls `mutateAsync` (its promise settles once the recorded fake's
-// `onSuccess`/`onError` is invoked); this adapts that onto the same
-// `(variables, { onSuccess, onError })` fake every test below still drives.
+// Settle mutateAsync through the recorded fake's onSuccess or onError
+// so the tests control exactly when the start request settles.
 vi.mock("@/hooks/providers/use-providers-start-login-mutation", () => ({
   useProvidersStartLogin: () => ({
     mutateAsync: (variables: StartLoginVariables) =>
@@ -425,7 +421,7 @@ vi.mock("@/hooks/providers/use-providers-submit-login-code-mutation", () => ({
 
 vi.mock("@/hooks/providers/use-providers-touch-login-mutation", () => ({
   useProvidersTouchLogin: () => ({
-    mutate: vi.fn(),
+    mutate: fixtures.touchLoginMutate,
     isPending: false,
     error: null,
     reset: vi.fn(),
@@ -561,6 +557,7 @@ function resetFixtures(): void {
   fixtures.awaitLoginPending = false;
   fixtures.awaitLoginSuccess = false;
   fixtures.awaitLoginData = undefined;
+  fixtures.touchLoginMutate.mockReset();
   fixtures.cancelLoginMutate.mockReset();
   fixtures.setEnabledMutate.mockReset();
   fixtures.setEnabledPending = false;
@@ -790,11 +787,8 @@ describe("OnboardingDetectedAgents", () => {
   // POSITIVE evidence of credentials that needs no probe, so the sign-in
   // affordance is wrong on both - the row is one toggle away from working.
   it("shows a disabled provider card without sign-in copy when its API key is configured", () => {
-    // The actively wrong case, not merely the redundant one. An API-key-only
-    // provider ships no `oauthArgs`, so it fell to
-    // `providerSignInUnavailableHint`'s first branch and rendered a muted "Not
-    // signed in" over a key the user had already set - under a hint telling
-    // them to go set one.
+    // A key-only provider has no OAuth arguments, but its configured key
+    // still lets the user enable it without signing in.
     fixtures.providers = [
       {
         ...fixtures.signInProvider,
@@ -1343,11 +1337,8 @@ describe("SignInToEnableButton declined sign-in", () => {
     expect(fixtures.toastError).not.toHaveBeenCalled();
   });
 
-  // New behaviour: a start that outlasts "a moment" answers `pending` and the
-  // same question is asked again to attach to the still-running child. Until
-  // that final answer lands, this is not a refusal - the previous test class
-  // covers the FINAL not-started answer; this one covers what happens before
-  // it arrives.
+  // Retry a pending start to attach to the same child. Only a final
+  // refusal should show the declined message.
   it("does not show the declined message while attaching to a launching child, and ends waiting once it starts", async () => {
     fixtures.providers = [fixtures.signInProvider];
     const view = render(<OnboardingDetectedAgents />);
@@ -1556,9 +1547,7 @@ describe("SignInToEnableButton unsettled auth verdict", () => {
   });
 });
 
-// The attempt that ends without an account used to end SILENTLY: the spinner
-// stopped, the card had not changed state, and nothing said the enable this
-// button promised had not happened.
+// Stopping the spinner alone would leave a failed enable unexplained.
 describe("SignInToEnableButton unauthenticated outcome", () => {
   afterEach(resetFixtures);
 
@@ -1604,6 +1593,64 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
       view.rerender(<OnboardingDetectedAgents />);
     });
   }
+
+  it.each(["expired", "approved"])(
+    "keeps the short first-setup wait for Devin (%s)",
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        fixtures.providers = [
+          {
+            ...fixtures.signInProvider,
+            providerId: "devin",
+            loginCapability: {
+              oauthArgs: ["acp"],
+              token: { vars: ["WINDSURF_API_KEY"] },
+              remoteSafe: null,
+              terminalLogin: null,
+              codePaste: null,
+              selfOpensBrowser: {},
+            },
+          },
+        ];
+        const view = render(<OnboardingDetectedAgents />);
+        fireEvent.click(signInButton());
+        const [, startOptions] = latestStartLoginCall();
+        await act(() => {
+          startOptions.onSuccess({ started: true, url: null });
+          return Promise.resolve();
+        });
+        const approved = outcome === "approved";
+        await act(() =>
+          vi.advanceTimersByTimeAsync(approved ? 120_000 : 180_000),
+        );
+        expect(fixtures.touchLoginMutate).not.toHaveBeenCalled();
+        if (approved) {
+          settleWith(view, {
+            state: {
+              auth: { status: "authenticated" },
+              authPending: false,
+              profiles: [],
+            },
+          });
+          expect(fixtures.setEnabledMutate).toHaveBeenCalledWith({
+            providerId: "devin",
+            enabled: true,
+            profileAction: null,
+          });
+        } else {
+          settleWith(view, {
+            state: null,
+            refusal: { reason: "the client disconnected", actionUrl: null },
+          });
+          expect(screen.getByText("the client disconnected")).toBeDefined();
+          expect(fixtures.setEnabledMutate).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   for (const { label, completion } of FAILED_OUTCOMES) {
     it(`states the outcome in the row after ${label}`, async () => {
@@ -1873,18 +1920,13 @@ describe("SignInToEnableButton mount survival", () => {
   });
 });
 
-// Sign-in AVAILABILITY and sign-in NECESSITY are different questions, and the
-// row asked the first one first. For an account that needs no login the answer
-// is irrelevant, and letting it win renders a false status over a working
-// account while withholding the only action left.
+// For an authenticated but disabled provider, unavailable sign-in
+// must not hide Enable or mislabel the account.
 describe("SignInToEnableButton already-authenticated with sign-in unavailable", () => {
   afterEach(resetFixtures);
 
   it("enables an authenticated provider that cannot start a browser sign-in", () => {
-    // No `oauthArgs`, so `providerSignInUnavailableHint` is non-null and its
-    // early return used to win - rendering the muted "Not signed in" fallback
-    // over an authenticated account. The same shape is reached by a
-    // terminal-login provider and by any OAuth provider on a remote host.
+    // Without OAuth arguments the sign-in hint would block a new login.
     fixtures.providers = [
       {
         ...fixtures.signInProvider,
@@ -1908,13 +1950,8 @@ describe("SignInToEnableButton already-authenticated with sign-in unavailable", 
   });
 
   it("still states the unavailable hint when the account is NOT signed in", () => {
-    // The gate is skipped only for an authenticated account. Without this
-    // control the fix above would read as "the hint never renders", which
-    // would be a different bug wearing the same green.
-    //
-    // The hint is no longer a visible caption row - it would have been a third
-    // line of grey text on most of the board - so this asserts what a screen
-    // reader gets from the status line, which is where the redesign moved it.
+    // The signed-out control catches a hint that never renders. Check the
+    // status line's accessible text because the hint has no caption row.
     fixtures.providers = [
       { ...fixtures.signInProvider, loginCapability: null },
     ];
@@ -1933,16 +1970,8 @@ describe("SignInToEnableButton already-authenticated with sign-in unavailable", 
 
 // A terminal-login provider signs in from a PTY the host opens. Onboarding has
 // no canvas and no terminal panel to open one into - deliberately, so this
-// screen offers no sign-in affordance for that class at all. What it used to
-// offer was WORSE than nothing: `providerSignInUnavailableHint` answered the
-// terminal branch first, so the mounted button collapsed to a dead, tooltip'd
-// "Not signed in" label sitting next to a switch that already worked.
-//
-// The population is the part most likely to be got wrong, so it is stated
-// here rather than inferred: the gate reads `terminalLogin` ALONE, so this is
-// a change to the SIX providers that declare it today - opencode, qwen,
-// droid, copilot, omp and reasonix - not to the providers the terminal
-// sign-in design adds later. The fixture below is copilot's real shape.
+// screen offers no sign-in action for providers declaring `terminalLogin`.
+// The capability alone distinguishes these rows from the headless control.
 describe("OnboardingDetectedAgents terminal-login rows", () => {
   afterEach(resetFixtures);
 
@@ -1978,23 +2007,10 @@ describe("OnboardingDetectedAgents terminal-login rows", () => {
     expect(
       screen.queryByRole("button", { name: /sign in & enable/i }),
     ).toBeNull();
-    // The line the subtext displaces, and the one assertion here that still
-    // DISCRIMINATES after the tours redesign (#1974).
-    //
-    // This block originally asserted `queryByText("Disabled")` was null, on
-    // the reasoning that the subtext had replaced that word. #1974 removed the
-    // `!state.enabled` early return from `accountLineFor` outright, so
-    // "Disabled" is now absent from EVERY row and that assertion would pass on
-    // a row this change never touched - vacuous, and worse than nothing since
-    // it reads as coverage. A disabled terminal-login row now falls through to
-    // the auth ladder and would land on "Not signed in", so that is what the
-    // subtext displaces and what must be absent.
+    // The setup hint replaces “Not signed in” on this row. Checking for
+    // “Disabled” would pass even without the hint.
     expect(screen.queryByText("Not signed in")).toBeNull();
-    // The enable gesture is the CARD since #1974 - a toggle button named for
-    // the provider carrying `aria-pressed` - not the separate switch this
-    // block was first written against. `pressed: false` is load-bearing: it is
-    // what makes this an assertion about a DISABLED row rather than merely a
-    // present control.
+    // The card toggles enablement. Its pressed state proves it is off.
     expect(
       screen.getByRole("button", { name: "Copilot", pressed: false }),
     ).toBeTruthy();
@@ -2034,11 +2050,8 @@ describe("OnboardingDetectedAgents terminal-login rows", () => {
   });
 
   it("covers a `configured` credential, which is not a short-circuit", () => {
-    // The second control the prose version got backwards. "Signed out" is too
-    // narrow: `authenticatedAwaitingEnable` short-circuits only on a
-    // definitive `authenticated`, so a credential that exists but was never
-    // validated resolves `configured`, seeds the provider OFF, and lands in
-    // this row today - where the old affordance would tell it to go sign in.
+    // A configured credential alone does not establish ambient
+    // authentication, so this disabled terminal row keeps its setup hint.
     fixtures.providers = [
       {
         ...terminalLoginRow,
@@ -2056,29 +2069,11 @@ describe("OnboardingDetectedAgents terminal-login rows", () => {
   });
 
   it("suppresses the affordance for an `authenticated` account, and does NOT promise it a setup walkthrough", () => {
-    // The row where the two predicates part company, and the one the matrix
-    // gets wrong. The matrix says "unchanged from today (direct-enable arm
-    // still reached)", which the specified change cannot deliver: the guard
-    // lives in `providerSupportsOnboardingSignIn`, which DECIDES MOUNTING and may
-    // only read inputs constant across an attempt - and the ambient auth
-    // verdict is the docblock's own named counter-example, because keying
-    // mounting on it unmounts the row in the window the enable still needs.
-    // So the guard cannot be narrowed to "not authenticated", and this row
-    // loses the button with the rest of the class.
-    //
-    // Nothing is lost by that: the button's authenticated branch only calls
-    // `onEnable`, and the card itself does the same thing under an aria-label
-    // that already names the provider. The direct-enable arm itself is still
-    // exercised, by the headless row's own test above ("enables directly,
-    // without a login, for a disabled provider that is already signed in").
-    //
-    // The DESCRIPTION is a separate question and takes the opposite answer,
-    // which is why the subtext carries its own condition. This user has
-    // nothing to set up - the picker will not walk them through anything - so
-    // the subtext would describe an event that never happens. Since #1974 the
-    // true sentence here is the account's own, "Signed in", rather than the
-    // "Disabled" this row used to show; reading the verdict for a display
-    // choice is safe in a way reading it for a mount choice is not.
+    // Keep mounting independent of the auth verdict. A change mid-login
+    // could unmount a button before its enable callback runs. Terminal
+    // rows use the card to enable even when already authenticated.
+    // Display can follow the verdict because a signed-in account gets
+    // no setup walkthrough.
     fixtures.providers = [
       {
         ...terminalLoginRow,
@@ -2113,10 +2108,7 @@ describe("OnboardingDetectedAgents terminal-login rows", () => {
     render(<OnboardingDetectedAgents />);
 
     expect(signInButton()).toBeTruthy();
-    // "Not signed in", not "Disabled": #1974 removed the enabled/disabled word
-    // from `accountLineFor`, so a signed-out headless row now shows its account
-    // status. This is the positive half of the same discrimination the helper
-    // makes negatively - the line a terminal-login row does NOT get.
+    // The headless control keeps the account line the setup hint replaces.
     expect(screen.getByText("Not signed in")).toBeTruthy();
     expect(screen.queryByText(TERMINAL_SETUP_SUBTEXT)).toBeNull();
   });

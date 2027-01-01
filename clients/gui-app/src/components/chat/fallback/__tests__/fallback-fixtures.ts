@@ -177,9 +177,7 @@ export const PREFERRED_CLAUDE_TUPLE = chatRunSettings({
  *
  * `group` joined the engine words for exactly their reason: a model group is
  * policy STRUCTURE, and naming it in front of a user is "tier" in a friendlier
- * suit. It is not hypothetical - the rung-level `no-group` skip reason used to
- * put "no group contains this model" on the destination menu's empty state,
- * which is the commonest empty menu there is.
+ * suit.
  */
 export const BANNED_VOCABULARY = /\b(tier|ladder|rung|grace|inherit|group)\b/i;
 

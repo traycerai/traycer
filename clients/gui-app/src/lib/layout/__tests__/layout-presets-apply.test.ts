@@ -42,7 +42,6 @@ describe("layoutModified", () => {
     useLayoutStore.getState().setRegionValues("mic", { shown: "hidden" });
     expect(layoutModified(getLayoutSnapshot())).toBe(true);
 
-    // Set back to the preset's own value: no longer a change.
     useLayoutStore.getState().setRegionValues("mic", { shown: "shown" });
     expect(layoutModified(getLayoutSnapshot())).toBe(false);
 

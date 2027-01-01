@@ -14,15 +14,8 @@ import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-pro
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
-// Oracle for `lib/epics/epic-parking-open-tabs.ts`, which the risk analysis
-// names by file as having no test of its own: "epic-parking-open-tabs.ts
-// import-order constraint." `epic-parking.test.ts` drives this module's test
-// seam (`__syncEpicParkingOpenTabsForTests`) constantly, but always as a
-// stated no-op alongside a real store mutation - never to pin what the
-// module's OWN open-set derivation does: collapsing multiple tabs on one
-// epic into a single entry, reading `openTabOrder` rather than `tabsById`,
-// and reconciling automatically through its module-scope subscription with
-// no explicit call at all.
+// Derive one entry per epic from openTabOrder, even with several tabs
+// for a single epic. A tabsById entry alone need not be open.
 
 function resetCanvasStore(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -46,15 +39,7 @@ describe("epic-parking-open-tabs.ts: open-set reconciliation", () => {
   });
 
   it("arms a park window for a tab opened through the canvas store, with no explicit sync call", () => {
-    // No `__syncEpicParkingOpenTabsForTests()` anywhere in this test. Every
-    // OTHER fixture in `epic-parking.test.ts` calls it right after a store
-    // mutation - "usually redundant... made explicit here anyway" - which
-    // means none of them can tell the module-scope
-    // `useEpicCanvasStore.subscribe(syncOpenEpicTabs)` apart from a suite
-    // that only ever drives the reconciler through its own test seam. A
-    // regression that dropped the live subscription (leaving only the
-    // seam and the one-shot import-time call) would pass every existing
-    // fixture and fail only here.
+    // Explicit sync would hide a missing module-level store subscription.
     const EPIC = "epic-open-tabs-live-subscription";
     const TAB = "tab-open-tabs-live-subscription";
     openEpicTab(TAB, EPIC);
@@ -84,10 +69,7 @@ describe("epic-parking-open-tabs.ts: open-set reconciliation", () => {
       // Closing ONE of two tabs on the epic must not remove its open-set
       // entry: `openEpicIds()` is a SET of epic ids derived from
       // `openTabOrder`, not a per-tab count, so the epic is still open
-      // through `TAB_B`. A version keyed on the closing tab id instead of
-      // the epic id would un-park here, which is exactly what plan C's own
-      // contract (a parked tab keeps its state) would then contradict for a
-      // sibling tab that never closed.
+      // through TAB_B. Its parked state must survive TAB_A closing.
       useEpicCanvasStore.getState().closeTab(TAB_A);
       expect(isEpicParked(EPIC)).toBe(true);
       expect(notified).toEqual([]);
@@ -99,8 +81,6 @@ describe("epic-parking-open-tabs.ts: open-set reconciliation", () => {
       expect(useEpicCanvasStore.getState().tabsById[TAB_A]).not.toBeUndefined();
       expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(TAB_A);
 
-      // Closing the LAST open tab removes the epic from the open set: the
-      // reconciler's close loop un-parks it and notifies exactly once.
       useEpicCanvasStore.getState().closeTab(TAB_B);
       expect(isEpicParked(EPIC)).toBe(false);
       expect(notified).toEqual([EPIC]);

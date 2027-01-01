@@ -12,13 +12,8 @@ export function localSignInOnComputer(computerName: string | null): string {
 }
 
 /**
- * The account label for ONE recorded profile snapshot.
- *
- * Takes the structural pair rather than `ChatSessionAnchor` because there are
- * now two carriers of the same recorded fact - a session anchor's
- * `profileId`/`labelSnapshot`, and an assistant row's own `turnProfile` - and
- * they must render identically. A second copy of these three lines is how the
- * two start disagreeing about what a tombstoned profile reads as.
+ * Session anchors and turnProfile snapshots must render the same label,
+ * including for a deleted profile.
  */
 export function profileLabelFromSnapshot(snapshot: {
   readonly profileId: string | null;

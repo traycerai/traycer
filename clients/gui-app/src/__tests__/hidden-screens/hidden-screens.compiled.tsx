@@ -630,7 +630,6 @@ function hiddenScreens(): Map<string, Element> {
   return screens;
 }
 
-/** The first match inside `root`. None fails the test. */
 function find(root: ParentNode | undefined, selector: string): HTMLElement {
   const element = root?.querySelector<HTMLElement>(selector);
   if (!element) throw new Error(`expected ${selector}`);

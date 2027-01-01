@@ -71,11 +71,6 @@ function readPersisted(windowId: string): PersistedSnapshot | null {
   return { entries, index };
 }
 
-/**
- * Builds a stack on a fresh window via real navigation. The shell override seeds
- * the first entry; each `push` appends one. Returns the branded history with the
- * cursor at the last entry.
- */
 function seedStack(
   windowId: string,
   entries: ReadonlyArray<string>,
@@ -327,11 +322,8 @@ describe("createPersistentMemoryHistory", () => {
   });
 
   it("preserves the full remembered stack and cursor on a cold restore whose shell override matches the current entry", () => {
-    // Simulates the Bug 2 cold restore: a full quit wiped sessionStorage (so the
-    // consumed-marker is absent and the override applies), and main derives the
-    // initial route from the SAME snapshot the stack was persisted under - so the
-    // override equals the persisted current entry. The deep back/forward history
-    // must survive rather than collapse to a single entry.
+    // Quitting clears the session marker. Main derives the override from
+    // the saved snapshot, so matching it must preserve the whole stack.
     const entries = [
       "/task/epic-a/tab-a",
       "/task/epic-b/tab-b",
@@ -359,10 +351,6 @@ describe("createPersistentMemoryHistory", () => {
   });
 
   it("appends the shell override and truncates forward history when it differs from the current entry", () => {
-    // Cursor sits back-deep in the stack; the override is a route not equal to
-    // the current entry. It is treated like a fresh navigation: forward entries
-    // are dropped, the override is appended, and back history up to the previous
-    // current entry survives.
     window.localStorage.setItem(
       storageKey("window-a"),
       JSON.stringify({
@@ -389,9 +377,6 @@ describe("createPersistentMemoryHistory", () => {
   });
 
   it("caps an oversized remembered stack around the cursor when the override matches the current entry", () => {
-    // A legacy/oversized persisted stack (200 entries) whose cursor is the tail.
-    // The matching override keeps the full stack, then `capStackInPlace` bounds
-    // it to MAX_ENTRIES around the cursor without dropping the current entry.
     const oversized = Array.from(
       { length: 200 },
       (_unused, i) => `/task/epic-${i}/tab-${i}`,
@@ -421,10 +406,7 @@ describe("createPersistentMemoryHistory", () => {
     expect(controller.getIndex()).toBe(0);
   });
 
-  // The mobile app's whole persistence contract, stated as behavior rather than
-  // as trust in the two null-window early returns that implement it. A refusal
-  // is easy to relax by accident - a default window id, a "harmless" per-install
-  // key - and nothing else in this file would notice.
+  // A default window id or per-install key would persist mobile history.
   describe("a null window is the session-scoped mobile stack", () => {
     it("writes nothing while the session navigates", () => {
       const history = createPersistentMemoryHistory(null, null);
@@ -433,7 +415,6 @@ describe("createPersistentMemoryHistory", () => {
       history.push("/history");
 
       const controller = controllerOf(history);
-      // The stack is REAL - this is not passing because nothing happened.
       expect(controller.getIndex()).toBe(3);
       expect(controller.getEntries()).toEqual([
         "/",
@@ -441,8 +422,7 @@ describe("createPersistentMemoryHistory", () => {
         "/settings/general",
         "/history",
       ]);
-      // Not "no last-route key" - NO key. A write under any name is a write
-      // that a later cold start could learn to read.
+      // Any storage key could leak history across launches.
       expect(window.localStorage.length).toBe(0);
       expect(window.sessionStorage.length).toBe(0);
     });
@@ -453,10 +433,8 @@ describe("createPersistentMemoryHistory", () => {
       first.push("/settings/general");
       expect(controllerOf(first).getIndex()).toBe(2);
 
-      // A cold launch: the shell builds a second history from the same
-      // arguments. It must not inherit the first one's stack - a restored one
-      // would hand the launch's first back swipe a surface from the last
-      // sitting.
+      // A cold launch without a window ID needs a fresh stack so the first
+      // back swipe can't open a previous session.
       const next = createPersistentMemoryHistory(null, null);
       const controller = controllerOf(next);
 
@@ -466,8 +444,6 @@ describe("createPersistentMemoryHistory", () => {
       expect(next.canGoBack()).toBe(false);
     });
 
-    // The contrast that makes the two cases above mean something: the SAME
-    // constructor, one argument different, does remember.
     it("still restores a window that has an id", () => {
       const first = createPersistentMemoryHistory(null, "window-a");
       first.push("/task/epic-a/tab-a");
@@ -547,10 +523,7 @@ describe("PersistentHistoryController", () => {
     expect(changed).toBe(true);
     expect(controller.getEntries()).toEqual(["/task/epic-a/tab-a"]);
     expect(controller.getIndex()).toBe(0);
-    // The prune is load-free, so the router's cached location keeps carrying
-    // the CURRENT entry's key. The collapsed survivor must carry the same one
-    // - a survivor wearing the earlier duplicate's key would strand everything
-    // filed against the cached identity.
+    // Pruning skips a load, so keep the current key the router cached.
     expect(controller.getEntryKeys()).toEqual([currentKey]);
   });
 
@@ -626,12 +599,8 @@ describe("PersistentHistoryController", () => {
     ]);
     expect(controller.getIndex()).toBe(2);
 
-    // `prune` is load-free, so it does not refresh the history's cached
-    // `location` (only a real `notify` does). The re-stamped, contiguous
-    // `__TSR_index` lives in the internal states array and surfaces through
-    // `getLocation()` on the next real navigation - exactly what a later
-    // `go(n)` relies on. Walking the stack proves each position is re-stamped
-    // to its array index.
+    // Pruning leaves the cached location alone. Navigate to expose each
+    // restamped __TSR_index that go(n) depends on.
     history.back();
     expect(controller.getIndex()).toBe(1);
     expect(history.location.pathname).toBe("/task/epic-b/tab-b");
@@ -711,7 +680,6 @@ describe("PersistentHistoryController", () => {
     controller.prune((href) => href === "/draft/dead-draft");
     expect(onChange).toHaveBeenCalledTimes(3);
 
-    // A no-op prune does not fire.
     controller.prune(() => false);
     expect(onChange).toHaveBeenCalledTimes(3);
 
@@ -753,7 +721,6 @@ describe("PersistentHistoryController", () => {
       index: 1,
     });
 
-    // Navigating onto the bare landing must not clobber the remembered route.
     history.push("/");
 
     expect(readPersisted("window-a")).toEqual({
@@ -762,10 +729,7 @@ describe("PersistentHistoryController", () => {
     });
   });
 
-  // `/when-you-quit` is a transient signed-out surface reached only by
-  // the desktop's "Settings…" command while signed out. Persisting it would
-  // reopen the app on that card at the next launch, exactly the failure the
-  // bare-`/` rule above already prevents for the landing route.
+  // Reopening on a transient signed-out Settings card would lose the route.
   it("does not persist /when-you-quit, mirroring the bare-`/` rule", () => {
     const history = seedStack("window-a", ["/settings/general"]);
 
@@ -794,10 +758,7 @@ describe("PersistentHistoryController", () => {
   });
 
   it("collapses an adjacent duplicate created by an in-place replace (no dead back step)", () => {
-    // Mirrors the overlay bug: an overlay entry is PUSHED onto the same path it
-    // sits over, then its search flag is cleared via `replace`, leaving an entry
-    // byte-identical to the one behind it. Cursor sits on that entry, with a
-    // forward entry ahead.
+    // Clearing the overlay flag can recreate the previous href.
     const history = seedStack("window-a", [
       "/task/epic-a/tab-a",
       "/task/epic-b/tab-b",
@@ -806,13 +767,11 @@ describe("PersistentHistoryController", () => {
     ]);
     const controller = controllerOf(history);
 
-    // Back onto the overlay entry, then strip the flag in place.
     history.back();
     expect(controller.getIndex()).toBe(2);
 
     history.replace("/task/epic-b/tab-b");
 
-    // The redundant duplicate is dropped; the forward entry shifts down.
     expect(controller.getEntries()).toEqual([
       "/task/epic-a/tab-a",
       "/task/epic-b/tab-b",
@@ -821,13 +780,11 @@ describe("PersistentHistoryController", () => {
     expect(controller.getIndex()).toBe(1);
     expect(history.location.pathname).toBe("/task/epic-b/tab-b");
 
-    // Proof the dead step is gone: one `go(-1)` lands on a DIFFERENT href.
     history.back();
     expect(controller.getIndex()).toBe(0);
     expect(history.location.pathname).toBe("/task/epic-a/tab-a");
     expect(history.location.state.__TSR_index).toBe(0);
 
-    // And the shifted forward entry kept a contiguous `__TSR_index`.
     history.go(2);
     expect(controller.getIndex()).toBe(2);
     expect(history.location.pathname).toBe("/settings/general");
@@ -835,10 +792,7 @@ describe("PersistentHistoryController", () => {
   });
 
   it("collapses an adjacent duplicate AHEAD created by an in-place replace (no dead forward step)", () => {
-    // Mirrors a cold-load redirect: the current entry is replaced with a path
-    // that already sits ONE STEP AHEAD in the stack (e.g. the guard
-    // replacing a restored overlay entry with the tab route it redirects to,
-    // when that tab route was already the next persisted entry).
+    // A cold-load redirect can replace the current href with the next one.
     const history = seedStack("window-a", [
       "/task/epic-a/tab-a",
       "/task/epic-b/tab-b?settingsOverlay=true",
@@ -851,8 +805,6 @@ describe("PersistentHistoryController", () => {
 
     history.replace("/settings/general");
 
-    // The forward duplicate is dropped; the cursor stays on the (now sole)
-    // settings entry instead of leaving a dead forward step ahead of it.
     expect(controller.getEntries()).toEqual([
       "/task/epic-a/tab-a",
       "/settings/general",
@@ -861,9 +813,7 @@ describe("PersistentHistoryController", () => {
     expect(controller.canGoForward()).toBe(false);
     expect(history.location.pathname).toBe("/settings/general");
 
-    // Proof the dead step is gone: canGoForward is false, so a `go(1)` at the
-    // boundary is a guarded no-op in the app's `goForward` helper - but the
-    // controller-level state itself must already reflect no forward entry.
+    // A guarded goForward could hide a duplicate still in the controller.
     expect(controller.getEntries().length).toBe(2);
   });
 
@@ -875,7 +825,6 @@ describe("PersistentHistoryController", () => {
     ]);
     const controller = controllerOf(history);
 
-    // Record the OLD state key of the entry the collapse will merge into.
     history.back();
     const oldNeighbourKey = history.location.state.key;
     history.forward();
@@ -883,9 +832,7 @@ describe("PersistentHistoryController", () => {
 
     history.replace("/task/epic-b/tab-b");
 
-    // The neighbour was dropped and the just-replaced entry survived: the
-    // surviving location carries the state THIS replace minted, not the old
-    // neighbour's - matching the location TanStack caches after a replace.
+    // Keep the state minted by replace so it matches TanStack's cache.
     expect(controller.getEntries()).toEqual([
       "/task/epic-a/tab-a",
       "/task/epic-b/tab-b",
@@ -930,8 +877,6 @@ describe("PersistentHistoryController", () => {
   });
 
   it("collapses duplicates on BOTH sides of a single replace", () => {
-    // Current entry sits between two neighbours that both become identical to
-    // it once replaced - the whole run must collapse to a single entry.
     const history = seedStack("window-a", [
       "/task/epic-a/tab-a",
       "/task/epic-b/tab-b",
@@ -1032,10 +977,8 @@ describe("PersistentHistoryController", () => {
   });
 
   it("persists the ACTUAL current entry when the stack overflows and the cursor is back-deep", () => {
-    // Regression for the persist-cap mismatch: the in-memory stack is now
-    // bounded at push time, so the cursor can never sit outside the retained
-    // window. Walking to the oldest retained entry must persist THAT entry, not
-    // a tail-anchored slice that silently dropped the user's location.
+    // Capping at push time must preserve even the oldest retained location
+    // when persisting a cursor far from the tail.
     const history = createPersistentMemoryHistory(
       "/task/epic-0/tab-0",
       "window-a",
@@ -1046,7 +989,6 @@ describe("PersistentHistoryController", () => {
     const controller = controllerOf(history);
     expect(controller.getEntries().length).toBe(100);
 
-    // Back all the way to the oldest retained entry.
     history.go(-(controller.getEntries().length - 1));
     expect(controller.getIndex()).toBe(0);
     const current = controller.getEntries()[0];
@@ -1068,9 +1010,7 @@ describe("PersistentHistoryController", () => {
       const history = seedStack("window-a", [focusedTab, splitPane]);
       const controller = controllerOf(history);
 
-      // Closing that pane re-derives the same fallback focus as the original
-      // tab, so its push lands on an href byte-identical to `focusedTab` -
-      // but it is not yet ADJACENT to it (the pane-only entry sits between).
+      // Closing the pane restores focus. The pane entry separates the repeats.
       history.push(focusedTab);
       expect(controller.getEntries()).toEqual([
         focusedTab,
@@ -1079,8 +1019,6 @@ describe("PersistentHistoryController", () => {
       ]);
       expect(controller.getIndex()).toBe(2);
 
-      // The eager liveness pruner kills the now-dead pane-only entry, which
-      // makes the two `focusedTab` entries adjacent.
       const changed = controller.prune((href) => href === splitPane);
 
       expect(changed).toBe(true);
@@ -1120,8 +1058,6 @@ describe("PersistentHistoryController", () => {
       expect(controller.canGoBack()).toBe(true);
       expect(controller.canGoForward()).toBe(false);
 
-      // A real back step must land on a genuinely different location, not a
-      // dead click that only moves the cursor.
       history.back();
       expect(controller.getIndex()).toBe(0);
       expect(history.location.pathname).toBe("/task/epic-z/tab-z");
@@ -1141,8 +1077,6 @@ describe("PersistentHistoryController", () => {
       ]);
       const controller = controllerOf(history);
 
-      // Step back onto the first occurrence; the duplicate and the dead
-      // entry are now forward history.
       history.go(-2);
       expect(controller.getIndex()).toBe(0);
 
@@ -1174,9 +1108,7 @@ describe("PersistentHistoryController", () => {
     });
 
     it("returns true for a collapse-only prune when no entry is dead but the stack already has adjacent duplicates", () => {
-      // Simulates a legacy persisted stack seeded directly (bypassing the
-      // push/replace collapse guards), already carrying an adjacent
-      // duplicate pair unrelated to any dead entry.
+      // Seed storage directly to bypass push and replace deduplication.
       window.localStorage.setItem(
         storageKey("window-a"),
         JSON.stringify({
@@ -1200,7 +1132,6 @@ describe("PersistentHistoryController", () => {
       ]);
       expect(controller.getIndex()).toBe(3);
 
-      // Nothing is dead - the collapse alone must still report a change.
       const changed = controller.prune(() => false);
 
       expect(changed).toBe(true);
@@ -1299,9 +1230,6 @@ describe("PersistentHistoryController", () => {
       ]);
       const controller = controllerOf(history);
 
-      // Walk back to the middle entry, then push its own href again - the
-      // forward entry gets truncated as usual, and the push must land on the
-      // (now-tail) existing entry rather than duplicating it.
       history.back();
       expect(controller.getIndex()).toBe(1);
 
@@ -1357,7 +1285,6 @@ describe("History filters follow the account that saved them", () => {
       : null;
   }
 
-  /** A window's stack saved under `accountId`, its cursor on the filtered entry. */
   function saveFilteredStack(windowId: string, accountId: string): void {
     bindAccount(accountId);
     const history = seedStack(windowId, [FILTERED, TAIL]);

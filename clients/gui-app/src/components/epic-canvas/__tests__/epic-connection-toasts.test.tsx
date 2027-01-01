@@ -51,12 +51,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
 
-// `EpicSessionProvider` opens its own durable transport via this factory, and
-// UNCONDITIONALLY now: the stream-factory override that used to short-circuit
-// before `openTransport` ran is gone, so a stub that threw here - which was
-// this file's shape, safe only because it was never reached - would now fail
-// every test. The fake supplies "no socket in tests" at the opener instead.
-// What this suite drives the session's stream with is the WORKER factory.
+// The session handle factory always opens transport. Fake the opener
+// to avoid real sockets while the worker factory drives the stream.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");

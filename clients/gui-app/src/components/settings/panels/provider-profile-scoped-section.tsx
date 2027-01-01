@@ -7,6 +7,8 @@ import {
   type ProviderCliState,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
+import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
+import { providerSupportsTerminalLogin } from "@/components/providers/provider-signin-availability";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -333,24 +335,11 @@ function ProfileScopedSectionMessages(props: {
 }
 
 /**
- * Settings > Providers profile-scoped section (multi-profile UX overhaul):
- * the old `ProviderProfilesSection` (list of rows) and the provider's
- * usage-limits card merge into one section. Any provider-reported profile
- * count above zero is headed by the same `ProfileDropdown` the picker uses,
- * even when there is only the terminal/default profile, so the page does not
- * switch visual languages after the first managed profile is added.
- * Everything below the header - the selected profile's details, usage limits,
- * and actions - is scoped to `selectedProfileId`. With zero profiles there
- * is no section; the caller keeps the plain unscoped
- * `ProviderRateLimitForProvider` mounted for that case.
- *
- * The selected profile, including the terminal login, is the released summary
- * row under the picker: identity, a status chip and a plan chip, then Sign in
- * when it is signed out and Manage profile. Details is not on this row.
- *
- * The page header's Refresh re-probes every
- * profile's sign-in, and the embedded Rate limits section carries its own
- * Refresh control for the selected profile's usage limits.
+ * Use ProfileDropdown even for a lone terminal login so adding the first
+ * managed profile keeps the same picker. The summary, actions and limits
+ * follow the selected profile. With no profiles the caller shows unscoped
+ * limits, but an open editor can stay attached while removal settles.
+ * The page header owns Refresh. The embedded card omits its own button.
  */
 export function ProviderProfileScopedSection(
   props: ProviderProfileScopedSectionProps,
@@ -405,11 +394,11 @@ export function ProviderProfileScopedSection(
   if (selection === null) return null;
   const selectedProfile = selection.profile;
   const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
+  const addProfileOffered = offersAddProfile(state);
   const addProfileDisabled = !canAddProfile;
   const { signInUnavailableHint, cliSetupNeeded, managementHeldReason } =
     profileControlsHold(state, isSelectedHostLocal);
-  // `TooltipWrapper` degrades to a passthrough Slot for both `null` and
-  // `undefined` labels; `null` here is just the plainer of the two spellings.
+  // A null label makes TooltipWrapper pass through its child.
   const addProfileDisabledReason = addProfileDisabled
     ? signInUnavailableHint
     : null;
@@ -463,28 +452,30 @@ export function ProviderProfileScopedSection(
               Profiles
             </div>
             <div className="flex flex-wrap items-center gap-1">
-              <TooltipWrapper
-                label={addProfileDisabledReason}
-                side="top"
-                sideOffset={6}
-                align="start"
-              >
-                {/* Span between the tooltip and the button because a `disabled`
+              {addProfileOffered ? (
+                <TooltipWrapper
+                  label={addProfileDisabledReason}
+                  side="top"
+                  sideOffset={6}
+                  align="start"
+                >
+                  {/* Span between the tooltip and the button because a `disabled`
                   button emits no pointer events for Radix to hover-detect -
                   and the reason it is disabled is exactly what this says. */}
-                <span className="inline-flex">
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="shrink-0"
-                    disabled={addProfileDisabled}
-                    onClick={onAddProfile}
-                  >
-                    <Plus className="size-3.5" />
-                    Add a profile
-                  </Button>
-                </span>
-              </TooltipWrapper>
+                  <span className="inline-flex">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="shrink-0"
+                      disabled={addProfileDisabled}
+                      onClick={onAddProfile}
+                    >
+                      <Plus className="size-3.5" />
+                      Add a profile
+                    </Button>
+                  </span>
+                </TooltipWrapper>
+              ) : null}
             </div>
           </div>
           <ProfileDropdown
@@ -496,7 +487,7 @@ export function ProviderProfileScopedSection(
             profiles={labelledProfiles}
             pin={labelledPin(selection.pin, localSignInName)}
             onSelectProfile={onSelectedProfileIdChange}
-            onCreateProfile={onAddProfile}
+            onCreateProfile={addProfileOffered ? onAddProfile : null}
             createProfileDisabled={addProfileDisabled}
             createProfileDisabledReason={addProfileDisabledReason ?? undefined}
             // ⌘⇧-digit isn't wired to Settings - no picker leader scope here.
@@ -600,7 +591,6 @@ export function ProviderProfileScopedSection(
   );
 }
 
-/** The selected profile's usage, held with the other profile controls. */
 function SelectedProfileUsage(props: {
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
@@ -632,9 +622,7 @@ function SelectedProfileUsage(props: {
 }
 
 /**
- * The selected profile's row under the dropdown. Identity, status and plan
- * wrap with Sign in and Manage profile. The terminal login uses this same
- * row. Details is not on this row.
+ * The terminal login shares the selected profile row.
  *
  * On a computer that offers sign-ins by itself, the Terminal login's own row
  * (one the environment does not have yet) carries `Sign in to use everywhere`
@@ -721,6 +709,19 @@ function SelectedProfileRow(props: {
         </TooltipWrapper>
       ) : null}
     </ProfileSummaryActions>
+  );
+}
+
+/**
+ * The computer refuses a second browser sign-in of a provider it keeps one
+ * account of. One that signs in from a terminal keeps its disabled button,
+ * which says so.
+ */
+function offersAddProfile(state: ProviderCliState): boolean {
+  return (
+    providerSupportsTerminalLogin(state.loginCapability) ||
+    (state.loginCapability?.oauthArgs ?? null) === null ||
+    providerSupportsManagedProfiles(state.providerId)
   );
 }
 

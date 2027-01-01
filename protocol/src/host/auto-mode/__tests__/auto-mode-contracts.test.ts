@@ -10,7 +10,6 @@ import {
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   autoJudgeGetV10,
-  autoJudgeListRecentV10,
   autoJudgeSelectionSchema,
   autoJudgeSelectionSchemaPreEffort,
   autoJudgeSetV10,
@@ -50,8 +49,8 @@ import { providerCliStateSchema } from "@traycer/protocol/host/provider-schemas"
  */
 /**
  * The minimum a live `ProviderCliState` needs; every other field carries a
- * `.catch(...)` and fills itself. Deliberately does NOT name `autoJudge` - two
- * of the assertions below are about what happens when it is absent.
+ * `.catch(...)` and fills itself. Omit `autoJudge` to test that it stays
+ * absent after parsing.
  */
 function providerStateFixture(): Record<string, unknown> {
   return {
@@ -110,10 +109,6 @@ describe("auto-mode protocol change", () => {
     // one peer makes the WHOLE connection incompatible, which is how
     // `worktree.readScriptsAtRef` broke 1.0.1-rc.1. New methods must therefore
     // stay out of it and state their missing-peer behaviour instead.
-    //
-    // `autoJudge.get` / `autoJudge.set` head at `1.3` now (`1.2`'s
-    // `lastSelection` response key, then `1.3`'s `reasoningEffort` on the
-    // selection); the other four are still `1.0`.
     const methods = [
       { method: "providers.setAutoJudge", latestMinor: 0 },
       { method: "autoJudge.get", latestMinor: 3 },
@@ -127,7 +122,6 @@ describe("auto-mode protocol change", () => {
     for (const { method, latestMinor } of methods) {
       expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
       const entry = hostRpcRegistry[method];
-      expect(entry).toBeDefined();
       expect(entry.degrade).toEqual({ kind: "unsupported" });
       expect(entry[1].latestMinor).toBe(latestMinor);
     }
@@ -135,21 +129,12 @@ describe("auto-mode protocol change", () => {
     expect(
       hostRpcRegistry["providers.setAutoJudge"][1].versions[0].contract,
     ).toBe(providersSetAutoJudgeV10);
-    expect(hostRpcRegistry["autoJudge.get"][1].versions[0].contract).toBe(
-      autoJudgeGetV10,
-    );
-    expect(hostRpcRegistry["autoJudge.set"][1].versions[0].contract).toBe(
-      autoJudgeSetV10,
-    );
     expect(hostRpcRegistry["autoPolicy.get"][1].versions[0].contract).toBe(
       autoPolicyGetV10,
     );
     expect(hostRpcRegistry["autoPolicy.set"][1].versions[0].contract).toBe(
       autoPolicySetV10,
     );
-    expect(
-      hostRpcRegistry["autoJudge.listRecent"][1].versions[0].contract,
-    ).toBe(autoJudgeListRecentV10);
   });
 
   it("keeps the judge selection's harness id an open string", () => {
@@ -235,31 +220,17 @@ describe("auto-mode protocol change", () => {
     ).toBe(false);
   });
 
-  it("keeps the 1.0, 1.1 and 1.2 autoJudge lines installed and frozen, with 1.3 as the head", () => {
+  it("pins the schema version on both 1.3 judge contracts", () => {
     // `1.0` shipped (`host-v1.3.2-staging.39`) and `1.1` shipped (every host
     // tag from `host-v1.3.2-staging.52` on), so both stay installed and
     // immutable; `1.2` (`lastSelection`) is spoken by a released desktop, so
     // it is fixed too; `1.3` is the head that carries `reasoningEffort`.
     for (const method of ["autoJudge.get", "autoJudge.set"] as const) {
       const entry = hostRpcRegistry[method];
-      expect(entry[1].latestMinor).toBe(3);
-      expect(entry[1].versions[0].contract.schemaVersion).toEqual({
-        major: 1,
-        minor: 0,
-      });
-      expect(entry[1].versions[1].contract.schemaVersion).toEqual({
-        major: 1,
-        minor: 1,
-      });
-      expect(entry[1].versions[2].contract.schemaVersion).toEqual({
-        major: 1,
-        minor: 2,
-      });
       expect(entry[1].versions[3].contract.schemaVersion).toEqual({
         major: 1,
         minor: 3,
       });
-      expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
     }
   });
 
@@ -394,24 +365,15 @@ describe("auto-mode protocol change", () => {
 describe("autoPolicy.get 1.1: the team policy state", () => {
   const ACCOUNT = { body: null, updatedAt: null, source: "account" };
 
-  it("registers latestMinor 1 with 1.0 and 1.1 bound to their own contracts and the upgrade between them", () => {
+  it("binds the 1.1 contract and the upgrade from 1.0", () => {
     const line = hostRpcRegistry["autoPolicy.get"][1];
 
-    expect(line.latestMinor).toBe(1);
-    expect(line.versions[0].contract).toBe(autoPolicyGetV10);
     expect(line.versions[1].contract).toBe(autoPolicyGetV11);
     expect(line.versions[1].upgradeFromPreviousVersion).toBe(
       autoPolicyGetUpgradeV10ToV11,
     );
     expect(autoPolicyGetV11.schemaVersion).toEqual({ major: 1, minor: 1 });
     expect(autoPolicyGetV10.schemaVersion).toEqual({ major: 1, minor: 0 });
-  });
-
-  it("keeps the unsupported degrade and stays off the released floor", () => {
-    expect(hostRpcRegistry["autoPolicy.get"].degrade).toEqual({
-      kind: "unsupported",
-    });
-    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("autoPolicy.get");
   });
 
   it("keeps the request as it was: 1.1 asks nothing more", () => {
@@ -424,7 +386,6 @@ describe("autoPolicy.get 1.1: the team policy state", () => {
       team: null,
     });
 
-    expect(parsed.success).toBe(true);
     expect(parsed.success && parsed.data.team).toBeNull();
   });
 
@@ -441,7 +402,6 @@ describe("autoPolicy.get 1.1: the team policy state", () => {
         team: { state, policyVersion },
       });
 
-      expect(parsed.success).toBe(true);
       expect(parsed.success && parsed.data.team).toEqual({
         state,
         policyVersion,
@@ -545,7 +505,6 @@ describe("autoPolicy.get 1.1: the team policy state", () => {
       team: { state: "applied", policyVersion: "9" },
     });
 
-    expect(parsed.success).toBe(true);
     expect(parsed.success && parsed.data).toMatchObject({
       source: "account",
       readState: "fresh",

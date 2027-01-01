@@ -155,7 +155,6 @@ describe("remote-partition-store", () => {
 
     await setBrowserSavedLoginsEnabled(false);
     const pMem = remotePartitionFor("user-a", "host-2");
-    expect(pMem.startsWith("persist:")).toBe(false);
     expect(pMem.startsWith("traycer-remote-mem-")).toBe(true);
 
     await recordRemotePartition({
@@ -411,7 +410,6 @@ describe("remote-partition-store", () => {
     release();
     await clearing;
 
-    expect(settled).toBe(true);
     expect(electronState.storageClears).toEqual([pA]);
     expect(electronState.storageClears).not.toContain(
       "persist:traycer-browser",

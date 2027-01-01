@@ -14,17 +14,13 @@ export function visibleComposerApprovals(
  *
  * The row is VISIBLE in that state - a tool that has gone quiet for a minute
  * with nothing on screen is indistinguishable from a hung one - but it is not a
- * question anyone can answer: the card carries no buttons while a judge runs
- * (plan decision 19).
+ * question anyone can answer. The card has no buttons while a judge runs.
  *
  * Nothing about this row clears ITSELF. It rides the subscribe frame, and it
  * goes when the host sends a frame that removes it: an escalation replaces it
  * by id with the real card, and every other exit - the allow, a Stop during
  * stage 2, a failed journal write, the agents-only denial - is retired by a
- * resolution frame the seam emits on purpose. The earlier reading of this
- * comment, that an allowed call disposed of its own row, described a frame
- * that was not being sent, and every allowed command left a permanent
- * "Checking…" row behind.
+ * resolution frame from the host.
  */
 export function approvalAwaitingJudge(approval: ChatApprovalState): boolean {
   return approval.reviewing !== null;
@@ -112,14 +108,8 @@ export function bulkApprovableFileEditApprovals(
 // becomes an invisible send block. File-edit approvals and non-plan tool
 // approvals still block submit and remain visible in the composer surface.
 //
-// An approval under a JUDGE does not block either, and for the same reason
-// read from the other end: this predicate says "the user must resolve
-// something before sending", and the copy built on it says so literally
-// ("Resolve the pending approval before sending."). While a judge is deciding
-// there is nothing to resolve - the card offers no buttons - so blocking here
-// would be a send lock with no way out for as long as the judge runs, up to
-// the stage-2 cap. The row stays visible (`visibleComposerApprovals` still
-// counts it, which is what shows the surface); only the gate ignores it.
+// Keep a pending judge visible without blocking submit. The sender cannot
+// resolve it while the judge is deciding.
 export function composerHasBlockingApprovals(
   pendingApprovals: ReadonlyArray<ChatApprovalState>,
   pendingFileEditApprovalCount: number,

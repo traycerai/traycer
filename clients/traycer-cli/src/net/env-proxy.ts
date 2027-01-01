@@ -1,7 +1,8 @@
 import {
   Client,
   EnvHttpProxyAgent,
-  type buildConnector,
+  Pool,
+  buildConnector,
   getGlobalDispatcher,
   setGlobalDispatcher,
 } from "undici";
@@ -21,6 +22,18 @@ function currentProxySettings(): ProxySettings | null {
     : null;
 }
 
+/**
+ * ProxyAgent names the proxy in its TLS handshake even when the address is an
+ * IP, which Node 26 refuses. Left without a name, the connector takes it from
+ * the host and omits an IP.
+ */
+function proxyConnector(
+  connect: buildConnector.connector,
+): buildConnector.connector {
+  return (options, callback) =>
+    connect({ ...options, servername: undefined }, callback);
+}
+
 /** Give each CLI WebSocket its own cancellable proxy tunnel. */
 export function createWebSocketProxyDispatcher(
   connect: buildConnector.connector,
@@ -30,7 +43,8 @@ export function createWebSocketProxyDispatcher(
   return new EnvHttpProxyAgent({
     ...settings,
     connect,
-    clientFactory: (origin) => new Client(origin, { connect }),
+    clientFactory: (origin) =>
+      new Client(origin, { connect: proxyConnector(connect) }),
   });
 }
 
@@ -44,12 +58,6 @@ export function createWebSocketProxyDispatcher(
  * ships as a single executable, so there is no launcher to pass that flag from;
  * installing undici's `EnvHttpProxyAgent` as the global dispatcher is what makes
  * the same environment variables work.
- *
- * This is not a nicety. On a managed workstation where only the browser's proxy
- * is configured, every Node-side request fails at once - the CLI could not reach
- * the release registry (`E_REGISTRY_UNAVAILABLE`) and the host could not reach
- * the sign-in service, so it rejected its own local GUI for the entire session
- * while Electron's update check succeeded a few feet away (traycer#858).
  *
  * `EnvHttpProxyAgent` implements the semantics of those variables - notably the
  * per-host `NO_PROXY` exclusion list - but it reads them from `process.env`
@@ -81,7 +89,11 @@ export function installEnvProxyDispatcher(
   );
   if (configured === undefined) return null;
   installedOptions = readProxySettings(env);
-  installedProxy = new EnvHttpProxyAgent(installedOptions);
+  installedProxy = new EnvHttpProxyAgent({
+    ...installedOptions,
+    clientFactory: (origin) =>
+      new Pool(origin, { connect: proxyConnector(buildConnector({})) }),
+  });
   setGlobalDispatcher(installedProxy);
   setServerProxySource(currentProxySettings);
   return configured;

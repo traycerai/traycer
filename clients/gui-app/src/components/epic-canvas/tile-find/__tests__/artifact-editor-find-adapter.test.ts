@@ -279,7 +279,6 @@ describe("createArtifactEditorFindAdapter", () => {
     // attached, which happens on subscribe.
     const unsubscribe = adapter.subscribe(() => undefined);
 
-    // Explicit search scrolls the current match into view.
     void adapter.search({ requestId: 1, query: "beta", matchCase: false });
     frames.flushFrames();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
@@ -293,16 +292,13 @@ describe("createArtifactEditorFindAdapter", () => {
     vi.runOnlyPendingTimers();
     frames.flushFrames();
 
-    // Highlights are recomputed (current decoration still present) but the
-    // viewport is NOT yanked. Reintroducing scheduleCurrentScroll() in the
-    // rescan path makes this assertion fail.
+    // Passive rescans must not schedule a scroll.
     expect(getArtifactFindState(editor).matches.length).toBe(2);
     expect(
       editor.view.dom.querySelector("[data-artifact-find-current]"),
     ).not.toBeNull();
     expect(scrollIntoView).not.toHaveBeenCalled();
 
-    // Explicit navigation still scrolls the current match into view.
     void adapter.next();
     frames.flushFrames();
     expect(scrollIntoView).toHaveBeenCalledWith({

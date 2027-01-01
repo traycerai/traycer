@@ -857,8 +857,8 @@ export class BrowserFrameRoutes {
     sessionId: string,
     detachedTargetId: string | null,
   ): void {
-    // ponytail: OOPIFs are page-bounded; add a reverse index only if profiling
-    // shows this detach-time scan matters.
+    // We scan just this page's OOPIFs. Add a reverse index only if
+    // profiling shows this detach scan is costly.
     for (const [targetId, childSession] of this.childSessionByTargetId) {
       const matchesKnownSession = childSession.sessionId === sessionId;
       const matchesPendingTarget =
@@ -916,8 +916,8 @@ export class BrowserFrameRoutes {
         `Malformed CDP response: Page.getFrameTree omitted target frame ${rootFrameId}.`,
       );
     }
-    // ponytail: Frame trees are small; a per-frame parent walk is clearer than
-    // maintaining another graph index. Replace only if profiling proves otherwise.
+    // Small frame trees make parent walks simpler than another index.
+    // Switch only if profiling shows the walks are costly.
     for (const frameId of routes.keys()) {
       const visited = new Set<string>();
       let currentFrameId = frameId;

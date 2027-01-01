@@ -165,12 +165,8 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => "host-test",
 }));
 
-// `EpicSessionProvider` opens its own durable transport via this factory, and
-// UNCONDITIONALLY now: the stream-factory override that used to short-circuit
-// before `openTransport` ran is gone, so a stub that threw here - which was
-// this file's shape, safe only because it was never reached - would now fail
-// every test. The fake supplies "no socket in tests" at the opener instead.
-// What this suite drives the session's stream with is the WORKER factory.
+// Fake the durable transport opener to avoid real sockets. The worker
+// factory drives the session stream.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
@@ -1235,11 +1231,8 @@ describe("<EpicShell />", () => {
 
       await waitForSessionReady();
 
-      // THE FINDING: the canvas survived the failure. Asserting only that the
-      // failure card is shown (below) is precisely the trap this arm exists
-      // to avoid - that assertion alone passes on the unfixed tree, which
-      // rendered `EpicRepointFailure` INSTEAD OF the session body and
-      // unmounted `TileCanvas` (and every tile with it) in the process.
+      // A failure card alone could replace the entire canvas. Check that both
+      // remain mounted.
       const canvasSurvivedTheFailure = screen.queryByTestId("tile-canvas-stub");
       expect(canvasSurvivedTheFailure).not.toBeNull();
 
@@ -1278,9 +1271,6 @@ describe("<EpicShell />", () => {
 
       await waitForSessionReady();
 
-      // THE FINDING, same as the ∅-host arm above: the canvas survived the
-      // failure even though this trigger names a target host (a re-point that
-      // was merely slow - nothing is necessarily wrong with the session).
       const canvasSurvivedTheFailure = screen.queryByTestId("tile-canvas-stub");
       expect(canvasSurvivedTheFailure).not.toBeNull();
 

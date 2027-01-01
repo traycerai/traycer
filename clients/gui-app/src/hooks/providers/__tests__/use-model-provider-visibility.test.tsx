@@ -1,4 +1,4 @@
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -52,11 +52,8 @@ interface Deferred<T> {
 }
 
 interface VisibilityFixture {
-  readonly queryClient: QueryClient;
   readonly readCount: { value: number };
   readonly writes: Array<{
-    readonly modelProviderId: string;
-    readonly hidden: boolean;
     readonly deferred: Deferred<HiddenResponse>;
   }>;
   readonly queueListRead: (read: Promise<ProvidersResponse>) => void;
@@ -125,13 +122,9 @@ function createFixture(): VisibilityFixture {
           const queued = listReads.shift();
           return queued ?? { providers: [providerState(hidden)], native: null };
         },
-        "providers.setModelProviderHidden": (request) => {
+        "providers.setModelProviderHidden": () => {
           const write = deferred<HiddenResponse>();
-          writes.push({
-            modelProviderId: request.modelProviderId,
-            hidden: request.hidden,
-            deferred: write,
-          });
+          writes.push({ deferred: write });
           return write.promise.then((response) => {
             hidden = [...response.hiddenModelProviders];
             return response;
@@ -151,7 +144,6 @@ function createFixture(): VisibilityFixture {
     </QueryClientProvider>
   );
   return {
-    queryClient,
     readCount,
     writes,
     queueListRead: (read) => listReads.push(read),

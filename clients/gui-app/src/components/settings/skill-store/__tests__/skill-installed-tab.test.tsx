@@ -151,11 +151,9 @@ describe("the Installed tab", () => {
       RELEASE_NOTES,
     ]);
     expect(screen.getByText("3 skills")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Skills in folders on this computer. Only agents on it use them.",
-      ),
-    ).toBeTruthy();
+    screen.getByText(
+      "Skills in folders on this computer. Only agents on it use them.",
+    );
   });
 
   it("puts what fewer providers share before what more of them do", async () => {
@@ -289,9 +287,7 @@ describe("the Installed tab", () => {
       foldersOf: () => ({}),
     });
     show();
-    expect(
-      await screen.findByText("Your providers have no skills here."),
-    ).toBeTruthy();
+    await screen.findByText("Your providers have no skills here.");
     expect(screen.queryByRole("table")).toBeNull();
     expect(
       messenger.calls.flatMap(({ params }) =>
@@ -379,9 +375,7 @@ describe("the Installed tab", () => {
       foldersOf: () => ({ antigravity: "unsupported_scope" }),
     });
     show();
-    expect(
-      await screen.findByText("No installed skills to show."),
-    ).toBeTruthy();
+    await screen.findByText("No installed skills to show.");
     expect(screen.queryByText(/Your providers have no skills/)).toBeNull();
   });
 
@@ -478,9 +472,7 @@ describe("the Installed tab", () => {
     });
     const user = show();
     expect(await skills()).toHaveLength(1);
-    expect(
-      screen.getByText(/Couldn't read the skills of Codex\./),
-    ).toBeTruthy();
+    screen.getByText(/Couldn't read the skills of Codex\./);
     expect(screen.queryByText(/no skills on this computer/)).toBeNull();
     const table = screen.getByRole("table");
     codex = [`${HOME}/.codex/skills/deploy`];
@@ -565,9 +557,7 @@ describe("the Installed tab", () => {
     failing = false;
     await user.click(retry);
     expect(await skills()).toEqual([DEPLOY]);
-    expect(
-      screen.getByText(/Couldn't read the skills of Cursor\./),
-    ).toBeTruthy();
+    screen.getByText(/Couldn't read the skills of Cursor\./);
     expect(document.activeElement).toBe(retry);
 
     cursor.resolve({ cursor: new Error("unreadable") });
@@ -591,9 +581,7 @@ describe("the Installed tab", () => {
 
     failure = new Error("unreadable");
     await user.click(retry);
-    expect(
-      await screen.findByText(/Couldn't read the skills on /),
-    ).toBeTruthy();
+    await screen.findByText(/Couldn't read the skills on /);
     expect(document.activeElement).toBe(retry);
   });
 
@@ -640,9 +628,7 @@ describe("the Installed tab", () => {
     cursor = new Error("unreadable");
     await act(() => queryClient.invalidateQueries());
 
-    expect(
-      await screen.findByText(/Couldn't read the skills of Cursor\./),
-    ).toBeTruthy();
+    await screen.findByText(/Couldn't read the skills of Cursor\./);
     expect(screen.queryByRole("button", { name: /no skills here/ })).toBeNull();
   });
 
@@ -674,9 +660,7 @@ describe("the Installed tab", () => {
       foldersOf: () => ({ codex: answer }),
     });
     const user = show();
-    expect(
-      await screen.findByText(/Can't reach Laptop from here\./),
-    ).toBeTruthy();
+    await screen.findByText(/Can't reach Laptop from here\./);
     answer = [`${HOME}/.codex/skills/deploy`];
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await skills()).toEqual([DEPLOY]);
@@ -700,10 +684,8 @@ describe("the Installed tab", () => {
   it("says that there is no computer", async () => {
     show();
     expect(await screen.findByTestId("host-scope-empty")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Skills in folders on a computer. Only agents on it use them.",
-      ),
-    ).toBeTruthy();
+    screen.getByText(
+      "Skills in folders on a computer. Only agents on it use them.",
+    );
   });
 });

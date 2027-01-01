@@ -39,7 +39,6 @@ import { ThemeGallery } from "@/components/settings/themes/theme-gallery";
 import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import type { SettingsGroupDefinition } from "@/lib/settings-search/settings-definitions";
 
-/** How one section of Appearance looks (`appearance-sections.ts`). */
 interface AppearanceSectionView {
   readonly icon: LucideIcon;
   /** The one line under the section's name, above its rows. */

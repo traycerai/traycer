@@ -1,13 +1,7 @@
 /**
- * Surfacing for a tab the HOST opened - the agent driving a session, or a page
- * inside one spawning a popup (decisions A4, B5, B6).
- *
- * The `tabOpened` frame arrives on the browser-sessions coordinator, which is
- * module-global and outside React, so this file opens through the non-React
- * `openTileWithNavigation` seam using the active React consumer's injected
- * router commit. Everything about WHERE the tile lands is the resolver's;
- * what stays here is the part the resolver cannot see: the `agentTabSurfacing`
- * gate and the PiP suppression rules.
+ * The browser coordinator receives host pushes outside React, so it opens
+ * tiles with the active consumer's router commit. Gate agent tabs and PiP
+ * here and leave placement to the resolver.
  */
 import type { BrowserTabOpenedSource } from "@traycer/protocol/host/browser/contracts";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -35,18 +29,10 @@ export type HostTabSuppressReason =
   | "pip-epic-hidden";
 
 /**
- * Pure gate. Contract:
- * - `off` suppresses agent presentation only; page popups are browser
- *   semantics and are never gated by a setting (A4). Host-side tab creation is
- *   unaffected either way - it is the host's lifecycle transaction.
- * - a `pip` browser placement is skipped when the user converted a PiP
- *   manually (never stomp explicit user intent) or the epic surface is hidden
- *   (a floating overlay nobody can see arms nothing).
- * - every other placement always lands a tile, even in a hidden epic: layout
- *   mutations are fine where an overlay would be invisible.
- *
- * `browserPlacement` is the EFFECTIVE placement, not the raw setting -
- * see {@link effectiveBrowserPlacement}.
+ * Turning surfacing off hides agent opens but preserves page popups.
+ * The host still creates the tab. Gate PiP by effective placement to
+ * protect manual floats and avoid invisible ones. Layout changes can
+ * still land in hidden epics.
  */
 export function hostOpenedTabSuppressReason(input: {
   readonly source: BrowserTabOpenedSource;
@@ -63,11 +49,8 @@ export function hostOpenedTabSuppressReason(input: {
 }
 
 /**
- * What the resolver will DO with this push, as far as the pip gate cares. Only
- * a float can be suppressed, and two things upstream of the setting turn a
- * `pip` setting into a plain tab: an explicit grouped pane and the
- * single-tile viewport. Gating on the raw setting instead dropped those
- * tabs entirely.
+ * Grouping and single-tile viewports turn configured PiP into a tab.
+ * Applying float suppression to those tabs would lose them.
  */
 function effectiveBrowserPlacement(input: {
   readonly configured: BrowserTilePlacement;
@@ -88,16 +71,8 @@ function effectiveBrowserPlacement(input: {
 const visibleEpicSurfaces = new Map<string, Set<string>>();
 
 /**
- * Watchers of the PER-EPIC roll-up, notified only when
- * {@link isEpicSurfaceVisible} actually changes answer for that epic.
- *
- * Per-epic rather than per-view because that is the only question a second
- * reader has ever needed: renderer parking (plan C, decision C6) debounces
- * "no visible pane in ANY window" into a park signal, and a view-level edge -
- * a duplicated header view of one Epic hiding while its twin stays on screen -
- * is not a change in that answer. Notifying on it would re-arm the debounce
- * every time a split pane flipped, which is the opposite of what the window
- * measures.
+ * Notify only when visibility changes for the epic. Hiding one of two
+ * visible views must leave the parking debounce alone.
  */
 const epicSurfaceVisibilityListeners = new Set<(epicId: string) => void>();
 
@@ -111,22 +86,11 @@ export function subscribeEpicSurfaceVisibility(
 }
 
 /**
- * This set is surface PLACEMENT within this renderer - which pane is in front -
- * and deliberately NOT "is the Epic on screen".
- *
- * Window visibility is intentionally not folded in here, though two consumers
- * want the conjunction, because a third reads this set for something else
- * entirely: {@link hostOpenedTabSuppressReason} answers `"pip-epic-hidden"`
- * from it, and its caller treats any reason as a HANDLED outcome and does not
- * retry. Fold minimization into this set and an agent that opens a browser tab
- * while the window is down has that tab silently dropped, where today it is
- * waiting as a float when the user comes back.
- *
- * So the conjunction is composed at the consumers that want it, each reading
- * `lib/dom/document-visibility.ts` alongside this set:
- * `lib/epics/epic-parking.ts` (whose hidden-window clock must start when the
- * window goes down) and `lib/epics/cross-window-epic-visibility.ts` (which must
- * stop claiming these Epics to other windows while hidden).
+ * Track foreground panes within this renderer even when minimized.
+ * PiP suppression counts as handled without retry, so hiding a pane on
+ * minimize would discard floats that should appear on restore.
+ * Parking and cross-window reporting check document visibility separately
+ * to start the hidden timer and stop claiming epics in hidden windows.
  */
 export function setEpicSurfaceVisibility(
   epicId: string,
@@ -157,14 +121,8 @@ export function isEpicSurfaceVisible(epicId: string): boolean {
 }
 
 /**
- * Every Epic with at least one visible pane in THIS window - the roll-up
- * {@link isEpicSurfaceVisible} answers one epic at a time.
- *
- * Exists for the cross-window report (plan C, decision C6): main holds one set
- * per window, so the renderer has to hand over the whole set rather than a
- * stream of per-epic edges. Derived on demand rather than maintained as a
- * second collection - the map above is already exactly this, minus the empty
- * buckets `setEpicSurfaceVisibility` deletes as it goes.
+ * Main needs the whole set per window for cross-window reports.
+ * The map already drops empty buckets.
  */
 export function visibleEpicIds(): readonly string[] {
   return Array.from(visibleEpicSurfaces.keys());
@@ -189,7 +147,6 @@ function findPaneIdHostingSessionTile(
   canvas: EpicCanvasState,
   sessionId: string,
 ): string | null {
-  if (canvas.root === null) return null;
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
@@ -260,11 +217,8 @@ export function surfaceHostOpenedTab(input: HostOpenedTabSurfacing): boolean {
   if (input.source === "agent") trackAgentTabSurfaced(browserPlacement, reason);
   if (reason !== null) return true;
 
-  // Every source this function handles is a push - `agent` is the agent
-  // driving the session, `page` is the page itself - so no call of it carries a
-  // human gesture, and `provenance` below says so. Claiming one retired the
-  // artifact the person had just clicked through to, because a push commits
-  // through the same nested-focus boundary a click does.
+  // Agent and page pushes have automatic provenance. Treating them as
+  // clicks at the nested focus boundary can retire the user's artifact.
   openTileWithNavigation(
     {
       node: makeBrowserSessionTileRef({
@@ -276,11 +230,8 @@ export function surfaceHostOpenedTab(input: HostOpenedTabSurfacing): boolean {
       // re-resolve this through the legacy active/MRU compatibility fields:
       // two top-level views of one Epic have independent canvases.
       target: { tabId: input.viewTabId },
-      // Always `explicit`: the wire carries no disposition (a headless
-      // runtime cannot detect one, and Electron's real in-page disposition
-      // travels on `browserViewOpenTileRequest` instead - A5/B6), so a host
-      // push is a deliberate open, not a background one. It is a DISPOSITION,
-      // and says nothing about who asked - `provenance` below answers that.
+      // Use explicit disposition because host pushes carry none. Headless
+      // cannot detect it and Electron sends it via browserViewOpenTileRequest.
       gesture: "explicit",
       modifiers: null,
       placement:
@@ -288,10 +239,8 @@ export function surfaceHostOpenedTab(input: HostOpenedTabSurfacing): boolean {
           ? null
           : { kind: "tab", paneId: groupedPaneId, index: null },
       dedupe: true,
-      // ponytail: `AnalyticsSource` has no host-push member and `analytics.ts` is
-      // out of this change's blast radius; `trackOpenedCanvasTile` emits nothing
-      // for `browser-session` tiles anyway, so this value is inert today. Add a
-      // real source when the analytics schema is next opened.
+      // AnalyticsSource lacks host pushes. This placeholder is inert while
+      // trackOpenedCanvasTile skips browser sessions.
       source: "direct_ui",
     },
     input.navigateNested,

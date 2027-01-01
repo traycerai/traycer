@@ -378,13 +378,8 @@ function WorktreesToolbar(props: {
     timeoutMs: WORKTREES_REFRESH_TIMEOUT_MS,
   });
 
-  // One toolbar at every width, including a phone. Policy chips, selection,
-  // and refresh stay on the action row with the age stamp. Search, filter,
-  // and sort are the grid under that row.
   return (
     <div className="@container/worktrees-toolbar flex min-w-0 max-w-full flex-col gap-2 border-b border-border/40 px-5 py-2.5">
-      {/* The host's policy chips lead, and wrap onto their own line with the
-          row at narrow widths. */}
       <div className="flex max-w-full flex-wrap items-center gap-2">
         {policies}
         <div
@@ -474,10 +469,8 @@ function WorktreesFilterControls(props: {
   readonly filters: WorktreesFilterState;
 }): ReactNode {
   const { filters } = props;
-  // Search fills the row at every width. Filter and sort share the next row:
-  // equal columns while the toolbar is narrow, with inactivity on a row of its
-  // own, and each control's own label width once it is wide. The empty last
-  // column keeps the three from stretching across the page.
+  // The empty last column keeps the three controls from stretching across the
+  // wide grid.
   return (
     <div className="grid min-w-0 grid-cols-1 items-center gap-2 @xs/worktrees-toolbar:grid-cols-2 @lg/worktrees-toolbar:grid-cols-[auto_auto_auto_minmax(0,1fr)]">
       <WorktreesSearchField
@@ -723,12 +716,8 @@ function WorktreesBody(props: {
 }): ReactNode {
   const { client, openStreamTransport, hostId, scope, onOpenHistory } = props;
   const reachability = useHostReachability(hostId ?? "");
-  // Two reachability opinions used to disagree here. `useHostReachability` is
-  // the TAB-binding check and can call a host reachable that this settings
-  // scope cannot dial (a registry row with no websocket URL), which surfaced
-  // as a bogus "Sign in to manage worktrees" on a host that was simply not
-  // routable from here. The scope's verdict wins: it is the one that knows
-  // whether a client exists.
+  // Tab reachability alone can include a registry host without a websocket URL.
+  // The settings scope must also have a usable client.
   const scopeUsable = isHostScopeUsable(scope.status);
   const reachable =
     scopeUsable && hostId !== null && reachability.status === "reachable";
@@ -792,9 +781,8 @@ function WorktreesBody(props: {
     ),
     onRefresh,
     // Only the explicit Refresh mutation locks the button - NOT enrichment.
-    // A cold fleet enriches for tens of seconds; gating on that stranded the
-    // manual escape hatch (and the "Updated Xm ago" label) for the whole
-    // convergence, which is exactly when the user most wants to re-pull.
+    // A cold fleet can take tens of seconds to enrich. Keep manual refresh
+    // available throughout.
     refreshing: listing.isRefreshPending,
     canRefresh,
     lastUpdatedAt: listing.lastUpdatedAt,
@@ -886,22 +874,9 @@ function WorktreesBody(props: {
           filters={null}
         />
       ) : null}
-      {/* The gate owns every state where the scope has no client: it names
-          the host, distinguishes deregistered from unroutable, and offers the
-          way back to the active host — the old `hostId === null` branch
-          flattened all of that into "Select a host". The reachability/listing
-          content renders as the gate's CHILDREN (not beside it) so the list —
-          a script review mid-read, an armed delete, selection and collapse
-          state — is preserved through a transient same-host disconnect
-          instead of being unmounted, exactly as the other host-scoped panels
-          do. The partial-listing banner is a child too: today it could not
-          outlive a disconnect either way (a scope with no client drops the
-          listing data, and `isPartial` with it — measured), but it is
-          host-scoped content, and behind the boundary its concealment stays
-          correct even if the listing cache ever learns to survive a client
-          loss. A usable scope is `following` or `ready`, both of which
-          require a resolved host, so no "Select a host" branch is needed
-          inside. */}
+      {/* Let the gate distinguish removed hosts from unreachable ones. Keep
+          the listing inside it to preserve selection, review and delete state
+          during same-host disconnects and hide any cached partial banner. */}
       <HostScopeGate
         scope={scope}
         skeleton={
@@ -1854,9 +1829,6 @@ export function WorktreesList(props: {
       }),
     [virtualItems, flatItems],
   );
-  // Report only when the on-screen SET actually changes. `onScreenPaths` gets a
-  // fresh identity on every scroll tick (a new `virtualItems`), so guard on the
-  // joined value to avoid re-reporting an unchanged set; the owner also debounces.
   const onScreenPathsKey = onScreenPaths.join("\n");
   const lastReportedPathsRef = useRef<string | null>(null);
   useEffect(() => {
@@ -3066,9 +3038,7 @@ function WorktreeTaskAssociation(props: {
  * True-AND Task merge rollup - a QUIET caption beside a resolved Task chip, never
  * a colored Badge: the row's own worktree tier pill is the row's one loud signal,
  * and this rollup speaks to the Task's aggregate progress across every worktree it
- * owns, a different scope that must not compete with or be mistaken for that pill
- * (it previously reused the tier pill's exact green/GitMerge treatment for
- * `merged`, which read as a second worktree-tier signal). Plain muted text, no
+ * owns. Keep it distinct from the worktree pill. Plain muted text, no
  * icon, no border/background. The caption leads with "Task" so it is not read
  * as that row's tier. `Merged` means every owned branch - the superproject
  * binding branch and each
@@ -3316,6 +3286,7 @@ function WorktreeScriptReviewDialog(props: {
       path={{ label: "Worktree path", value: target.worktreePath }}
       scriptSeed={props.scriptSeed}
       seedPending={false}
+      followSeed={false}
       errorNote={null}
       scriptsNote={null}
       repositoryDefaultsSlot={null}

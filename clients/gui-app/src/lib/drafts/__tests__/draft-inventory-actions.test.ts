@@ -130,9 +130,8 @@ function currentWritePress(): WritePress {
   };
 }
 
-// Passthrough by default; the finding-2 tests below gate a single call so a
-// surface can bind WHILE the upload is still in flight - the exact race the
-// `stillUnmounted` re-check exists for.
+// Race tests gate one upload so a surface can bind before the mount guard runs
+// again. Other calls pass through.
 const draftBlobTransportMocks = vi.hoisted(() => ({
   putDraftBlobsForWrite:
     vi.fn<
@@ -210,8 +209,8 @@ function emptyLog(): HostLog {
 }
 
 /**
- * The bare host client the actions reach for when the owner host has no mirror
- * session here - the whole point of the explicit routing (C1).
+ * Actions route directly to this client when the owner host has no mirror
+ * session here.
  */
 function fakeClient(log: HostLog) {
   return withDraftTestRequestMethods({

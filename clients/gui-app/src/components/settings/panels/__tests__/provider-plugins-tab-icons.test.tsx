@@ -193,7 +193,6 @@ describe("<ProviderPluginsTab /> icons and manifest labels", () => {
     const rows = container.querySelectorAll("li");
     expect(rows).toHaveLength(2);
     expect(rows[0].querySelector("img")).not.toBeNull();
-    // The second row has no image but still opens with a size-8 spacer.
     expect(rows[1].querySelector("img")).toBeNull();
     expect(rows[1].firstElementChild?.className).toContain("size-8");
   });

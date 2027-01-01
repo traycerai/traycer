@@ -249,7 +249,6 @@ describe("rotateHostLogIfOversized (host start)", () => {
 
     expect(await rotateHostLogIfOversized("dev")).toBe("skipped");
 
-    // The live log is untouched and the prior generation still exists.
     expect((await stat(LOG())).size).toBe(MAX_HOST_LOG_BYTES + 1);
     expect(await readFile(join(BACKUP(), "prior-evidence.txt"), "utf8")).toBe(
       "keep me",
@@ -297,9 +296,7 @@ describe("rotateHostLogIfOversized (host start)", () => {
 
     // No fault injection: renaming a file onto a directory fails for real,
     // with a code outside the replace set (EISDIR on POSIX), so the shift
-    // is skipped and the rotation stops there. This would have been RED
-    // against the previous module, which fell through and replaced
-    // host.log.1 with the live log regardless of the shift's outcome.
+    // is skipped and the rotation stops there.
     expect(await rotateHostLogIfOversized("dev")).toBe("skipped");
 
     expect(await readFile(BACKUP(), "utf8")).toBe("prior evidence");
@@ -457,21 +454,16 @@ describe("rotateHostLogForPurge (host uninstall --all / dev teardown)", () => {
   });
 
   it("preserves the session in host.log.1 instead of deleting it", async () => {
-    // The regression this closes: `make dev-desktop` runs `host uninstall --all`
-    // on every Ctrl-C, which used to `rm` this file - so the session you wanted
-    // to investigate was routinely gone before you could read it.
+    // Ctrl-C in make dev-desktop runs host uninstall --all. Preserve the
+    // session log for diagnosis.
     await writeFile(LOG(), "the session worth investigating\n");
 
     expect(await rotateHostLogForPurge("dev")).toBe("rotated");
 
-    // The purge still clears the live log...
     expect(await exists(LOG())).toBe(false);
-    // ...but the evidence survives.
     expect(await readFile(BACKUP(), "utf8")).toBe(
       "the session worth investigating\n",
     );
-    // Nothing existed at host.log.1 to shift, so host.log.2 must not appear
-    // either.
     expect(await exists(OLDEST())).toBe(false);
   });
 

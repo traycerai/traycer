@@ -263,7 +263,6 @@ export function OtherRow(props: OtherRowProps) {
   );
 }
 
-/** The picked typed-answer row's frame around its field. */
 export function OtherAnswerFrame(props: {
   recommendedTag: ReactNode;
   /** A control at the frame's far end; `null` for none. */
@@ -284,7 +283,6 @@ export function OtherAnswerFrame(props: {
   );
 }
 
-/** The typed-answer row before it is picked. */
 export function OtherPickRow(props: {
   number: number | null;
   disabled: boolean;

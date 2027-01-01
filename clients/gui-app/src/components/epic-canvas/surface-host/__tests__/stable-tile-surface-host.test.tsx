@@ -244,8 +244,7 @@ describe("StableTileSurfaceHost lifecycle matrix (real store/coordinator, synthe
     expect(renderer.mountCount("chat-1")).toBe(1);
     expect(renderer.unmountCount("chat-1")).toBe(0);
 
-    // Same-pane reorder via the real action (previously a
-    // handcrafted setState).
+    // Same-pane reorder via the real action.
     act(() => {
       useEpicCanvasStore.getState().moveTabOnTabStrip("tab-1", {
         sourcePaneId: "p1",
@@ -283,11 +282,9 @@ describe("StableTileSurfaceHost lifecycle matrix (real store/coordinator, synthe
     expect(renderer.mountCount("chat-1")).toBe(1);
     expect(renderer.unmountCount("chat-1")).toBe(0);
 
-    // Wrap (the old test's same-direction split
-    // flattened 2->3 siblings instead of wrapping): a genuinely
-    // PERPENDICULAR split ("bottom" against the root's "horizontal" group)
-    // around chat-1's OWN pane. chat-3 rides along purely as the wrap
-    // partner and is dissolved back out below; the tracked instance
+    // Wrap: a genuinely PERPENDICULAR split ("bottom" against the root's
+    // "horizontal" group) around chat-1's OWN pane. chat-3 rides along purely
+    // as the wrap partner and is dissolved back out below; the tracked instance
     // (chat-1) never changes pane and never remounts.
     act(() => {
       useEpicCanvasStore
@@ -330,7 +327,7 @@ describe("StableTileSurfaceHost lifecycle matrix (real store/coordinator, synthe
     // Dissolve: closing chat-3's pane (the wrap group's other child) leaves
     // the wrap group with exactly one survivor, which the tree promotes
     // back into the ORIGINAL group's slot - a genuine one-child-group
-    // promotion, not the old test's flat 3-to-2 sibling removal.
+    // promotion.
     const chat3Pane = collectPanes(afterWrap.root).find((p) =>
       p.tabInstanceIds.includes("chat-3"),
     );

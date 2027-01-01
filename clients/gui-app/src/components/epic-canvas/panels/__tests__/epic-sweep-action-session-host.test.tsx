@@ -19,8 +19,7 @@ import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
  * The Epic status row's sweep affordance sits INSIDE the Epic session, so the
  * rollup it shows and the flow it opens describe the SESSION's host - not the
  * app-wide one, which already answers host B while an A-backed Epic is still
- * rendered through a re-point (PR #1243: the row read
- * `useTaskWorktreeMetadata()` and mounted the dialog on the app-wide client).
+ * rendered through a re-point.
  *
  * The affordance's GATE is the other half, and it is deliberately wider than
  * the rollup: session-host worktrees OR a record naming another machine. The

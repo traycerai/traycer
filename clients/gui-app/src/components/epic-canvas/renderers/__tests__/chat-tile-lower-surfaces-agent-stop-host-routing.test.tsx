@@ -852,7 +852,6 @@ describe("stop confirmation on a phone layout", () => {
 
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
     expect(within(dialog).getByText("Stop this turn?")).not.toBeNull();
-    // The whole point: raising the dialog must not have stopped anything.
     expect(onStopTurn).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByTestId("confirm-action"));

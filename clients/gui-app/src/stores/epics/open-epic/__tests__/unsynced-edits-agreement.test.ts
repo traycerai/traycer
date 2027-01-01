@@ -7,17 +7,8 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
  * CHARACTERIZATION - `hasUnsyncedEdits` and `getUnsyncedEdits` must answer the
  * same question the same way, in every state.
  *
- * Written BEFORE the refactor that makes `hasUnsyncedEdits` a real projection
- * of `collectUnsyncedRows`, and passing before it, so it proves the refactor
- * preserved behaviour rather than describing whatever the new code does.
- *
- * It exists because the comment above `collectUnsyncedRows` asserts an
- * enforcement that does not exist: it claims `getUnsyncedEdits()` and
- * `hasUnsyncedEdits` are "both projections of it, and nothing else may
- * traverse `entries`", while `hasUnsyncedEdits` in fact does its own two-map
- * lookup. The two agree today by maintenance, not by construction - and the
- * same comment records what that cost last time: "the quit sheet protected
- * work that tab-close discarded without asking."
+ * Both readers must agree across live sessions and retained buffers so
+ * quit-sheet protection and tab-close discard checks never diverge.
  *
  * Every arm asserts the CONCRETE expected answer as well as the agreement,
  * because agreement alone is satisfied by both sides saying "no" - which is
@@ -99,16 +90,9 @@ describe("hasUnsyncedEdits agrees with getUnsyncedEdits", () => {
   });
 
   it("a DIRTY live session beside a retained buffer has unsynced work", () => {
-    // The sixth row of `live {absent, clean, dirty} x retained {0, >0}`, and
-    // the one where the two implementations reach `true` by DIFFERENT ROUTES:
-    // the independent lookup short-circuits on the live entry's `isDirty` and
-    // never consults the retained map, while a projection over the merged walk
-    // reads both. "Both obviously say true" is precisely the reasoning that
-    // lets a projection diverge here unnoticed.
-    //
-    // It is also the mixed case the fix's predicate must fire on - the live
-    // half drains through its transport, the retained half never can, and the
-    // restart destroys it regardless.
+    // Mixed state (`live {absent, clean, dirty} x retained {0, >0}`): the live
+    // half can drain over its transport while the retained buffer cannot.
+    // A restart would discard the retained edits.
     const registry = __getOpenEpicRegistryForTests();
     const outgoing = makeHandle("epic-both", "Both");
     outgoing.store.setState({ isDirty: true, unsyncedQueueSize: 3 });
@@ -130,11 +114,10 @@ describe("hasUnsyncedEdits agrees with getUnsyncedEdits", () => {
   });
 
   it("a retained buffer whose LIVE ENTRY IS GONE still has unsynced work", () => {
-    // THE ARM THE HISTORICAL DRIFT LIVED ON, and the only one where the two
-    // implementations could diverge: `entries.get()` returns nothing, so the
-    // answer has to come from the retained map alone. A projection that walks
-    // only `entries` silently answers "no" here - and "no" from a data-loss
-    // gate means the work is discarded without asking.
+    // With no live `entries` row, unsynced status must still come from the
+    // retained map. A projection that walks only `entries` silently answers
+    // "no" here - and "no" from a data-loss gate means the work is discarded
+    // without asking.
     //
     // Reached through a real product path, not by poking internals:
     // `release(epicId, "keep", null)` is the ownership-denial arm, which drops the
@@ -170,15 +153,9 @@ describe("getUnsyncedEdits memo key", () => {
   });
 
   it("changes when ONLY `unsyncable` flips, so a re-point is not served a stale cached row", () => {
-    // Pins the memo-key fix directly. The cache key used to be
-    // `epicId:queueSize:isDirty:title`, which does not mention `unsyncable`.
-    // A re-point that leaves the live session CLEAN and retains the outgoing
-    // dirty handle changes nothing else about the row - same queueSize, same
-    // isDirty, same title - only `unsyncable` flips true. Under the old key
-    // this transition was invisible, so the stale cached row (unsyncable:
-    // false) kept being served to the lifecycle push and the cross-window
-    // snapshot, and an app-update install could restart Desktop past the
-    // discard confirmation and destroy the retained document.
+    // Retaining a dirty outgoing handle on re-point can leave `queueSize`,
+    // `isDirty`, and `title` unchanged while `unsyncable` flips true; the memo
+    // key must invalidate so update restarts still prompt before discarding.
     const registry = __getOpenEpicRegistryForTests();
     const outgoing = makeHandle("epic-memo", "Memo");
     outgoing.store.setState({ isDirty: true, unsyncedQueueSize: 3 });

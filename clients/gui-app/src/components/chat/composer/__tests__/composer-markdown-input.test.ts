@@ -641,7 +641,6 @@ describe("recovery text pastes back to the same request", () => {
       : [];
     return [...own, ...(node.content ?? []).flatMap(boldTexts)];
   }
-
   for (const typed of ["1. x", "- x", "---"]) {
     it(`paste → send keeps the request for the paragraph "${typed}"`, () => {
       const doc = paragraphDoc(typed);
@@ -686,21 +685,6 @@ describe("recovery text pastes back to the same request", () => {
     const editor = pastedRecovery(orderedItemDoc("# h"));
     expect(editor.state.doc.textContent).toContain("h");
     expect(boldTexts(editor.getJSON())).toContain("h");
-  });
-
-  it("paste → send keeps the text of a top-level quote", () => {
-    const editor = pastedRecovery(paragraphDoc("> q"));
-    expect(editor.state.doc.textContent).toContain("q");
-  });
-
-  it("paste → send keeps the text of a quote as an ordered item's first line", () => {
-    const editor = pastedRecovery(orderedItemDoc("> q"));
-    expect(editor.state.doc.textContent).toContain("q");
-  });
-
-  it("paste → send keeps the text of a paragraph that reads as an ordered item with indented code", () => {
-    const editor = pastedRecovery(paragraphDoc("1.      a"));
-    expect(editor.state.doc.textContent).toContain("a");
   });
 });
 

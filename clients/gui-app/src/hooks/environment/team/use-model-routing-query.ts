@@ -19,7 +19,6 @@ const PAGE: ItemsPage = {
 
 const valueSchema = z.object({ document: fallbackPolicySchema });
 
-/** The key `viewerId`'s read of `environmentId`'s routing is kept under. */
 export function configurationModelRoutingKey(
   environmentId: string,
   viewerId: string,

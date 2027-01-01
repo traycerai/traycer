@@ -1,3 +1,4 @@
+import { connectorOmissions } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   savedPlaceName,
   savedWriterName,
@@ -921,12 +922,6 @@ function triggerProposalCopy(
   };
 }
 
-/**
- * What a displaced artifact stamp leaves: that the call carried one, and
- * nothing of it. The app's nesting reads only that a nested call carries an
- * artifact, a skill change or a send to lift it out of its card; the card it
- * draws is still the one the copy carries.
- */
 function artifactMarker(): ToolCallArtifactStamp {
   const manifest: Every<ArtifactManifest> = { files: {}, capturedAt: 0 };
   const copy: Every<ToolCallArtifactStamp> = {
@@ -951,7 +946,6 @@ function skillChangeMarker(): ToolCallSkillChange {
   return copy;
 }
 
-/** The skill change card's stamp: the change, and where to read the skill. */
 function skillChangeCopy(stamp: ToolCallSkillChange): ToolCallSkillChange {
   const copy: Every<ToolCallSkillChange> = {
     operation: stamp.operation,
@@ -967,7 +961,6 @@ function skillChangeCopy(stamp: ToolCallSkillChange): ToolCallSkillChange {
 /** A neutral value for an id a copy must carry but the app does not read. */
 const NEUTRAL_ID = "-";
 
-/** The error a failed send carries in its copy. */
 const SEND_FAILED = "The message was not sent.";
 
 /** A send to `receiverAgentId` with `message`, and no reply routing. */
@@ -1043,7 +1036,6 @@ function quotedMessageCopy(
   return copy;
 }
 
-/** The reply status the app draws on a send to the person. */
 function externalReplyCopy(stamp: ExternalReplyStamp): ExternalReplyStamp {
   const copy: Every<ExternalReplyStamp> = {
     sendId: stamp.sendId,
@@ -1161,7 +1153,6 @@ function requestInputCopy(input: ChatRequestInput): ChatRequestInput {
   return copy;
 }
 
-/** A field's value: the options picked by id, and the typed text. */
 function fieldValueCopy(value: ChatRequestFieldValue): ChatRequestFieldValue {
   const copy: Every<ChatRequestFieldValue> = {
     optionIds: [...value.optionIds],
@@ -1211,7 +1202,8 @@ type ApprovalSubject = Pick<
  * which card draws it (the field list is the spec in the cards' tests).
  *
  * - With no request, the decided line: the call's name, summary and input,
- *   the verdict and its reason; the description only for a call with no name.
+ *   the verdict and its reason. Keep the description for unnamed calls
+ *   and asked posts.
  * - With a request, the request's permission card: its stamp
  *   ({@link permissionStampCopy}) and, of the call, what its subject reads:
  *   a command alone; a named call's name, summary and input, and its
@@ -1323,7 +1315,6 @@ type FieldsDetail = Extract<ToolInputDetail, { readonly kind: "fields" }>;
 type FieldsEntry = FieldsDetail["entries"][number];
 type CommandDetail = Extract<ToolInputDetail, { readonly kind: "command" }>;
 
-/** A call's input as a card shows it, each kind rebuilt. */
 function toolInputDetailCopy(detail: ToolInputDetail): ToolInputDetail {
   switch (detail.kind) {
     case "command": {
@@ -1872,10 +1863,9 @@ export function outsideAnswerCopy(block: TextBlock): TextBlock {
 }
 
 /**
- * A settled routing receipt: each step as the card lists it. A wait names
- * only the profile it waited on and when it resumed; any other step its
- * provider, model and profile, and no resume time. Every step keeps how it
- * ended.
+ * Keep the provider, profile and ending for every step. Waits keep their
+ * resume time and blank the model label. Other steps keep the model label
+ * and clear the resume time.
  */
 function receiptCopy(receipt: ProviderNoticeReceipt): ProviderNoticeReceipt {
   const copy: Every<ProviderNoticeReceipt> = {
@@ -1968,7 +1958,12 @@ export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
     providerSelection: undefined,
   };
   switch (event.type) {
-    case "turn.started":
+    case "turn.started": {
+      const groups = connectorOmissions(event.metadata?.["connectorOmissions"]);
+      return groups.length
+        ? { ...base, metadata: { connectorOmissions: groups } }
+        : base;
+    }
     case "turn.completed":
     case "turn.interrupted":
       return base;
@@ -2187,7 +2182,6 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
       const copy: Every<ExternalPayload> = {
         kind: "external",
         content: richTextCopy(payload.content),
-        // A copy shares what its row shows.
         before: undefined,
         // The row draws its sender, place and time, and what happened there.
         sender,
@@ -2296,7 +2290,6 @@ function neutralPayload(
   }
 }
 
-/** An agent's message: its sender by id, and `content`. */
 function agentPayloadCopy(
   senderAgentId: string,
   content: JsonContent,

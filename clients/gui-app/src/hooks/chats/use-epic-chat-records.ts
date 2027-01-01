@@ -23,10 +23,11 @@ import type {
 import {
   chatWantSeq,
   noteChatListAnswered,
+  readWantedChatsAfterPositionLoss,
   rowsBesideList,
-  type ListRequestMark,
   type RowsBesideList,
 } from "@/lib/chats/ensure-chats-held";
+import { recordListPositionGeneration } from "@/lib/chats/record-stream-coverage";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useProjectedRecordCounter,
@@ -43,7 +44,10 @@ import { useEpicAwaitsConversion } from "@/lib/epic-selectors";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 
 // Publication-target entries can outlive any one record-list query. A new
 // answer must order after the old one even if that viewer's list was evicted.
@@ -65,6 +69,7 @@ interface ListRecovery {
   reconnects: number;
   opened: boolean;
   gaps: number;
+  coveredDecodePosition: number;
   noteGap(gap: RecordListRevision | number): void;
 }
 
@@ -82,6 +87,7 @@ function listRecovery(store: StoreApi<OpenEpicState>): Readonly<ListRecovery> {
     reconnects: 0,
     opened: hostTransportStatus === "open",
     gaps: 0,
+    coveredDecodePosition: 0,
     noteGap(gap) {
       // A published revision object or a projected incomplete-apply count
       // identifies the same gap in every tab. Replace a pre-gap request once.
@@ -105,6 +111,7 @@ function listRecovery(store: StoreApi<OpenEpicState>): Readonly<ListRecovery> {
 }
 
 interface ListDispatch {
+  readonly positionGeneration: number;
   readonly seq: number;
   readonly snapshotIncompleteSeq: number;
   readonly refsSeq: number;
@@ -164,6 +171,13 @@ function snapshotFacts(
   if (version === "ambiguous") return "ambiguous";
   const key = version === null ? "none" : `${version.major}.${version.minor}`;
   return `${generation}:${key}`;
+}
+
+function stampFacts(
+  facts: string | null,
+  positionGeneration: number,
+): string | null {
+  return facts === null ? null : `${facts}:${positionGeneration}`;
 }
 
 /**
@@ -240,14 +254,6 @@ interface ChatRecordListAnswer {
    * generation (numerically meaningless here, and typically larger, which let
    * the omission pass retract rows the answer never covered) cannot reach the
    * applying effect.
-   *
-   * This used to carry a `fenceIdentity` beside it and the applying effect
-   * compared the two, degrading the fence to `null` on mismatch. That check is
-   * gone rather than kept as a second mechanism: with the generation in the
-   * key it could not fire, and an unreachable guard is not defence in depth -
-   * it is a claim about the code that the next reader would rely on. What
-   * holds the guarantee is the key, and the pin that reddens if the key ever
-   * stops carrying the generation.
    */
   readonly issuedAtSeq: number | null;
   /**
@@ -278,7 +284,7 @@ interface ChatRecordListAnswer {
    */
   readonly refsIssuedAtSeq: number | null;
   /** What tells which held rows this answer may end. `null` with no session. */
-  readonly listRequest: ListRequestMark | null;
+  readonly listRequest: ListDispatch | null;
   /** The task's `statusCycle` the list was asked under. `null` with no session. */
   readonly statusCycleAtDispatch: number | null;
   /** Whether the rows state `publicId`: the list was asked at its minor or above. */
@@ -296,7 +302,9 @@ interface ChatRecordListAnswer {
 function stampAfterAnswer(
   answer: ChatRecordListAnswer,
   held: RecordListStamp | null,
+  tookSnapshot: boolean,
 ): RecordListStamp | null {
+  if (!tookSnapshot) return null;
   const incoming = answer.listStamp;
   // An unchanged reply supplies only recency patches. Applying those before
   // the contiguous deltas would leave their list revision and this touch
@@ -317,19 +325,15 @@ function applyChatRecordAnswer(
   state: OpenEpicState,
   answer: ChatRecordListAnswer,
   { kept, ended }: RowsBesideList,
-): void {
+): boolean {
   if (answer.chats !== null) {
-    state.applyChatRecordSnapshot({
+    return state.applyChatRecordSnapshot({
       revision: answer.publicationRedirectRevision,
       supported: answer.publicationRedirectRevisionSupported,
       answerSequence: answer.answerSequence,
-      // The fence is used as captured. It was read from THIS store,
-      // because the generation is in the cache key - see
-      // `ChatRecordListAnswer`.
-      //
-      // An unstamped answer (a pool's, a native host's) is ordered by that
-      // fence alone, which cannot tell apart two requests sent at one ingest
-      // position. That rests on this query: one fetch is in flight per key,
+      // Unstamped answers from a pool or native host rely on issuedAtSeq.
+      // That fence cannot distinguish requests at one ingest position.
+      // This query allows one in-flight fetch per key,
       // and a cancelled fetch never becomes `answer`, so no two such answers
       // both land here. A change that lets two reads of this list overlap
       // into the store must carry its own request order.
@@ -346,26 +350,26 @@ function applyChatRecordAnswer(
       kept,
       ended,
     });
-  } else {
-    state.recordChatPublicationRedirectRevision(
-      answer.publicationRedirectRevision,
-      answer.publicationRedirectRevisionSupported,
-      answer.answerSequence,
-      null,
-    );
-    // The `unchanged` arm. No fence: this answer carried no rows, so it
-    // authorizes no omission and the snapshot watermark stays where the
-    // last rows answer left it.
-    //
-    // Guarded on emptiness because that is the STEADY STATE of a quiet
-    // epic - `unchanged` with nothing touched, every 20s - and the apply
-    // crosses the runtime worker's command bridge. The table would gate it
-    // to nothing at the far end; not sending it costs one comparison.
-    if (answer.touched.length > 0) {
-      state.applyChatRecordTouches(answer.touched);
-    }
-    if (ended.length > 0) state.applyChatRowsReadById([], ended);
   }
+  state.recordChatPublicationRedirectRevision(
+    answer.publicationRedirectRevision,
+    answer.publicationRedirectRevisionSupported,
+    answer.answerSequence,
+    null,
+  );
+  // The `unchanged` arm. No fence: this answer carried no rows, so it
+  // authorizes no omission and the snapshot watermark stays where the
+  // last rows answer left it.
+  //
+  // Guarded on emptiness because that is the STEADY STATE of a quiet
+  // epic - `unchanged` with nothing touched, every 20s - and the apply
+  // crosses the runtime worker's command bridge. The table would gate it
+  // to nothing at the far end; not sending it costs one comparison.
+  if (answer.touched.length > 0) {
+    state.applyChatRecordTouches(answer.touched);
+  }
+  if (ended.length > 0) state.applyChatRowsReadById([], ended, undefined);
+  return true;
 }
 
 // Match the computer's listCloudChats projection. Only a known unwritten
@@ -393,14 +397,8 @@ function poolAnchorMessageId(
  *
  * ## What this closes
  *
- * `OpenEpicStore.chats` used to have exactly one producer: the epic Y.Doc's
- * `chats` map. Since chat-sync-v2 nothing maintains that map - a chat created
- * after the upgrade never gets an entry and the upgrade sweep
- * deletes the entries it can prove published - so the renderer's
- * record set was a frozen, shrinking remainder. A chat with no record has no
- * tree row, no rename/archive affordances, and (through a record-gated
- * subscribe) opened as its read-only published copy on its own owning host.
- * This hook is the other producer; the store unions the two.
+ * The host registry supplies chats missing from the epic document. The
+ * store unions both sources so those chats have rows and can open live.
  *
  * A failed list read keeps the last known rows. An unsupported answer is
  * terminal for this request, so it does not consume retry attempts.
@@ -415,14 +413,8 @@ function poolAnchorMessageId(
 export function useEpicSyncChatRecords(
   epicId: string,
 ): readonly CloudChatSummaryV14[] | null {
-  // The EPIC SESSION's host - the one `handle` was acquired against - never the
-  // app-wide one. The two used to be read as the same thing ("the session is
-  // acquired for the addressable host and rebuilt when it changes"), but the
-  // provider keeps the previous session rendered through an A→B re-point while
-  // the app-wide client already answers B: this hook then applied B's record
-  // list into A's store, and the record gate judged A-bound tiles against it.
-  // Asking any host but the session's answers about a registry the session is
-  // not projecting.
+  // A session can stay mounted on A while the app switches to B. Only the
+  // session client may supply records to that session's store.
   const client = useEpicSessionHostClient();
   const handle = useMaybeOpenEpicHandle();
   const awaitsConversion = useEpicAwaitsConversion();
@@ -463,15 +455,8 @@ export function useEpicSyncChatRecords(
   // request and not the reappearance, because TanStack hands the observer the
   // cached rows first and refetches behind them.
   //
-  // Keying on the generation states the actual relationship: the cached
-  // representation of this request is generation-scoped (its fence is read
-  // from one specific store), so a new generation is a different cache entry
-  // and its first read is a real request. Bounded - the superseded entry is
-  // unobserved and is collected on the normal `gcTime`.
-  //
-  // Read straight through rather than memoized: never written after
-  // construction, so for a given `store` it is a constant, and a number needs
-  // no referential stability to key a query.
+  // Each store has an immutable generation, so its first read has a fresh
+  // key. Unobserved generations are collected after gcTime.
   const fenceIdentity = store?.getState().ingestFenceIdentity ?? null;
   // The serving host, read from the SESSION's own client - the same value
   // `useHostQuery` puts in this query's key, and never `useAddressableHostId()`,
@@ -561,16 +546,17 @@ export function useEpicSyncChatRecords(
     });
   }, [readListVersion, store]);
   const readSource = useCallback(
-    (): string =>
-      [
-        invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
-        recovery?.reconnects ?? 0,
-      ].join(":"),
-    [hostId, recovery],
+    (): string => String(recovery?.reconnects ?? 0),
+    [recovery],
   );
   const readGeneration = useCallback(
-    (): string => [readSource(), recovery?.gaps ?? 0].join(":"),
-    [readSource, recovery],
+    (): string =>
+      [
+        readSource(),
+        recovery?.gaps ?? 0,
+        invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
+      ].join(":"),
+    [hostId, readSource, recovery],
   );
   const readSnapshotFacts = useCallback(
     () => snapshotFacts(readGeneration(), readListVersion()),
@@ -580,7 +566,10 @@ export function useEpicSyncChatRecords(
   // The stamp a dispatch sends: the one held, under the facts it was answered
   // under, else none.
   const stampToSend = (): RecordListStamp | null =>
-    stamp.snapshotFacts() === readSnapshotFacts() ? stamp.read() : null;
+    stamp.snapshotFacts() ===
+    stampFacts(readSnapshotFacts(), recordListPositionGeneration(hostId, store))
+      ? stamp.read()
+      : null;
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "epic.listChatRecords",
@@ -603,11 +592,7 @@ export function useEpicSyncChatRecords(
       staleTime: 10_000,
       // Each answer has a new sequence. The store shares unchanged rows.
       structuralSharing: false,
-      // Opt in to the table's fixed cadence. A `fixed` poll policy is OPT-IN
-      // in `useHostQuery` (only `condition` policies poll by default), so
-      // without this the 20s the table declares - and the paragraph above
-      // promises - is never armed: `refetchInterval` stays `false` and the
-      // only thing left refreshing the list is a window-focus refetch.
+      // Fixed polls require opt-in to the table's 20-second cadence.
       poll: true,
       retry: (failureCount, error) =>
         error.code !== "E_HOST_UNSUPPORTED" &&
@@ -626,6 +611,7 @@ export function useEpicSyncChatRecords(
       const version = readListVersion();
       const sentStamp = stampToSend() !== null;
       const dispatch: ListDispatch = {
+        positionGeneration: recordListPositionGeneration(hostId, store),
         seq: state.peekChatIngestSeq(),
         // Read here, in the same statement as the fence, because the two are
         // compared against each other's consequences - see
@@ -697,7 +683,8 @@ export function useEpicSyncChatRecords(
       if (readAwaitsConversion()) return Promise.resolve();
       // With cached data, refetch normally cancels the pending read. Join a
       // pending snapshot of the same source, but replace any other read. A
-      // gap newer than that snapshot is read once more after its answer.
+      // gap or joined invalidation newer than that snapshot is read once
+      // more after its answer.
       // Cancelling cannot recall an answer the host already wrote, so with
       // the thousands of chats a converted task announces, replacing the
       // read at every gap queued whole lists until the host ran out of memory.
@@ -860,17 +847,20 @@ export function useEpicSyncChatRecords(
     const state = store.getState();
     if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
       const beside = rowsBesideList(handle, answer.chats, answer.listRequest);
-      applyChatRecordAnswer(state, answer, beside);
+      const tookSnapshot = applyChatRecordAnswer(state, answer, beside);
+      const positionGeneration = answer.listRequest?.positionGeneration ?? 0;
+      const facts = stampFacts(answer.snapshotFacts, positionGeneration);
       // The worker can still fence out a row. The dispatch counters keep
       // the stamp provisional until the next read checks the projection.
       stamp.hold(
         stampAfterAnswer(
           answer,
-          stamp.snapshotFacts() === answer.snapshotFacts ? stamp.read() : null,
+          stamp.snapshotFacts() === facts ? stamp.read() : null,
+          tookSnapshot,
         ),
         answer.snapshotIncompleteSeqAtDispatch,
         answer.refsViewerGenerationAtDispatch,
-        answer.snapshotFacts,
+        facts,
       );
       if (answer.statusCycleAtDispatch !== null) {
         state.noteChatRecordListCycle(answer.statusCycleAtDispatch);
@@ -879,11 +869,7 @@ export function useEpicSyncChatRecords(
         store.setState({ poolChatList: { viewerUserId, chats: poolChats } });
       }
       store.getState().markChatRecordListAuthoritative();
-      noteChatListAnswered(
-        handle,
-        answer.listStamp,
-        answer.chats === null ? null : beside.kept,
-      );
+      noteAppliedList(handle, recovery, answer, beside);
     }
     // A gap while this request was out joined it instead of asking again. So
     // did a reconnect or a version change before a first answer existed (a
@@ -898,6 +884,7 @@ export function useEpicSyncChatRecords(
   }, [
     answer,
     handle,
+    hostId,
     poolChats,
     viewerUserId,
     readSnapshotFacts,
@@ -905,9 +892,34 @@ export function useEpicSyncChatRecords(
     readRefsViewerGeneration,
     refsViewerGeneration,
     stamp,
+    recovery,
   ]);
 
   return poolChats;
+}
+
+function noteAppliedList(
+  handle: OpenEpicStoreHandle,
+  recovery: ListRecovery | null,
+  answer: ChatRecordListAnswer,
+  beside: RowsBesideList,
+): void {
+  noteChatListAnswered(
+    handle,
+    answer.listStamp,
+    answer.chats === null ? null : beside.kept,
+  );
+  const positionGeneration = answer.listRequest?.positionGeneration ?? 0;
+  const lostOnPeer = recordListPositionGeneration(handle.hostId, null);
+  if (
+    answer.chats !== null &&
+    recovery !== null &&
+    positionGeneration >= lostOnPeer &&
+    lostOnPeer > recovery.coveredDecodePosition
+  ) {
+    recovery.coveredDecodePosition = lostOnPeer;
+    readWantedChatsAfterPositionLoss(handle);
+  }
 }
 
 /**
@@ -926,21 +938,10 @@ export function useEpicSyncChatRecords(
  *
  * ## Why plain invalidation, and not an explicit fetch
  *
- * TanStack's defaults already cover the three states this key can be in when a
- * mutation lands, so nothing more is needed here:
- *  - MOUNTED AND ENABLED (the create-then-open case: the modal and the fork
- *    dialog both live inside the epic route, which mounts the sync hook) -
- *    `refetchType` defaults to `"active"`, so it refetches immediately; and
- *    `refetchQueries` defaults to `cancelRefetch: true`, so a read that was
- *    already in flight when the mutation landed - and would have answered from
- *    BEFORE the write - is cancelled and re-issued rather than allowed to
- *    settle and clear the invalidation.
- *  - CACHED BUT INACTIVE - marked invalid, hence stale, so the next observer
- *    to mount fetches rather than serving the cached rows.
- *  - NOT IN THE CACHE AT ALL (the epic just opened) - the first mount fetches
- *    anyway.
- * A `refetchType: "all"` would additionally re-read every OTHER open epic's
- * list on this host, since this key is method-scoped, for no gain.
+ * Active queries refetch and inactive ones become stale. A background
+ * refetch can be cancelled and reissued, but a first request without
+ * cached data can still finish. A cache miss fetches on mount. Refetching
+ * all would also read inactive lists for other epics on this host.
  */
 export function invalidateEpicChatRecords(
   queryClient: QueryClient,

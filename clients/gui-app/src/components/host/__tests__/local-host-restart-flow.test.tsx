@@ -7,25 +7,16 @@
 // `useHostClientForHostId` (which `HostClient`, if any, that id resolves
 // to). Both already have their own dedicated resolution-algorithm suites
 // (`use-host-client-for-host-id.test.ts`, `host-directory-service.test.ts`);
-// this file is about `LocalHostRestartFlow`'s branching given their answers,
-// not about re-proving how those answers are derived. There is no capability
-// gate left to mock: the component no longer consults the negotiated-manifest
-// registry at all, so whether a host supports `host.restart` is settled only
-// by actually dialing it. `useHostRestart` stays REAL, dispatching against a
-// real `HostClient` built by `buildOverviewHostFixture` (same fixture
-// host-overview-mutations.test.tsx uses) - so the cooperative dispatch in
-// these tests is a genuine RPC over an in-memory messenger, not a mocked
-// call.
+// this file tests the resulting branches. Keep useHostRestart real because
+// support for host.restart is determined by the RPC itself. The fixture's
+// HostClient sends it over an in-memory messenger.
 interface HostBindingFixture {
   readonly directory: {
     readonly getLocalEntry: () => HostDirectoryEntry | null;
   };
   /**
    * The app-wide/binding host id `HostRuntimeBinding.hostId` would carry.
-   * Optional and unused by every pre-existing test in this file — production
-   * dispatch never reads it, only the local entry's id. Set explicitly by the
-   * fence test below, which binds it to a DIFFERENT host than the local
-   * entry to prove the service dispatch still fences to the local one.
+   * Give it a different id to prove dispatch targets the local entry.
    */
   readonly hostId?: string | null;
 }
@@ -124,11 +115,6 @@ function busyMessage(subject: string): string {
   return `${subject} still keeping this host busy. Nothing was interrupted; try again when the work finishes. Force restart ends it immediately.`;
 }
 
-// A local host that resolves but is NOT dialable - `websocketUrl: null` and
-// `transportDialability: "not-dialable"` - unlike `localEntry` above, which is
-// always dialable. A dedicated helper rather than a parameter on `localEntry`
-// itself, so every existing call site keeps its current (dialable) meaning
-// unchanged.
 function nonDialableLocalEntry(hostId: string): HostDirectoryEntry {
   return {
     hostId,
@@ -140,9 +126,7 @@ function nonDialableLocalEntry(hostId: string): HostDirectoryEntry {
   };
 }
 
-// Copied verbatim from `local-host-restart-flow.tsx` (neither constant is
-// exported) so a change to the production copy breaks these assertions
-// instead of silently drifting from what the user actually sees.
+// Keep independent expectations so changes to user-facing copy fail here.
 const UNREACHABLE_CLIENT_MESSAGE =
   "Traycer couldn't open a connection to ask this host to stop cleanly - you " +
   "may be signed out, or its credentials may be refreshing. Force restart " +
@@ -712,11 +696,7 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
   it("attempts the cooperative RPC even when the host rejects it (too old for host.restart), offering force only after the explicit click", async () => {
     hostBindingMock.current = PRESENT_BINDING;
     directoryListMock.current = { data: [localEntry("host-a")] };
-    // No capability gate is consulted anymore, so there is nothing left to
-    // record on the negotiated-manifest registry to steer this test: the
-    // cooperative RPC is dialed unconditionally, and a host too old to have
-    // `host.restart` proves that by rejecting the dial itself rather than by
-    // a cached manifest saying so up front.
+    // Simulate an older host by rejecting the actual restart RPC.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,

@@ -16,10 +16,10 @@ export interface NotificationCenterGeometryLock {
 
 export interface NotificationCenterGeometryInput {
   readonly open: boolean;
-  /** Whether the host summary is still unknown at the moment the shell is
-   * measured - gates the cold-open height floor. Captured once per open via
-   * a ref; a summary that lands later in the same session does not retract
-   * the floor already applied. */
+  /**
+   * Sample whether the host summary is unknown on open. A later summary
+   * cannot retract the height floor.
+   */
   readonly isColdOpen: boolean;
 }
 

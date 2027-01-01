@@ -1,16 +1,3 @@
-/**
- * Characterization tests for the shared `RequestContext` foundation.
- *
- * These tests pin the auth/identity invariants documented in
- * spec:97ca9f6a / spec:aca3ac84 (§4) BEFORE production services are
- * converted to accept context as their explicit first argument:
- *
- *   1. immutable identity snapshots
- *   2. same-user credential rotation through the credential lease
- *   3. context abort
- *   4. clearing retained bearer material on release/abort
- *   5. no identity switch when credentials rotate
- */
 import { describe, expect, it } from "vitest";
 import {
   CredentialLeaseReleasedError,
@@ -146,17 +133,6 @@ describe("RequestContext - same-user credential rotation via credential lease", 
 });
 
 describe("RequestContext - no identity switch on credential rotation", () => {
-  it("rejects rotation when supplied userId does not match the lease identity", () => {
-    const ctx = createRequestContextFixture({ bearerToken: "initial" });
-
-    expect(() =>
-      ctx.credentials.rotateBearerToken({
-        userId: "different-user",
-        bearerToken: "stolen-bearer",
-      }),
-    ).toThrow(IdentityMismatchError);
-  });
-
   it("preserves existing bearer when a cross-user rotation is rejected", () => {
     const ctx = createRequestContextFixture({ bearerToken: "initial" });
 

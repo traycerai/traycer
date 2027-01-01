@@ -55,9 +55,6 @@ export function useComposerCallShown(
   );
 }
 
-/**
- * Whether the last call was placed from this chat.
- */
 function callPlacedFrom(state: VoiceSessionState, target: CallTarget): boolean {
   const placed = state.placedFrom;
   return (

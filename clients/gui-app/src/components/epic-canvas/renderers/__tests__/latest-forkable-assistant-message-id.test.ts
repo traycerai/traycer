@@ -6,10 +6,6 @@ import {
   latestForkableAssistantMessageId,
 } from "../chat-tile-session-state";
 
-// Minimal fixture mirroring the shape built in
-// `chat-tile-session-state.test.ts`'s `MESSAGE` constant - every field the
-// `ChatMessage` interface requires, defaulted to its "nothing special going
-// on" value so each test only overrides what it is actually exercising.
 const BASE_ASSISTANT_MESSAGE: ChatMessage = {
   id: "assistant-base",
   role: "assistant",

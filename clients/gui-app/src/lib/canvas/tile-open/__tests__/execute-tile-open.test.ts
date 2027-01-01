@@ -1,8 +1,6 @@
 /**
- * The executor is a dispatcher, so this suite pins the dispatch table: one
- * plan kind -> one `prepare*FocusTarget`, always wrapped in `navigateNested`
- * (the nested-focus boundary), except `pip`, which leaves the tile tree and
- * therefore commits no route.
+ * Dispatch focus plans through navigateNested. PiP leaves the tile tree,
+ * so it commits no route.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
@@ -409,8 +407,7 @@ describe("executeTileOpen", () => {
       store: useEpicCanvasStore.getState(),
       navigateNested,
       epicId: EPIC_ID,
-      // A failed auto-PiP leaves the tab reachable in the sidebar; toasting
-      // about background automation is the regression this pins (L4).
+      // Keep auto-PiP failures quiet. The sidebar still exposes the tab.
       pipOrigin: "agent",
       provenance: "automatic",
       adoptHtmlVersion: false,
@@ -467,7 +464,6 @@ describe("executeTileOpen", () => {
 });
 
 describe("executeTileOpen - whether a person opened the tile", () => {
-  /** A real canvas whose one pane shows `SPEC_A`. */
   function seedPane() {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(EPIC_ID, "Epic");

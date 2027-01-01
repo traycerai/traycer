@@ -33,9 +33,7 @@ describe("Overview", () => {
     const { user } = await openDashboard({});
     await summaries();
     await within(card("workSummary")).findByText("4 revised");
-    expect(
-      within(card("workSummary")).getByText("1 open defect"),
-    ).toBeDefined();
+    within(card("workSummary")).getByText("1 open defect");
 
     await user.click(screen.getByRole("tab", { name: "Work" }));
     await screen.findByTestId("factory-widget-headlineDeliveries");
@@ -130,9 +128,7 @@ describe("Overview", () => {
       });
     });
     await screen.findByTestId("dashboard-agents");
-    expect(
-      within(agentRow(working.agentId)).getByText("Working 12 min"),
-    ).toBeDefined();
+    within(agentRow(working.agentId)).getByText("Working 12 min");
     const needsYou = screen.getAllByRole("button", { name: /^Needs you/ });
     expect(needsYou).toHaveLength(1);
     expect(agentRow(waiting.agentId).contains(needsYou[0])).toBe(true);
@@ -149,9 +145,7 @@ describe("Overview", () => {
     await openDashboard({});
     await screen.findByTestId("dashboard-agents");
 
-    expect(
-      within(agentRow("agent-settings")).getByText("includes 3 workers"),
-    ).toBeDefined();
+    within(agentRow("agent-settings")).getByText("includes 3 workers");
   });
 
   it("lists ten agents until Show all", async () => {
@@ -184,7 +178,7 @@ describe("Overview", () => {
     });
     await summaries();
 
-    expect(screen.getByRole("button", { name: "Open Usage" })).toBeDefined();
+    screen.getByRole("button", { name: "Open Usage" });
     expect(screen.queryByRole("button", { name: "Open Work" })).toBeNull();
   });
 
@@ -234,7 +228,7 @@ describe("Overview", () => {
         within(card("workSummary")).queryByText(/the week before/),
       ).toBeNull(),
     );
-    expect(within(card("workSummary")).getByText("14 delivered")).toBeDefined();
+    within(card("workSummary")).getByText("14 delivered");
   });
 
   it("shows the picked day's figures on both cards until the chart is left", async () => {

@@ -590,7 +590,6 @@ vi.mock("@/lib/epic-selectors", () => ({
 
 // The host whose projection feeds `records` - the Epic session's (the canvas
 // host), which is the policing identity `isTileRefRecordLive` judges against.
-// This suite used to seed the app-wide read; the sync no longer reads it.
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => testState.sessionHostId,
 }));

@@ -16,13 +16,8 @@ import { openLocalStoreRepair } from "@/stores/local-store/local-store-repair-st
 /**
  * Surface a refused create, with the host's own words.
  *
- * `message` and `remedy` are rendered VERBATIM. That is the whole point of the
- * typed arm: before it, the host flattened both into a thrown `RPC_ERROR`
- * string with the epic id and no delimiter, so this side could recover neither
- * and showed "Couldn't create epic." - which reads as a network or account
- * problem and sends people chasing the wrong thing. The schema constrains both
- * to non-empty strings a host wrote for a person, so passing them through is
- * now the honest rendering rather than the lossy one.
+ * For epic.create and epic.createChat, show the host's nonempty message
+ * and remedy verbatim so both surfaces give the same recovery instructions.
  *
  * `hostId` is the client the create was DISPATCHED on, captured in `onMutate`.
  * It is the machine whose store refused, and on a pinned composer it is not the
@@ -32,12 +27,6 @@ import { openLocalStoreRepair } from "@/stores/local-store/local-store-repair-st
  * No `hostId` means no action, not a guessed one. The remedy still renders, and
  * it is a sentence the user can act on at the machine itself; an affordance
  * pointed at an unknown host is the one outcome worse than no affordance.
- *
- * SHARED BY BOTH CREATE METHODS. `epic.createChat@1.2` gained the same
- * `refusal` key over the same `@1.2` kind enum, so the two now share a failure
- * mode and therefore its rendering; a second copy of this would let the same
- * refusal be spelled two ways on two surfaces. It lives in `lib/` rather than
- * beside either mutation for that reason.
  */
 export function reportEpicCreateRefusal(
   refusal: NonNullable<CreateEpicResponseV17["refusal"]>,

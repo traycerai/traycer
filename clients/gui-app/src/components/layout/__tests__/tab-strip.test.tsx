@@ -241,11 +241,9 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
 /**
  * `useEpicPinLocalHomeSupported` reads `useHostClient()`, which throws
  * outside a `<HostRuntimeProvider>` - absent everywhere in this file.
- * Defaults to `false` (reset every test): every legacy pin case in this file
- * predates lane 9 item 5 and pins the pre-`@1.1` reading (`local-home`
- * permanently unavailable). The `unverified` carve-out cases flip
- * this to `true` for the duration of one test to exercise the negotiated
- * `@1.1` local-home pin path through the tab strip's two dispatch edges.
+ * Reset to `false` (local-home pinning unavailable) before each test. The
+ * `unverified` cases each set this to `true` to exercise the
+ * negotiated `@1.1` local-home pin path through both tab-strip dispatch edges.
  */
 const pinLocalHomeSupportedTestState = vi.hoisted(
   (): { supported: boolean } => ({ supported: false }),
@@ -478,11 +476,8 @@ function registerEpicHeader(
 /**
  * Same lightweight handle as {@link registerEpicHeader}, with the store's
  * projected state carrying the preserved-orphan pause reason
- * `isPreservedOrphanEpic` reads (`preserved-orphan-epic.ts`). Composed over
- * `buildHeaderEpicHandle` rather than threading a new parameter through it -
- * every other call site in this file wants the plain handle, and the pause
- * reason is a fact about ONE test's fixture, not a fourth argument every
- * caller would have to pass `undefined`/`null` for.
+ * `isPreservedOrphanEpic` reads. Compose over `buildHeaderEpicHandle` so other
+ * fixtures need no pause reason.
  */
 function registerPreservedOrphanEpicHeader(
   tab: EpicTab,
@@ -858,10 +853,8 @@ interface RevealGeometryShim {
  * NODE to the scroller's own child, because inside a split group the selected
  * node is one HALF of the member - so the shim gives the scroller's child the
  * member box and gives anything nested below it the member's leading half.
- * Handing every ancestor the same rect made the walk unobservable: replacing
- * it with `const member = selected` produced the same numbers in all four
- * cases, and the split group L-146 was written against would have scrolled by
- * the half's overflow and left the other half cut.
+ * Identical ancestor boxes would hide a scroll that reveals only the selected
+ * half and clips the other.
  *
  * `memberBox` is read per measurement so one test can move the selection from
  * a member that fits to one that does not.
@@ -1273,12 +1266,8 @@ describe("<TabStrip />", () => {
   /**
    * The strip may not cut the layout editor's own tab in half (L-87, L-138).
    *
-   * The scroller is `overflow-x-auto` and nothing reveals a newly opened tab,
-   * so with enough tabs open the editor's tab was appended past the right edge
-   * and clipped there - which is the single cause of all three things the
-   * owner's third live pass reported as a broken tab: a label cut to "Sample",
-   * an amber outline covering only the left and the top (the right cap of the
-   * silhouette was past the edge), and a mark ending on a razor edge.
+   * With `overflow-x-auto`, a crowded strip can clip the editor tab beyond
+   * the right edge unless the strip scrolls to reveal the selected member.
    *
    * jsdom has no layout, so the two boxes and the scroll position are shimmed.
    * What is NOT shimmed is the decision: the component reads those boxes and
@@ -1355,11 +1344,8 @@ describe("<TabStrip />", () => {
   /**
    * The reveal is the SELECTION's, not the editing indicator's (L-146).
    *
-   * The L-138 version above keyed on the session tab's own marker, so an
-   * ORDINARY tab activated behind the strip's right edge stayed there - worst
-   * for the keyboard paths, where there is no pointer to say where the tab
-   * went and the only evidence of the switch is the tab that should have
-   * appeared.
+   * Keyboard activation gives no pointer cue when the selected tab is
+   * offscreen. Reveal ordinary tabs too.
    */
   it("reveals an ordinary tab when it becomes the active one", async () => {
     const { beta } = seedTwoEpicTabs();
@@ -2095,9 +2081,8 @@ describe("<TabStrip />", () => {
 
   it("separates a split group from the next strip item like any other tab", async () => {
     // A split group is one strip item, so the separator rule ("hairline unless
-    // this item or the next one is active") has to apply to it too. It didn't:
-    // the rule was restated inside the plain-tab branch only, so a group drew
-    // no trailing hairline and the group-to-tab boundary read as a blank gap.
+    // this item or the next one is active") applies between this group and
+    // the plain tab after it. Adjacent split groups always keep the line.
     const tabD = epicFixture(4);
     const tabE = epicFixture(5);
     for (const epic of [EPIC_A, EPIC_B, EPIC_C, tabD, tabE]) {
@@ -2405,11 +2390,9 @@ describe("<TabStrip />", () => {
   /**
    * Route activation, against the STRIP's reveal (L-146).
    *
-   * The item's own `scrollIntoView` callback ref is gone: it had no drag gate,
-   * it revealed one half of a split group rather than the strip member, and it
-   * scrolled every scrollable ancestor. This is the case it covered that the
-   * cases above do not - a real router navigation rather than a store write -
-   * kept, and now asserted on the amount the strip scrolls its own scroller.
+   * Use real navigation to check that the strip scrolls its own scroller. An
+   * item-level `scrollIntoView` can bypass the drag gate, reveal half a group
+   * and scroll ancestors.
    */
   it("scrolls the active header tab into view after any route activation", async () => {
     openEpicFixture(EPIC_A);
@@ -2873,11 +2856,9 @@ describe("<TabStrip />", () => {
   });
 
   it("refuses the cloud-only pin action on a local-home epic tab", async () => {
-    // `home: "local"` reaches the tab strip through
-    // `epic.getTaskContexts@1.2`'s `localHomedTaskIds`. Before that key
-    // existed the strip saw only `pinned: false`, which is indistinguishable
-    // from "in the cloud and not pinned" - so the item rendered enabled, fired
-    // the cloud mutation, and the toast claimed the epic had been pinned.
+    // The strip can learn local ownership from epic.getTaskContexts
+    // (localHomedTaskIds) or a live session. An unpinned cloud epic also
+    // has `pinned: false`, so that flag alone cannot gate the mutation.
     pinTestState.pinnedByEpicId.set(EPIC_A.id, {
       pinned: false,
       home: "local",
@@ -2909,7 +2890,7 @@ describe("<TabStrip />", () => {
   });
 
   /**
-   * `06641bf75` - the `unverified` local-home carve-out's tab-strip half.
+   * The `unverified` local-home exception in the tab strip.
    * The desktop-History/mobile-tray half
    * is `use-epic-set-pinned-mutation.test.tsx`'s "refuses at dispatch"
    * case; this pins the tab strip's own two entry points into the SAME
@@ -3393,10 +3374,9 @@ describe("<TabStrip />", () => {
     });
     await flushNav();
 
-    // Cmd-T now opens a blank tab in the active group (`tab.new`); `epic.new`
-    // moved to Cmd-N. So Cmd-T no longer spawns a landing draft, and the
-    // following Cmd-W closes that blank - leaving the previous epic canvas tab
-    // and its real tabs untouched.
+    // Cmd-T opens a blank tab in the active group (`tab.new`), while Cmd-N
+    // invokes `epic.new`; the following Cmd-W closes that blank, leaving the
+    // previous epic canvas tab and its real tabs untouched.
     expect(useLandingDraftStore.getState().drafts).toHaveLength(0);
     expect(screen.queryByTestId(`tab-epic-${epicTabId}`)).not.toBeNull();
     expect(canvasTabIds(epicTabId)).toEqual(before);

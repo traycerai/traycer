@@ -26,8 +26,13 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
-import { noteRecordStream } from "@/lib/chats/record-stream-coverage";
+import {
+  noteRecordStream,
+  noteRecordListPositionLost,
+} from "@/lib/chats/record-stream-coverage";
+import { noteChatLookupDelta } from "@/lib/chats/ensure-chats-held";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /**
  * A session that stayed open at least this long before closing counts as
@@ -35,10 +40,28 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
  * Mirrors the reconnect engine's rebuild-pacer healthy-lifetime constant.
  */
 const HEALTHY_SESSION_RESET_MS = 30_000;
-
 interface ArrivedFrame {
   readonly delta: ChatRecordDelta;
   readonly listRevision: RecordListRevision;
+}
+
+function applyRecordDeltas(
+  handle: OpenEpicStoreHandle,
+  deltas: readonly ChatRecordDelta[],
+  viewer: string | null,
+): void {
+  for (const delta of deltas) {
+    noteChatLookupDelta(
+      handle,
+      delta.kind === "upsert" ? delta.record.chatId : delta.chatId,
+    );
+  }
+  const state = handle.store.getState();
+  state.applyChatRecordDeltas(deltas);
+  if (handle.store.getState().evictedChatIds !== state.evictedChatIds) {
+    noteRecordListPositionLost(handle.store);
+  }
+  state.applyChatRecordRefDeltas(deltas, viewer);
 }
 
 /**
@@ -46,97 +69,54 @@ interface ArrivedFrame {
  *
  * ## Host-scoped, not per-tab
  *
- * `host.chatRecords.subscribe` is one subscription for every epic the host has
- * open PLUS its own-row changes, which exist outside any epic's lifetime (the
- * outbox drains whether or not the epic it belongs to is open). So the mount
- * sits beside `WorktreeChangedStreamMount` at app scope and frames name their
- * epic; routing them to the right open-epic session is this component's whole
- * job. A per-tab mount would open a socket per tab to say the same things and
- * would still miss the own-row deltas.
+ * One host stream covers open epics and the host's own rows. The outbox can
+ * drain after a task closes, so update History even without an open session.
  *
  * ## Push is the trigger; the poll is the backup
  *
- * `useEpicSyncChatRecords`'s 20s `epic.listChatRecords` poll stays armed and
- * unchanged. This only removes latency: a host that predates the method never
- * advertises it, `useStreamMethodSupport` resolves `"unsupported"`, no client
- * is constructed, and the record table refreshes exactly as it did before. The
- * same arm covers a reconnect gap - deltas missed while the socket was down are
- * repaired by the next poll rather than by a replay no host retains a log for.
+ * Keep the 20s epic.listChatRecords poll. It covers unsupported hosts and
+ * missed frames after disconnects because the host has no replay log.
  *
  * ## The poll is the backup and the deltas keep it quiet
  *
- * Each record frame carries the LIST revision the write left behind.
- * This mount routes the rows as it always has and announces that stamp on the
- * epic's channel (`publishRecordListDeltaStamp`); the two record-list hooks
- * hold the revision they last answered with, and a stamp exactly one past it
- * lets them advance without re-reading. Without the announcement every change
- * would still cost one full snapshot per open tab at the next 20s tick - the
- * deltas would be fresh and the list would be re-shipped anyway.
+ * After applying the batch, publish its revisions in order if the
+ * viewer's user ID is still present and unchanged. One-step advances
+ * can save a full list read on the next poll.
  *
  * ## What has arrived together is applied together
  *
- * Every apply rebuilds the epic's whole chat list, and the host sends one frame
- * per row, so a list that fills row by row in a large epic cost the window one
- * rebuild per chat. A frame is therefore held until the frames already queued
- * behind it have been delivered, and the lot is applied as one change. It waits
- * for nothing that has not arrived: a task posted by the first frame runs after
- * the socket messages the browser hands over in one go, and a lone frame is
- * applied in the next task.
+ * Applying one row rebuilds the list. Group queued frames by epic in
+ * stream order on the next task, or flush on cleanup, without waiting
+ * for future messages.
  *
  * ## Terminal closes reopen on the host's lane
  *
- * The transport's bounded UNAUTHORIZED give-up (and any other terminal close)
- * disposes the session, and a disposed session ignores `requestReconnect` and
- * wake-time `forceReconnect` alike. This mount used to swallow connection
- * status entirely, so one terminal close left the push plane dead until
- * reload - new agents stopped appearing in the canvas until the 20s poll's
- * next success, and not at all while the poll was failing too. A reopen lane
- * on the host's shared reconnect engine rebuilds the client on the same
- * backoff every notification-family stream uses.
+ * A terminal close disposes the session, which then ignores reconnects.
+ * For recoverable closes, rebuild on the host's shared reconnect backoff.
  *
  * ## A delta for an epic with no live session is DROPPED, deliberately
  *
- * The registry is peeked, not acquired: constructing an epic session because a
- * record changed would open a Y.Doc replica and a stream for an epic nobody is
- * looking at. A closed epic re-reads the whole list when it next opens, so the
- * only thing dropping costs is freshness for a surface that is not on screen.
- * `peek` rather than `get` so a background delta cannot reorder the MRU and
- * evict the epic the user is actually in.
+ * Peek to avoid opening an unused replica or changing the MRU order and
+ * evicting the active epic. A closed epic reads the full list on reopen.
  *
  * ## A delta is applied only to a session bound to THIS stream's host
  *
- * `epicId` alone does not identify a destination. An epic session is pinned to
- * the host it was established on and survives an app-wide host change - a
- * re-point in flight, or a tab reopened on its original host - so the registry
- * can hold a session on host A while this subscription is dialling host B.
- * Routing by `epicId` alone would then apply B's rows to A's store: a record
- * that does not exist on A's plane would render in A's session, and every
- * affordance on it would address the wrong host. The session-scoped record
- * hook (`use-epic-chat-records.ts`) already reads
- * through `useEpicSessionHostClient` for exactly this reason; the stamp
- * comparison is how a host-scoped subscription reaches the same answer.
- *
- * A skipped delta costs latency only - the session's own 20s list read against
- * its own host is the backup for every dropped frame, as above.
+ * A session can stay pinned to another host across a switch. Checking just
+ * the epic ID could send actions on a row to the wrong machine. The session
+ * polls its own host to recover missed updates.
  *
  * ## A collaborator's record can make the cloud list stale
  *
- * A collaborator's chat that goes private, is removed, or is shared reaches
- * this stream before the viewer's `epic.listCloudChats` answer moves, and
- * that list is what the task panel lists their bots and threads from. A
- * delta that shows such a chat other than the cached list holds it reads the
- * list again (`invalidateCloudChatListOnRecordDelta`).
+ * Invalidate the viewer's cached epic.listCloudChats when a collaborator's
+ * record change disagrees with it so the task panel reflects sharing,
+ * removal and privacy changes.
  */
 export function ChatRecordsStreamMount(): ReactNode {
   const queryClient = useQueryClient();
   const wsStreamClient = useWsStreamClient();
   const support = useStreamMethodSupport("host.chatRecords.subscribe");
-  // Both the rebuild key AND the identity `acquireHostConnection` below binds
-  // the reopen lane to - so it MUST come off the same `StreamRuntimeBinding`
-  // as `wsStreamClient`, not a separately-updating resolver
-  // (`useAddressableHostId` reads `readiness.hostId`, which the runtime's own
-  // doc warns can name a different machine during a swap). One binding, one
-  // answer: the lane always belongs to the host the client is dialling.
+  // Use the client's binding for both the rebuild key and the reopen lane.
+  // A separate readiness lookup can name another host during a switch.
   const hostId = useStreamHostId();
 
   useEffect(() => {
@@ -150,13 +130,18 @@ export function ChatRecordsStreamMount(): ReactNode {
     // Narrowed capture: the guard above does not narrow `wsStreamClient`
     // inside the nested `openClient` function declaration.
     const streamClient = wsStreamClient;
+    const recordHostId = hostId;
     const noteOpen = (isOpen: boolean): void =>
       noteRecordStream(hostId, isOpen);
     /** Frames delivered and not yet applied, in stream order. */
     const arrived: ArrivedFrame[] = [];
+    let disposed = false;
     // The identity the stream session subscribes as: whom its frames answer
     // for, taken from the client instance that answers them.
     const answeredForViewer = readStreamClientViewer(streamClient);
+    const ownsViewer = (): boolean =>
+      answeredForViewer !== null &&
+      answeredForViewer === useAuthStore.getState().contextMetadata?.userId;
     const noteHistory = (userId: string, delta: ChatRecordDelta): void => {
       if (delta.kind === "upsert") {
         // The one helper, so a team host's environment-owned `own` row
@@ -205,16 +190,10 @@ export function ChatRecordsStreamMount(): ReactNode {
       if (userId !== undefined) {
         for (const delta of deltas) noteHistory(userId, delta);
       }
-      // Peek, not acquire, for every delta kind - a record change must never
-      // construct an epic session or reorder the MRU (see the doc above).
       const handle = getOpenEpicRegistry().peek(epicId);
       if (handle === null) return;
-      // The session's host, not just its epic - see the doc above.
       if (getEpicSessionHandleHostId(handle) !== hostId) return;
-      handle.store.getState().applyChatRecordDeltas(deltas);
-      handle.store
-        .getState()
-        .applyChatRecordRefDeltas(deltas, answeredForViewer);
+      applyRecordDeltas(handle, deltas, answeredForViewer);
       if (answeredForViewer !== null) {
         for (const delta of deltas) {
           invalidateCloudChatListOnRecordDelta(
@@ -224,17 +203,10 @@ export function ChatRecordsStreamMount(): ReactNode {
           );
         }
       }
-      // AFTER the rows are dispatched, and only on the paths that dispatched
-      // them: the stamp announces "this client now holds the list at that
-      // revision", and announcing it for a delta that was dropped above - no
-      // session, or another host's - would advance a held revision past rows
-      // no store received. Both drops are early returns for exactly that
-      // reason. One composite revision covers both record lists - see
-      // `record-list-delta-stamps.ts`.
-      // The one place a frame reaches the shared stamp: a frame answered for
-      // an unknown viewer, or for one who is no longer signed in, announces
-      // nothing, since the held revision may only advance past rows answered
-      // for this viewer.
+      // Publish the composite revision for both lists only after dispatching
+      // the rows. A skipped session or host must never advance the revision.
+      // Recheck the viewer so an unknown or signed-out viewer's frames cannot
+      // advance another viewer's lists.
       if (
         answeredForViewer === null ||
         answeredForViewer !==
@@ -249,7 +221,6 @@ export function ChatRecordsStreamMount(): ReactNode {
     const turn = new MessageChannel();
     turn.port1.onmessage = applyArrived;
     const hostConnection = acquireHostConnection(hostId);
-    let disposed = false;
     let currentClient: ChatRecordsStreamClient | null = null;
     const reopenScheduler = hostConnection.reconnect.openReopenLane(() => {
       const client = currentClient;
@@ -284,8 +255,18 @@ export function ChatRecordsStreamMount(): ReactNode {
               turn.port2.postMessage(null);
             }
           },
+          onDecodeLoss: () => {
+            if (
+              currentClient === client &&
+              openedGeneration === currentViewerGeneration() &&
+              ownsViewer()
+            ) {
+              noteRecordListPositionLost(recordHostId);
+            }
+          },
           onConnectionStatus: (status, reason) => {
             if (currentClient !== client) return;
+            if (status !== "open") applyArrived();
             noteOpen(status === "open");
             if (status === "open") {
               openedAtMs = Date.now();

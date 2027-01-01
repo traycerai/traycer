@@ -240,6 +240,7 @@ function pressRow(testId: string, index: number, pointerId: number): RowDrag {
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      isPrimary: true,
       pointerId,
       clientX: IN_BAND,
       clientY: centre + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
@@ -251,6 +252,7 @@ function pressRow(testId: string, index: number, pointerId: number): RowDrag {
 function moveTo(drag: RowDrag, x: number, y: number): void {
   act(() => {
     fireEvent.pointerMove(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: x,
       clientY: y,
@@ -261,6 +263,7 @@ function moveTo(drag: RowDrag, x: number, y: number): void {
 function releaseAt(drag: RowDrag, x: number, y: number): void {
   act(() => {
     fireEvent.pointerUp(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: x,
       clientY: y,

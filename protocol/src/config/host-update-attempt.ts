@@ -1,5 +1,5 @@
-// The durable host-update attempt record (Host update progress tech plan
-// §1.3) and the pure algebra over it: identity, ordering, phase/execution
+// The durable host-update attempt record and its pure operations cover
+// identity, ordering, phase/execution
 // classification, terminal retention, and the total decode of the raw bytes.
 //
 // Nothing here touches the filesystem or the clock - callers pass `nowIso`
@@ -11,14 +11,8 @@
 // `update-attempt.json` is read by three processes in TWO repositories: the
 // CLI and the desktop (through `@traycer-clients/shared/host-update`, which
 // re-exports this module) and `traycer-host`, which cannot import that
-// package at all. It is the same situation - and the same answer - as
-// `./host-stop-intent`, `./installation-records`, and `./credentials`: the
-// shape lives here so both sides resolve one definition instead of two
-// decoders that agree only for as long as someone keeps them in step. The
-// record already grew a field without a schema bump (`recovery`, deliberately,
-// so retained v2 records stay readable); a second decoder that had not learned
-// about it would read a perfectly good record as `corrupt`, which is a
-// fail-closed VERDICT, not a missing detail.
+// package. Share one decoder so additive fields like `recovery` do not cause
+// a reader to reject a valid v2 record and fail closed.
 //
 // ### This module is renderer-safe, and must stay that way
 //
@@ -115,7 +109,7 @@ export type HostUpdateAttemptError = {
 /**
  * The `error.code` a failed attempt carries when the freshly started target
  * host answered the verify leg's authenticated RPC with two consecutive
- * UNAUTHORIZED/FORBIDDEN frames (Q19).
+ * UNAUTHORIZED/FORBIDDEN frames.
  *
  * `code` is a free `string` above and stays one - the record must be able to
  * carry a code from a writer this reader predates. This constant is not a
@@ -128,17 +122,8 @@ export type HostUpdateAttemptError = {
  *    refused the authenticated check
  *    (`clients/gui-app/src/lib/host/fleet-update/fleet-update-view.ts`).
  *
- * It lives here for the reason the module header gives: this file is
- * renderer-safe and both sides already resolve their record vocabulary from
- * it, so a shared definition costs nothing that two literals were not already
- * costing. The value IS the wire string - a record written by an older CLI
- * carries these exact bytes - so it may never be "tidied" into a different
- * spelling, and the row pinning it is not ceremony.
- *
- * The two sibling members of that CLI set, `verify-timeout` and
- * `service-start-failed`, are deliberately NOT here: a sweep of the GUI found
- * neither compared anywhere in its production source, so exporting them would
- * add protocol surface with only one consumer apiece.
+ * Preserve the exact spelling stored in older CLI records. The GUI checks
+ * this code but does not compare `verify-timeout` or `service-start-failed`.
  */
 export const HOST_UPDATE_REFUSES_RPC_CODE = "host-refuses-rpc";
 
@@ -200,7 +185,7 @@ export type HostUpdateAttemptRecoveryRunningLeg = {
 /**
  * What the claimant knew about the local installation when it claimed, carried
  * so a later resume can prove the install it was authorized against is still
- * the one on disk (tech plan D19).
+ * the one on disk.
  *
  * `installGeneration` is always the string `encodeInstallGeneration` returns -
  * never `installId` or any other single field - so a baseline, an advisory
@@ -215,12 +200,8 @@ export type HostUpdateAttemptRecoveryRunningLeg = {
  * the same terms: `--accept-store-format-loss` authorizes landing a build that
  * cannot open a chat store on the machine, and a park's resumption acts on the
  * authority the park recorded rather than on whatever the resuming actor
- * passes. The bound `host.update.continue` passes nothing (the host's
- * dispatcher never carries it), so without this field a downgrade the person
- * consented to through "Install anyway" parked on a busy host and could not be
- * finished from the same consent. Absent on a record written before the field
- * existed, which decodes as `false`: a claim that never recorded the consent
- * never had it.
+ * passes. Bound `host.update.continue` supplies no new consent, so a
+ * park must preserve it. An absent flag decodes as `false`.
  */
 export type HostUpdateAttemptClaimBaseline = {
   readonly installedVersion: string;
@@ -253,11 +234,12 @@ export type HostUpdateAttemptRecord = {
    * Additive and optional on the SAME terms as `recovery`, and legal on any
    * phase (unlike `recovery`, which describes a terminal conclusion): records
    * written before this key existed have none, and a record with none is
-   * resumable only as an upgrade park (D19).
+   * resumable only as an upgrade park.
    */
   readonly claim?: HostUpdateAttemptClaimBaseline;
   /**
-   * How the verify leg proved the host is the one this attempt installed (Q1).
+   * Whether verification checked process identity or relied on version-only
+   * health.
    *
    * Additive and optional like `recovery` and `claim`, and terminal-only like
    * `recovery` - it records a conclusion, and the only moment that conclusion
@@ -269,13 +251,8 @@ export type HostUpdateAttemptRecord = {
    * path (`mode: "identity"`). So absence means exactly one thing - the record
    * was written before this key existed - and NEVER "verified fully".
    *
-   * The rejected alternative was "present only when degraded", which reads
-   * more economically and is the same defect this key exists to record: Q1 is
-   * `processStartIdentity === null` being treated as a verdict rather than as
-   * "cannot tell". A field whose absence had to mean "the strong path ran"
-   * would have reproduced that shape one layer up, where a writer that
-   * degrades and forgets to say so is indistinguishable from one that did not.
-   * Here, forgetting is impossible to confuse with succeeding.
+   * Writing only degraded results would let an omitted report look like
+   * proof of strong verification.
    */
   readonly verification?: HostUpdateAttemptVerification;
   /**
@@ -299,12 +276,12 @@ export type HostUpdateAttemptRecord = {
  * would mine it for a meaning it never had.
  */
 export type HostUpdateAttemptVerification =
-  /** `pid.json` carried the #1763 stamp and it named the live process. */
+  /** `pid.json` carried a start stamp identifying the live process. */
   | { readonly mode: "identity" }
   /**
    * The stamp was absent and the TARGET was below the stamp floor, so the
    * identity comparison could not be performed and the leg fell back to
-   * version-only health (Q1). Everything except the identity comparison still
+   * version-only health. Everything except the identity comparison still
    * held: endpoint validity, `host.status` readiness, version agreement, the
    * host-home binding and the before/after re-read.
    */
@@ -359,8 +336,8 @@ export function isActivePhase(phase: HostUpdateAttemptPhase): boolean {
 
 /**
  * The execution class a phase implies. The record stores `execution`
- * explicitly (the projection in §5 carries it), but the mapping is fixed:
- * a record whose stored pair disagrees is corrupt, not a third state.
+ * explicitly, but the mapping is fixed.
+ * A mismatch between the stored phase and execution class means corruption.
  */
 export function executionForPhase(
   phase: HostUpdateAttemptPhase,
@@ -463,12 +440,7 @@ export function compareAttemptOrder(
   b: HostUpdateAttemptIdentity,
 ): number | null {
   if (a.attemptId !== b.attemptId) return null;
-  // Compared, never subtracted. Subtraction of two counters near
-  // `Number.MAX_SAFE_INTEGER` loses precision and can report `0` - "same
-  // position" - for two genuinely different writes. The decoder rejects
-  // unsafe counters, but this function is reachable with identities from
-  // anywhere, and an ordering primitive must not depend on its callers
-  // having sanitized their inputs.
+  // Callers can supply identities that have not passed through the decoder.
   if (a.generation !== b.generation)
     return a.generation < b.generation ? -1 : 1;
   if (a.sequence !== b.sequence) return a.sequence < b.sequence ? -1 : 1;
@@ -501,7 +473,7 @@ export function nextAttemptCounter(value: number): number | null {
 // ---- Terminal retention -----------------------------------------------------
 
 /**
- * How long the latest terminal record is kept (§1.5). Cleanup is
+ * How long the latest terminal record is kept. Cleanup is
  * best-effort and performed by a lock-holding contender or a maintenance
  * pass; a newer attempt replaces the record before this expires.
  */
@@ -529,19 +501,14 @@ export function isTerminalRetentionExpired(
 //
 // Total decode of `update-attempt.json`. Never throws, and every failure
 // mode is a DISTINCT arm because each one is a different decision for the
-// caller (§1.4): `absent` admits a new attempt, `unsupported-version` and
+// caller. `absent` admits a new attempt, `unsupported-version` and
 // `corrupt` must fail closed and expose a repair action, and `unreadable`
 // is not evidence of anything at all.
 //
-// `DurableBytes` / `DurableRecord` below are declared here rather than
-// imported from the clients' `host-lifecycle` layer - that package is not
-// reachable from `traycer-host`, which is the whole reason this module
-// exists. They are structurally identical to the lifecycle vocabulary, so
-// `@traycer-clients/shared/host-update/decode` keeps re-exporting the
-// LIFECYCLE types verbatim and every existing client caller sees no change
-// at all.
+// Keep `DurableBytes` and `DurableRecord` structurally compatible with the
+// client lifecycle types. The host cannot import the client package.
 //
-// The version gate is `schemaVersion` (the tech plan names the field), NOT
+// The version gate is `schemaVersion`, distinct from
 // the lifecycle decoder's `v`/`version`: `targetVersion` already lives in
 // this shape, so a generic gate reaching for `obj.version` would be one
 // rename away from gating on the wrong field.
@@ -649,23 +616,8 @@ function parseAttemptFields(
   // partial/crashed writer must not be able to leave it attached to a live
   // segment and make that look like a claimed recovery.
   //
-  // THIS GATE IS THE STATEMENT OF INTENT, NOT THE ENFORCEMENT - today.
-  // `parseRecovery` closes `outcome` over exactly
-  // `complete | failed | superseded`, and the outcome-must-match-phase check
-  // immediately below rejects each of those against every phase but its own
-  // namesake - all three of which are terminal. So no input this schema admits
-  // can be rejected here and survive there: deleting this gate alone changes
-  // nothing observable, and no honest test can pin it (established by
-  // ablation; see the note above `describe("recovery provenance")` in
-  // `__tests__/host-update-attempt.test.ts`).
-  //
-  // Keep it. It becomes load-bearing the moment either fact changes - a fourth
-  // `outcome`, or an outcome that legitimately maps to a non-terminal phase.
-  //
-  // THE UNSAFE EDIT IS THE REVERSE ONE: deleting the outcome-match check below
-  // because this gate appears to cover the case. It does not. That check is
-  // what actually rejects a recovery whose outcome disagrees with the phase it
-  // is attached to, and it is the only thing that does.
+  // Keep the terminal guard if the outcome set grows. Even on a terminal
+  // record, the recovery outcome must match the specific phase.
   if (recovery !== undefined && executionForPhase(phase) !== "terminal") {
     return null;
   }
@@ -722,30 +674,14 @@ function parseAttemptFields(
 }
 
 /**
- * Parse the optional verification report (Q1).
+ * Parse the optional verification report.
  *
  * ## The one place this decoder is deliberately NOT like its siblings
  *
- * `parseRecovery` and `parseClaimBaseline` are exact: anything that is not
- * their shape corrupts the record. This one splits that into two cases, and
- * the split is the forward-compatibility contract for the whole key:
- *
- *  - a MALFORMED value corrupts, exactly as they do. A non-object, a missing
- *    `reason`, a non-string or empty `floor` - none of those can be produced
- *    by any writer, so they mean the file is damaged;
- *  - an UNKNOWN but well-formed `mode` DROPS the key and leaves the record
- *    valid. A newer build recording a verification mode this one has never
- *    heard of has not damaged anything; it has said something in a vocabulary
- *    this reader does not have yet.
- *
- * Get that backwards and the first `mode` anyone adds makes every record
- * written by a newer build unreadable to every deployed older one - a
- * diagnostic bricking the thing it was added to explain. A field that exists
- * to describe a conclusion must never be able to invalidate it.
- *
- * The asymmetry costs one real check: `mode` is validated against the KNOWN
- * set rather than "is a string", so a genuinely damaged `mode` (a number, an
- * object) still corrupts.
+ * Allow absence and drop unknown string modes so newer writers remain
+ * readable. Reject non-objects, arrays, missing or non-string modes and
+ * malformed known reports. Version-only requires the missing-stamp reason
+ * and a nonempty floor.
  */
 function parseVerification(
   value: unknown,
@@ -780,12 +716,7 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-// SAFE integer, not merely integer. `generation`/`sequence` are the ordering
-// key, and every bump is `+ 1`: at `2^53` that addition returns the same
-// number, so a counter above the safe range makes "the sequence advanced"
-// unenforceable and lets a late writer's record compare equal to the one
-// that superseded it. A record carrying such a counter was not written by
-// this code, so rejecting it as corrupt is both safe and honest.
+// Unsafe counters can stop advancing on increment. See `nextAttemptCounter`.
 function positiveInteger(value: unknown): number | null {
   if (typeof value !== "number") return null;
   if (!Number.isSafeInteger(value) || value < 1) return null;
@@ -798,12 +729,8 @@ function positiveInteger(value: unknown): number | null {
 // v2 shape, with explicit `null` expressing absence. A missing key is
 // therefore `"invalid"`, not `null`.
 //
-// Normalizing `undefined` to `null` looked harmless and was not: it let a
-// writer claim `schemaVersion: 2` while emitting an arbitrary subset of the
-// contract, and made a partially-written record indistinguishable from a
-// complete one whose optional facts happened to be absent. Both are exactly
-// what the version gate and the fail-closed rule exist to catch. JSON never
-// produces an `undefined` VALUE, so `=== undefined` here means "key absent".
+// JSON has no undefined value. Treating a missing key as null would hide a
+// partial write.
 
 function requiredNullableString(value: unknown): string | null | "invalid" {
   if (value === undefined) return "invalid";
@@ -817,11 +744,7 @@ function requiredNullableFiniteNumber(
   if (value === undefined) return "invalid";
   if (value === null) return null;
   if (typeof value !== "number") return "invalid";
-  // NaN/Infinity survive `typeof value === "number"`. They cannot arrive
-  // through `JSON.parse` (`JSON.stringify(NaN)` emits `null`), so this only
-  // ever fires for a caller that assembled `DurableBytes` some other way -
-  // kept because the decoder's totality claim should not rest on how its
-  // input was produced.
+  // A JSON number such as 1e400 can overflow to Infinity during parsing.
   return Number.isFinite(value) ? value : "invalid";
 }
 
@@ -958,20 +881,11 @@ function parseRecoveryRunningLeg(
 }
 
 /**
- * Parse the optional claim baseline (D19).
+ * Parse the optional claim baseline.
  *
- * The same three-way contract as `parseRecovery`: `undefined` is ABSENT (a
- * record written before the key existed, or by a caller that had no baseline
- * to record), and anything else must be exactly this shape or the record is
- * corrupt. Best-effort parsing is not an option for a value whose whole job is
- * to authorize a later resume.
- *
- * One key inside the shape is itself additive: `acceptStoreFormatLoss` was
- * added after claims were first written, so a claim WITHOUT it is a claim
- * that never recorded that consent - `false` - while a claim carrying
- * anything but a boolean there is corrupt like any other malformed key. That
- * is not best-effort parsing: absence has exactly one meaning, and it is the
- * fail-closed one.
+ * An absent claim is allowed. Resume checks rely on any recorded claim,
+ * so it must be valid. Missing `acceptStoreFormatLoss` defaults to false. A
+ * non-boolean value corrupts the record.
  */
 function parseClaimBaseline(
   value: unknown,

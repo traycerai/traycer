@@ -269,10 +269,8 @@ describe("PrRow band 2-4: title, branches, owners", () => {
     ).toBeTruthy();
   });
 
-  // A never-swept row has `title: null`. The element used to render anyway, so
-  // the card read as "number badge, blank line, branch" - reported as the PR
-  // summary going missing. The identity already lives in the number badge, so
-  // the row drops the element rather than leaving a gap where a title was.
+  // A never-swept PR has no title. Its number badge identifies it without
+  // leaving a blank line.
   it("renders no title element at all when the PR has no observed title", () => {
     renderRow({ title: null });
 
@@ -310,7 +308,6 @@ describe("PrRow status badges", () => {
     const checks = screen.getByTestId("pr-row-checks");
     expect(checks.getAttribute("data-tone")).toBe("fail");
     expect(checks.textContent).toContain("1 failing");
-    // The counters that used to sit inline are gone from the row surface.
     expect(checks.textContent).not.toContain("passed");
     expect(checks.textContent).not.toContain("running");
   });
@@ -359,9 +356,7 @@ describe("PrRow status badges", () => {
     expect(review.querySelector(".truncate")).not.toBeNull();
   });
 
-  // The reported bug: at a width past the review badge's drop point but above
-  // the checks badge's own, "1 running" kept its full width and painted over
-  // the comment count and timestamp. Those are pinned right and `shrink-0` by
+  // The comment count and timestamp are pinned right and `shrink-0` by
   // design, and the column holding the badges is `min-w-0` with overflow
   // visible - so anything in it that cannot shrink overflows ONTO them rather
   // than pushing them. Every badge in that column except the identity one has
@@ -419,9 +414,7 @@ describe("PrRow activity metadata", () => {
 
 describe("PrRow submodule PRs", () => {
   it("renders a submodule PR with the same full row as any other PR", () => {
-    // No compact child variant any more: a submodule PR is its own review, so
-    // it gets the same four bands - and it reaches the row through its own
-    // repo group (see `groupPrItemsByRepo`), not as somebody's nested detail.
+    // A submodule PR is a separate review in its own repo group.
     renderRow({
       base: { owner: "traycerai", repo: "traycer", prNumber: 675 },
       prUrl: "https://github.com/traycerai/traycer/pull/675",
@@ -446,11 +439,8 @@ describe("PrRow selection surface", () => {
   // The shared PR palette's contrast numbers are computed against a state tint
   // composited over a THEME SURFACE. Selection changes that surface, so what
   // selection paints has to be re-checked against the same floor.
-  //
-  // The first attempt was a solid `bg-accent` fill, copied from the one-line
-  // chat row. Measured, it is not a WCAG failure, but it leaves the worst
-  // preset under 4:1 on a row whose whole job is carrying status colour. The
-  // wash keeps the margin; these two tests pin both halves of that.
+  // A solid accent leaves the worst preset below 4:1. The translucent
+  // wash preserves the contrast margin for status colors.
   const ROW_ACCENT_ALPHA = 0.35;
   const TINT_ALPHA = 0.1;
   const STATE_TONES = [

@@ -37,10 +37,6 @@ import type { JudgeTileRow } from "@/components/settings/panels/permissions/judg
 
 const EMPTY_JUDGE_MODELS: ReadonlyArray<ModelOption> = [];
 
-/**
- * Where a provider switch the store is holding stands: its models are still
- * on their way, they answered with none, or the read failed.
- */
 export type JudgePendingModels = "loading" | "empty" | "failed";
 
 /**
@@ -51,7 +47,7 @@ export type JudgePendingModels = "loading" | "empty" | "failed";
  */
 type JudgePendingModelsRead = JudgePendingModels | "listed" | "unavailable";
 
-/** A provider switch that is waiting for its models, and has not saved. */
+// A pending switch has not saved yet.
 export interface JudgePendingSwitch {
   readonly harnessId: ProviderId;
   readonly models: JudgePendingModels;
@@ -93,7 +89,6 @@ export interface JudgeToolbarStore {
   readonly dropPending: () => void;
   /** Clears `droppedSwitch`: a tile was chosen. */
   readonly clearDroppedSwitch: () => void;
-  /** The embedding's `providerSwitchModel`. */
   readonly providerSwitchModel: (harnessId: ProviderId) => string;
 }
 
@@ -241,17 +236,10 @@ export function useJudgeToolbarStore(input: {
   // emits an unresolved model; the guard makes "no write carries `model: \"\"`"
   // a property of this file too.
   //
-  // The effort rides the emit as the store clamped it: the level the footer
-  // shows, which is the level the host will run. A write that names the pick
-  // on show AND the effort the host already runs for it (the stored effort if
-  // the model still offers it, else its lowest - the same rule the seed
-  // resolves through) changes nothing and is not sent, so a click on the
-  // checked row stays silent whether or not the footer has been touched. The
-  // comparison is against the level the host RUNS, not the file's raw value:
-  // choosing the lowest in the footer while the file names a level the model
-  // no longer advertises is the same no-op, and the file keeps its stale
-  // value, which the host resolves identically until the level is advertised
-  // again. It reads the store harness's models below, so it sits after them.
+  // Compare the checked row's effective effort. The host falls back to
+  // the lowest offered level, so choosing it again preserves a stale
+  // stored level in case it becomes available again. Define the writer
+  // after the model read because that comparison needs the catalog.
   const writeJudge = useCallback(
     (settings: ChatRunSettings) => {
       if (settings.model.length === 0) return;

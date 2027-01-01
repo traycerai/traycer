@@ -1,4 +1,5 @@
 import type { CliInstallSource } from "@traycer/protocol/config/installation-records";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import {
   CLI_NPM_PACKAGE_NAME,
   isPackageManagerCliSource,
@@ -79,6 +80,8 @@ export interface CliFloorRemedyInput {
   readonly cliBinaryPath: string | null;
   readonly cliVersion: string | null;
   readonly requiredCliVersion: string | null;
+  /** The refusal is about the Traycer app on that computer, not its CLI. */
+  readonly needsNewerApp: boolean;
   readonly desktopUpdate: DesktopAppUpdateSnapshot | null;
   readonly hostName: string;
 }
@@ -87,12 +90,10 @@ export interface CliFloorRemedyInput {
 export function describeCliFloorRemedy(
   input: CliFloorRemedyInput,
 ): CliFloorRemedy {
-  // Decided BEFORE any route: a floor that is not a version is one no CLI
-  // upgrade can clear, on any install method. The hosts this remedy serves
-  // run the pre-repair projector, which put the repairable prefix on an
-  // unreadable floor too, and every route below would otherwise render the
-  // unparseable text verbatim and hand out an upgrade that changes nothing
-  // (`CliFloor.repairable` is the same predicate, and stops the recheck).
+  if (input.needsNewerApp) return describeAppFloorRemedy(input);
+  // Reject invalid floors before routing. Older projectors can mark them
+  // repairable, but no upgrade can satisfy them. Match CliFloor.repairable
+  // so the recheck also stops.
   if (
     input.requiredCliVersion !== null &&
     !isValidHostVersion(input.requiredCliVersion)
@@ -132,10 +133,8 @@ export function describeCliFloorRemedy(
     );
   }
   if (route === "unknown") {
-    // Nothing on the record says what kind of machine this is: no platform,
-    // and no recorded path shaped like either. Bare commands, outside
-    // Traycer (the Windows caution costs nothing elsewhere), with no shell
-    // named - a POSIX host has no PowerShell to open.
+    // Without platform or path evidence, name no shell. Keep the Windows
+    // precaution of running outside Traycer.
     return describeCopyRemedy(
       input,
       `Run the copied commands on ${input.hostName} from a terminal outside Traycer on that computer: first the tools upgrade, then the host restart. Restarting briefly disconnects this host. When it reconnects, this page rechecks on its own, and Update now appears once the host accepts the update.`,
@@ -151,6 +150,51 @@ export function describeCliFloorRemedy(
   );
 }
 
+// Only the app on the host's own computer counts, so how the CLI got there
+// does not matter, and another computer's app can only be updated over there.
+function describeAppFloorRemedy(input: CliFloorRemedyInput): CliFloorRemedy {
+  const { desktopUpdate, hostName } = input;
+  if (!input.isLocalMachine || desktopUpdate === null) {
+    return {
+      sentence: `Update Traycer first. This host update needs a newer version of the Traycer app on ${hostName}: update the app there and open it once. This page rechecks while it is open.`,
+      actions: [],
+    };
+  }
+  if (!lacksNewerAppGeneration(desktopUpdate)) {
+    return describeDesktopRemedy(desktopUpdate, input);
+  }
+  // The updater looks for no other build while it holds one it downloads or
+  // has downloaded, so a check would do nothing then.
+  const canCheck =
+    desktopUpdate.status === "up-to-date" ||
+    desktopUpdate.status === "available";
+  return {
+    sentence:
+      "This host update needs a newer version of Traycer Desktop, and there is none for you yet. Your current host keeps working.",
+    actions: canCheck
+      ? [{ kind: "desktop-check", label: "Check again", checkOnMount: false }]
+      : [],
+  };
+}
+
+// The refusal means that the host needs a higher epoch than this app's. An
+// update that doesn't raise it, or doesn't say, would end in the same refusal.
+function lacksNewerAppGeneration(snapshot: DesktopAppUpdateSnapshot): boolean {
+  switch (snapshot.status) {
+    case "up-to-date":
+      return true;
+    case "available":
+    case "downloading":
+    case "ready":
+      return (
+        snapshot.latestCompatibilityEpoch === null ||
+        snapshot.latestCompatibilityEpoch <= CURRENT_CLIENT_COMPATIBILITY_EPOCH
+      );
+    default:
+      return false;
+  }
+}
+
 function describePackageManagerRemedy(
   input: CliFloorRemedyInput,
   source: PackageManagerCliSource,
@@ -159,15 +203,9 @@ function describePackageManagerRemedy(
   // here; this is the one route that interpolates the value into a shell
   // command, so that hoisted check is load-bearing for it.
   const requiredVersion = input.requiredCliVersion;
-  // Only npm can name a prerelease: its floor pins the exact published
-  // version (`latest` is stable-only). Every other manager's command is a
-  // rolling stable upgrade - Homebrew's formula included, which carries a
-  // prerelease only after a manual dispatch AND a merged tap PR (see the
-  // table's doc), so `brew upgrade traycer` under an RC floor usually
-  // reports nothing newer: a command that does not reach the floor is
-  // worse than help that says so. The recheck still runs behind the help
-  // (the floor is readable), which is what notices the install made
-  // another way.
+  // Of the commands we offer, only npm pins the exact prerelease. A
+  // rolling upgrade might miss it, so show help for other managers and
+  // keep rechecking for a manual install.
   if (
     requiredVersion !== null &&
     isPreReleaseVersion(requiredVersion) &&
@@ -224,7 +262,7 @@ function describeDesktopRemedy(
         ],
       };
     case "ready":
-      return describeDesktopReady(snapshot, version);
+      return describeDesktopReady(snapshot, version, input.needsNewerApp);
     case "up-to-date":
       return {
         sentence:
@@ -235,10 +273,8 @@ function describeDesktopRemedy(
     case "unavailable":
       return describeDesktopCheckFailed(snapshot);
     case "idle":
-      // The mount check is AUTOMATIC intent and publishes nothing on a
-      // failed check (see `DesktopRemedyCheck`), so the updater can stay
-      // `idle` after it; the button is what keeps that from being a dead
-      // end.
+      // A failed automatic mount check can leave the updater idle
+      // without publishing an error. Keep a manual retry.
       return {
         sentence: "Check for a Traycer Desktop update.",
         actions: [
@@ -260,13 +296,19 @@ function describeDesktopRemedy(
 function describeDesktopReady(
   snapshot: DesktopAppUpdateSnapshot,
   version: string | null,
+  needsNewerApp: boolean,
 ): CliFloorRemedy {
+  // A newer app may still be too old for this host: the exact epoch it needs
+  // is not in the release list, so only the next check can tell.
+  const nextStep = needsNewerApp
+    ? "check this host update again"
+    : "this host update can install";
   // Same precedence as the header: a blocked location wins over manual
   // install guidance, and main's in-flight snapshot disarms every surface.
   const showGuidance =
     snapshot.installBlockedReason === null && snapshot.installGuidance !== null;
   return {
-    sentence: `Traycer Desktop${version === null ? "" : ` ${version}`} is ready. Restart Traycer to finish, then this host update can install.`,
+    sentence: `Traycer Desktop${version === null ? "" : ` ${version}`} is ready. Restart Traycer to finish, then ${nextStep}.`,
     actions: [
       {
         kind: "desktop-install",
@@ -385,13 +427,9 @@ function describeDesktopCliUpgrade(
 }
 
 /**
- * Which command shape to hand out. The platform decides when the record has
- * one; when it does not (a legacy registry record with `platform: null`),
- * the RECORDED BINARY PATH is the next best evidence - a drive-rooted or UNC
- * path only exists on Windows, a `/`-rooted one only elsewhere. Reading
- * `null` as Windows sent a Linux or macOS host to "open PowerShell" with a
- * bare `traycer` in place of the absolute path it had recorded, which on a
- * manual or private-slot install is exactly the path that is not on PATH.
+ * Legacy records may lack a platform. Infer Windows from drive or UNC
+ * paths and POSIX from a leading slash. Assuming Windows could recommend
+ * PowerShell on Linux or omit a private binary outside PATH.
  */
 function cliUpgradeRoute(
   platform: string | null,

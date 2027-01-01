@@ -496,6 +496,8 @@ function ComposerCards(): ReactNode {
   const imageFetcher = useLandingImageFetcher();
   return records.map((record) => (
     <BrowserAnnotationCard
+      layout="card"
+      onOpenPicture={() => undefined}
       key={record.annotationId}
       record={record}
       onRemove={null}
@@ -550,9 +552,6 @@ function Page(): ReactNode {
         resolveOutsideReference: NO_OUTSIDE_REFERENCE,
       }}
       caption={null}
-      height={null}
-      className="h-full w-full"
-      onSize={() => undefined}
       onStatus={() => undefined}
       toolbarControls={null}
       menuItems={null}

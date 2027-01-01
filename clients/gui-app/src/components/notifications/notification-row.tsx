@@ -55,7 +55,12 @@ import {
 import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { notificationPayloadRequiresOriginHost } from "@/hooks/notifications/use-notification-activation";
+import { useArtifactTitle } from "@/hooks/notifications/use-artifact-title";
 import { isTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import {
+  commentNoticeText,
+  type CommentNotice,
+} from "@/lib/notifications/comment-notice";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
@@ -95,38 +100,12 @@ interface NotificationRowProps {
 }
 
 /**
- * Whether an origin-host-bound row must stop offering its action.
- *
- * DERIVATION, not the coarse bit, and the difference is the whole point of this
- * function existing. It used to disable the row for anything the directory did
- * not call `available`, which folded a failed liveness read in with a host that
- * is genuinely gone: an approval prompt on a perfectly healthy machine went
- * grey and un-actionable because one Redis read on the cloud side came back
- * blind. `indeterminate` therefore does NOT disable — the activation path dials
- * and fails on its own evidence, which is recoverable, where a disabled row is
- * a dead end the user cannot argue with.
- *
- * A CONFIRMED refusal still disables, because for it the action really has
- * nowhere to go: `offline` (the host is detached).
- *
- * "Confirmed" is asked through `isConfirmedTransportRefusal` - the SAME
- * ready-session-aware gate the activation path itself dials through
- * (`ensureOriginHostSelected` -> `dialableHostEndpoint`) - not by re-reading
- * the raw verdict here. The two must agree, and a hand-rolled second gate is
- * how they stop agreeing: reading `hostUnavailability` directly greyed out a
- * cloud-`offline` origin this client held a READY live session to (firsthand
- * proof the route works, which every other gate lets outrank the registry),
- * and refused the fuse-window recovery dial the transport would have
- * attempted. `hostUnavailability` now supplies only the per-reason copy once
- * the refusal is confirmed.
- *
- * `hasReadySession` is the component's REACTIVE answer to
- * `hasReadyRemoteSession` (via `useRemoteSessionPollReadiness`), not read
- * here: the session cache is pull-only and a readiness flip changes neither
- * the notification row nor any directory value, so a direct read froze the
- * refusal at whatever the cache said when something else happened to
- * re-render the row - the same staleness the host picker's refusal predicate
- * had.
+ * For known origins, share the transport's `isConfirmedTransportRefusal`
+ * gate so the row stays actionable whenever a dial is possible.
+ * A ready session outranks an offline directory verdict, and the transport
+ * can still try a recovery dial during the fuse window. An indeterminate
+ * read may hide a healthy host, so let activation try and fail recoverably.
+ * Use `hostUnavailability` only to explain a confirmed refusal.
  */
 function originRefusal(input: {
   readonly row: MergedNotificationRow;
@@ -318,10 +297,8 @@ export const NotificationRow = memo(function NotificationRow(
   const leaving = !useIsPresent();
   const rowRef = useRef<HTMLLIElement | null>(null);
   useHeadingFocusOnRemoval(rowRef);
-  // Subscribed, not read at render time: `originRefusal` is ready-session-
-  // aware, and a readiness flip changes no value this row otherwise
-  // subscribes to. An empty id reads as "no ready session", the right answer
-  // for a row with no origin host.
+  // Readiness can change without a row or directory update. Subscribe
+  // separately. An empty id matches no ready session.
   const originHasReadySession = useRemoteSessionPollReadiness(originHostId);
   const virtual = props.virtual;
   const virtualMeasure = virtual?.measure;
@@ -379,14 +356,8 @@ export const NotificationRow = memo(function NotificationRow(
         layout: { duration: 0.24, ease: "easeOut" },
         opacity: { duration: 0.12, ease: "easeOut" },
       }}
-      // hover:/has-[:focus-visible]: give the whole row a subtle tint
-      // whenever any of its interactive controls is hovered or keyboard-
-      // focused, so the user can see what they're targeting - distinct from
-      // the unread rail, which is a persistent state marker, not a hover
-      // affordance (no persistent row tint). The row is not a Button, so it
-      // opts into the shared press scrim itself; `hover:` is media-gated to
-      // hover-capable pointers, so without it a finger sees nothing at all for
-      // the whole press.
+      // Tint the row on hover or keyboard focus, independently of unread
+      // state. Opt into the press scrim because touch gets no hover feedback.
       //
       // `tabIndex={-1}` makes the row itself the arrow-key landing spot
       // (see `notification-feed-keyboard-navigation.ts`) without adding a Tab
@@ -473,11 +444,8 @@ export const NotificationRow = memo(function NotificationRow(
 }, areNotificationRowPropsEqual);
 
 /**
- * A row's own controls (a feedback draft's Send) sit
- * UNDER the row's main area and never inside it, because that area is one
- * button when the row is navigable and the controls are buttons of their own.
- *
- * Every other row gets its main area back untouched, with no wrapper.
+ * Put controls such as Send below the main area to avoid nesting buttons.
+ * Leave rows without controls unwrapped.
  */
 function NotificationRowWithInlineControls(props: {
   readonly row: MergedNotificationRow;
@@ -533,21 +501,7 @@ function NotificationRowMain(props: {
   const description = useAgentActivityStore((state) =>
     notificationBody(props.row, state.byHost),
   );
-  const reviewQueue = props.row.reviewQueue ?? null;
-  const body =
-    reviewQueue === null ? (
-      <NotificationRowBody
-        title={props.row.title}
-        body={description}
-        isRead={props.isRead}
-      />
-    ) : (
-      <ReviewQueueRowBody
-        queue={reviewQueue}
-        body={description}
-        isRead={props.isRead}
-      />
-    );
+  const body = notificationRowBody(props.row, description, props.isRead);
 
   if (props.isNavigable && props.originUnavailability === null) {
     return (
@@ -576,6 +530,32 @@ function NotificationRowMain(props: {
         </span>
       )}
     </div>
+  );
+}
+
+function notificationRowBody(
+  row: MergedNotificationRow,
+  description: string,
+  isRead: boolean,
+): ReactNode {
+  const reviewQueue = row.reviewQueue ?? null;
+  if (reviewQueue !== null) {
+    return (
+      <ReviewQueueRowBody
+        queue={reviewQueue}
+        body={description}
+        isRead={isRead}
+      />
+    );
+  }
+  const comment = row.comment ?? null;
+  if (comment !== null) {
+    return (
+      <CommentRowBody comment={comment} fallback={row.title} isRead={isRead} />
+    );
+  }
+  return (
+    <NotificationRowBody title={row.title} body={description} isRead={isRead} />
   );
 }
 
@@ -700,6 +680,26 @@ function ReviewQueueRowBody(props: {
         team?.label ?? "your team",
       )}
       body={props.body}
+      isRead={props.isRead}
+    />
+  );
+}
+
+/**
+ * A comment's row, titled with its artifact once that is read. Mounted only
+ * for those rows, so only the drawn ones ask. The title is one line and the
+ * text is the same either way, so the row keeps its height.
+ */
+function CommentRowBody(props: {
+  readonly comment: CommentNotice;
+  readonly fallback: string;
+  readonly isRead: boolean;
+}): ReactNode {
+  const title = useArtifactTitle(props.comment);
+  return (
+    <NotificationRowBody
+      title={title ?? props.fallback}
+      body={commentNoticeText(props.comment)}
       isRead={props.isRead}
     />
   );
@@ -833,10 +833,8 @@ function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
 }
 
 /**
- * The dot a notification's chat mark wears, as the sidebar marks a task:
- * red for a failure (a stalled agent and a bot's post that still did not go
- * out included), amber for a pending prompt still waiting on the person, and
- * none for anything else, a finished turn or an answered prompt included.
+ * Match sidebar dots. Red marks failures, including stalls and unresolved
+ * post failures. Amber marks pending prompts. Other rows have no dot.
  */
 function notificationMarkDotTone(
   row: MergedNotificationRow,
@@ -908,7 +906,6 @@ const HOST_KIND_GLYPHS: Record<
   // A team's review of the reader's agent message; the title names the
   // decision, so the glyph stays neutral for all three.
   "a2a.review.decided": { icon: Shield, colorClassName: NEUTRAL_COLOR },
-  // Messages waiting for the reader's team review: a queue to work through.
   "a2a.review.pending": { icon: ShieldAlert, colorClassName: NEUTRAL_COLOR },
   // A team asking the reader to take a task waits for an answer, as an
   // invitation does; a move's end is news. The title says how it ended.

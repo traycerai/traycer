@@ -20,12 +20,8 @@ import type { RegionId } from "@/lib/layout/region-id";
 export type Visibility = "shown" | "hidden";
 
 /**
- * The two rail panels with a real presence rule (L-47): Pull requests and
- * Comments. `auto` follows that rule - a Pull requests icon that appears once
- * the task has pull requests - and is their default. The other seven panels'
- * rule was "always", so Auto was Shown under another name and they are plain
- * `Visibility` (L-93 overturned); a stored `auto` on one of them reads as
- * `shown`.
+ * Simulators, Pull requests and Comments default to auto and follow their
+ * presence rules. Always-present panels read stored auto as shown.
  */
 export type RailVisibility = "auto" | "shown" | "hidden";
 
@@ -39,10 +35,8 @@ export type ModelStyle = "text" | "bars" | "bars-text";
 export type UltracodeStyle = "text" | "icon" | "icon-text";
 
 /**
- * The composer toolbar's chrome: a bordered chip on the app's own background,
- * or flat with just a hover highlight. One setting for the whole row (attach,
- * access, model, mic) rather than a field on each of the four regions - see
- * `TOOLBAR_CHIP_CLASS` in `toolbar-buttons.tsx`, the row's one reader.
+ * useToolbarChipClass reads a single style for the whole toolbar. Flat
+ * highlights on hover and bordered uses the app background.
  */
 export type ToolbarStyle = "flat" | "bordered";
 
@@ -77,10 +71,8 @@ export type ContextBreakdownField = ContextUsageRowKey;
  * union does not have to be complete. The keys merge, so a value two enums
  * share is named once.
  *
- * `lib/analytics.ts` validates every `layout_<region>_<key>` property against
- * this set. Hand-listing it there let a fourth `ModelStyle` land with the
- * allowlist behind, and a declared value that fails its validator drops the
- * WHOLE `layout_snapshot` event for every user with nothing red anywhere.
+ * Keep analytics validation in sync with this set. Rejecting one valid
+ * layout_<region>_<key> value drops the entire layout_snapshot event.
  */
 export const LAYOUT_VALUE_ENUM_MEMBERS: ReadonlyArray<string> = Object.keys({
   ...({ shown: true, hidden: true } satisfies Record<Visibility, true>),
@@ -151,7 +143,7 @@ export interface MessageQueueValues {
   readonly size: RegionSize;
 }
 
-/** Pull requests and Comments: shown only while their rule holds, by default. */
+/** Simulators, Pull requests and Comments default to their presence rules. */
 export interface AutoRailValues {
   readonly shown: RailVisibility;
 }
@@ -164,11 +156,9 @@ export interface UsageLimitsValues extends ShownValues {
 }
 
 /**
- * Shipped default is cpu + processes on, memory and ramShare off.
- *
- * `shown` is the monitor itself, in whichever bar it lives. `agentRows` is the
- * readings on each agent and terminal row in the sidebar, which used to ride
- * `shown` and could not be turned off without losing the monitor too (G7).
+ * CPU and processes default on, memory and ramShare off. shown controls the
+ * monitor in either bar. agentRows independently controls sidebar agent and
+ * terminal readings.
  */
 export interface ResourceMonitorValues extends ShownValues {
   readonly cpu: boolean;

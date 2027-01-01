@@ -27,22 +27,14 @@ const NO_UNASKED_HOSTS: ReadonlySet<string> = new Set();
 export interface ChatIndicatorHostScopesProps {
   readonly freshnessMode: "base" | "activity";
   readonly scopes: ReadonlyArray<ChatIndicatorHostScope>;
-  /**
-   * Owning epic per chat id, when the surface knows it. Chat ids do not
-   * encode durable home, so this is what lets each host request ask for its
-   * exact `home: local` partition in mixed mode - the same exactness the
-   * single-host `useNotificationIndicators` path gets from its callers -
-   * instead of a whole-origin answer.
-   */
+  // Chat IDs do not encode durable home. In mixed mode, use owning epic IDs
+  // to request the exact local partition instead of the whole origin.
   readonly chatEpicIds?: Readonly<Record<string, string>>;
 }
 
-/**
- * One batch for the chats on screen. In cloud mode every computer's dots are
- * the cloud rows, and the serving host alone is asked, only while the cloud
- * feed is not live and it serves this client no copy delta. Local mode asks
- * each chat's own computer, because nothing else holds them.
- */
+// In local mode use each chat's own host. In cloud mode merge rows by
+// origin and ask only the serving host, once settled, if the feed is
+// stale and no copy delta covers that host.
 export function useChatIndicatorHostScopes(
   props: ChatIndicatorHostScopesProps,
 ) {
@@ -227,10 +219,6 @@ export function useChatIndicatorHostScopes(
   return useStableValue(folded, sameFolded);
 }
 
-/**
- * Whether a host's part of the surface is current. A host that is not asked
- * has no answer to wait for: its part is the cloud rows.
- */
 function hostAnswerFresh(
   host: {
     readonly dead: boolean;
@@ -243,8 +231,8 @@ function hostAnswerFresh(
   feedModeSettling: boolean,
 ): boolean {
   if (feedModeSettling) return false;
-  // Nothing was asked of this computer, so nothing of it is outstanding.
-  // Whether it is reachable does not gate the cloud rows that stand for it.
+  // An unasked host has no pending reply. Its reachability doesn't
+  // gate any cloud rows already present.
   if (!host.asked) return true;
   if (host.dead || !host.reachable) return false;
   return host.hasAnswer && !host.isPending && host.error === null;

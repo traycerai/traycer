@@ -1,8 +1,3 @@
-/**
- * The team sign-in dialog opened with no target computer while Traycer cloud
- * serves and no computer does: it offers a computer instead of "This computer
- * can't sign in", and nothing is sent to sign in.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import {

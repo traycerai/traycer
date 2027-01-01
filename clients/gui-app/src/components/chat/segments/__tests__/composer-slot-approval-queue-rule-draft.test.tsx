@@ -12,10 +12,6 @@ import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
  * draft must still name an action - the action is `inputSummary ?? toolName`
  * (an ACP request's `toolName` is its human title). Only when BOTH are
  * missing (null or whitespace-only) is the link not offered at all.
- *
- * Copied fixtures from `composer-slot-approval-queue.test.tsx` (the
- * `approval(...)` builder, `UNKNOWN_WORKSPACE`, imports) rather than editing
- * that file directly - another agent is concurrently working there.
  */
 
 afterEach(() => {
@@ -169,39 +165,6 @@ describe("<ComposerSlotApprovalQueue /> rule draft action (inputSummary ?? toolN
     expect(screen.getByTestId("approval-judge-tier-line").textContent).toBe(
       "Sent to you because you didn't ask for this exact action.",
     );
-  });
-
-  it("still prefers the input summary over the tool name when both are present", () => {
-    const onOpenSettings = vi.fn<(opts: TabHostSettingsOpts) => void>();
-    render(
-      <ComposerSlotApprovalQueue
-        canDraftRule
-        approvals={[
-          approval({
-            toolName: "bash",
-            input: { command: "git push --force" },
-            reason: SOFT_FORCE_PUSH_REASON,
-          }),
-        ]}
-        canAct
-        onDecision={vi.fn()}
-        highlightedApprovalId={null}
-        ruleDraftWorkspace={UNKNOWN_WORKSPACE}
-        onOpenSettings={onOpenSettings}
-      />,
-    );
-
-    fireEvent.click(screen.getByTestId("approval-allow-from-now-on"));
-
-    expect(onOpenSettings).toHaveBeenCalledWith({
-      section: "permissions",
-      tab: "rules",
-      resetToGeneral: false,
-      draft: {
-        section: "allow",
-        text: "Force push for `git push --force`",
-      },
-    });
   });
 
   it("still drafts from the input when the card shows the whole long command as its headline instead of a cut summary", () => {

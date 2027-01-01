@@ -35,11 +35,8 @@ export interface AppRouterContext {
   queryClient: QueryClient;
   getAuthSnapshot: () => AuthState;
   /**
-   * The app-wide host client, already pinned to the effective host. A loader
-   * that needs the host ID reads it off this client rather than from a second
-   * accessor: the pair used to be two independent reads of the active slot,
-   * which could disagree across a move mid-loader, and the ID half was the
-   * privileged identity P4.2 deleted.
+   * Read the effective host ID from this pinned client. A separate lookup
+   * could disagree with it if the host changes mid-loader.
    */
   getHostClient: () => HostClient<HostRpcRegistry> | null;
 }
@@ -62,7 +59,10 @@ export function createAppRouter(
     //
     // The screen covers whatever `TopLevelTabHost` draws below the routes. So a
     // route whose page the tab host draws must have no chunk to wait for: it
-    // names no component, or keeps it here with `codeSplitGroupings: []`.
+    // names no component, or keeps it here with `codeSplitGroupings: []`. With a
+    // `beforeLoad` or `loader` it also sets `pendingMs: Infinity`: the threshold
+    // counts the time the tab host takes to draw, so a slow page would be
+    // covered, for `defaultPendingMinMs`, once it is there.
     defaultPendingMs: ROUTE_PENDING_MS,
     defaultPendingComponent: RoutePendingScreen,
     // Catch-all for any error thrown inside a route match (loader, beforeLoad,

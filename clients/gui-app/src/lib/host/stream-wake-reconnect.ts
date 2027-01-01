@@ -182,8 +182,8 @@ function ensureRemoteResumeSweep(runnerHost: IRunnerHost): void {
 }
 
 /**
- * Non-hook core of the wake-reconnect wiring. Subscribes a stream client to the
- * two OS-wake triggers and returns a disposer. Used directly (not via React) by
+ * Subscribe to the signals in {@link subscribeWakeSignals} and return a
+ * disposer. Called outside React by
  * the chat session store, which OWNS its transport for the session's warm
  * lifetime and ties the wake subscriptions to that same lifetime - so they are
  * created with the transport and torn down when it closes, not on tile unmount.
@@ -225,20 +225,8 @@ export function subscribeStreamWakeReconnect(
  * Shared by the app-wide epic stream (`HostStreamProvider`) and the per-tab
  * chat/terminal streams so they recover from sleep/wake at the same speed.
  *
- * Three triggers:
- *  - `window 'online'` (`onWakeReconnect`): the network returning on wake.
- *    Cross-platform; does NOT fire on a same-network lid-open.
- *  - `IRunnerHost.onSystemResumed`: the shell's own wake signal - Electron
- *    `powerMonitor` resume/unlock-screen on desktop, the app returning to the
- *    foreground on mobile. The reliable trigger, because it fires even when no
- *    network transition occurs, which is every app switch on a phone (the
- *    WebView is suspended, its sockets die, and the network never moved).
- *    Shells with no wake signal at all (web, tests) install a no-op
- *    subscription, so this degrades to the `online`-only path.
- *  - `IRunnerHost.onNetworkPathChanged`: the shell's native reachability
- *    edge (mobile only; a no-op elsewhere) - connectivity regained, or the
- *    interface type moving under live sockets, neither of which raises
- *    `online`.
+ * See {@link subscribeWakeSignals} for the triggers. Mobile WebView suspension
+ * can kill sockets even without a network transition.
  *
  * All feed `reconnectAll`, which is idempotent (a wake that fires several just
  * reschedules the redial). No-op when `client` is null - no live stream, or a

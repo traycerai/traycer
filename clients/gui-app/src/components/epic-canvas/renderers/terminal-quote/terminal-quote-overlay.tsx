@@ -50,12 +50,6 @@ export function TerminalQuoteOverlay(props: TerminalQuoteOverlayProps) {
  * many terminal tiles open at once and a chat record's `updatedAt` bumps on
  * every streaming tick, so subscribing each idle tile to the chat slice would
  * re-render every one of them several times a second to decide nothing.
- *
- * The actions stay HERE, above the selection, because quoting into a new chat
- * outlives the selection that started it: it waits for the host's create to
- * land in the projection before opening the tile, and that wait is cancelled
- * when its owner unmounts. Owned by the child, dismissing the control - which
- * every action does - would cancel the open it just asked for.
  */
 function TerminalQuoteOverlayLive(props: TerminalQuoteOverlayProps) {
   const [menuOpen, setMenuOpen] = useState(false);

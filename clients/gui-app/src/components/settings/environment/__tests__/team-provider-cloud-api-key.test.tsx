@@ -467,7 +467,6 @@ function profileReadsFor(
   );
 }
 
-/** The rail's button for `name`, and whether its provider is the one shown. */
 function railRow(name: "Cursor" | "Claude Code" | "Codex"): HTMLElement {
   const rail = screen.getByRole("navigation", { name: "Providers" });
   return within(rail).getByRole("button", { name: new RegExp(name) });
@@ -482,7 +481,6 @@ async function advanceThirtySeconds(): Promise<void> {
   await act(() => vi.advanceTimersByTimeAsync(30_000));
 }
 
-/** Requests for the environment's secrets list. */
 function secretReads(
   harness: ProviderPageHarness,
 ): readonly OwnEnvironmentTransportRequest[] {
@@ -617,7 +615,6 @@ describe("EnvironmentProviderSource cloud API keys", () => {
           view.result.current.fetchingFor(providerId),
         ),
       ).toEqual([]);
-      // Only an environment without records takes its key from the list.
       expect(view.result.current.hasExistingAuth("cursor")).toBe(
         records === "lacks",
       );

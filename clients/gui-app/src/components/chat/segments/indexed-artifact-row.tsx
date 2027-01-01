@@ -1,15 +1,11 @@
-import { useCallback, useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { EpicIndexPinnedRow } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   htmlArtifactVersionIdentity,
   type HtmlArtifactVersionSelection,
 } from "@traycer/protocol/host/epic/html-artifact-versions";
-import type { ChatAttachmentScopeValue } from "@/components/chat/chat-attachment-scope-context";
-import type {
-  HtmlArtifactVersionState,
-  LiveHtmlBundle,
-} from "@/hooks/epic/use-epic-html-artifact-version";
+import type { LiveHtmlBundle } from "@/hooks/epic/use-epic-html-artifact-version";
 import {
   useDisplayedIndexArtifactContent,
   useIndexPagePlacement,
@@ -17,8 +13,6 @@ import {
   type PagePlacement,
 } from "@/hooks/epic/use-index-artifact-content";
 import {
-  NO_PROJECTED_ARTIFACTS,
-  outsideLookupFor,
   rowOf,
   mountedPage,
   shownHeadOf,
@@ -27,26 +21,26 @@ import {
   useServedManifest,
   useStableMount,
 } from "@/hooks/epic/use-index-served-head";
-import type { IndexPageMount } from "@/lib/artifacts/index-artifact-paths";
-import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
+import {
+  indexArtifactMountFor,
+  indexArtifactSourcePaths,
+  type IndexPageMount,
+} from "@/lib/artifacts/index-artifact-paths";
+import { artifactManifestsEqual } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type {
   ArtifactManifest,
+  ArtifactOutsideReferenceResolver,
   ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving";
 import {
-  artifactManifestsEqual,
-  useCaptureReadSpan,
-  useCardVersion,
   useStableManifest,
-  CAPTURE,
+  type CardAsk,
+  type CardInput,
   type CardPick,
+  type CardVersion,
 } from "./artifact-row-state";
-import {
-  ArtifactRowBody,
-  type ArtifactFrameSource,
-  type ArtifactRowView,
-} from "./artifact-row-card";
+import type { ArtifactFrameSource, ArtifactRowView } from "./artifact-row-card";
 
 /** A page a card can show: its files, where they mount, and what reads them. */
 interface CardPage extends IndexPageMount {
@@ -228,84 +222,51 @@ function useCapturePage(
   );
 }
 
-/**
- * The page a card shows for `pick`, and the history around it. One answer
- * decides both, so the page is Latest exactly where the picker says so. Only
- * an answered head is the current version, or one this card showed answered
- * while the pin keeps it, waiting for its next answer or answering without
- * content, under the same reader, content and pick.
- */
-function useShownPage(input: {
+/** What the task's index says of a card, before its version is known. */
+interface IndexedCard {
+  readonly ask: CardAsk;
   readonly content: IndexArtifactContent | null;
-  readonly epicId: string;
-  readonly stamp: ToolCallArtifactStamp;
-  readonly stampedManifest: ArtifactManifest | null;
-  readonly readSpan: ArtifactReadSpan;
-  readonly pick: CardPick;
-  readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
-  readonly captureMissing: boolean;
-}): {
-  readonly shown: ShownPage | null;
-  /** The version on show, `null` where it is the current one. */
-  readonly selected: HtmlArtifactVersionSelection | null;
-  readonly version: HtmlArtifactVersionState;
+  readonly row: EpicIndexPinnedRow | null;
+  readonly capture: CardPage | null;
+  readonly latest: LatestPage | null;
   /** Told whether the card renders Latest; see `useLatestThroughGap`. */
   readonly settle: (latest: boolean) => void;
-} {
-  const { content, stamp, pick, captureMissing } = input;
+}
+
+/**
+ * The card by the task's index. Only an answered head is the current version,
+ * or one this card showed answered while the pin keeps it, waiting for its
+ * next answer or answering without content, under the same reader, content
+ * and pick.
+ */
+export function useIndexedCard(input: CardInput): IndexedCard {
+  const { stamp, pick, captureMissing } = input;
+  const content = useDisplayedIndexArtifactContent(stamp.artifactId);
   const gap = useLatestThroughGap(content, pickKey(pick));
   const latestPage = useLatestPage(content);
   const latest = showsAnswer(content) || gap.holding ? latestPage : null;
   const row = htmlRowOf(content);
   const capture = useCapturePage(row, input.stampedManifest, input.readSpan);
-  const pinned = pinnedVersion({
-    stamp,
+  return {
+    ask: {
+      html: row !== null,
+      live: latest?.selection ?? null,
+      pinned: pinnedVersion({ stamp, capture, latest, captureMissing, pick }),
+    },
+    content,
+    row,
     capture,
     latest,
-    captureMissing,
-    pick,
-  });
-  const { version, selected } = useCardVersion({
-    epicId: input.epicId,
-    artifactId: stamp.artifactId,
-    html: row !== null,
-    live: latest?.selection ?? null,
-    pinned,
-    readSpan: input.readSpan,
-    onSelect: input.onPick,
-  });
-  const served = useStableManifest(selected === null ? version.manifest : null);
-  const shown =
-    row === null
-      ? null
-      : shownPage({
-          row,
-          capture,
-          latest,
-          captureMissing,
-          pick,
-          selected,
-          served,
-          readSpan: input.readSpan,
-        });
-  return { shown, selected, version, settle: gap.settle };
+    settle: gap.settle,
+  };
 }
 
-/**
- * The frame's source for `shown`. Only Latest looks outside the artifact,
- * against the tree as it is now, and only on the pin's answer.
- */
+/** The frame's source for `shown`. */
 function useShownSource(
   artifactId: string,
-  epicId: string,
   shown: ShownPage | null,
-  answered: boolean,
+  resolveOutsideReference: ArtifactOutsideReferenceResolver,
 ): ArtifactFrameSource | null {
-  const resolveOutsideReference = useStableOutsideReferenceResolver(
-    NO_PROJECTED_ARTIFACTS,
-    epicId,
-    outsideLookupFor(shown?.latest === true, answered),
-  );
   const page = shown?.page ?? null;
   const manifest = page?.manifest ?? null;
   const treePath = page?.treePath ?? null;
@@ -338,6 +299,22 @@ function useShownSource(
   );
 }
 
+/** A valid live folder can appear before its entry file. */
+function waitingForEntry(
+  content: IndexArtifactContent | null,
+  row: EpicIndexPinnedRow,
+  pick: CardPick,
+): boolean {
+  if (pick.kind === "chosen" && pick.version !== null) return false;
+  const head = shownHeadOf(content);
+  return (
+    head !== null &&
+    row.artifact.kind === "html" &&
+    indexArtifactSourcePaths(row) !== null &&
+    indexArtifactMountFor(row, head.files, null) === null
+  );
+}
+
 /** What the card stands in with, or the page it shows. */
 function cardView(input: {
   readonly content: IndexArtifactContent | null;
@@ -354,6 +331,8 @@ function cardView(input: {
     return { kind: content.deleted ? "deleted" : "unavailable" };
   const row = rowOf(content);
   if (row === null || !input.hostReachable) return { kind: "loading" };
+  if (shown === null && waitingForEntry(content, row, pick))
+    return { kind: "loading" };
   // A chosen version that cannot mount keeps the picker, to choose again.
   if (shown === null && htmlRowOf(content) !== null && pick.kind === "chosen")
     return { kind: "version-unavailable" };
@@ -369,6 +348,27 @@ function cardView(input: {
   };
 }
 
+/** The page the index has for the version the card is on. */
+export function useIndexedPage(
+  input: CardInput,
+  card: IndexedCard,
+  { version, selected }: CardVersion,
+): ShownPage | null {
+  const served = useStableManifest(selected === null ? version.manifest : null);
+  return card.row === null
+    ? null
+    : shownPage({
+        row: card.row,
+        capture: card.capture,
+        latest: card.latest,
+        captureMissing: input.captureMissing,
+        pick: input.pick,
+        selected,
+        served,
+        readSpan: input.readSpan,
+      });
+}
+
 /**
  * A chat turn's artifact card on a task read through the index lane. The
  * turn's capture and a chosen older version are read through the card's
@@ -377,60 +377,43 @@ function cardView(input: {
  * answer. An answer still to come, or one without content, is not evidence
  * that the capture's files are gone: only a read of one is. While the index is
  * withheld the card keeps the page it last showed, and opens nothing.
+ *
+ * The page and the history around it come from one answer, so the page is
+ * Latest exactly where the picker says so. `drawn` is whether this is what the
+ * card shows.
  */
-export function IndexedArtifactRow(props: {
-  readonly toolCallId: string;
-  readonly stamp: ToolCallArtifactStamp;
-  readonly scope: ChatAttachmentScopeValue;
-}) {
-  const { stamp, scope } = props;
-  const content = useDisplayedIndexArtifactContent(stamp.artifactId);
+export function useIndexedCardView(
+  input: CardInput,
+  card: IndexedCard,
+  {
+    selected,
+    page: shown,
+    resolveOutsideReference,
+    drawn,
+  }: {
+    readonly selected: HtmlArtifactVersionSelection | null;
+    readonly page: ShownPage | null;
+    readonly resolveOutsideReference: ArtifactOutsideReferenceResolver;
+    readonly drawn: boolean;
+  },
+): ArtifactRowView {
+  const { stamp, pick } = input;
+  const { content } = card;
   const openable = useArtifactIndexSession() !== null;
-  const stampedManifest = useStableManifest(stamp.manifest);
-  const [missingManifest, setMissingManifest] =
-    useState<ArtifactManifest | null>(null);
-  // Held by this mounted card alone: a card that scrolls away and back opens
-  // on its capture again.
-  const [pick, setPick] = useState<CardPick>(CAPTURE);
-  const pickVersion = useCallback(
-    (version: HtmlArtifactVersionSelection | null): void => {
-      setPick({ kind: "chosen", version });
-    },
-    [],
-  );
-  const captureMissing =
-    missingManifest !== null &&
-    artifactManifestsEqual(missingManifest, stampedManifest);
-  const readSpan = useCaptureReadSpan(
-    scope,
-    stampedManifest,
-    setMissingManifest,
-  );
-  const { shown, selected, version, settle } = useShownPage({
-    content,
-    epicId: scope.epicId,
-    stamp,
-    stampedManifest,
-    readSpan,
-    pick,
-    onPick: pickVersion,
-    captureMissing,
-  });
   const source = useShownSource(
     stamp.artifactId,
-    scope.epicId,
     shown,
-    showsAnswer(content),
+    resolveOutsideReference,
   );
   const pagePlacement = useIndexPagePlacement(
     stamp.artifactId,
-    source === null || shown === null
+    !drawn || source === null || shown === null
       ? null
       : { treePath: shown.page.placedAt },
   );
   const view = cardView({
     content,
-    hostReachable: scope.client !== null,
+    hostReachable: input.hostReachable,
     pick,
     shown,
     selected,
@@ -440,15 +423,6 @@ export function IndexedArtifactRow(props: {
   });
   // Only a Latest the card renders is kept through a gap: one decided while
   // it says Loading was never shown.
-  settle(view.kind === "page" && view.selected === null);
-  return (
-    <ArtifactRowBody
-      toolCallId={props.toolCallId}
-      stamp={stamp}
-      scope={scope}
-      view={view}
-      pick={pick}
-      version={version}
-    />
-  );
+  card.settle(drawn && view.kind === "page" && view.selected === null);
+  return view;
 }

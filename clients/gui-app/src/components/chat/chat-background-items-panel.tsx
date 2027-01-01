@@ -264,12 +264,8 @@ function backgroundItemDisplayTitle(item: BackgroundItem, now: number): string {
       item.profileLabel === null
         ? providerLabel
         : `${providerLabel} · ${item.profileLabel}`;
-    // `scheduledFor` is REQUIRED on this variant (a wait exists because a
-    // verified reset boundary was read), so the time is never conditional the
-    // way the wakeup row's is - and it is the SHARED 12-hour format, never
-    // `formatWakeupTime`'s zero-padded 24-hour one. That distinction is the
-    // point: a fallback wait and a scheduled wake are different things, and a
-    // wait rendered in the wake row's shape reads as a wake the user set.
+    // A verified reset time is required. Use the shared 12-hour format to
+    // distinguish waits from scheduled wakes shown on a 24-hour clock.
     return `Waiting for ${account}'s limit · resumes ${formatWaitTime(item.scheduledFor, now)}`;
   }
   return item.title;
@@ -338,21 +334,9 @@ function BackgroundStopButton(props: {
  * door onto the output, so a person can see what is being held before
  * deciding to take it.
  *
- * The hold clears on its own the next time the chat wakes (any message or
- * resume), or when the shell prints again; Deliver is the way to hand it over
- * NOW, without sending anything. The tooltip says so, because "Held" alone
- * told nobody what would happen next.
- *
- * It carries the stop slot anyway, because held does NOT imply finished. The
- * host filters holds by nothing, and a running shell keeps its hold until it
- * next prints - so a watcher that went quiet before a Stop is held and alive at
- * once. That is also why the glyph follows the LIVE state: a held shell that
- * is still running shows the same monitor/play glyph as a running row, and
- * only a shell that has actually stopped shows the pause glyph. This row is
- * the only place that shell appears, so dropping the stop here would be the
- * panel's one lost capability. `ManagedCommandStopAction` self-gates on the
- * live status, so a genuinely finished shell renders no button and the common
- * case is unchanged.
+ * A chat wake or fresh output can release the hold. Deliver does so now.
+ * A quiet shell can still be running, and this is its only row. Use live
+ * status for the glyph and stop action.
  */
 function HeldManagedCommandRow(props: {
   readonly held: HeldManagedCommandUpdate;
@@ -475,30 +459,13 @@ function ManagedCommandRowState(props: {
 }
 
 /**
- * A running shell as an ordinary row of this list, in the same grammar as a
- * harness background row beside it - glyph, title, live elapsed, hover stop.
- * To a human these are the same thing: work running behind the chat. The radar
- * / play glyphs are what keep a host-supervised shell apart from the harness's
- * own "Monitor" kind - more so now that a watching shell's title says Monitor
- * too, since no copy tells those two apart.
+ * The glyph distinguishes a supervised shell from a harness monitor. The
+ * title already says Monitor or Shell, so a kind pill would repeat it.
+ * Both change in place when monitoring changes.
  *
- * The pill slot stays EMPTY on a shell row. A harness row spends it on a kind
- * because its rows differ in kind; a shell row's one distinguishing state -
- * the monitor flag - is carried by the title's own noun ("Monitor · deploy
- * watcher" vs "Shell · db migration"), so a pill saying it again would be a
- * second fact and is none. The noun and the glyph both swap live under a row
- * that stays put, which is how the flag flipping reads as news.
- *
- * Stop and nothing else. This is a "running right now" surface, so a row here
- * is a passing status rather than a durable object; deleting a shell - which
- * destroys its whole output history - belongs to the output window, where
- * the shell itself is the subject.
- *
- * The row drags out onto the canvas, on the same payload the transcript
- * cards' doors use, so the canvas needs to know nothing about where the gesture
- * started. Clicking still opens the window wherever the door puts it; dragging
- * is how a person says WHERE, and having to find the same shell in a second
- * menu to place it deliberately was the only reason to go there.
+ * Stop belongs here. Deletion destroys output history and belongs in the
+ * output window. Dragging uses the transcript card payload so the canvas
+ * can place the same window wherever the user drops it.
  */
 function ManagedCommandRow(props: {
   readonly command: ChatManagedCommand;
@@ -662,17 +629,8 @@ function BackgroundTreeRow(props: {
 }) {
   const { node } = props;
   const item = node.item;
-  // `now` matters only on the `fallback-wait` branch of
-  // `backgroundItemDisplayTitle` (whether the resume time is far enough out
-  // to need its weekday, via `formatWaitTime`) - every other kind ignores the
-  // parameter entirely, so `0` here is never a stand-in for "the wrong time",
-  // it is simply unread. Keeping the minute clock out of THIS component is
-  // the point: `BackgroundTreeRow` renders for every item in the panel, and
-  // subscribing here repainted every command, monitor, subagent, workflow,
-  // MCP and wake row each tick to change nothing. `BackgroundWaitTitle` below
-  // is where a fallback-wait row gets the live clock instead, isolated the
-  // same way the routing card's `CountdownHeadline` isolates its own
-  // countdown from the rest of the card.
+  // The static title is discarded for fallback waits. BackgroundWaitTitle
+  // reads the minute clock there so other rows need no clock subscription.
   const displayTitle =
     item === null ? node.title : backgroundItemDisplayTitle(item, 0);
   const titleNode: ReactNode =
@@ -1017,15 +975,7 @@ export function BackgroundItemsPanel(props: {
       stopAllPending: props.stopAllPending,
       hasSessionStopEscalation: sessionStopEscalation !== null,
     });
-  // The two lists OVERLAP, which is the one thing about them that is easy to
-  // get wrong. `managedCommands` is what is running now and a hold usually
-  // outlives the process, so most held shells are absent from it - but the host
-  // filters holds by no status at all, and a running shell keeps its hold until
-  // it next prints. A watcher that went quiet before the Stop is therefore in
-  // both, and rendering the lists whole put it on screen twice: a "Held" row
-  // and a live row with a running timer, over a header that said one shell was
-  // running. Held wins the row - it is the state a person has to act on, and
-  // the only one of the two that will never clear itself.
+  // A held shell may still be running. Show its held row only.
   const heldCommandIds = useMemo(
     () => new Set(heldManagedCommands.map((held) => held.commandId)),
     [heldManagedCommands],
@@ -1068,17 +1018,9 @@ export function BackgroundItemsPanel(props: {
       ),
     [managedCommands],
   );
-  // "Stop all" means every row the panel is showing, and its two halves ride
-  // different channels: the harness half needs the chat stream open, the
-  // managed half is an RPC to each shell's host that a reconnecting chat has
-  // no bearing on. Each half is offered and sent on its own capability - gating
-  // the button on the harness half alone left it dead during a reconnect, which
-  // is exactly when a runaway shell most needs the one-click stop.
-  //
-  // The managed half is the whole stoppable set, NOT the subset rendered as
-  // running: a shell that is held and still running renders as a held row, and
-  // leaving it out here would be a "Stop all" that knowingly left a process
-  // alive. Shells still starting or already stop-pending are skipped.
+  // Gate the two Stop all actions independently. A chat reconnect need
+  // not block host RPCs. Skip starting and stop-pending commands. Include
+  // held running shells even though they have no separate running row.
   const managedStopAllReady =
     managedStoppable &&
     stoppableManagedCommands.length > 0 &&

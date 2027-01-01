@@ -87,12 +87,8 @@ describe("useHostPolicyWriteRoute with the sandbox list query", () => {
   it("keeps a team sandbox route unknown until the first list answer", async () => {
     const binding = bindingState.current;
     if (binding === null) throw new Error("test setup has no binding");
-    const pendingAnswer: {
-      resolve: ((result: SandboxListFetchResult) => void) | null;
-    } = { resolve: null };
-    const pendingList = new Promise<SandboxListFetchResult>((resolve) => {
-      pendingAnswer.resolve = resolve;
-    });
+    const { promise: pendingList, resolve: resolveList } =
+      Promise.withResolvers<SandboxListFetchResult>();
     binding.auth.listSandboxes.mockImplementationOnce(() => pendingList);
     const queryClient = makeQueryClient();
     const rendered = renderHook(() => useHostPolicyWriteRoute(HOST_ID), {
@@ -103,8 +99,6 @@ describe("useHostPolicyWriteRoute with the sandbox list query", () => {
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
     });
     expect(rendered.result.current).toEqual({ kind: "unknown" });
-    const resolveList = pendingAnswer.resolve;
-    if (resolveList === null) throw new Error("list read did not start");
     act(() => {
       resolveList({ kind: "ok", response: { sandboxes: [] } });
     });

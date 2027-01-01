@@ -1340,7 +1340,6 @@ export const stagedSend = async (
         fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
       }
     };
-    // Teardown runs when the test finishes.
     if (outcome === "restingThenDeleted") return;
     await pressAgain();
     mark("observe-submit-terminal");

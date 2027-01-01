@@ -209,11 +209,7 @@ export class BrowserScreencastStreamClient {
     );
   }
 
-  /**
-   * Whether the host serves `@2.2` or later: it judges typed input against the
-   * JPEG the viewer presented, and refuses a press naming a frame or epoch it
-   * no longer presents. `false` until a version is negotiated.
-   */
+  /** Native touch requires the negotiated native input version. */
   supportsNativeTouch(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
@@ -224,6 +220,10 @@ export class BrowserScreencastStreamClient {
     );
   }
 
+  /**
+   * From @2.2 the host checks input against the presented JPEG and rejects
+   * stale frames or epochs. False until negotiation.
+   */
   servesPresentedInput(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (

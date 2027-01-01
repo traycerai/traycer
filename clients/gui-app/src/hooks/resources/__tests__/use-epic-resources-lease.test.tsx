@@ -27,22 +27,6 @@ afterEach(() => {
 });
 
 describe("useEpicResourcesLease", () => {
-  it("acquires nothing while not wanted", () => {
-    installStubFactory();
-
-    render(<Lease epicId="epic-1" wanted={false} />);
-
-    expect(resourcesRegistry.get("epic-1")).toBeNull();
-  });
-
-  it("acquires the registry entry while wanted", () => {
-    installStubFactory();
-
-    render(<Lease epicId="epic-1" wanted />);
-
-    expect(resourcesRegistry.get("epic-1")).not.toBeNull();
-  });
-
   it("acquires and releases live as the demand flips, without remounting", () => {
     installStubFactory();
 

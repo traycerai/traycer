@@ -5,24 +5,10 @@ import { join } from "node:path";
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-// Regression coverage for Sentry TRAYCER-CLI-25 (`Error: write EPIPE`, fatal).
-//
-// When the reader of the CLI's stdout/stderr closes its end of the pipe
-// (`traycer ... | head -1`, a desktop that gave up on the child), the next
-// write fails with EPIPE. `std-write` already settles the write's callback on
-// that error, but Node ALSO emits `error` on the stream, and an `error` event
-// with no listener is thrown as an uncaught exception - the CLI died with
-// exit 1 over a reader that had simply gone away.
-//
-// Real subprocess over a real pipe, for the same reason as `std-write.test.ts`:
-// the failure is the interaction between a closed pipe and the stream's error
-// event, which nothing in-process reproduces.
-//
-// Under NODE, not bun (unlike `std-write.test.ts`): bun does not emit the
-// stream `error` event on a closed reader, so the same worker exits 0 there
-// with or without the fix and proves nothing. The released CLI is a Node SEA,
-// which is where Sentry saw the crash. The worker is bundled with esbuild
-// first because Node cannot resolve its extensionless TypeScript imports.
+// On a real closed pipe, Node emits a stream error as well as calling the
+// write callback with EPIPE. An unhandled error event throws. Use Node like
+// the released SEA because Bun skips this event. Bundle with esbuild so
+// Node can resolve the extensionless TypeScript imports.
 
 const FIXTURES = join(import.meta.dirname, "fixtures");
 const WORKER_SOURCE = join(FIXTURES, "closed-reader-worker.ts");
@@ -46,11 +32,7 @@ interface WorkerOptions {
   /** Close the parent's read end of `stream` once the first line arrives. */
   readonly closeReader: boolean;
   readonly injectErrorCode: string | null;
-  /**
-   * `"after-guard"`: the worker installs its own `error` listener after the
-   * guards, before its first write. `"once-before-guard"`: a `once("error")`
-   * listener registered BEFORE the guards. `null`: none.
-   */
+  /** Register the one-shot listener before the guards, the other after. */
   readonly ownErrorListener: "after-guard" | "once-before-guard" | null;
 }
 
@@ -221,11 +203,7 @@ interface ClosedReaderRun extends WorkerRun {
   readonly killed: boolean;
 }
 
-/**
- * Spawns `bundle`, destroys the parent's read end of the worker's stdout on
- * the first line, and waits for the worker to exit - killing it once it has
- * outlived its reader by `FOLLOW_KILL_AFTER_MS`.
- */
+/** The kill timeout starts when the first stdout data triggers closure. */
 function runWithStdoutReaderClosed(bundle: string): Promise<ClosedReaderRun> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [bundle], {
@@ -269,9 +247,8 @@ describe("a closed stdout reader ends a streaming command", () => {
   it(
     "a follow-style stream exits 0 once its stdout reader is gone",
     async () => {
-      // `traycer host logs --follow | head -20`: with the EPIPE absorbed,
-      // nothing used to end the follow but a signal, so it polled and wrote
-      // into a dead pipe for ever. `stdoutReaderClosed()` is what it ends on.
+      // Absorbing EPIPE alone would leave the follow loop polling a dead pipe.
+      // It must stop on stdoutReaderClosed().
       const run = await runWithStdoutReaderClosed(followWorkerBundle);
 
       expect(run.killed).toBe(false);
@@ -286,10 +263,8 @@ describe("a closed stdout reader ends a streaming command", () => {
   it(
     "a writer that bypasses std-write survives a closed reader once the entry guards are installed",
     async () => {
-      // The maintenance-lease protocol frames and worktree-delete's relayed
-      // output write with bare `process.stdout.write`; nothing goes through
-      // `std-write`, so a guard attached on the first write through it never
-      // existed for them.
+      // Maintenance leases and worktree deletion use raw stdout. Install guards
+      // at entry because these writes bypass std-write.
       const run = await runWithStdoutReaderClosed(bypassWorkerBundle);
 
       expect(run.killed).toBe(false);

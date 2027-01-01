@@ -27,7 +27,6 @@ import { useCommandStart } from "./use-command-start";
 /** As long as a computer waits for a command to list its tools. */
 const START_LIMIT_MS = 60_000;
 
-/** A command as the form saved it. */
 interface SavedCommand {
   readonly serverId: string;
   readonly definition: CustomConnectorDefinition;
@@ -39,9 +38,14 @@ export interface CommandTrial {
   readonly start: (
     command: SavedCommand,
     pressedAt: number,
-  ) => Promise<
-    CommandStart | { readonly kind: "failed" } | { readonly kind: "cancelled" }
-  >;
+  ) => Promise<{
+    readonly start:
+      | CommandStart
+      | { readonly kind: "failed" }
+      | { readonly kind: "cancelled" };
+    /** The other computer that gave this answer, as a line starts with it. */
+    readonly from: string;
+  }>;
   /** The connector as the last start found it, for a save that corrects it. */
   readonly version: () => ConfigurationConnectorServer | null;
   /** A later save took the command's place, so there is nothing to take back. */
@@ -178,7 +182,6 @@ export function useCommandTrial(
     return now?.item?.revision === own?.item?.revision ? own : null;
   };
 
-  /** False when the new connector could not be removed. */
   const removeNew = async (command: SavedCommand): Promise<boolean> => {
     const pressed = pressNow(null);
     const seen = await readOurs(command);
@@ -193,7 +196,6 @@ export function useCommandTrial(
     );
   };
 
-  /** False when the earlier version could not be brought back. */
   const bringBack = async (
     command: SavedCommand,
     definition: CustomConnectorDefinition,
@@ -240,9 +242,9 @@ export function useCommandTrial(
       ours.current = null;
       if (isCancelled()) {
         takeBack();
-        return { kind: "cancelled" };
+        return { start: { kind: "cancelled" }, from: "" };
       }
-      const start = await startCommand(
+      const { start, from } = await startCommand(
         environmentId,
         async () => {
           const server = await readBack(command);
@@ -252,11 +254,11 @@ export function useCommandTrial(
         isCancelled,
         pressedAt + START_LIMIT_MS,
       );
-      if (isCancelled()) return { kind: "cancelled" };
-      if (start === null) return { kind: "failed" };
+      if (isCancelled()) return { start: { kind: "cancelled" }, from: "" };
+      if (start === null) return { start: { kind: "failed" }, from };
       unanswered.current = null;
       kept.current = command.definition;
-      return start;
+      return { start, from };
     },
     version: () => ours.current,
     replaced: () => {

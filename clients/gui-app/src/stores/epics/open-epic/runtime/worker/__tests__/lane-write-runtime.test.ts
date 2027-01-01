@@ -355,11 +355,7 @@ describe("a lane write in the real runtime", () => {
   });
 
   describe("a move through a path an earlier move changes", () => {
-    function moveIntent(
-      artifactId: string,
-      parentId: string,
-      pathParent: string | null,
-    ) {
+    function moveIntent(artifactId: string, parentId: string) {
       return {
         kind: "reparent-artifact",
         artifactId,
@@ -370,7 +366,7 @@ describe("a lane write in the real runtime", () => {
           baseline: { identity: IDENTITY, value: null },
           identity: IDENTITY,
           destinationChain: [
-            { artifactId: parentId, identity: IDENTITY, parentId: pathParent },
+            { artifactId: parentId, identity: IDENTITY, parentId: null },
           ],
         },
       };
@@ -379,7 +375,7 @@ describe("a lane write in the real runtime", () => {
     it("is refused at admission, and is never sent, whatever becomes of the first move in the queue's history", async () => {
       const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
-        const first = await enqueue(rig, moveIntent("b", "a", null));
+        const first = await enqueue(rig, moveIntent("b", "a"));
         await vi.waitFor(() => {
           expect(held).toHaveLength(1);
         });
@@ -388,7 +384,7 @@ describe("a lane write in the real runtime", () => {
         await expect(
           rig.handle.port.call(
             "command/enqueue",
-            { intent: moveIntent("a", "b", null) },
+            { intent: moveIntent("a", "b") },
             [],
           ),
         ).resolves.toEqual({ outcome: "refused" });
@@ -407,7 +403,7 @@ describe("a lane write in the real runtime", () => {
         await rig.settle();
 
         expect(held.map((request) => request.intent)).toEqual([
-          moveIntent("b", "a", null),
+          moveIntent("b", "a"),
           renameIntent("blocker", "x", EPOCH),
         ]);
       } finally {
@@ -1627,11 +1623,6 @@ describe("a lane write in the real runtime", () => {
         rig.handle.dispose();
       });
 
-      /**
-       * Each activation that proves nothing: the lane write and its
-       * dependent are abandoned once, the state-1 write goes out once, and no
-       * lane request does.
-       */
       it.each([
         [
           "an empty list",
@@ -1707,7 +1698,6 @@ describe("a lane write in the real runtime", () => {
         },
       );
 
-      /** An activation that arrives with no usable request: nothing is proven. */
       it.each([
         ["no request", undefined],
         ["null", null],

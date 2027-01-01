@@ -51,15 +51,11 @@ const DRAG_ACTIVATION_DISTANCE = 6;
  * Measured against the OFFSET rather than against any one neighbour, so it
  * reads the same in both directions and on both axes.
  *
- * Twice the distance that tells a drag from a click, rather than the round 16
- * the ruling offered, because that is a number this module already owns: a
- * claim asks for the gesture to be unmistakable twice over. It lifts the 8px
- * divider to 12px of member travel, which is 18px of pointer travel from the
- * press (`drag-engine.ts` takes the grab point at the move that crosses the
- * activation distance), and it stays UNDER every claim boundary the
- * half-overlap rule itself draws in this model's own table - the smallest is
- * 14px, for two 20px rows 4px apart. A floor above one of those would start
- * deciding ordinary claims, which is the size-dependence L-143 removed.
+ * Twice the 6px activation distance makes an 8px divider require 12px of
+ * member travel after the grab point. Along one axis that takes at least
+ * 18px including activation, which uses Manhattan distance. Keep the 12px
+ * floor below ordinary thresholds (14px for 20px rows with a 4px gap)
+ * so it does not determine ordinary claims.
  */
 const MIN_CLAIM_TRAVEL = DRAG_ACTIVATION_DISTANCE * 2;
 
@@ -131,38 +127,20 @@ export function dragShiftOf(
  * slots do not overlap: a preceding neighbour's centre is left of the dragged
  * member's start, and a following one's is right of its end.
  *
- * Centres were the old rule, and they made a whole class of move impossible.
- * `clampBoundsFor` pins every member inside its own cluster (L-71), so the
- * furthest left a member's centre can ever get is `clusterStart + size / 2`.
- * For a member WIDER than the one standing first in the cluster, that is still
- * to the right of the leader's centre, so the slot could never be claimed
- * however hard the pointer pulled - measured live, `access` (120px) could not
- * be dragged in front of `attachImage` (28px). The same shape closed the
- * trailing edge to a wide member and both edges of a vertical stack. Passing
- * the neighbour's centre with the leading edge is the ordinary half-overlap
- * rule instead: for equal sizes it claims at half a pitch rather than a whole
- * one, which is the same gesture arriving sooner.
+ * A wide member's centre cannot pass a smaller end neighbour's centre
+ * inside the cluster clamp. Its leading edge can, on either axis.
  *
- * Nothing oscillates under a stationary pointer. `slots` are the RESTING
- * geometry, measured once when the drag crossed its threshold and never
- * re-read: the live reflow that a claim starts moves the siblings' transforms,
- * not the numbers compared here. So the claim is a pure, monotone function of
- * `offset` - moving towards the start can only ever claim an EARLIER slot, and
- * moving back releases it at the same boundary it was taken at - and a pointer
- * that stops moving stops the claim exactly where it is. Comparing against the
- * siblings' live rects is what would close the loop, and `drag-engine.ts`
- * deliberately hands over no way to do it.
+ * Measure resting slots once at drag activation. Reading live sibling
+ * positions would feed reflow back into the claim and could make it
+ * oscillate under a stationary pointer. Fixed slots let the same offset
+ * claim and release a slot at the same boundary.
  */
 export function targetSlotOf(
   slots: ReadonlyArray<DragSlot>,
   index: number,
   offset: number,
 ): number {
-  // The floor comes first, so a neighbour that is cheap to claim is still
-  // claimed by a MOVE (see {@link MIN_CLAIM_TRAVEL}). Monotonicity survives it:
-  // every ordinary threshold is above the floor, so the function still steps
-  // one slot at a time as `offset` grows, and it still releases a claim at the
-  // same offset it took it.
+  // Apply the floor first so a slight slip cannot reorder a small neighbour.
   if (Math.abs(offset) < MIN_CLAIM_TRAVEL) return index;
   const dragged = slots[index];
   const leadingStart = dragged.start + offset;
@@ -186,7 +164,6 @@ export function siblingOffsetOf(
   member: number,
   shift: number,
 ): number {
-  if (member === index) return 0;
   if (target > index && member > index && member <= target) return -shift;
   if (target < index && member >= target && member < index) return shift;
   return 0;

@@ -15,12 +15,15 @@ import {
 } from "@/components/epic-canvas/artifact-share/artifact-share-action";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ArtifactProjection,
+  ArtifactsSlice,
+} from "@/stores/epics/open-epic/types";
+import { CanvasBoardsSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import {
-  CanvasArtifactSurface,
-  IndexedCanvasArtifactSurface,
-  type CanvasBoards,
-} from "@/components/canvas-artifact/canvas-artifact-surface";
+  useRecordedCanvasBoards,
+  type CanvasFiles,
+} from "@/components/canvas-artifact/use-recorded-canvas-boards";
 import { HtmlArtifactDownloadMenuItem } from "@/components/html-artifact/html-artifact-download-button";
 import {
   HtmlArtifactVersionMenuItem,
@@ -32,6 +35,7 @@ import {
   projectedHtmlArtifactSelection,
   useEpicHtmlArtifactVersion,
   type HtmlArtifactVersionState,
+  type LiveHtmlBundle,
 } from "@/hooks/epic/use-epic-html-artifact-version";
 import {
   useEpicFileArtifactVersion,
@@ -55,7 +59,7 @@ import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-link
 import { isMobileApp } from "@/lib/mobile-app";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   EpicIndexLocalObjectRef,
   EpicIndexPinnedRow,
@@ -66,7 +70,12 @@ import {
 } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import {
+  useIndexHandOver,
+  useReadsThroughIndex,
+} from "@/hooks/epic/use-reads-through-index";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
 import {
   useArtifactById,
   useEpicArtifactBodyLease,
@@ -88,6 +97,7 @@ import { artifactReadSpanFence } from "@/lib/sandbox/artifact-serving/artifact-s
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import {
   NO_PROJECTED_ARTIFACTS,
+  indexTakesOver,
   mountedPage,
   outsideLookupFor,
   rowOf,
@@ -104,6 +114,7 @@ import {
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
@@ -115,26 +126,33 @@ export function ObjectArtifactTile(props: {
   readonly epicId: string;
 }) {
   const { node, epicId } = props;
-  const indexed = useArtifactIndexDisplaySession() !== null;
+  const indexed = useReadsThroughIndex();
   const phone = useIsMobileViewport();
-  if (node.type !== "file" && node.type !== "html" && node.type !== "canvas")
-    return (
-      <ProjectedObjectArtifactTile
-        node={node}
-        epicId={epicId}
-        shareButton={null}
-      />
+  const userId = useAuthStore(accountUserId);
+  const artifact = useArtifactById(node.id);
+  const kind = indexed || artifact === null ? node.type : artifact.kind;
+  if (kind !== "file" && kind !== "html" && kind !== "canvas")
+    return artifact === null ? (
+      <ArtifactUnavailable />
+    ) : (
+      <ArtifactMetadata artifact={artifact} />
     );
-  const Tile = indexed ? INDEXED_TILES[node.type] : ProjectedObjectArtifactTile;
+  const Tile = TILES[kind];
   // Outside the viewer, which starts over with each version of a file.
   return (
     <ArtifactShareAction
       epicId={epicId}
       artifactId={node.id}
-      appearance={shareAppearance(node.type, phone)}
+      appearance={shareAppearance(kind, phone)}
     >
       {(shareButton) => (
-        <Tile node={node} epicId={epicId} shareButton={shareButton} />
+        <Tile
+          // What a tile keeps on show is never another person's.
+          key={JSON.stringify([userId, node.id])}
+          node={node}
+          epicId={epicId}
+          shareButton={shareButton}
+        />
       )}
     </ArtifactShareAction>
   );
@@ -142,19 +160,14 @@ export function ObjectArtifactTile(props: {
 
 /** A canvas's controls are icons, and an HTML artifact's sit in the phone's own bar. */
 function shareAppearance(
-  kind: keyof typeof INDEXED_TILES,
+  kind: keyof typeof TILES,
   phone: boolean,
 ): ArtifactShareAppearance {
   if (kind === "canvas") return "tool";
   return kind === "html" && phone ? "icon" : "text";
 }
 
-/** What draws each kind on a task read through the index lane. */
-const INDEXED_TILES = {
-  file: IndexedFileTile,
-  html: IndexedHtmlTile,
-  canvas: IndexedCanvasTile,
-};
+const TILES = { file: FileTile, html: HtmlTile, canvas: CanvasTile };
 
 /** Reads through the tile's own host, as captured versions are read. */
 function useTabHostReadSpan(epicId: string): ArtifactReadSpan {
@@ -172,7 +185,6 @@ function useTabHostReadSpan(epicId: string): ArtifactReadSpan {
   );
 }
 
-/** Whether this app draws canvases, and whether only to view them. */
 function useCanvasPlatform(): {
   readonly draws: boolean;
   readonly viewOnly: boolean;
@@ -184,24 +196,29 @@ function useCanvasPlatform(): {
   return { draws: mobile || desktop, viewOnly: mobile };
 }
 
-function ProjectedObjectArtifactTile(props: {
+/** A file's viewer starts over with its reader, so each way has its own. */
+function FileTile(props: {
+  readonly node: EpicArtifactRef;
+  readonly epicId: string;
+  readonly shareButton: ReactNode;
+}) {
+  return useReadsThroughIndex() ? (
+    <IndexedFileTile {...props} />
+  ) : (
+    <RecordedFileTile {...props} />
+  );
+}
+
+function RecordedFileTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
   readonly shareButton: ReactNode;
 }) {
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
-  const canvas = useCanvasPlatform();
-  const artifact = useArtifactById(props.node.id);
+  const artifact = useRecordedArtifact(props.node.id, true)?.artifact ?? null;
   const readSpan = useTabHostReadSpan(props.epicId);
-  const version = useEpicHtmlArtifactVersion({
-    epicId: props.epicId,
-    node: props.node,
-    html: artifact?.kind === "html",
-    live: projectedHtmlArtifactSelection(artifact),
-    readers: { captured: readSpan, live: readSpan },
-  });
-  const fileVersion = useEpicFileArtifactVersion({
+  const version = useEpicFileArtifactVersion({
     epicId: props.epicId,
     node: props.node,
     file: artifact?.kind === "file",
@@ -211,100 +228,59 @@ function ProjectedObjectArtifactTile(props: {
     props.epicId,
     props.node,
     viewTabId,
-    fileVersion,
+    version,
   );
-  // An open html tile holds the same body lease a markdown tile holds, even
-  // though it reads no body document: on the host that lease is the demand
-  // that runs the epic's file work, so the folder on disk is captured and a
-  // collaborator's head is materialised while the artifact is being looked
-  // at. Without it a chat-only task never captures a hand-written folder.
-  // A canvas gets layout and presence from its task subscription.
-  useEpicArtifactBodyLease(artifact?.kind === "html" ? artifact.id : null);
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const latest = version.selectedVersion === null;
-  const resolveOutsideReference = useStableOutsideReferenceResolver(
-    artifacts,
-    props.epicId,
-    latest ? "live" : "none",
-  );
-  const source = useMemo<SandboxSource | null>(() => {
-    if (artifact?.kind !== "html" || version.manifest === null) return null;
-    const paths = artifactSourcePathsFor(artifact, artifacts);
-    if (paths === null) return null;
-    return {
-      kind: "artifact",
-      artifactId: artifact.id,
-      manifest: version.manifest,
-      readSpan,
-      resolveOutsideReference,
-      ...paths,
-      entryPath: version.entryPath ?? paths.entryPath,
-    };
-  }, [
-    artifact,
-    artifacts,
-    readSpan,
-    resolveOutsideReference,
-    version.manifest,
-    version.entryPath,
-  ]);
   if (artifact === null) return <ArtifactUnavailable />;
-  if (artifact.kind === "file" && fileVersion.object !== null) {
-    return (
-      <FileCommentContext value={commentScope}>
-        <FileArtifactViewer
-          key={`${artifact.id}:${fileVersion.object.sha256}`}
-          epicId={props.epicId}
-          scrollInstanceId={props.node.instanceId}
-          hostId={hostId}
-          name={artifactFileName(artifact)}
-          object={fileVersion.object}
-          readSpan={readSpan}
-          guard={null}
-          toolbarControls={
-            <>
-              <FileArtifactVersionPicker version={fileVersion} />
-              {props.shareButton}
-            </>
-          }
-        />
-      </FileCommentContext>
-    );
-  }
-  if (artifact.kind === "canvas") {
-    if (!canvas.draws) return <CanvasNeedsApp />;
-    return (
-      <CanvasTileSurface
-        tileId={props.node.instanceId}
+  if (version.object === null) return <ArtifactMetadata artifact={artifact} />;
+  return (
+    <FileCommentContext value={commentScope}>
+      <FileArtifactViewer
+        key={`${artifact.id}:${version.object.sha256}`}
         epicId={props.epicId}
-        artifactId={artifact.id}
-        title={artifact.title}
-        viewOnly={canvas.viewOnly}
-        shareButton={props.shareButton}
-      >
-        <CanvasArtifactSurface
-          epicId={props.epicId}
-          artifactId={artifact.id}
-          artifact={artifact}
-          viewOnly={canvas.viewOnly}
-        />
-      </CanvasTileSurface>
-    );
-  }
-  if (source?.kind === "artifact")
-    return (
-      <HtmlTileBody
-        readerHostId={hostId}
-        node={props.node}
-        epicId={props.epicId}
-        source={source}
-        title={artifact.title}
-        version={version}
-        pagePlacement={null}
-        shareButton={props.shareButton}
+        scrollInstanceId={props.node.instanceId}
+        hostId={hostId}
+        name={artifactFileName(artifact)}
+        object={version.object}
+        readSpan={readSpan}
+        guard={null}
+        toolbarControls={
+          <>
+            <FileArtifactVersionPicker version={version} />
+            {props.shareButton}
+          </>
+        }
       />
-    );
-  return <ArtifactMetadata artifact={artifact} />;
+    </FileCommentContext>
+  );
+}
+
+/** An artifact as the task's records have it, with the records around it. */
+interface RecordedArtifact {
+  readonly artifact: ArtifactProjection;
+  readonly artifacts: ArtifactsSlice;
+}
+
+/**
+ * The task's record of `artifactId`. A task read through its index records no
+ * artifacts, nor does one not known yet to be, so there the last record stands
+ * while a tile is still `drawn` from it. Key the caller by artifact: what is kept is not checked against it.
+ */
+function useRecordedArtifact(
+  artifactId: string,
+  drawn: boolean,
+): RecordedArtifact | null {
+  const noRecords = useMaybeEpicStore(artifactsAwaitIndex, false);
+  const artifacts = useEpicStore((state) => state.artifacts);
+  const artifact = useArtifactById(artifactId);
+  const [last, setLast] = useState<RecordedArtifact | null>(null);
+  let recorded = noRecords && drawn ? last : null;
+  if (artifact !== null)
+    recorded =
+      last?.artifact === artifact && last.artifacts === artifacts
+        ? last
+        : { artifact, artifacts };
+  if (recorded !== last) setLast(recorded);
+  return recorded;
 }
 
 function projectedFileObject(
@@ -348,7 +324,6 @@ function useHtmlFrameSource(source: ArtifactSource): ArtifactSource {
   );
 }
 
-/** A served html artifact, with its versions, links and comments. */
 function HtmlTileBody(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
@@ -431,9 +406,6 @@ function HtmlTileBody(props: {
         viewTabId={viewTabId}
         source={frameSource}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={noop}
         onStatus={noop}
         toolbarControls={toolbarControls}
         menuItems={menuItems}
@@ -470,23 +442,25 @@ function useCapturedVersion(
   );
 }
 
+/** An html artifact as the task's index has it. */
+interface IndexedPage {
+  readonly content: IndexArtifactContent | null;
+  readonly served: ServedHead | null;
+  /** Whether the pin's live answer is what `served` shows. */
+  readonly answered: boolean;
+  readonly live: LiveHtmlBundle | null;
+  /** Told whether the tile draws Latest; see `useLatestThroughGap`. */
+  readonly settle: (latest: boolean) => void;
+}
+
 /**
  * An html artifact on a task read through the index lane: its head, mount
  * folder and entry page from one content pin answer, read through the task
- * session's requester. A captured version keeps its own manifest and entry
- * page, read through the tile's host with no outside lookup.
+ * session's requester.
  */
-function IndexedHtmlTile(props: {
-  readonly node: EpicArtifactRef;
-  readonly epicId: string;
-  readonly shareButton: ReactNode;
-}) {
-  const { node, epicId } = props;
-  useEpicArtifactBodyLease(node.id);
+function useIndexedPage(node: EpicArtifactRef): IndexedPage {
   const content = useDisplayedIndexArtifactContent(node.id);
   const head = shownHeadOf(content);
-  const sessionHostId = useEpicSessionHostId();
-  const tabHostId = useTabHostId();
   const served = useServedHead(content, head);
   const capturedAt = head?.capturedAt ?? null;
   const answered = showsAnswer(content);
@@ -509,59 +483,186 @@ function IndexedHtmlTile(props: {
           },
     [latest, served, capturedAt],
   );
+  return { content, served, answered, live, settle: gap.settle };
+}
+
+/** An html artifact's current version, by the way of reading that is drawn. */
+interface HtmlHead {
+  readonly recorded: RecordedArtifact | null;
+  readonly index: IndexedPage;
+  readonly byIndex: boolean;
+  /** Whether it is known to be an html artifact, whose history is listed. */
+  readonly html: boolean;
+  readonly live: LiveHtmlBundle | null;
+  readonly readSpan: ArtifactReadSpan;
+}
+
+function useHtmlHead(
+  node: EpicArtifactRef,
+  tabReadSpan: ArtifactReadSpan,
+): HtmlHead {
+  const handOver = useIndexHandOver();
+  const recorded = useRecordedArtifact(node.id, handOver.keepsRecords);
+  const recordedLive = projectedHtmlArtifactSelection(
+    recorded?.artifact ?? null,
+  );
+  const index = useIndexedPage(node);
+  const byIndex = handOver.settle({
+    indexAnswered: indexTakesOver(index.content, "html"),
+    recordsShow: recordedLive !== null,
+  });
+  return {
+    recorded,
+    index,
+    byIndex,
+    html: byIndex || recorded !== null,
+    live: byIndex ? index.live : recordedLive,
+    readSpan: (byIndex ? index.served?.readSpan : null) ?? tabReadSpan,
+  };
+}
+
+/**
+ * The files of the version on show, and the folder its links check. A version
+ * keyed under an outer folder mounts there, but its links check the artifact's
+ * own folder, and one whose folders no longer meet it opens none.
+ */
+function useHtmlPage(
+  { recorded, index, byIndex }: HtmlHead,
+  { manifest, entryPath, selectedVersion }: HtmlArtifactVersionState,
+  tabReadSpan: ArtifactReadSpan,
+): {
+  readonly page: ServedHead | null;
+  readonly mountedAt: { readonly treePath: string | null } | null;
+} {
+  const recordedPage = useMemo(
+    () => recordedServedPage(recorded, { manifest, entryPath }, tabReadSpan),
+    [recorded, manifest, entryPath, tabReadSpan],
+  );
+  const captured = useCapturedVersion(
+    selectedVersion,
+    rowOf(index.content),
+    tabReadSpan,
+  );
+  if (byIndex && selectedVersion !== null)
+    return {
+      page: captured,
+      mountedAt: captured && { treePath: captured.placedAt },
+    };
+  const page = byIndex ? index.served : recordedPage;
+  return { page, mountedAt: page && { treePath: page.treePath } };
+}
+
+/** What an html tile draws, or what it says where there is no page to draw. */
+type DrawnPage =
+  | { readonly instead: ReactNode }
+  | { readonly source: ArtifactSource; readonly title: string };
+
+/**
+ * An html artifact's tile, whichever way the task's artifacts are read: one
+ * frame, so the page stays when the index takes over from the records. A
+ * captured version keeps its own manifest and entry page, read through the
+ * tile's host with no outside lookup.
+ */
+function HtmlTile(props: {
+  readonly node: EpicArtifactRef;
+  readonly epicId: string;
+  readonly shareButton: ReactNode;
+}) {
+  const { node, epicId } = props;
+  const sessionHostId = useEpicSessionHostId();
+  const tabHostId = useTabHostId();
   const tabReadSpan = useTabHostReadSpan(epicId);
+  const head = useHtmlHead(node, tabReadSpan);
+  const { recorded, index, byIndex } = head;
+  useEpicArtifactBodyLease(head.html ? node.id : null);
   const version = useEpicHtmlArtifactVersion({
     epicId,
     node,
-    html: true,
-    live,
-    readers: { captured: tabReadSpan, live: served?.readSpan ?? tabReadSpan },
+    html: head.html,
+    live: head.live,
+    readers: { captured: tabReadSpan, live: head.readSpan },
   });
-  const selected = version.selectedVersion;
-  gap.settle(selected === null);
+  const latest = version.selectedVersion === null;
+  index.settle(byIndex && latest);
   const resolveOutsideReference = useStableOutsideReferenceResolver(
-    NO_PROJECTED_ARTIFACTS,
+    byIndex || recorded === null ? NO_PROJECTED_ARTIFACTS : recorded.artifacts,
     epicId,
-    outsideLookupFor(selected === null, answered),
+    outsideLookupFor(latest, !byIndex || index.answered),
   );
-  const row = rowOf(content);
-  const captured = useCapturedVersion(selected, row, tabReadSpan);
-  const chosen = selected === null ? served : captured;
+  const { page, mountedAt } = useHtmlPage(head, version, tabReadSpan);
   const source = useMemo(
     (): ArtifactSource | null =>
-      chosen === null
+      page === null
         ? null
         : {
             kind: "artifact",
             artifactId: node.id,
-            ...chosen,
+            manifest: page.manifest,
+            treePath: page.treePath,
+            entryPath: page.entryPath,
+            readSpan: page.readSpan,
             resolveOutsideReference,
           },
-    [chosen, node.id, resolveOutsideReference],
+    [page, node.id, resolveOutsideReference],
   );
-  // A version keyed under an outer folder mounts there; its links check the
-  // artifact's own folder, and one whose folders no longer meet it opens none.
-  const pagePlacement = useIndexPagePlacement(
-    node.id,
-    chosen === null
-      ? null
-      : { treePath: captured === null ? chosen.treePath : captured.placedAt },
-  );
-  if (content?.state === "closed") return <ArtifactUnavailable />;
-  if (source === null || row === null)
-    return <IndexedContentAbsent row={row} />;
+  const pagePlacement = useIndexPagePlacement(node.id, mountedAt);
+  const drawn = byIndex
+    ? indexedDrawing(index.content, source)
+    : recordedDrawing(recorded, source);
+  if ("instead" in drawn) return drawn.instead;
   return (
     <HtmlTileBody
-      readerHostId={selected === null ? sessionHostId : tabHostId}
+      readerHostId={byIndex && latest ? sessionHostId : tabHostId}
       node={node}
       epicId={epicId}
-      source={source}
-      title={row.artifact.title}
+      source={drawn.source}
+      title={drawn.title}
       version={version}
       pagePlacement={pagePlacement}
       shareButton={props.shareButton}
     />
   );
+}
+
+/** The version on show of a recorded html artifact, mounted by its record. */
+function recordedServedPage(
+  recorded: RecordedArtifact | null,
+  version: Pick<HtmlArtifactVersionState, "manifest" | "entryPath">,
+  readSpan: ArtifactReadSpan,
+): ServedHead | null {
+  if (recorded?.artifact.kind !== "html" || version.manifest === null)
+    return null;
+  const paths = artifactSourcePathsFor(recorded.artifact, recorded.artifacts);
+  return paths === null
+    ? null
+    : {
+        manifest: version.manifest,
+        readSpan,
+        ...paths,
+        entryPath: version.entryPath ?? paths.entryPath,
+      };
+}
+
+function recordedDrawing(
+  recorded: RecordedArtifact | null,
+  source: ArtifactSource | null,
+): DrawnPage {
+  if (recorded === null) return { instead: <ArtifactUnavailable /> };
+  const { artifact } = recorded;
+  return source === null
+    ? { instead: <ArtifactMetadata artifact={artifact} /> }
+    : { source, title: artifact.title };
+}
+
+function indexedDrawing(
+  content: IndexArtifactContent | null,
+  source: ArtifactSource | null,
+): DrawnPage {
+  if (content?.state === "closed") return { instead: <ArtifactUnavailable /> };
+  const row = rowOf(content);
+  return source === null || row === null
+    ? { instead: <IndexedContentAbsent row={row} /> }
+    : { source, title: row.artifact.title };
 }
 
 /**
@@ -684,28 +785,22 @@ function viewedFile(
 }
 
 /**
- * A canvas on a task read through the index lane: its boards from the head
- * of one content pin answer, mounted at the tree path that answer's own row
- * places it and read through the task session's requester; its layout from
- * the tab's host, as on any task. A canvas has no captured versions. Where
- * this app draws no canvas, only the artifact's row is pinned.
+ * A canvas's tile, whichever way the task's artifacts are read; its layout is
+ * read from the tab's host either way. A canvas has no captured versions.
+ * Where this app draws no canvas, only the artifact's row is pinned.
  */
-function IndexedCanvasTile(props: {
+function CanvasTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
   readonly shareButton: ReactNode;
 }) {
   const canvas = useCanvasPlatform();
-  if (!canvas.draws)
-    return <IndexedCanvasNeedsApp artifactId={props.node.id} />;
-  return (
-    <IndexedCanvasContent
-      node={props.node}
-      epicId={props.epicId}
-      viewOnly={canvas.viewOnly}
-      shareButton={props.shareButton}
-    />
-  );
+  const indexed = useReadsThroughIndex();
+  const artifact = useArtifactById(props.node.id);
+  if (canvas.draws)
+    return <CanvasContent {...props} viewOnly={canvas.viewOnly} />;
+  if (indexed) return <IndexedCanvasNeedsApp artifactId={props.node.id} />;
+  return artifact === null ? <ArtifactUnavailable /> : <CanvasNeedsApp />;
 }
 
 /** Whether `row` is still a canvas: an artifact replaced under the same id by another kind is not drawn as one. */
@@ -726,72 +821,86 @@ function IndexedCanvasNeedsApp(props: { readonly artifactId: string }) {
   return <CanvasNeedsApp />;
 }
 
-function IndexedCanvasContent(props: {
+/**
+ * One canvas surface for both ways, so its boards, and what is selected and
+ * open in it, stay when the index takes over from the records.
+ */
+function CanvasContent(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
   readonly viewOnly: boolean;
   readonly shareButton: ReactNode;
 }) {
   const { node, epicId, viewOnly } = props;
+  const handOver = useIndexHandOver();
+  const recorded = useRecordedArtifact(node.id, handOver.keepsRecords);
+  const recordedBoards = useRecordedCanvasBoards(epicId, node.id, recorded);
   const content = useDisplayedIndexArtifactContent(node.id);
-  const boards = useIndexCanvasBoards(epicId, content);
+  const indexedBoards = useIndexCanvasBoards(content);
+  const byIndex = handOver.settle({
+    indexAnswered: indexTakesOver(content, "canvas"),
+    recordsShow: recorded?.artifact.head !== undefined,
+  });
+  const resolveOutsideReference = useStableOutsideReferenceResolver(
+    byIndex || recorded === null ? NO_PROJECTED_ARTIFACTS : recorded.artifacts,
+    epicId,
+    outsideLookupFor(true, !byIndex || showsAnswer(content)),
+  );
   const row = rowOf(content);
-  const canvas = row !== null && isCanvasRow(row);
-  if (content?.state === "closed" || (row !== null && !canvas))
+  if (byIndex && (content?.state === "closed" || !mayBeCanvas(row)))
     return <ArtifactUnavailable />;
-  if (boards === null || row === null)
-    return <IndexedContentAbsent row={row} />;
+  const boards = byIndex ? indexedBoards : recordedBoards;
+  const artifact = byIndex ? row?.artifact : recorded?.artifact;
+  if (boards === null || artifact === undefined)
+    return byIndex ? (
+      <IndexedContentAbsent row={row} />
+    ) : (
+      <ArtifactUnavailable />
+    );
   return (
     <CanvasTileSurface
       tileId={node.instanceId}
       epicId={epicId}
       artifactId={node.id}
-      title={row.artifact.title}
+      title={artifact.title}
       viewOnly={viewOnly}
       shareButton={props.shareButton}
     >
-      <IndexedCanvasArtifactSurface
+      <CanvasBoardsSurface
         epicId={epicId}
         artifactId={node.id}
         viewOnly={viewOnly}
-        boards={boards}
+        boards={{ ...boards, resolveOutsideReference }}
       />
     </CanvasTileSurface>
   );
 }
 
+function mayBeCanvas(row: EpicIndexPinnedRow | null): boolean {
+  return row === null || isCanvasRow(row);
+}
+
 /**
  * A canvas's boards from the head its shown answer carries, kept with the
- * row that answer places it at and read through that answer's reader. Its
- * boards look outside it only while the pin answers live. `null` with
- * nothing to show, a head another kind of artifact was answered with, or a
- * head the sandbox cannot mount where it is placed.
+ * row that answer places it at and read through that answer's reader. `null`
+ * with nothing to show, a head another kind of artifact was answered with, or
+ * a head the sandbox cannot mount where it is placed.
  */
 function useIndexCanvasBoards(
-  epicId: string,
   content: IndexArtifactContent | null,
-): CanvasBoards | null {
+): CanvasFiles | null {
   const head = shownHeadOf(content);
   const shown = content?.state === "shown" ? content.shown : null;
   const canvas = shown !== null && isCanvasRow(shown.row);
   const manifest = useServedManifest(canvas ? head : null);
   const treePath = canvas ? indexArtifactTreePath(shown.row) : null;
   const readSpan = shown?.reader.readSpan ?? null;
-  const resolveOutsideReference = useStableOutsideReferenceResolver(
-    NO_PROJECTED_ARTIFACTS,
-    epicId,
-    outsideLookupFor(true, showsAnswer(content)),
-  );
-  return useMemo(
-    () =>
-      manifest === null ||
-      treePath === null ||
-      readSpan === null ||
-      !isArtifactPath(treePath)
-        ? null
-        : { manifest, treePath, readSpan, resolveOutsideReference },
-    [manifest, treePath, readSpan, resolveOutsideReference],
-  );
+  return manifest === null ||
+    treePath === null ||
+    readSpan === null ||
+    !isArtifactPath(treePath)
+    ? null
+    : { manifest, treePath, readSpan };
 }
 
 function CanvasNeedsApp() {

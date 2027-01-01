@@ -1,4 +1,3 @@
-import { onTestFinished } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
@@ -20,6 +19,13 @@ import {
   type TestAuthority,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+
+// The browser fixtures run in a fresh page per test, outside Vitest.
+const onTestFinished =
+  import.meta.env.MODE === "test"
+    ? (await import("vitest")).onTestFinished
+    : (finish: () => void) =>
+        window.addEventListener("pagehide", finish, { once: true });
 
 interface SelectionAuthorityFixtureOptions {
   readonly hosts: ReadonlyArray<HostFleetEntry>;
@@ -46,6 +52,11 @@ export interface SelectionAuthorityFixture {
   readonly publishRegistry: (
     registryHostIds: readonly string[] | null,
   ) => SelectionAuthoritySnapshot;
+  readonly omitFleetBeforeSelection: () => void;
+  readonly reattach: (
+    delivery: "selection-first" | "detached" | "settled",
+    observe: () => void,
+  ) => void;
   readonly openPool: () => SelectionAuthoritySnapshot;
   readonly connectOtherWindowFirst: (hostId: string) => void;
   readonly connectComputer: (hostId: string) => SelectionAuthoritySnapshot;
@@ -95,10 +106,11 @@ export function publishTestSelectionAuthority(
 
 function deliverSelection(
   snapshot: SelectionAuthoritySnapshot,
-  delivery: "snapshot" | "selection-first",
+  delivery: "snapshot" | "selection-first" | "settled" | "detached",
 ): SelectionAuthoritySnapshot {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
-    attached: true,
+    attached: delivery !== "detached",
+    ...(delivery === "settled" ? { settledAttachment: Symbol() } : {}),
     targetHostId: snapshot.targetHostId,
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
@@ -278,6 +290,27 @@ export function mountTestSelectionAuthority(
         }
       }
       return publish();
+    },
+    // Deliver the complete membership slice before the matching selection
+    // and lease change. Keep the session and its old lease for this event.
+    omitFleetBeforeSelection: () => {
+      const previous = engine.snapshot();
+      const empty = createTestAuthority({
+        initialIdentityKey: options.accountId ?? "selection-fixture",
+        initialFleet: { identityGeneration: 0, localHostId: null, hosts: [] },
+        clock: createFakeAuthorityClock(0),
+      });
+      empty.fleet.publishRegistry(0, null, [], []);
+      const { fleetMembership } = empty.engine.snapshot();
+      empty.dispose();
+      if (!fleetMembership?.complete)
+        throw new Error("Expected complete membership");
+      deliverSelection({ ...previous, fleetMembership }, "snapshot");
+    },
+    reattach: (delivery, observe) => {
+      deliverSelection(engine.snapshot(), delivery);
+      observe();
+      publish();
     },
     publishRegistry: (registryHostIds) => {
       const { localHostId, hosts } = fleet.snapshot();

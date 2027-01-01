@@ -95,11 +95,8 @@ const UNAVAILABLE: CloudChatPayloadBytes = { kind: "unavailable" };
  * Decode, verify against the requested content address, and reduce to a
  * previewable string.
  *
- * Async because the verification is: WebCrypto's digest is, and hashing is not
- * something to skip for the convenience of a synchronous signature. The order
- * is deliberate - cheap structural checks bound the work first, then the bytes
- * are decoded, then they are hashed, and only bytes that ARE what the ref names
- * are ever turned into text.
+ * Bound the work before decoding, then await the WebCrypto digest before
+ * turning verified bytes into text.
  *
  * Every failure lands on a marker rather than an error: a payload is one part of
  * a transcript that is otherwise fine, and an error box inside it would
@@ -126,9 +123,7 @@ export async function decodeCloudChatPayload(
     return UNAVAILABLE;
   }
 
-  // The whole point. `byteLength` above is the host's claim about its own
-  // transfer; this is the record's claim about the CONTENT, and only the second
-  // one is what the reader asked for.
+  // Length checks the transfer. The record's digest identifies the content.
   const digest = await sha256Hex(bytes);
   if (digest !== expected.sha256) return { kind: "digest-mismatch" };
 
@@ -136,8 +131,7 @@ export async function decodeCloudChatPayload(
   return {
     kind: "text",
     text: preview.text,
-    // The FULL size, never the preview's. A truncation notice that described
-    // its own prefix would be telling the reader nothing.
+    // Truncation notices need the full size.
     byteLength: outcome.byteLength,
     isTruncated: preview.isTruncated,
   };

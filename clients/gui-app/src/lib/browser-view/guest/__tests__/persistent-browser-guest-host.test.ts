@@ -130,7 +130,6 @@ function startAnimation(this: Element): Pick<StartedAnimation, "ready"> {
   return { ready };
 }
 
-/** Runs the callbacks of the next animation frames under fake timers. */
 function runAnimationFrames(count: number): void {
   for (let frame = 0; frame < count; frame += 1) vi.advanceTimersToNextFrame();
 }
@@ -259,10 +258,7 @@ function dispatchFocus(target: HTMLElement): void {
   target.dispatchEvent(new Event("focus"));
 }
 
-/**
- * Host stop no longer wipes placements. Track every owner this file
- * publishes so a later test cannot inherit a live record.
- */
+// Host stop preserves placements. Track owners to isolate the next test.
 const ownedPlacements: Array<{
   readonly owner: symbol;
   readonly registrationId: string;
@@ -1307,8 +1303,7 @@ describe("the outer sheet clipper anchors to the owning view tab", () => {
     const before = guestNodes(REGISTRATION_A).sheetClipper;
     expect(before.dataset.browserGuestSheet).toBe("view-1");
 
-    // Same registration - its tile dragged into a different epic tab's split
-    // slot, exactly like `paneId` already does in the sibling test above.
+    // Move the same registration into a different epic tab.
     setOwnedPlacement(owner, {
       registrationId: REGISTRATION_A,
       instanceId: INSTANCE_A,
@@ -3200,7 +3195,7 @@ describe("persistent browser guest host phone density scaling", () => {
       registrationId: REGISTRATION_A,
     });
 
-    // Re-present and drop densityScale (undefined) to verify scale returns to displayScale.
+    // Dropping densityScale must restore displayScale.
     bridge.emitGuestViewportRequested({
       requestId: "req-density-off",
       registrationId: REGISTRATION_A,

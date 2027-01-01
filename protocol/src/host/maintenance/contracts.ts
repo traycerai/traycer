@@ -158,9 +158,7 @@ export const hostUpdateInstallV10 = defineRpcContract({
 /**
  * `@1.1` — the same dispatch, additionally naming the durable update attempt
  * when there is one to name. See
- * {@link hostUpdateInstallResponseV11Schema} for the per-arm semantics, which
- * are asymmetric on purpose (`already-updating` carries the id; `accepted`
- * carries `null` until ticket 07 wires the adoption acknowledgement).
+ * {@link hostUpdateInstallResponseV11Schema} for the per-arm semantics.
  */
 export const hostUpdateInstallV11 = defineRpcContract({
   method: "host.update.install",
@@ -311,16 +309,9 @@ export const hostUpdateContinueV11 = defineRpcContract({
 });
 
 /**
- * Both upgrades are the identity, and that is the point rather than an
- * omission.
- *
- * `upgradeRequest`: a `@1.0` request has no `expected` and must not acquire
- * one. Synthesising a position here would put an affirmative claim in an old
- * client's mouth — it never observed a generation to authorize — and the host's
- * whole rule is that ABSENT means "the caller did not say".
- *
- * `upgradeResponse`: the response schema is byte-identical across the two
- * minors, so there is nothing to bridge.
+ * Preserve the absence of `expected` on both request upgrades. A 1.0
+ * request cannot say which position the caller observed. The response
+ * schema is unchanged.
  */
 export const hostUpdateActivateUpgradeV10ToV11 = defineUpgradePath<
   typeof hostUpdateActivateV10,
@@ -332,7 +323,6 @@ export const hostUpdateActivateUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-/** See {@link hostUpdateActivateUpgradeV10ToV11}; identical, and identically empty. */
 export const hostUpdateContinueUpgradeV10ToV11 = defineUpgradePath<
   typeof hostUpdateContinueV10,
   typeof hostUpdateContinueV11
@@ -369,13 +359,6 @@ export const hostGetInstallationInfoV11 = defineRpcContract({
   responseSchema: hostGetInstallationInfoResponseV11Schema,
 });
 
-/**
- * A `@1.0` peer never reported the attestation, so the upgrade fills `null` —
- * the same "did not report" convention `host.update.install`'s upgrade uses,
- * and for the same reason: an upgrade must not put an affirmative claim in an
- * old peer's mouth. `null` is already the value both record readers produce for
- * a legacy record with no attestation, so no consumer sees a novel shape.
- */
 export const hostGetInstallationInfoUpgradeV10ToV11 = defineUpgradePath<
   typeof hostGetInstallationInfoV10,
   typeof hostGetInstallationInfoV11

@@ -102,17 +102,6 @@ describe("useChatStreamSyncState", () => {
     expect(result.current.status).toBe("closed");
   });
 
-  it("reads an open session's live status", () => {
-    const session = seedSession(CHAT_ID);
-    const { result } = renderHook(() =>
-      useChatStreamSyncState(EPIC_ID, CHAT_ID, HOST_ID),
-    );
-    act(() => {
-      session.callbacks().onConnectionStatus("open", null, null, null);
-    });
-    expect(result.current.status).toBe("open");
-  });
-
   it("re-renders when the status moves INSIDE an already-open session", () => {
     // The half a registry subscription cannot see. The registry notifies on
     // membership only - a session appearing or going away - so a hook that

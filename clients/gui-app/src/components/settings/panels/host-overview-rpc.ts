@@ -351,17 +351,8 @@ export function useHostIdentitySet(
 /**
  * `host.update.check` — the host shells `host available --json`.
  *
- * A QUERY, and it did not start as one. This was a mutation for the same reason
- * `host.doctor` is: it spawns a process on someone else's machine and reaches
- * the release registry over the network, so it should happen when a person asks
- * rather than because a settings pane mounted.
- *
- * What overrode that is the surface it feeds. "Pick a different version" sat
- * empty under a heading that promised a list, next to a release-candidate
- * checkbox that also did nothing, inside a disclosure you had already opened in
- * order to see versions — and the only thing that would fill it was a button in
- * a different region of the page. A control that needs a second, unrelated
- * action before it can show anything reads as broken, not as deferred.
+ * Fetch eagerly so the version picker and release-candidate filter work
+ * without a separate click, despite the CLI and registry request.
  *
  * The cost is bounded rather than accepted wholesale. `staleTime` means
  * reopening the page inside the window reuses the answer instead of re-spawning
@@ -476,13 +467,10 @@ export function useHostServiceRegister(
     signalFor: null,
     options: {
       mutationKey: hostMaintenanceMutationKeys.serviceRegister(),
-      // The restart latch arms at DISPATCH, not at the transport-drop settle:
-      // `onMutate` is the one callback that cannot be lost, while every settle
-      // callback dies with the observer when the host-keyed panel unmounts
-      // mid-flight. Lost settles therefore fail SAFE - the latch over-locks
-      // until its bounded timer - instead of failing open with live controls
-      // over a restarting host. The settles below RELEASE it on every answer
-      // that refutes a restart.
+      // Arm in onMutate, before a response can be lost during restart, because
+      // settle callbacks die on unmount. An answer that rules out restart or a
+      // change in scope usability releases the latch. The timer covers an
+      // unanswered call with no visible transition.
       onMutate: () => {
         const hostId = client?.getActiveHostId() ?? null;
         if (hostId !== null) {
@@ -644,14 +632,8 @@ export function useHostUpdateInstall(
    * mount that asked is still on screen — see {@link settleUpdateDispatch}.
    */
   incarnation: string,
-  // The @1.3 response type, which is what this client's registry negotiates
-  // and therefore what callers actually receive. Annotating the @1.0 type here
-  // used to compile only by accident: `attemptId` is an EXTRA property, and an
-  // arm with extra properties stays assignable to the arm without them. The
-  // `dispatch-indeterminate` arm is a new discriminant rather than a new field,
-  // so it is not assignable to anything in @1.0 and the annotation stopped
-  // being quietly wrong and started being loudly wrong — which is the better
-  // failure, and the reason to name the version explicitly now.
+  // Use the client's latest response type, even for older wire versions.
+  // Extra fields like attemptId fit 1.0, but dispatch-indeterminate cannot.
 ): UseMutationResult<
   HostUpdateInstallResponseV13,
   HostRpcError,
@@ -678,47 +660,13 @@ export function useHostUpdateInstall(
       // `accepted` settles before `updateProgress` exists, and that gap must
       // stay locked even if the settle is lost to a host-keyed unmount.
       onMutate: () => armUpdateDispatchMutation(client, incarnation),
-      // HOOK-level, not in the caller's per-`mutate` callbacks.
-      //
-      // The swap is detached and outlives this response, so
-      // `host.status.updateProgress` is what reports it and the read has to be
-      // refreshed. An install is long enough for the user to switch Settings
-      // scope, which remounts the panel under its host key and destroys the
-      // observer - and TanStack does not run per-`mutate` callbacks after
-      // that. The invalidation would then be skipped entirely, and coming back
-      // to that host inside the 15s stale window showed the old version with
-      // no progress row.
-      //
-      // Uses the ARM-TIME host id, so the refresh lands on the host that is
-      // actually updating rather than whichever one the picker has reached.
+      // Hook callbacks survive a host switch that drops per-call callbacks.
+      // Refresh the original host's reads to pick up detached progress.
       onSuccess: (response, _variables, context) => {
-        // AN UNRESOLVED DISPATCH IS ITS OWN ANSWER, and it is classified apart
-        // from the refusals below rather than folded into them.
-        //
-        // Both release the latch, so this arm could be left to the
-        // `!== accepted && !== already-updating` test and would behave
-        // correctly today. It is written out anyway because that test's comment
-        // says "no swap was dispatched" — which is the one thing
-        // `dispatch-indeterminate` explicitly does not claim. A future reader
-        // reconciling the arm with that comment would reasonably conclude the
-        // arm was mis-filed and move it in with the armed outcomes, which is
-        // precisely the mistake the O3 ruling forbids: the latch is a 60s
-        // lockout, it belongs to `accepted` alone, and arming it over an
-        // outcome that is not an acceptance freezes the controls a person needs
-        // for a minute over a dispatch nobody can attribute.
-        //
-        // It also does something the refusal branch does not: it REFRESHES
-        // `host.status`. An update may well be running — we simply cannot tie
-        // it to this call — and observation through `updateOperation` is the
-        // negotiated route to that fact, so the read that would reveal it has
-        // to be re-armed rather than skipped.
-        //
-        // `already-updating` keeps the latch exactly as `accepted` does:
-        // SOMEONE'S swap is running — another window's, a direct CLI
-        // caller's — inside the same blind gap before the CLI writes
-        // `updateProgress`, which is the precise window the latch covers.
-        // Releasing there would re-enable restart and the service verbs
-        // against that active swap.
+        // Indeterminate dispatch releases the latch but refreshes reads
+        // because a swap may be running. Accepted and already-updating
+        // retain the latch to cover the gap before an `updating` frame.
+        // A previous failure can still be visible. Allow up to 60 seconds.
         settleUpdateDispatch(
           queryClient,
           context,
@@ -864,35 +812,15 @@ export interface BoundDispatchVariables {
   readonly expected: HostUpdateBoundDispatchExpectedIdentity | null;
 }
 
-/**
- * The request's optional `expected`, spread into a payload.
- *
- * A helper rather than two inline ternaries because both bound methods must
- * make the same choice, and the choice is the one thing about this field that
- * is easy to get wrong: an omitted key and a present-but-empty one are
- * different requests to the host.
- */
+/** Both methods omit a missing identity. An empty expected is invalid. */
 function expectedIdentityPayload(
   expected: HostUpdateBoundDispatchExpectedIdentity | null,
 ): { readonly expected?: HostUpdateBoundDispatchExpectedIdentity } {
   return expected === null ? {} : { expected };
 }
 
-/**
- * Named through the registry rather than imported from the protocol's schema
- * module: both bound methods have exactly one minor, so what this client
- * negotiates IS the 1.0 shape and there is no version to state explicitly (the
- * install's annotation exists precisely because it has three).
- *
- * ONE PER METHOD, even though the two are identical today. The protocol gives
- * `host.update.activate` and `host.update.continue` the same
- * `hostUpdateBoundDispatchResponseSchema` object, deliberately — they differ in
- * the authority the caller exercises, not in what comes back — so these two
- * aliases resolve to the same type and nothing narrows. What they buy is that a
- * continuation's result is no longer described by a type derived from the OTHER
- * method: the identity is what made that invisible, and it is not a promise the
- * protocol makes for all time.
- */
+// Derive each response from its own method. The authorities differ even
+// though both methods share a response schema.
 export type ActivateDispatchResponse = ResponseOfMethod<
   HostRpcRegistry,
   "host.update.activate"
@@ -902,32 +830,11 @@ export type ContinueDispatchResponse = ResponseOfMethod<
   "host.update.continue"
 >;
 
-/**
- * What EITHER bound dispatch answers — the shared settle path's type, as
- * distinct from the two per-method aliases the hooks use.
- *
- * It resolves through ONE of the methods, which is a compromise and not the
- * shape this wants: a union naming both is what it should say, and the linter
- * will not have one (see {@link BoundDispatchResponsesAgree} immediately
- * below). So the name carries the intent, the alias carries a representative,
- * and the assertion carries the guarantee. The one thing this must not be read
- * as is "the shared path handles activations": it receives both, and the
- * assertion is what makes that safe.
- */
+/** Both settle paths use this type while BoundDispatchResponsesAgree holds. */
 export type BoundDispatchResponse = ActivateDispatchResponse;
 
-/**
- * The claim `BoundDispatchResponse` rests on, CHECKED rather than assumed.
- *
- * It would read better as `ActivateDispatchResponse | ContinueDispatchResponse`
- * — that was the first attempt — but `typescript(no-duplicate-type-constituents)`
- * rejects the union as an error under `--deny-warnings` and its autofix
- * collapses it, correctly: the two constituents ARE the same type today. So the
- * agreement is asserted instead. If the protocol ever gives the two methods
- * different response schemas, this stops compiling and every shared site below
- * has to say which one it means — which is the whole point, and is exactly what
- * naming one method for both silently would not do.
- */
+// The linter rejects a union of duplicate types. Require mutual assignability
+// so a divergence forces a review of shared dispatch handling.
 type AssertTrue<T extends true> = T;
 export type BoundDispatchResponsesAgree = [
   AssertTrue<
@@ -1095,14 +1002,8 @@ function settleUpdateDispatchError(
     .releaseUpdateInstallAccepted(context.hostId);
 }
 
-/**
- * The two reads an accepted install changes: `host.status` for the coarse
- * marker the detached updater publishes, and `host.getInstallationInfo` for
- * the records it leaves behind when it PARKS instead - a stage kept because
- * the host was busy, or an install committed under a host that refused to
- * restart. The second used to wait for its own poll; a Settings click that
- * parks within a second then showed nothing for up to ten.
- */
+// Refresh live progress and any parked stage or install records together.
+// Otherwise a busy host or refused restart can go unnoticed until the poll.
 function invalidateUpdateReads(queryClient: QueryClient, hostId: string): void {
   for (const method of ["host.status", "host.getInstallationInfo"] as const) {
     void queryClient.invalidateQueries({

@@ -237,3 +237,15 @@ afterEach(() => {
   useAgentActivityStore.getState().resetHost(HOST);
   useInitialChatHandoffStore.getState().resetForTests();
 });
+
+/** Runs `then` as the next `method` request of a draft transaction is made. */
+export function atNextRequest(method: "get" | "delete", then: () => void) {
+  const spy = vi
+    .spyOn(IDBObjectStore.prototype, method)
+    .mockImplementationOnce(function (this: IDBObjectStore, key) {
+      spy.mockRestore();
+      then();
+      return this[method](key);
+    });
+  return spy;
+}

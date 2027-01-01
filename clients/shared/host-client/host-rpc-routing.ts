@@ -70,7 +70,10 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`), the
  *   files of their cloud drafts (`drafts.readFile`) and the settings that
  *   follow the account (`userSettings.*`), so all of them work with no
- *   computer of the team running. Always the pool in a build with one.
+ *   computer of the team running. And the titles of artifacts in any of a
+ *   person's tasks (`epic.getArtifactTitles`): the request alone names those
+ *   tasks, which a computer shared with a team must not learn. Always the pool
+ *   in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -820,6 +823,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.fetchArtifactAttachment": "addressed-peer",
   "epic.finishArtifactImage": "addressed-peer",
   "epic.getArtifactShare": "addressed-peer",
+  "epic.getArtifactTitles": "pool-only",
   "epic.getChatRunSettings": "target-host",
   "epic.getChatRunSettingsBatch": "target-host",
   "epic.getChatTitle": "account-wide",
@@ -1131,6 +1135,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "worktree.getAutoCleanupPolicy": "target-host",
   "worktree.getAutoCleanupRun": "target-host",
   "worktree.getBinding": "target-host",
+  "worktree.getRepoScripts": "target-host",
   "worktree.import": "target-host",
   "worktree.listAllForHost": "target-host",
   "worktree.listAutoCleanupRuns": "target-host",
