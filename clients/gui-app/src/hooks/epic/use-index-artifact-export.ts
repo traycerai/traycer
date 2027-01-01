@@ -205,7 +205,7 @@ async function exportWithAuthority(
     const { artifacts, planned, read, skipped } =
       await readArtifactExportWithRetry(
         abort.signal,
-        (signal, rememberProgress) =>
+        (signal, rememberProgress, notePlanProgress) =>
           readWhileArtifactExportReady(
             signal,
             authority.watchReadiness,
@@ -227,6 +227,7 @@ async function exportWithAuthority(
                 request: input.request,
                 authorityEpoch,
                 signal,
+                notePlanProgress,
                 ...(input.archive
                   ? {
                       rememberProgress: (progress) =>

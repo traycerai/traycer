@@ -507,6 +507,7 @@ export async function readIndexedArtifactExport(args: {
   readonly authorityEpoch: string;
   readonly beforeBody?: BeforeExportBody;
   readonly sawLocalEdit?: (artifactId: string) => boolean;
+  readonly notePlanProgress?: (rows: number) => void;
   readonly rememberProgress?: RememberExportProgress;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
@@ -517,6 +518,7 @@ export async function readIndexedArtifactExport(args: {
     signal,
     beforeBody,
     sawLocalEdit,
+    notePlanProgress,
     rememberProgress,
   } = args;
   signal.throwIfAborted();
@@ -575,6 +577,7 @@ export async function readIndexedArtifactExport(args: {
           parentId: frame.parentId,
         });
       }
+      notePlanProgress?.(seen.size);
       plan.credit();
     }
   } finally {

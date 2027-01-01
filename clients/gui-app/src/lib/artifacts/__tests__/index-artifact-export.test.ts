@@ -441,6 +441,108 @@ describe("readIndexedArtifactExport", () => {
   });
 });
 
+describe("export plan readiness", () => {
+  function readWithRetry() {
+    return readArtifactExportWithRetry(
+      abort.signal,
+      (signal, rememberProgress, notePlanProgress) =>
+        readIndexedArtifactExport({
+          client: client.stream,
+          request: TASK,
+          authorityEpoch: PLAN_EPOCH,
+          signal,
+          rememberProgress,
+          notePlanProgress,
+        }),
+    );
+  }
+
+  it("opens the first plan immediately and backs off before opening a fresh one", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([unavailablePlanFrame()]);
+    const reading = readWithRetry().then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.plans).toHaveLength(1);
+
+    const pauses = [200, 400, 800, 1_600, 2_000, 2_000];
+    for (const [attempt, pause] of pauses.entries()) {
+      await vi.advanceTimersByTimeAsync(pause - 1);
+      expect(client.plans).toHaveLength(attempt + 1);
+      if (attempt === pauses.length - 1) {
+        client.servePlan([entry("a-1", null), end(1, 0)]);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.plans).toHaveLength(attempt + 2);
+    }
+    expect(await reading).toMatchObject({
+      result: { planned: 1, read: 1, skipped: 0 },
+    });
+  });
+
+  it("stops retrying unavailable plans at the original idle deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([unavailablePlanFrame()]);
+    const timedOut = expect(readWithRetry()).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+
+    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS - 1);
+    expect(client.plans).toHaveLength(18);
+    await vi.advanceTimersByTimeAsync(1);
+    await timedOut;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(client.plans).toHaveLength(18);
+    expect(client.plans.every(({ closed }) => closed)).toBe(true);
+  });
+
+  it("times out one idle interval after the last plan row", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([]);
+    const timedOut = expect(readWithRetry()).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+    const timeout = UNARY_RESPONSE_TIMEOUT_MS;
+
+    await vi.advanceTimersByTimeAsync(timeout / 2);
+    const [plan] = client.plans;
+    plan.play([entry("a-1", null)]);
+    await vi.advanceTimersByTimeAsync(timeout - 1);
+    expect(plan.closed).toBe(false);
+    expect(client.bodies).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await timedOut;
+    expect(plan.closed).toBe(true);
+  });
+
+  it("does not renew the deadline when a fresh plan reaches the same count", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([]);
+    const timedOut = expect(readWithRetry()).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+    const timeout = UNARY_RESPONSE_TIMEOUT_MS;
+    const pause = 200;
+
+    await vi.advanceTimersByTimeAsync(timeout / 2);
+    client.plans[0].play([entry("a-1", null)]);
+    await vi.advanceTimersByTimeAsync(timeout / 2);
+    client.plans[0].setStatus("reconnecting");
+    await vi.advanceTimersByTimeAsync(pause);
+    expect(client.plans).toHaveLength(2);
+    const second = client.plans[1];
+    second.play([entry("a-1", null)]);
+    await vi.advanceTimersByTimeAsync(timeout / 2 - pause - 1);
+    expect(second.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await timedOut;
+    expect(second.closed).toBe(true);
+    expect(client.bodies).toHaveLength(0);
+  });
+});
+
 describe("archive idle timeout", () => {
   it.each([
     {
@@ -460,13 +562,14 @@ describe("archive idle timeout", () => {
 
     const reading = readArtifactExportWithRetry(
       abort.signal,
-      (signal, rememberProgress) =>
+      (signal, rememberProgress, notePlanProgress) =>
         readIndexedArtifactExport({
           client: client.stream,
           request: SELECTION,
           authorityEpoch: PLAN_EPOCH,
           signal,
           rememberProgress,
+          notePlanProgress,
         }),
     );
     await vi.advanceTimersByTimeAsync(0);

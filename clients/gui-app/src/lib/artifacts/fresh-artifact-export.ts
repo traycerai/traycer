@@ -7,6 +7,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { backoffFor } from "@traycer/protocol/host-transport/backoff";
 import type {
   HostRpcRegistry,
   HostStreamRpcRegistry,
@@ -136,15 +137,16 @@ export function captureArtifactExportPeer(
 }
 
 /**
- * Each attempt has its own plan and bodies. The idle limit renews when
- * an attempt reads more bodies than any previous attempt. If it expires,
- * keep only the current attempt's partial archive.
+ * Each attempt has its own plan and bodies. Renew the idle limit when
+ * either the plan rows or the completed bodies reach a new best across
+ * attempts. On expiry, keep only the current attempt's partial archive.
  */
 export async function readArtifactExportWithRetry(
   lifetime: AbortSignal,
   read: (
     signal: AbortSignal,
     rememberProgress: (progress: () => IndexedArtifactExport | null) => void,
+    notePlanProgress: (rows: number) => void,
   ) => Promise<IndexedArtifactExport>,
 ): Promise<IndexedArtifactExport> {
   lifetime.throwIfAborted();
@@ -154,6 +156,13 @@ export async function readArtifactExportWithRetry(
   const expire = () => budget.abort(timeout);
   let timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
   let mostRead = 0;
+  let mostPlanned = 0;
+  const renewIdleLimit = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
+  };
+  let retryAttempt = 0;
+  const { initialDelayMs, maxDelayMs, sleep } = DEFAULT_TRANSPORT_RETRY_POLICY;
   lifetime.addEventListener("abort", cancel, { once: true });
   try {
     for (;;) {
@@ -163,15 +172,27 @@ export async function readArtifactExportWithRetry(
         { progress: null };
       try {
         return await untilAborted(
-          read(budget.signal, (progress) => {
-            if (!attemptIsReading || budget.signal.aborted) return;
-            attempt.progress = progress;
-            const read = progress()?.read ?? 0;
-            if (read <= mostRead) return;
-            mostRead = read;
-            clearTimeout(timer);
-            timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
-          }),
+          read(
+            budget.signal,
+            (progress) => {
+              if (!attemptIsReading || budget.signal.aborted) return;
+              attempt.progress = progress;
+              const read = progress()?.read ?? 0;
+              if (read <= mostRead) return;
+              mostRead = read;
+              renewIdleLimit();
+            },
+            (rows) => {
+              if (
+                !attemptIsReading ||
+                budget.signal.aborted ||
+                rows <= mostPlanned
+              )
+                return;
+              mostPlanned = rows;
+              renewIdleLimit();
+            },
+          ),
           budget.signal,
         );
       } catch (error) {
@@ -183,8 +204,9 @@ export async function readArtifactExportWithRetry(
       } finally {
         attemptIsReading = false;
       }
-      const { initialDelayMs, sleep } = DEFAULT_TRANSPORT_RETRY_POLICY;
-      await untilAborted(sleep(initialDelayMs), budget.signal);
+      const delay = backoffFor(retryAttempt, initialDelayMs, maxDelayMs);
+      retryAttempt += 1;
+      await untilAborted(sleep(delay), budget.signal);
     }
   } catch (error) {
     lifetime.throwIfAborted();
