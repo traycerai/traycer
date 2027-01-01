@@ -554,7 +554,11 @@ it("skips the unsaved archive entry and writes an empty saved document and an un
   expect(notify).not.toHaveBeenCalled();
 });
 
-it.each(["before the plan request", "after the plan answer"] as const)(
+it.each([
+  "before the plan request",
+  "while the plan is open",
+  "after the plan answer",
+] as const)(
   "exports the first edit to an unsaved artifact when it starts %s",
   async (timing) => {
     const rig = await exportRig("paged", {
@@ -572,21 +576,22 @@ it.each(["before the plan request", "after the plan answer"] as const)(
     });
     await waitFor(() => expect(rig.stream.plans).toHaveLength(1));
     const plan = rig.stream.plans[0];
-    if (timing === "before the plan request") {
+    const entry = entryFrame({
+      id: ROOT,
+      title: "Plan",
+      parentId: null,
+      authorityEpoch: PLAN_EPOCH,
+      hasSavedText: false,
+    });
+    if (timing === "while the plan is open") act(() => edit.type(typed));
+    if (timing !== "after the plan answer") {
       expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(true);
       await edit.deliver();
       expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(false);
+      expect(rig.stream.bodies).toHaveLength(0);
     }
     act(() => {
-      plan.emit(
-        entryFrame({
-          id: ROOT,
-          title: "Plan",
-          parentId: null,
-          authorityEpoch: PLAN_EPOCH,
-          hasSavedText: false,
-        }),
-      );
+      plan.play([entry]);
       plan.emit(
         endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
       );
@@ -605,6 +610,90 @@ it.each(["before the plan request", "after the plan answer"] as const)(
     expect(notify).not.toHaveBeenCalled();
   },
 );
+
+it("warns about text saved by a second window after the entry and includes it in a fresh export", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const warn = vi.spyOn(toast, "warning");
+  dispose.push(() => warn.mockRestore());
+  const pair = createFakeBridgePair("sync");
+  const worker = createBodyObligationWorker(pair);
+  const { handle } = openBodyObligationStore(pair, TASK);
+  dispose.push(() => {
+    handle.dispose();
+    worker.destroy();
+  });
+  const edit = await prepareExportEdit({ handle, worker }, CHILD, "");
+  const typed = "The first text saved in the other window";
+  rig.stream.servePlan([]);
+  rig.stream.serveBodies(({ artifactId, emitDoc }) => {
+    emitDoc(artifactId === CHILD ? edit.hostMarkdown() : "The parent document");
+  });
+
+  act(() => {
+    edit.type(typed);
+    rig.start();
+  });
+  await waitFor(() => expect(rig.stream.plans).toHaveLength(1));
+  expect(handle.readBodyDelivery?.(CHILD).owed).toBe(true);
+  expect(rig.handle.readBodyDelivery?.(CHILD).owed).toBe(false);
+  const plan = rig.stream.plans[0];
+  act(() => {
+    plan.play([
+      entryFrame({
+        id: ROOT,
+        title: "Plan",
+        parentId: null,
+        authorityEpoch: PLAN_EPOCH,
+        hasSavedText: true,
+      }),
+      entryFrame({
+        id: CHILD,
+        title: "Detail",
+        parentId: ROOT,
+        authorityEpoch: PLAN_EPOCH,
+        hasSavedText: false,
+      }),
+    ]);
+  });
+
+  await edit.deliver();
+  expect(handle.readBodyDelivery?.(CHILD).owed).toBe(false);
+  expect(edit.hostMarkdown()).toContain(typed);
+  act(() => {
+    plan.emit(endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }));
+  });
+
+  const firstExport = await savedText(true);
+  expect(firstExport).toContain("The parent document");
+  expect(firstExport).not.toContain(typed);
+  expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([ROOT]);
+  await waitFor(() =>
+    expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts."),
+  );
+  await waitFor(() => expect(rig.isPending()).toBe(false));
+
+  saves.length = 0;
+  warn.mockClear();
+  serveArchivePlan(rig.stream, [
+    { id: ROOT, title: "Plan", hasSavedText: true },
+    { id: CHILD, title: "Detail", hasSavedText: true },
+  ]);
+  act(() => rig.start());
+
+  expect(await savedText(true)).toContain(typed);
+  expect(rig.stream.plans).toHaveLength(2);
+  expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([
+    ROOT,
+    ROOT,
+    CHILD,
+  ]);
+  await waitFor(() => expect(rig.isPending()).toBe(false));
+  expect(warn).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
+});
 
 it("uses the existing failure when the only artifact has no saved text", async () => {
   const rig = await exportRig("paged", {

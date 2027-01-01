@@ -67,8 +67,11 @@
  * onward, with an explicit `identityGuard: null` at `@1.7`. This can read a
  * replacement at the same id while keeping the plan's metadata and order.
  * Since @1.1 an entry may say `hasSavedText`. A saved version qualifies
- * even when it is empty. When false, the serving peer has never saved a
- * version and holds no text of its own, so the app skips the body read.
+ * even when it is empty. False is the serving peer's answer when it computes
+ * the entry, and must reflect every save it has accepted by then. The app
+ * may skip that body if the exporting window had no edit awaiting delivery
+ * between the plan request and body read. A save by another writer after the
+ * entry can appear on the next export.
  * When the field is absent, the app still reads the body.
  * A missing body is skipped.
  * Losing authority over the task aborts the export.
