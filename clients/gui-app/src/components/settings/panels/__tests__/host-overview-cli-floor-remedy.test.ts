@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CliInstallSource } from "@traycer/protocol/config/installation-records";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import {
   CLI_NPM_PACKAGE_NAME,
   PACKAGE_MANAGER_UPGRADE_COMMAND,
@@ -1099,7 +1100,10 @@ describe("a host that needs a newer app", () => {
       const result = remedy({
         isLocalMachine: true,
         source,
-        desktopUpdate: snapshot("available", { latestVersion: "2.0.0" }),
+        desktopUpdate: snapshot("available", {
+          latestVersion: "2.0.0",
+          latestCompatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
+        }),
       });
       expect(result.sentence).toBe(
         "Update Traycer Desktop to 2.0.0 to install this host update.",
@@ -1107,6 +1111,40 @@ describe("a host that needs a newer app", () => {
       expect(result.actions.map((action) => action.kind)).toEqual([
         "desktop-download",
       ]);
+    },
+  );
+
+  it("offers the restart when the downloaded update raises the epoch", () => {
+    const result = remedy({
+      isLocalMachine: true,
+      source: "desktop",
+      desktopUpdate: snapshot("ready", {
+        latestCompatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
+      }),
+    });
+    expect(result.actions.map((action) => action.kind)).toEqual([
+      "desktop-install",
+    ]);
+  });
+
+  // Such an update would end in the same refusal, so it is no remedy.
+  it.each([
+    ["available", null, ["desktop-check"]],
+    ["available", CURRENT_CLIENT_COMPATIBILITY_EPOCH, ["desktop-check"]],
+    ["downloading", null, []],
+    ["downloading", CURRENT_CLIENT_COMPATIBILITY_EPOCH, []],
+    ["ready", null, []],
+    ["ready", CURRENT_CLIENT_COMPATIBILITY_EPOCH, []],
+  ] as const)(
+    "does not offer an update that is %s with epoch %s",
+    (status, latestCompatibilityEpoch, actions) => {
+      const result = remedy({
+        isLocalMachine: true,
+        source: "desktop",
+        desktopUpdate: snapshot(status, { latestCompatibilityEpoch }),
+      });
+      expect(result.sentence).toContain("there is none for you yet");
+      expect(result.actions.map((action) => action.kind)).toEqual(actions);
     },
   );
 

@@ -36,6 +36,10 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import type {
+  DesktopAppUpdateSnapshot,
+  DesktopAppUpdatesBridge,
+} from "@/lib/windows/types";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
   hostInstallRecord as installRecord,
@@ -264,9 +268,16 @@ export async function waitForButton(name: string): Promise<HTMLElement> {
  * cleared without one.
  */
 export function panelElement(client: QueryClient): ReactElement {
+  return panelElementIn(client, makeRunnerHost());
+}
+
+function panelElementIn(
+  client: QueryClient,
+  runnerHost: IRunnerHost,
+): ReactElement {
   return (
     <QueryClientProvider client={client}>
-      <RunnerHostProvider runnerHost={makeRunnerHost()}>
+      <RunnerHostProvider runnerHost={runnerHost}>
         <HostSettingsPanel />
       </RunnerHostProvider>
     </QueryClientProvider>
@@ -284,6 +295,37 @@ export function renderPanel(): RenderResult & {
 } {
   const queryClient = newQueryClient();
   return { ...render(panelElement(queryClient)), queryClient };
+}
+
+/** The panel in a desktop app whose updater is in the given state. */
+export function renderPanelInDesktop(
+  snapshot: DesktopAppUpdateSnapshot,
+): RenderResult {
+  const answer = () => Promise.resolve(snapshot);
+  const appUpdates: DesktopAppUpdatesBridge = {
+    getSnapshot: answer,
+    checkForUpdates: answer,
+    downloadUpdate: answer,
+    installUpdate: answer,
+    setAllowPrerelease: () =>
+      Promise.resolve({ outcome: "unchanged", snapshot }),
+    resolveCompatRecovery: () =>
+      Promise.resolve({
+        route: "manual",
+        rcCandidateVersion: null,
+        stagedVersion: null,
+      }),
+    onChange: (handler) => {
+      queueMicrotask(() => handler(snapshot));
+      return { dispose: () => undefined };
+    },
+  };
+  return render(
+    panelElementIn(
+      newQueryClient(),
+      Object.assign(makeRunnerHost(), { appUpdates }),
+    ),
+  );
 }
 
 /** The provenance an explicit override produces — never `installed-rc`. */

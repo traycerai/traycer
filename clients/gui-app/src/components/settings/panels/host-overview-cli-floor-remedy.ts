@@ -1,4 +1,5 @@
 import type { CliInstallSource } from "@traycer/protocol/config/installation-records";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import {
   CLI_NPM_PACKAGE_NAME,
   isPackageManagerCliSource,
@@ -159,16 +160,39 @@ function describeAppFloorRemedy(input: CliFloorRemedyInput): CliFloorRemedy {
       actions: [],
     };
   }
-  if (desktopUpdate.status === "up-to-date") {
-    return {
-      sentence:
-        "This host update needs a newer version of Traycer Desktop, and there is none for you yet. Your current host keeps working.",
-      actions: [
-        { kind: "desktop-check", label: "Check again", checkOnMount: false },
-      ],
-    };
+  if (!lacksNewerAppGeneration(desktopUpdate)) {
+    return describeDesktopRemedy(desktopUpdate, input);
   }
-  return describeDesktopRemedy(desktopUpdate, input);
+  // The updater looks for no other build while it holds one it downloads or
+  // has downloaded, so a check would do nothing then.
+  const canCheck =
+    desktopUpdate.status === "up-to-date" ||
+    desktopUpdate.status === "available";
+  return {
+    sentence:
+      "This host update needs a newer version of Traycer Desktop, and there is none for you yet. Your current host keeps working.",
+    actions: canCheck
+      ? [{ kind: "desktop-check", label: "Check again", checkOnMount: false }]
+      : [],
+  };
+}
+
+// The refusal means that the host needs a higher epoch than this app's. An
+// update that doesn't raise it, or doesn't say, would end in the same refusal.
+function lacksNewerAppGeneration(snapshot: DesktopAppUpdateSnapshot): boolean {
+  switch (snapshot.status) {
+    case "up-to-date":
+      return true;
+    case "available":
+    case "downloading":
+    case "ready":
+      return (
+        snapshot.latestCompatibilityEpoch === null ||
+        snapshot.latestCompatibilityEpoch <= CURRENT_CLIENT_COMPATIBILITY_EPOCH
+      );
+    default:
+      return false;
+  }
 }
 
 function describePackageManagerRemedy(

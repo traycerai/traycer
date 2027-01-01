@@ -14,6 +14,7 @@ import {
   newQueryClient,
   panelElement,
   renderPanel,
+  renderPanelInDesktop,
   multiVersionManifest,
   installRecord,
   managedInstallation,
@@ -52,6 +53,7 @@ import {
   SERVES_EVERY_INSTALLED_MAJOR,
   splitConnectionManifest,
 } from "@traycer/protocol/framework/capability-manifest";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   UNARY_CAPABILITY_PERSISTENT_SESSION,
@@ -725,7 +727,7 @@ describe("Overview updates — CLI floor remedy", () => {
     screen.getByRole("button", { name: "Copy command" });
   });
 
-  it("sends a person whose app is too old for the host to the app's update", async () => {
+  it("sends a person to the app on the host's computer, not to this computer's app update", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: false,
@@ -748,8 +750,29 @@ describe("Overview updates — CLI floor remedy", () => {
     });
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
-    scopeOverrides.current = scopeFrom("host-a", fixture);
-    renderPanel();
+    scopeOverrides.current = {
+      ...scopeFrom("host-a", fixture),
+      host: hostScopeOptionFixture({
+        hostId: "host-a",
+        isLocalMachine: false,
+        connectable: true,
+      }),
+    };
+    renderPanelInDesktop({
+      sequence: 1,
+      status: "available",
+      currentVersion: "1.2.0",
+      allowPrerelease: false,
+      latestVersion: "1.3.0",
+      latestCompatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
+      downloadProgress: null,
+      installBlockedReason: null,
+      installGuidance: null,
+      installInFlight: false,
+      errorMessage: null,
+      lastCheckedAt: null,
+      lastCheckIntent: null,
+    });
     await selectHostOverviewTab("updates");
 
     await screen.findByText(
@@ -757,6 +780,9 @@ describe("Overview updates — CLI floor remedy", () => {
     );
     expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Download update" }),
+    ).toBeNull();
   });
 
   it("retains the remedy when the stored CLI is new, with the older-copy sentence", async () => {
