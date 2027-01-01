@@ -2035,7 +2035,6 @@ export interface ChatRecordSnapshotWrite {
     ChatRecordRefRow)[];
   readonly issuedAtSeq: number | null;
   readonly refsIssuedAtSeq: number | null;
-  readonly evictionObservedAt?: number | undefined;
   readonly publicIdStated: boolean;
   readonly askedForViewer: string;
   /** Rows held now that the answer leaves out and that stay. */
@@ -8351,8 +8350,8 @@ export function createOpenEpicStore(
                   : null;
               if (
                 changedAt !== null &&
-                snapshot.evictionObservedAt !== undefined &&
-                changedAt > snapshot.evictionObservedAt
+                refsIssuedAtSeq !== null &&
+                changedAt > refsIssuedAtSeq
               ) {
                 keepEviction(key);
               } else if (

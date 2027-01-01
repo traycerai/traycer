@@ -136,7 +136,22 @@ import {
 } from "@/hooks/chats/use-chat-publication-targets";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { publishRecordListDeltaStamp } from "@/lib/records/record-list-delta-stamps";
-import { noteRecordListPositionLost } from "@/lib/chats/record-stream-coverage";
+import {
+  noteRecordListPositionLost,
+  noteRecordStream,
+} from "@/lib/chats/record-stream-coverage";
+import {
+  attachChatLookupSender,
+  chatLookupVerdict,
+  ensureChatsHeld,
+  holdChatForOpen,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  lookupComputer,
+  rowsAnswer,
+  type LookupComputer,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 
 const EPIC_ID = "epic-revision-gating";
 const VIEWER_ID = "viewer-1";
@@ -179,13 +194,14 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 // callback is captured, so a frame can be delivered by hand.
 const recordStream: {
   client: IHostStreamClient<HostStreamRpcRegistry> | null;
+  decodeLoss: (() => void) | null;
   deliver:
     | ((
         delta: ChatRecordDelta,
         listRevision: RecordListRevision | null,
       ) => void)
     | null;
-} = vi.hoisted(() => ({ client: null, deliver: null }));
+} = vi.hoisted(() => ({ client: null, decodeLoss: null, deliver: null }));
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/host/stream-runtime-context")
@@ -202,9 +218,11 @@ vi.mock(
       constructor(options: {
         readonly callbacks: {
           readonly onDelta: NonNullable<typeof recordStream.deliver>;
+          readonly onDecodeLoss: () => void;
         };
       }) {
         recordStream.deliver = options.callbacks.onDelta;
+        recordStream.decodeLoss = options.callbacks.onDecodeLoss;
       }
       close(): void {}
     },
@@ -640,6 +658,8 @@ afterEach(() => {
   runtime.client = null;
   recordStream.client = null;
   recordStream.deliver = null;
+  recordStream.decodeLoss = null;
+  noteRecordStream(HOST_ID, false);
   getOpenEpicRegistry().disposeAll();
   resetHostConnectionRegistryForTest();
   resetNegotiatedManifests();
@@ -6115,4 +6135,339 @@ describe("a chat ingest-only projection retries an awaiting body room", () => {
       unmount();
     }
   });
+});
+
+/** The pool can resolve a named copy while the whole list still omits it. */
+const MODEL_OTHER_HOST = "model-other-host";
+const MODEL_ROW = "model-resident";
+const MODEL_LINK = "model-link";
+
+function seedRecordEvents(seed: number): () => number {
+  let value = seed >>> 0;
+  return () => {
+    value = (Math.imul(value, 1664525) + 1013904223) >>> 0;
+    return value >>> 16;
+  };
+}
+
+class ModelRecordHost {
+  readonly listed = new Map([
+    [MODEL_ROW, chatRow({ chatId: MODEL_ROW, title: "Resident" })],
+  ]);
+  private point = new Map<string, ChatRow>();
+  private revision = 0;
+  private listEpoch = "model:";
+  private readonly finishList: Array<() => void> = [];
+  holdList = false;
+
+  respond(
+    params: ChatListRequest,
+  ): ChatListResponse | Promise<ChatListResponse> {
+    // The stream has the last list's epoch. Only the poll recomputes its
+    // eviction suffix, so a drop and hydrate can leave that suffix unchanged.
+    const rows = [...this.listed.values()];
+    this.listEpoch =
+      "model:" +
+      rows
+        .filter(({ evicted }) => evicted)
+        .map(({ chatId }) => chatId)
+        .sort()
+        .join(",");
+    const listStamp = { ...this.position(), touchRevision: 0 };
+    const held = params.knownRevision;
+    const conditional =
+      held?.epoch === listStamp.epoch && held.revision === listStamp.revision;
+    const answer: ChatListResponse = conditional
+      ? {
+          kind: "unchanged",
+          listStamp,
+          touched: [],
+          publicationRedirectRevision: null,
+        }
+      : {
+          kind: "snapshot",
+          listStamp,
+          chats: rows,
+          publicationRedirectRevision: null,
+        };
+    if (!this.holdList) return answer;
+    return new Promise((resolve) =>
+      this.finishList.push(() => resolve(answer)),
+    );
+  }
+
+  releaseList(): void {
+    this.holdList = false;
+    for (const finish of this.finishList.splice(0)) finish();
+  }
+
+  position(): RecordListRevision {
+    return { epoch: this.listEpoch, revision: this.revision };
+  }
+
+  update(chatId: string, title: string): ChatRecordDelta {
+    this.revision += 1;
+    const initial = chatRow({ chatId, ownerEpoch: this.revision });
+    const row = {
+      ...(this.listed.get(chatId) ?? initial),
+      title,
+      revision: this.revision + 1,
+    };
+    this.listed.set(chatId, row);
+    const { docResident: _home, ...record } = row;
+    return { kind: "upsert", epicId: EPIC_ID, record };
+  }
+
+  retract(
+    chatId: string,
+    originHostId: string,
+    reason: "revoked" | "deleted",
+  ): ChatRecordDelta {
+    this.revision += 1;
+    const ownerEpoch = this.listed.get(chatId)?.ownerEpoch ?? 0;
+    this.listed.delete(chatId);
+    return {
+      kind: "remove",
+      epicId: EPIC_ID,
+      chatId,
+      originHostId,
+      ownerUserId: VIEWER_ID,
+      ownerEpoch,
+      reason,
+    };
+  }
+
+  evict(evicted: boolean): void {
+    const row = this.listed.get(MODEL_ROW);
+    if (row === undefined) throw new Error("model lost the resident chat");
+    this.listed.set(MODEL_ROW, { ...row, evicted });
+  }
+
+  moveLink(visible: boolean): void {
+    if (visible) {
+      this.point.set(
+        MODEL_LINK,
+        chatRow({
+          chatId: MODEL_LINK,
+          originHostId: MODEL_OTHER_HOST,
+        }),
+      );
+    } else {
+      this.point.delete(MODEL_LINK);
+    }
+  }
+
+  readNames(ids: readonly string[]): LookupReply {
+    const chats = ids.flatMap(
+      (id) => this.point.get(id) ?? this.listed.get(id) ?? [],
+    );
+    return rowsAnswer({
+      chats,
+      absent: ids.filter((id) => !this.point.has(id) && !this.listed.has(id)),
+    });
+  }
+
+  expectedRows(): readonly [string, string, boolean][] {
+    return [...this.listed.values()]
+      .map((row): [string, string, boolean] => [
+        row.chatId,
+        row.title,
+        row.evicted,
+      ])
+      .sort(([a], [b]) => a.localeCompare(b));
+  }
+}
+
+function oneTurnAtATime() {
+  return class {
+    readonly port1: { onmessage: (() => void) | null; close: () => void } = {
+      onmessage: null,
+      close: () => undefined,
+    };
+    readonly port2 = { postMessage: () => this.port1.onmessage?.() };
+  };
+}
+
+async function modelPoll(): Promise<void> {
+  const before = chatCalls(fixture.messenger).length;
+  repollChatRecords(fixture.queryClient);
+  await waitForRecordEvent(() => {
+    expect(chatCalls(fixture.messenger).length).toBeGreaterThan(before);
+    expect(fixture.queryClient.isFetching()).toBe(0);
+  });
+  await act(() => fixture.handle.flush());
+}
+
+function frameOf(model: ModelRecordHost, delta: ChatRecordDelta): void {
+  const deliver = recordStream.deliver;
+  if (deliver === null) throw new Error("model record stream is not mounted");
+  act(() => deliver(delta, model.position()));
+}
+
+/** Each seed mixes frames, silent loss, rejected frames, list reads and copies. */
+async function mixRecordEvents(
+  model: ModelRecordHost,
+  next: () => number,
+): Promise<void> {
+  const names = ["model-left", "model-right", "model-extra"];
+  let open = true;
+  let release = (): void => undefined;
+  for (let step = 0; step < 20; step += 1) {
+    const name = names[next() % names.length];
+    switch (next() % 9) {
+      case 0:
+        await modelPoll();
+        break;
+      case 1:
+        open = !open;
+        noteRecordStream(HOST_ID, open);
+        break;
+      case 2:
+        release();
+        release = holdChatForOpen(
+          fixture.handle,
+          "model-unlisted-link",
+          MODEL_OTHER_HOST,
+        );
+        break;
+      case 3:
+        release();
+        break;
+      case 4:
+        model.evict(next() % 2 === 0);
+        break;
+      default: {
+        const kind = next() % 4;
+        const delta =
+          kind < 2
+            ? model.retract(name, HOST_ID, kind === 0 ? "revoked" : "deleted")
+            : model.update(name, `Title ${step}`);
+        const delivery = next() % 4;
+        if (open && delivery === 0) {
+          act(() => recordStream.decodeLoss?.());
+        } else if (open && delivery > 1) {
+          frameOf(model, delta);
+        }
+      }
+    }
+  }
+  release();
+  model.evict(false);
+  if (!open) noteRecordStream(HOST_ID, true);
+  await modelPoll();
+}
+
+async function modelEviction(
+  model: ModelRecordHost,
+  next: () => number,
+): Promise<void> {
+  // Capture an unchanged reply, then let a contiguous rename frame state
+  // that the chat is evicted. A quiet hydrate restores the old list epoch.
+  model.holdList = true;
+  const sent = chatCalls(fixture.messenger).length;
+  repollChatRecords(fixture.queryClient);
+  await waitForRecordEvent(() => {
+    expect(chatCalls(fixture.messenger)).toHaveLength(sent + 1);
+  });
+  model.evict(true);
+  frameOf(model, model.update(MODEL_ROW, `Renamed ${next()}`));
+  model.evict(false);
+  model.releaseList();
+  await waitForRecordEvent(() =>
+    expect(fixture.queryClient.isFetching()).toBe(0),
+  );
+}
+
+async function modelOverlappingOpen(
+  model: ModelRecordHost,
+  computer: LookupComputer,
+): Promise<void> {
+  const { handle } = fixture;
+  frameOf(model, model.retract(MODEL_LINK, HOST_ID, "revoked"));
+  const releaseFeed = ensureChatsHeld(handle, [MODEL_LINK], HOST_ID);
+  onTestFinished(releaseFeed);
+  model.moveLink(true);
+  const pending = Promise.withResolvers<LookupReply>();
+  const captured = Promise.withResolvers<void>();
+  computer.answer = (ids) => {
+    const reply = model.readNames(ids);
+    captured.resolve();
+    return pending.promise.then(() => reply);
+  };
+  const release = holdChatForOpen(handle, MODEL_LINK, MODEL_OTHER_HOST);
+  await captured.promise;
+  noteRecordStream(HOST_ID, false);
+  computer.answer = (ids) => model.readNames(ids);
+  pending.resolve(rowsAnswer({}));
+  await waitForRecordEvent(() =>
+    expect(handle.store.getState().chats.byId[MODEL_LINK]?.hostId).toBe(
+      MODEL_OTHER_HOST,
+    ),
+  );
+  release();
+  model.moveLink(false);
+}
+
+const modelSeedCount = 12;
+
+describe("the chat record model converges after two regular polls", () => {
+  it.each(Array.from({ length: modelSeedCount }, (_, index) => index + 1))(
+    "matches the host after seed %i",
+    async (seed) => {
+      vi.stubGlobal("MessageChannel", oneTurnAtATime());
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const { handle } = fixture;
+      const model = new ModelRecordHost();
+      fixture.chatHandler.impl = (params) => model.respond(params);
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listChatRecords": { major: 1, minor: 17 },
+      });
+      handle.store.setState({ hostTransportStatus: "open" });
+      const stream = new FakeStreamClient(true);
+      recordStreamClientViewer(stream, VIEWER_ID);
+      recordStream.client = stream;
+      getOpenEpicRegistry().acquire(EPIC_ID, () => handle);
+      handleHostIds.set(handle, HOST_ID);
+      render(createElement(ChatRecordsStreamMount), {
+        wrapper: fixture.Wrapper,
+      });
+      noteRecordStream(HOST_ID, true);
+      renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
+      const computer = lookupComputer(VIEWER_ID);
+      computer.answer = (ids) => model.readNames(ids);
+      onTestFinished(
+        attachChatLookupSender(handle, {
+          client: computer.client,
+          viewerUserId: VIEWER_ID,
+        }),
+      );
+
+      await waitForRecordEvent(() =>
+        expect(handle.store.getState().chatRecordListAuthoritative).toBe(true),
+      );
+      const next = seedRecordEvents(seed);
+      await mixRecordEvents(model, next);
+      if (seed % 2 === 0) await modelEviction(model, next);
+      else await modelOverlappingOpen(model, computer);
+      await modelPoll();
+      await modelPoll();
+
+      await waitForRecordEvent(() => {
+        const { chats, evictedChatIds } = handle.store.getState();
+        expect(
+          chats.allIds
+            .toSorted()
+            .map((id) => [id, chats.byId[id].title, evictedChatIds.has(id)]),
+        ).toEqual(model.expectedRows());
+        if (seed % 2 !== 0) {
+          expect(chatLookupVerdict(handle, MODEL_LINK, MODEL_OTHER_HOST)).toBe(
+            "absent",
+          );
+        }
+      });
+      noteRecordStream(HOST_ID, true);
+    },
+  );
 });

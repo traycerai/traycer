@@ -668,15 +668,17 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
     emitStatus("open", null);
     const stream = streamState.opened.at(-1);
     if (stream === undefined) throw new Error("no stream opened");
-    const position = recordListPositionGeneration("host-A");
-    const other = recordListPositionGeneration("host-B");
+    const position = recordListPositionGeneration("host-A", null);
+    const other = recordListPositionGeneration("host-B", null);
     const coverage = recordStreamEpoch("host-A");
     const invalidation = vi.spyOn(queryClient, "invalidateQueries");
 
     stream.decodeLoss();
 
-    expect(recordListPositionGeneration("host-A")).toBeGreaterThan(position);
-    expect(recordListPositionGeneration("host-B")).toBe(other);
+    expect(recordListPositionGeneration("host-A", null)).toBeGreaterThan(
+      position,
+    );
+    expect(recordListPositionGeneration("host-B", null)).toBe(other);
     expect(recordStreamEpoch("host-A")).toBe(coverage);
     expect(invalidation).not.toHaveBeenCalled();
   });

@@ -27,10 +27,7 @@ import {
   rowsBesideList,
   type RowsBesideList,
 } from "@/lib/chats/ensure-chats-held";
-import {
-  recordListPositionGeneration,
-  nextRecordObservation,
-} from "@/lib/chats/record-stream-coverage";
+import { recordListPositionGeneration } from "@/lib/chats/record-stream-coverage";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useProjectedRecordCounter,
@@ -114,7 +111,6 @@ function listRecovery(store: StoreApi<OpenEpicState>): Readonly<ListRecovery> {
 }
 
 interface ListDispatch {
-  readonly observedAt: number;
   readonly positionGeneration: number;
   readonly seq: number;
   readonly snapshotIncompleteSeq: number;
@@ -347,7 +343,6 @@ function applyChatRecordAnswer(
       // the host no longer states does not outlive the snapshot that
       // dropped it, and a delta written since dispatch is not undone.
       refsIssuedAtSeq: answer.refsIssuedAtSeq,
-      evictionObservedAt: answer.listRequest?.observedAt,
       publicIdStated: answer.publicIdStated,
       askedForViewer: answer.askedForViewer,
       kept,
@@ -570,7 +565,7 @@ export function useEpicSyncChatRecords(
   // under, else none.
   const stampToSend = (): RecordListStamp | null =>
     stamp.snapshotFacts() ===
-    stampFacts(readSnapshotFacts(), recordListPositionGeneration(hostId))
+    stampFacts(readSnapshotFacts(), recordListPositionGeneration(hostId, store))
       ? stamp.read()
       : null;
   const query = useHostQueryWithResponseMap<
@@ -614,8 +609,7 @@ export function useEpicSyncChatRecords(
       const version = readListVersion();
       const sentStamp = stampToSend() !== null;
       const dispatch: ListDispatch = {
-        observedAt: nextRecordObservation(),
-        positionGeneration: recordListPositionGeneration(hostId),
+        positionGeneration: recordListPositionGeneration(hostId, store),
         seq: state.peekChatIngestSeq(),
         // Read here, in the same statement as the fence, because the two are
         // compared against each other's consequences - see

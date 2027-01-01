@@ -22,14 +22,23 @@ export function nextRecordObservation(): number {
 }
 
 const lostPositionByHost = new Map<string, number>();
+const lostPositionByTask = new WeakMap<object, number>();
 
-/** An unreadable frame withdraws the position used by the next regular poll. */
-export function noteRecordListPositionLost(hostId: string): void {
-  lostPositionByHost.set(hostId, nextRecordObservation());
+/** Withdraw the position until a regular poll asks after the loss. */
+export function noteRecordListPositionLost(peer: string | object): void {
+  const observedAt = nextRecordObservation();
+  if (typeof peer === "string") lostPositionByHost.set(peer, observedAt);
+  else lostPositionByTask.set(peer, observedAt);
 }
 
-export function recordListPositionGeneration(hostId: string | null): number {
-  return hostId === null ? 0 : (lostPositionByHost.get(hostId) ?? 0);
+export function recordListPositionGeneration(
+  hostId: string | null,
+  task: object | null,
+): number {
+  return Math.max(
+    hostId === null ? 0 : (lostPositionByHost.get(hostId) ?? 0),
+    task === null ? 0 : (lostPositionByTask.get(task) ?? 0),
+  );
 }
 
 export function noteRecordStream(hostId: string, isOpen: boolean): void {

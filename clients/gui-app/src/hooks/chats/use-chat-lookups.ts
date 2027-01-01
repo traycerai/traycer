@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
@@ -17,7 +11,7 @@ import {
   chatLookupVerdictSince,
   chatSettlementSeq,
   ensureChatsHeld,
-  lookUpChatAgain,
+  holdChatForOpen,
   resumeChatLookups,
   subscribeChatLookups,
   type ChatGoneFact,
@@ -138,14 +132,8 @@ export function useRequestedChat(
 
   const waiting = optional && chatId !== null && pending && !wait.over;
   const { visit } = wait;
-  const askedVisit = useRef<symbol | null>(null);
   useEffect(() => {
-    if (chatId === null) return;
-    if (askedVisit.current !== visit) {
-      askedVisit.current = visit;
-      lookUpChatAgain(session, chatId);
-    }
-    return ensureChatsHeld(session, [chatId], hostId);
+    if (chatId !== null) return holdChatForOpen(session, chatId, hostId);
   }, [session, visit, chatId, hostId]);
 
   useEffect(() => {

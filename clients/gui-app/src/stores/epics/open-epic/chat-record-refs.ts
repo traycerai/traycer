@@ -1,7 +1,6 @@
 import type { ChatRecordWatermark } from "@traycer/protocol/host/epic/chat-records";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { knownHarnessId } from "@/lib/chat/sender-display";
-import { nextRecordObservation } from "@/lib/chats/record-stream-coverage";
 import type { ChatRowIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   chatRecordBatch,
@@ -300,9 +299,7 @@ export function applyChatRecordRefUpsert(
   }
   const seq = held.seq + 1;
   const evictionSeq =
-    row.evicted === undefined
-      ? evictionSeqOf(existing, row.ownerEpoch)
-      : nextRecordObservation();
+    row.evicted === undefined ? evictionSeqOf(existing, row.ownerEpoch) : seq;
   // A removal's fence stays until a snapshot asked after it consumes it: the
   // recreated row survives that older snapshot by its own stamp.
   return {

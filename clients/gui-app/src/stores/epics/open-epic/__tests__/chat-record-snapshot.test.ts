@@ -4,7 +4,6 @@ import {
   chatRecordSummaryStreamV116Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { nextRecordObservation } from "@/lib/chats/record-stream-coverage";
 import type { ChatRecordSnapshotWrite } from "../store";
 import {
   listedChatRecord,
@@ -153,7 +152,6 @@ describe("applyChatRecordSnapshot", () => {
     const record = row("worker", {});
     state.applyChatRecordSnapshot(snapshotOf([record], {}));
     const refsIssuedAtSeq = opened.store.getState().chatRecordRefs.seq;
-    const evictionObservedAt = nextRecordObservation();
     const delta = {
       kind: "upsert",
       epicId: "epic-snapshot",
@@ -172,7 +170,6 @@ describe("applyChatRecordSnapshot", () => {
     state.applyChatRecordSnapshot(
       snapshotOf([record], {
         refsIssuedAtSeq,
-        evictionObservedAt,
         answerSequence: 2,
       }),
     );
@@ -181,7 +178,6 @@ describe("applyChatRecordSnapshot", () => {
     state.applyChatRecordSnapshot(
       snapshotOf([record], {
         refsIssuedAtSeq: opened.store.getState().chatRecordRefs.seq,
-        evictionObservedAt: nextRecordObservation(),
         answerSequence: 3,
       }),
     );
@@ -196,7 +192,6 @@ describe("applyChatRecordSnapshot", () => {
       const record = row("worker", { evicted: !evicted });
       state.applyChatRecordSnapshot(snapshotOf([record], {}));
       const refsIssuedAtSeq = opened.store.getState().chatRecordRefs.seq;
-      const evictionObservedAt = nextRecordObservation();
       const delta = {
         kind: "upsert",
         epicId: "epic-snapshot",
@@ -212,7 +207,6 @@ describe("applyChatRecordSnapshot", () => {
       state.applyChatRecordSnapshot(
         snapshotOf([{ ...record, evicted }], {
           refsIssuedAtSeq,
-          evictionObservedAt,
           answerSequence: 2,
         }),
       );

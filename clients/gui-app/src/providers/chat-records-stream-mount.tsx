@@ -58,6 +58,9 @@ function applyRecordDeltas(
   }
   const state = handle.store.getState();
   state.applyChatRecordDeltas(deltas);
+  if (handle.store.getState().evictedChatIds !== state.evictedChatIds) {
+    noteRecordListPositionLost(handle.store);
+  }
   state.applyChatRecordRefDeltas(deltas, viewer);
 }
 

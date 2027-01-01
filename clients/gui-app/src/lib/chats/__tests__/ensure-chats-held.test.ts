@@ -9,7 +9,7 @@ import {
   chatLookupRevision,
   chatLookupVerdict,
   ensureChatsHeld,
-  lookUpChatAgain,
+  holdChatForOpen,
   noteChatListAnswered,
   noteChatLookupDelta,
   readWantedChatsAfterPositionLoss,
@@ -19,10 +19,7 @@ import {
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
-import {
-  nextRecordObservation,
-  noteRecordStream,
-} from "@/lib/chats/record-stream-coverage";
+import { noteRecordStream } from "@/lib/chats/record-stream-coverage";
 import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -690,7 +687,7 @@ describe("asking again about an undecided chat", () => {
   it("is done when the person asks", async () => {
     const revision = chatLookupRevision(session);
 
-    lookUpChatAgain(session, "chat-1");
+    holdChatForOpen(session, "chat-1", LOOKUP_HOST_ID);
 
     expect(chatLookupRevision(session)).not.toBe(revision);
     await flush();
@@ -1186,7 +1183,7 @@ describe("what says a chat is gone", () => {
     unsubscribe();
     listener.mockClear();
     negotiateChatList(17);
-    lookUpChatAgain(session, "chat-1");
+    holdChatForOpen(session, "chat-1", LOOKUP_HOST_ID);
     session.store.setState({ hostTransportStatus: "reconnecting" });
     expect(listener).not.toHaveBeenCalled();
   });
@@ -1441,7 +1438,6 @@ describe("reading a held row again", () => {
     expect(computer.asked()).toHaveLength(2);
 
     const state = session.store.getState();
-    const evictionObservedAt = nextRecordObservation();
     const old = lookupRow("w", {});
     await end(rowsAnswer({ chats: [old] }));
     expect(computer.asked()).toHaveLength(2);
@@ -1455,7 +1451,6 @@ describe("reading a held row again", () => {
       rows: [dropped],
       issuedAtSeq: state.peekChatIngestSeq(),
       refsIssuedAtSeq: state.chatRecordRefs.seq,
-      evictionObservedAt,
       publicIdStated: true,
       askedForViewer: LOOKUP_VIEWER,
       kept: [],
@@ -1829,7 +1824,6 @@ describe("a first read out when a change is missed", () => {
       if (retry === "same-stamp poll") {
         noteChatListAnswered(session, STAMP, null);
       } else {
-        lookUpChatAgain(session, "w");
         opened = whenChatAnswered(session, "w");
       }
       await flush();
@@ -1861,7 +1855,6 @@ describe("a first read out when a change is missed", () => {
     releaseGraph();
     noteChatLookupDelta(session, "clicked");
 
-    lookUpChatAgain(session, "clicked");
     const opened = whenChatAnswered(session, "clicked");
     await end(allAbsent(["clicked"]));
     expect(computer.asked()).toEqual([["clicked"], ["clicked"]]);
@@ -1875,12 +1868,13 @@ describe("a first read out when a change is missed", () => {
     answerList();
     const end = holdReads();
     await ask("already-out");
-    lookUpChatAgain(session, "clicked");
-    await ask("clicked");
+    const release = holdChatForOpen(session, "clicked", LOOKUP_HOST_ID);
+    await flush();
     await ask(...Array.from({ length: 500 }, (_, i) => `graph-${i}`));
 
     await end(allAbsent(["already-out"]));
     expect(computer.asked()[1][0]).toBe("clicked");
+    release();
   });
 
   it("re-arms a wanted absent chat when the lost position is repaired by a poll", async () => {
@@ -1895,6 +1889,26 @@ describe("a first read out when a change is missed", () => {
     await flush();
     expect(computer.asked()).toEqual([["w"], ["w"]]);
     expect(chat("w")).toBeDefined();
+  });
+
+  it("keeps loss retries behind an untouched third batch", async () => {
+    answerList();
+    streamOpens();
+    noteChatListAnswered(session, STAMP, []);
+    const ids = Array.from({ length: 125 }, (_, index) => `graph-${index}`);
+    const end = holdReads();
+    await ask(...ids);
+    await end(allAbsent(ids.slice(0, 50)));
+    expect(computer.asked()[1]).toEqual(ids.slice(50, 100));
+
+    noteChatListAnswered(session, STAMP, []);
+    readWantedChatsAfterPositionLoss(session);
+    await end(allAbsent(ids.slice(50, 100)));
+
+    expect(computer.asked()[2]).toEqual([
+      ...ids.slice(100),
+      ...ids.slice(0, 25),
+    ]);
   });
 
   it("places an open action ahead of queued graph IDs in the next batch", async () => {
