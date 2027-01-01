@@ -296,6 +296,9 @@ describe("rows that leave a Focused index", () => {
     expect(placeholders()).toEqual([]);
     expect(list.request(window)).toBeNull();
 
+    list.expectUnmoved();
+    const before = shell?.getBoundingClientRect().top;
+
     const start = chatEventSchema.parse({
       ...completed("run", DAY),
       type: "turn.started",
@@ -314,12 +317,21 @@ describe("rows that leave a Focused index", () => {
     act(() =>
       list.mounted.update({
         messages: marked,
-        transcriptWindow: focusedWindow(marked, loaded, markedIndex),
+        transcriptWindow: {
+          ...focusedWindow(marked, loaded, markedIndex),
+          liveMessages: records,
+          liveEvents: [start],
+        },
       }),
     );
     await settle();
     expect(screen.getAllByText(/The connector "traycer"/)).toHaveLength(1);
     expect(placeholders()).toEqual([]);
+    const cardBox = shellOf(rowId)?.getBoundingClientRect();
+    if (!cardBox || before === undefined)
+      throw new Error("missing first slice or answer");
+    const after = before + cardBox.height;
+    expect(shell?.getBoundingClientRect().top).toBe(after);
     act(() =>
       list.mounted.update({
         transcriptWindow: focusedWindow(marked, marked, markedIndex),
@@ -329,7 +341,7 @@ describe("rows that leave a Focused index", () => {
     expect(screen.getAllByText(/The connector "traycer"/)).toHaveLength(1);
     expect(placeholders()).toEqual([]);
     expect(shellOf(last.id)).toBe(shell);
-    list.expectUnmoved();
+    expect(shell?.getBoundingClientRect().top).toBe(after);
   });
 
   it("draws no placeholder for an unloaded row it does not draw", async () => {
