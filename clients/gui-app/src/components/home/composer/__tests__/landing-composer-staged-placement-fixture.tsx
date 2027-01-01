@@ -195,6 +195,9 @@ function repeatedEpicCreate(requester: QueuedEpicRequester): boolean {
 vi.setConfig({ testTimeout: 60_000 });
 
 type AdmissionChange =
+  | "thirdHost"
+  | "remount"
+  | "previousFailure"
   | "secondChange"
   | "differentText"
   | "differentHost"
@@ -270,6 +273,8 @@ const PICKS = new Set<AdmissionChange>([
 const OWN_REFUSAL = { message: "This computer can't take a new task." };
 
 const HELD_OR_REFUSED = new Set<AdmissionChange>([
+  "previousFailure",
+  "remount",
   "guardedWithdrawal",
   "retainedKey",
   "cancelThenSendHeld",
@@ -282,6 +287,8 @@ const PRESSED_AGAIN = new Set<AdmissionChange | null>([
   "cancelThenSend",
   "cancelThenSendEdited",
   "cancelThenSendHeld",
+  "previousFailure",
+  "remount",
   "retainedKey",
   "guardedWithdrawal",
   "refreshedCredit",
@@ -309,10 +316,26 @@ const CHECKED_TWICE = new Set<AdmissionChange | null>([
   "cancelThenSend",
   "cancelThenSendEdited",
   "cancelThenSendHeld",
+  "previousFailure",
+  "remount",
   "retainedKey",
   "guardedWithdrawal",
   "refreshedCredit",
 ]);
+
+const RETAINED_KEY = new Set<AdmissionChange | null>([
+  "retainedKey",
+  "previousFailure",
+  "remount",
+]);
+
+function pressCounts(
+  outcome: keyof typeof CREATE_ANSWERS,
+  during: AdmissionChange | null,
+) {
+  if (during === "thirdHost") return { presses: 3, launches: 0 };
+  return PRESSES[PRESSED_AGAIN.has(during) ? "afterSupersededPress" : outcome];
+}
 
 const runStagedSend = async (
   scenario: Placement,
@@ -1013,8 +1036,7 @@ const runStagedSend = async (
       null;
     let submitCalls = 0;
     let checkingAnotherPress = false;
-    const { presses, launches } =
-      PRESSES[PRESSED_AGAIN.has(during) ? "afterSupersededPress" : outcome];
+    const { presses, launches } = pressCounts(outcome, during);
     let submittedPromise: Promise<unknown> | null = null;
     type SubmitTerminal =
       | { readonly kind: "resolved"; readonly value: unknown }
@@ -1072,6 +1094,7 @@ const runStagedSend = async (
       "provider",
       "caret",
     ]).has(during);
+    const keepsKey = RETAINED_KEY.has(during);
     let ownerReadsForCreate = 0;
     let admissions = 0;
     /** The stage a refused press leaves: one let go of is staged again. */
@@ -1122,6 +1145,11 @@ const runStagedSend = async (
         admitIntroDraft: (sendingDraftId, sandbox) => {
           admissions += 1;
           const admitted = actions.admitIntroDraft(sendingDraftId, sandbox);
+          if (
+            (during === "thirdHost" || during === "remount") &&
+            admissions === 3
+          )
+            return OWN_REFUSAL;
           const holdsFirst = during === "heldAccount" && admissions === 1;
           const holdsSecond =
             admissions === 2 &&
@@ -1270,7 +1298,7 @@ const runStagedSend = async (
         ownerId: draftId,
         draftStart: true,
         clientRequestId,
-        ...(during === "retainedKey"
+        ...(keepsKey
           ? { keptCreateRequestId: clientRequestId }
           : { createdSandboxId: "sandbox-1", createdHostId: "guest-1" }),
         step: "booting",
@@ -1345,6 +1373,30 @@ const runStagedSend = async (
     mark("composer-ready");
     const composerReady = () => (during ? earlyStartReady() : idleReady());
     await wait(composerReady());
+    const leaveEarlierFailure = async () => {
+      if (during !== "previousFailure") return;
+      const { sendingAttempt, sendingBeginInput } = await load(
+        import("@/stores/home/__tests__/sending-draft-fixture"),
+      );
+      const task = draftRuntimeRegistry.getOrHydrate(draftId)?.pendingTask;
+      if (!task) throw new Error("missing pending task");
+      const attempt = sendingAttempt(draftId, TYPED);
+      act(() => {
+        expect(
+          task.begin({
+            ...sendingBeginInput(TYPED),
+            hostId,
+            userId: "user-a",
+            saveHandoff: () => true,
+          }),
+        ).toBe(true);
+        task.attach(attempt, hostId);
+        task.filesStopped(attempt, "Missing file");
+        task.finish(attempt);
+      });
+      expect(screen.getByRole("button", { name: /Retry/ })).toBeTruthy();
+    };
+    await leaveEarlierFailure();
     const requireReadyStage = (): void => {
       const ready = readStagedSandbox(SURFACE);
       if (ready === null || ready.sendTaken)
@@ -1679,6 +1731,9 @@ const runStagedSend = async (
           );
           testSpies.push(stop);
         },
+        previousFailure: () => apply.retainedKey(),
+        remount: () => apply.retainedKey(),
+        thirdHost: () => apply.cancelThenSend(),
         retainedKey: () => {
           const key = readStagedSandbox(SURFACE)?.clientRequestId;
           expect(key).toBeTruthy();
@@ -1928,6 +1983,19 @@ const runStagedSend = async (
       releaseOwner.resolve();
       expect(await pressResults[0]).toBe(false);
     };
+    const holdSecondBalance = async () => {
+      const read = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      releaseBeforeDrain.push(answer.resolve);
+      host.authUserRefetch.mockImplementationOnce(async () => {
+        read.resolve();
+        await answer.promise;
+        return { data: null, isError: true };
+      });
+      clickSend();
+      await read.promise;
+      return answer;
+    };
     const finishAdmission = async () => {
       if (during === "newer") {
         clickSend();
@@ -1970,16 +2038,7 @@ const runStagedSend = async (
         return;
       }
       if (during === "cancelThenSendEdited") {
-        const read = Promise.withResolvers<void>();
-        const answer = Promise.withResolvers<void>();
-        releaseBeforeDrain.push(answer.resolve);
-        host.authUserRefetch.mockImplementationOnce(async () => {
-          read.resolve();
-          await answer.promise;
-          return { data: null, isError: true };
-        });
-        clickSend();
-        await read.promise;
+        const answer = await holdSecondBalance();
         act(() => harness.editComposerContent(edited));
         releaseOwner.resolve();
         expect(await pressResults[0]).toBe(false);
@@ -1998,6 +2057,24 @@ const runStagedSend = async (
         else changeDuringAdmission("editor");
         releaseAdmission.resolve();
       }
+    };
+    const thirdHost = async () => {
+      const answer = await holdSecondBalance();
+      changeDuringAdmission("otherHostThenSend");
+      await wait(earlyStartReady());
+      await act(async () => {
+        clickSend();
+        expect(await pressResults[2]).toBe(false);
+      });
+      expect(screen.getByTestId("composer-host-notice").textContent).toContain(
+        OWN_REFUSAL.message,
+      );
+      await act(async () => {
+        releaseOwner.resolve();
+        expect(await pressResults[0]).toBe(false);
+        answer.resolve();
+        expect(await pressResults[1]).toBe(false);
+      });
     };
     const pressAgain = async (): Promise<void> => {
       if (outcome === "afterSupersededPress") await pressThenSupersede();
@@ -2034,6 +2111,7 @@ const runStagedSend = async (
           // A new destination offers Send again before it can be pressed.
           if (during === "otherHostThenSend" || during === "otherHostWorktree")
             await wait(earlyStartReady());
+          if (during === "thirdHost") return thirdHost();
           if (credit) {
             credit.short();
             clickSend();
@@ -2065,11 +2143,29 @@ const runStagedSend = async (
         throw new Error(`staged gesture ${terminal.kind}`, {
           cause: terminal.error,
         });
+      if (during === "remount") {
+        mark("remount-ready");
+        view?.unmount();
+        requestQuery?.clear();
+        view = mountComposerWithDraftSurface(draftId, null, binding);
+        requestQuery = host.composerQueryClient;
+        act(() => host.installEditor?.());
+        // Select the same signed-in computer after the stage left the draft.
+        changeDuringAdmission("otherHostThenSend");
+        await wait(earlyStartReady());
+        expect
+          .soft(screen.queryByTestId("composer-host-notice")?.textContent)
+          .toContain("Checking");
+        checkingAnotherPress = true;
+        clickSend();
+        expect.soft(admissions).toBe(2);
+        expect(await pressResults[2]).toBe(false);
+      }
       const recovering = (): boolean => {
         if (
           during !== "recover" &&
           during !== "cancelThenSendHeld" &&
-          during !== "retainedKey" &&
+          !keepsKey &&
           during !== "guardedWithdrawal"
         )
           return false;
@@ -2080,6 +2176,8 @@ const runStagedSend = async (
           pendingStore.usePendingSandboxSendStore.getState().sends,
         );
         expect(live).toMatchObject([{ epicConfirmed: false }]);
+        if (during === "previousFailure")
+          expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
         expect(
           screen.queryByTestId("composer-host-notice")?.textContent,
         ).toContain("Checking");
@@ -2218,6 +2316,14 @@ const runStagedSend = async (
         expect(
           draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().content,
         ).toEqual(TYPED);
+        return false;
+      }
+      if (during === "thirdHost") {
+        expect(admissions).toBe(3);
+        expect(actionCalls).toBe(0);
+        expect(
+          screen.getByTestId("composer-host-notice").textContent,
+        ).toContain(OWN_REFUSAL.message);
         return false;
       }
       // The newer press answers with its own refusal, and with nothing else.

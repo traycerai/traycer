@@ -1388,16 +1388,19 @@ function creatingStageAdmitsSend(stage: StagedSandbox): boolean {
  * Shows `CHECKING_SEND_NOTICE` while a send that may have taken the draft's
  * message remains on record, and retires itself once that record ends.
  */
-function useCreatingRecoveryNotice(hostNotice: {
-  readonly notice: ComposerHostNoticeState | null;
-  readonly raise: (notice: ComposerHostNoticeState | null) => void;
-  readonly dismiss: () => void;
-}): {
+function useCreatingRecoveryNotice(
+  heldAtMount: string | null,
+  hostNotice: {
+    readonly notice: ComposerHostNoticeState | null;
+    readonly raise: (notice: ComposerHostNoticeState | null) => void;
+    readonly dismiss: () => void;
+  },
+): {
   readonly notice: ComposerHostNoticeState | null;
   readonly dismiss: () => void;
   readonly showFor: (draftId: string | null) => void;
 } {
-  const [recoveryFor, setRecoveryFor] = useState<string | null>(null);
+  const [recoveryFor, setRecoveryFor] = useState(heldAtMount);
   const recoveryHeld = usePendingSandboxSendStore(
     (state) =>
       recoveryFor !== null &&
@@ -2619,11 +2622,17 @@ function ComputerLandingComposer(
     },
     [raiseHostNotice, raiseSendRefusal],
   );
+  // A remount loses the press, but not its pending delivery. Restore the
+  // status and guard together. A later refused handoff on this mount may
+  // still retire its own resting record in the desktop preflight.
+  const [heldAtMount] = useState(() =>
+    draftId !== null && landingDraftHeldBySend(draftId) ? draftId : null,
+  );
   const {
     notice: effectiveHostNotice,
     dismiss: dismissNotice,
     showFor: showRecoveryNotice,
-  } = useCreatingRecoveryNotice(hostNotice);
+  } = useCreatingRecoveryNotice(heldAtMount, hostNotice);
   const {
     beforeSubmit: takeDraftStart,
     noteEdit: noteSandboxEdit,
@@ -2854,7 +2863,7 @@ function ComputerLandingComposer(
     [draftId, runtime, unboundRuntime],
   );
 
-  const recoveringSource = useRef<string | null>(null);
+  const recoveringSource = useRef(heldAtMount);
   const creatingAdmission = useRef<CreatingAdmission | null>(null);
   const answeringRef = useRef<PressAnswer | null>(null);
   const stagedSubmitAttempt = useRef<symbol | null>(null);
@@ -3779,12 +3788,14 @@ function ComputerLandingComposer(
       authority: ManualSendAuthority,
       call: LandingCallSubmission | undefined,
     ): { authority: ManualSendAuthority; settle: SettlePress } => {
+      // The previous press may itself have retired the creating check.
+      // Every admitted press takes the answer, even on another computer.
+      answeringRef.current = null;
       const older = creatingAdmission.current;
       const unchanged = { authority, settle: () => undefined };
       if (older === null || older.outcome === "placing") return unchanged;
       creatingAdmission.current = null;
       stagedSubmitAttempt.current = null;
-      answeringRef.current = null;
       // A Call reports its own end.
       if (call !== undefined) return unchanged;
       const { answer, settle } = answerTakeOver();
@@ -3952,9 +3963,9 @@ function ComputerLandingComposer(
           authority,
           () => {
             pass.outcome = "checking";
-            // The second pass may wait on admission again. It sends only
-            // what the press held.
-            if (again && (!sameContent() || held())) return false;
+            // Either pass can wait for the owner before reading the
+            // editor. A later edit needs a fresh Send.
+            if (!sameContent() || (again && held())) return false;
             return liveAdmission.current.submitDraft({
               capturedToolbar: null,
               settled: null,

@@ -138,16 +138,27 @@ export function useTakeOverAnswer(input: TakeOverAnswerInput) {
       (wasOpen && !draftOpen(pressedId)) ||
       (draftId !== null &&
         (currentDraftId.current ?? createdDraftId.current) !== draftId);
+    // A new failure explains this press. Only the one already visible at
+    // Send should retire, or its Retry would cover even a pending delivery.
+    const currentFailure = (draftId: string | null): boolean => {
+      const task = draftRuntime(draftId)?.pendingTask;
+      const view = task?.view.getState();
+      if (view?.failed !== true) return false;
+      if (view !== viewBefore) return true;
+      task?.dismiss();
+      return false;
+    };
     const finish = (accepted: boolean): void => {
       if (answeringRef.current !== answer) return;
       answeringRef.current = null;
       const draftId = pressedId ?? createdDraftId.current;
       if (accepted || nobodyToTell(draftId)) return;
+      const failed = currentFailure(draftId);
       if (draftId !== null && landingDraftHeldBySend(draftId)) {
         showChecking(draftId);
         return;
       }
-      if (told) return;
+      if (told || failed) return;
       // The message can still go: never call it unsent.
       const othersHold = [waitingPress, stagedAttempt, creatingAdmission];
       if (
@@ -155,14 +166,6 @@ export function useTakeOverAnswer(input: TakeOverAnswerInput) {
         messageStillGoing(draftId, surfaceKey, ownerId)
       )
         return;
-      const task = draftRuntime(draftId)?.pendingTask;
-      const view = task?.view.getState();
-      if (view?.failed === true) {
-        // The task on screen already says why.
-        if (view !== viewBefore) return;
-        // An earlier Send's failure would stand in front of this one's.
-        task?.dismiss();
-      }
       showRefusal(reason);
     };
     const settle: SettlePress = (accepted) => {
