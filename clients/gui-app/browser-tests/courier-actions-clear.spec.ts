@@ -17,8 +17,17 @@ const LINE = '[data-testid="courier-bubble-line"]';
 const SCROLL_PILL = "[data-chat-scroll-pill]";
 const FIND_BAR = '[data-testid="tile-find-bar"]';
 
+/**
+ * The room's messages are from June 2026. When the clock is in another year,
+ * their dates also name the year, which widens every bubble.
+ */
+async function keepRoomDatesInClockYear(page: Page): Promise<void> {
+  await page.clock.setFixedTime(new Date("2026-07-01T12:00:00Z"));
+}
+
 async function openRoom(page: Page, height: number): Promise<void> {
   await page.setViewportSize({ width: 1440, height });
+  await keepRoomDatesInClockYear(page);
   await page.goto(
     `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=16&messageButtons=beside`,
   );
@@ -498,6 +507,7 @@ test.describe("message actions clear of overlays", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
+    await keepRoomDatesInClockYear(page);
     await page.goto(
       `${fixture("courier-bubble-line-room")}?scene=capsule&width=506&font=16&react=1&messageButtons=beside`,
     );
@@ -544,6 +554,7 @@ test.describe("message actions clear of overlays", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
+    await keepRoomDatesInClockYear(page);
     await page.goto(
       `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=20&react=1&messageButtons=beside`,
     );
@@ -615,6 +626,7 @@ test.describe("message actions clear of overlays", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
+    await keepRoomDatesInClockYear(page);
     await page.goto(
       `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=16&messageButtons=beside`,
     );
