@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   chmodSync,
   existsSync,
@@ -281,16 +282,14 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, execFile: mockExecFile };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ENVIRONMENT: Environment = "production";
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-cli-well-known-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   seaState.current = false;
   renameControl.callCount = 0;
   renameControl.publishAttempts = 0;
@@ -308,16 +307,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
 });
 

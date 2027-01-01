@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { teamRecoveryPendingSchema } from "./door-reason";
+import { lazySchema } from "./lazy-schema";
 import {
   connectionManifestSchema,
   schemaVersionSchema,
@@ -329,6 +330,8 @@ export type HostStreamOpenAckFrame = {
    * accident.
    */
   readonly hostCredentialState: HostCredentialState | null;
+  /** Only on the authenticated stream that can answer hostRegistrationProof.v1. */
+  readonly hostCredentialChannelBinding?: string;
   /** A pending team recovery keeps the legacy team-unavailable state and suppresses provisioning. */
   readonly recovery?: z.infer<typeof teamRecoveryPendingSchema>;
 };
@@ -372,6 +375,35 @@ export const clientStreamCredentialUpdateFrameSchema = z.object({
   token: z.string().min(1),
 });
 
+export const hostCredentialChannelBindingSchema = lazySchema(() =>
+  z.uuidv4().optional(),
+);
+
+// The host supplies the channel binding and both keys. Only the cloud's V2
+// challenge crosses from the client, with no choice of proof purpose.
+export const clientStreamHostCredentialChallengeFrameSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("hostCredentialChallenge"),
+    challengeId: z.base64url().min(1).max(256),
+    nonce: z.base64().length(44),
+    serverPublicKey: z.base64().length(44),
+    kemCiphertext: z.base64().length(1496),
+  }),
+);
+export const hostStreamHostCredentialProofFrameSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("hostCredentialProof"),
+    challengeId: z.base64url().min(1).max(256),
+    proofOfPossession: z.base64().length(44),
+  }),
+);
+export type ClientStreamHostCredentialChallengeFrame = z.infer<
+  typeof clientStreamHostCredentialChallengeFrameSchema
+>;
+export type HostStreamHostCredentialProofFrame = z.infer<
+  typeof hostStreamHostCredentialProofFrameSchema
+>;
+
 export const clientStreamHostCredentialProvisionFrameSchema = z.object({
   kind: z.literal("hostCredentialProvision"),
   token: z.string().min(1),
@@ -403,7 +435,8 @@ export const hostStreamOpenAckFrameSchema = z
     // `null` ("did not report"), which the client treats as "do not provision" —
     // see the field's doc comment on `HostStreamOpenAckFrame`.
     hostCredentialState: hostCredentialStateSchema.nullable().default(null),
-    recovery: teamRecoveryPendingSchema.optional(),
+    hostCredentialChannelBinding: hostCredentialChannelBindingSchema,
+    recovery: lazySchema(() => teamRecoveryPendingSchema.optional()),
   })
   .refine(
     (ack) =>

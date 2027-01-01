@@ -1,4 +1,10 @@
-import { useRef, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { useHistoryFilterSections } from "@/components/epics/history-filter-sections";
 import {
@@ -80,6 +86,7 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
   const { search, onSearchChange, selection, refresh } = controls;
   const [filtersOpen, setFiltersOpen] = useState(false);
   const sections = useHistoryFilterSections({
+    visible: controls.filters.visible === true,
     search,
     onSearchChange,
     facets: controls.facets,
@@ -90,6 +97,11 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
   const hasFilters = clearableHistoryFilterCount(search) > 0;
   const picking = selection.kind === "active";
   const sheetOpen = filtersOpen && !picking;
+  const { onVisibilityChange } = controls.filters;
+  useEffect(() => {
+    onVisibilityChange?.(sheetOpen);
+    return () => onVisibilityChange?.(false);
+  }, [onVisibilityChange, sheetOpen]);
   const pressedWhilePicking = useRef<boolean | null>(null);
   const handlePointerDownCapture = () => {
     pressedWhilePicking.current = picking;

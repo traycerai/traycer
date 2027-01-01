@@ -28,6 +28,7 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import { createPageQueryClient } from "./page-query-client";
+import { PhoneNavigationDrawer } from "./phone-navigation-drawer";
 import "@/index.css";
 import "@/editor-core/styles/editor.css";
 import "../../../../mobile/src/web/index.native.css";
@@ -198,6 +199,7 @@ createRoot(container).render(
       <TooltipProvider>
         <EpicSessionContext.Provider value={session}>
           <PhoneMarkdownSelectionFixture />
+          <PhoneNavigationDrawer />
         </EpicSessionContext.Provider>
       </TooltipProvider>
     </ResolvedThemeContext.Provider>

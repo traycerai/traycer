@@ -2161,6 +2161,28 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
   });
 
+  it("accepts an instant key already at the content end under list padding", () => {
+    const node = shim.makeNode({
+      scrollTop: 490,
+      scrollHeight: 1100,
+      clientHeight: 500,
+    });
+    const onFollowIntentChange = vi.fn();
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(makeFakeListRef(node), false, true, {
+        ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+        onFollowIntentChange,
+      }),
+    );
+    result.current.noteReaderKeyAtEnd(500);
+    expect(onFollowIntentChange).not.toHaveBeenCalled();
+    shim.setGeometry(node, { scrollTop: 500 });
+    result.current.noteReaderKeyAtEnd(undefined);
+    expect(onFollowIntentChange).not.toHaveBeenCalled();
+    result.current.noteReaderKeyAtEnd(500);
+    expect(onFollowIntentChange.mock.calls).toEqual([[true]]);
+  });
+
   it("does not grant keyboard follow for a collapsed viewport", () => {
     const node = shim.makeNode({
       scrollTop: 1000,
@@ -2174,14 +2196,14 @@ describe("useChatTimelineFollowLatch", () => {
         onFollowIntentChange,
       }),
     );
-    result.current.noteReaderKeyAtEnd();
+    result.current.noteReaderKeyAtEnd(undefined);
     expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
     shim.setGeometry(node, {
       scrollTop: 500,
       scrollHeight: 1000,
       clientHeight: 500,
     });
-    result.current.noteReaderKeyAtEnd();
+    result.current.noteReaderKeyAtEnd(undefined);
     expect(onFollowIntentChange).toHaveBeenCalledWith(true);
   });
 
@@ -8161,6 +8183,34 @@ describe("useChatTimelineFollowLatch", () => {
       node.dispatchEvent(new WheelEvent("wheel", { deltaY: 180 }));
       return { node, listRef, onFollowIntentChange, result };
     }
+
+    it.each([
+      ["key", 999, true],
+      ["key", 998, false],
+      ["wheel", 999, false],
+    ] as const)(
+      "judges a %s landing at %i with fractional row movement",
+      (input, top, follows) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountDetachedReader();
+        if (input === "key") {
+          result.current.noteReaderGesture({
+            direction: "toward-end",
+            stepPx: top - node.scrollTop,
+            keyEndScrollTop: 1000,
+            freezeInFlightScroll: true,
+            publishesReaderPosition: true,
+          });
+        }
+        listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 0.25);
+        // Growth below the tracked row makes the original end the only proof.
+        shim.setGeometry(node, { scrollTop: top, scrollHeight: 1550 });
+        fireNativeScroll(node);
+        expect(onFollowIntentChange.mock.calls).toEqual(
+          follows ? [[true]] : [],
+        );
+      },
+    );
 
     // Rows above the reader remeasure by 300px: the list moves the last row
     // and the reader down with them, so the end the wheel headed for is now

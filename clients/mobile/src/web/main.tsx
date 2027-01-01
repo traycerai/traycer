@@ -30,6 +30,7 @@ import {
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
+  setPhoneStagingBuild,
   setRetentionProfile,
   waitForAppFonts,
 } from "@traycer-clients/gui-app";
@@ -269,6 +270,7 @@ function bootstrap(): void {
   // desktop side of that loop is a nonsense offer.
   setMobileApp(Capacitor.isNativePlatform());
   setArtifactSharingDogfoodEnvironment(config.environment);
+  setPhoneStagingBuild(config.environment === "staging");
   // MEMORY, not product: the installed app runs under iOS's 2 GB WebContent
   // ceiling, so it keeps fewer hidden tabs mounted and fewer epic / chat /
   // terminal sessions warm than the desktop does. Gated on the same native

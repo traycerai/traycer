@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // Ruling under test: in `--json` mode NDJSON progress events are emitted even
 // when CI or TRAYCER_NONINTERACTIVE is set (Desktop's idle timer is fed by
 // them). An explicit `--no-progress` still suppresses, human mode under CI

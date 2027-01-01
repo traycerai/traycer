@@ -431,9 +431,6 @@ function HtmlTileBody(props: {
         viewTabId={viewTabId}
         source={frameSource}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={noop}
         onStatus={noop}
         toolbarControls={toolbarControls}
         menuItems={menuItems}

@@ -84,9 +84,21 @@ function bootstrapMain(config: BootstrapConfig): void {
   const notify = (method: string, params: Record<string, unknown>): void => {
     send({ jsonrpc: "2.0", method, params });
   };
+  // Load waits for media. Only the app knows when the load budget is paused.
+  if (config.artifactPage !== null || config.canvas) {
+    const interval = window.setInterval(tick, 5_000);
+    function tick(): void {
+      notify("traycer/notifications/document-loading", { nonce: config.nonce });
+    }
+    tick();
+    window.addEventListener("load", () => window.clearInterval(interval), {
+      once: true,
+    });
+  }
   let loaded = false;
   let lastWidth = -1;
   let lastHeight = -1;
+  let lastOverflow: boolean | undefined;
   let linkRequestId = 0;
   // While the app holds the window's fullscreen, bare Escape is the host's:
   // it is how the reader (and the phone's back button) leaves.
@@ -112,14 +124,27 @@ function bootstrapMain(config: BootstrapConfig): void {
   };
 
   const reportSize = (): void => {
-    // The temporary document has no page content to measure.
-    if (config.artifactPage === "waiting") return;
+    // A stand-in has no page content to measure.
+    if (config.artifactPage !== null && config.artifactPage !== "found") return;
     const height = measureHeight();
     const width = Math.ceil(document.documentElement.scrollWidth);
-    if (height === lastHeight && width === lastWidth) return;
+    // The body box is measured before zoom. The viewport's actual scroll
+    // range also accounts for zoom and the browser's pixel rounding.
+    const root = document.scrollingElement ?? document.documentElement;
+    const overflows =
+      config.artifactPage === "found" && root.clientHeight > 0
+        ? root.scrollHeight > root.clientHeight
+        : undefined;
+    if (
+      height === lastHeight &&
+      width === lastWidth &&
+      overflows === lastOverflow
+    )
+      return;
     lastHeight = height;
     lastWidth = width;
-    notify("ui/notifications/size-changed", { width, height });
+    lastOverflow = overflows;
+    notify("ui/notifications/size-changed", { width, height, overflows });
   };
 
   // An artifact page in a tile opens below the app's floating controls. The
@@ -871,10 +896,33 @@ function bootstrapMain(config: BootstrapConfig): void {
   document.addEventListener(
     "DOMContentLoaded",
     () => {
-      const observer = new ResizeObserver(reportSize);
+      // A fixed-height wrapper can gain or lose overflow without the root
+      // or body resizing. Combine every cause into one layout read per frame.
+      let pending = false;
+      const scheduleSize = (): void => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => {
+          pending = false;
+          reportSize();
+        });
+      };
+      const page = config.artifactPage === "found";
+      const observer = new ResizeObserver(page ? scheduleSize : reportSize);
       observer.observe(document.documentElement);
       const body = document.querySelector("body");
       if (body !== null) observer.observe(body);
+      if (page) {
+        new MutationObserver(scheduleSize).observe(document, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+        });
+        document.addEventListener("load", scheduleSize, true);
+        document.addEventListener("transitionend", scheduleSize);
+        window.addEventListener("resize", scheduleSize);
+      }
       reportSize();
     },
     { once: true },

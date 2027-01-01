@@ -1,5 +1,6 @@
 import {
   canBindLandingRevision,
+  type LandingReturn,
   type SentLanding,
 } from "@traycer-clients/shared/landing-send-operations";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -10,7 +11,8 @@ import {
   retireDesktopLandingDraft,
   importDesktopLandingDraftRetirement,
   desktopLandingDraftAdmission,
-  desktopAllowedDraftIds,
+  readDesktopAllowedDraftIds,
+  readDesktopLandingAdmission,
   desktopLandingDraftPresentation,
   useLandingDraftRetirements,
   useLandingSendStamps,
@@ -263,11 +265,17 @@ export function landingDraftIsRetiredByList(
 }
 
 /** Admission for draft data that can lag a desktop delivery notice. */
-export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
+export function landingDraftAdmission(draftId: string) {
+  return readLandingAdmission(draftId, null);
+}
+export function readLandingAdmission(
+  draftId: string,
+  returns: LandingReturn[] | null,
+): LandingDraftAdmission {
   const retirement = readRetirement(draftId);
   if (!desktopLandingSends())
     return retirement === undefined ? "allowed" : "retired";
-  const current = desktopLandingDraftAdmission(draftId);
+  const current = readDesktopLandingAdmission(draftId, returns);
   if (current === "retired" || retirement === undefined) return current;
   return importDesktopLandingDraftRetirement(
     draftId,
@@ -280,8 +288,12 @@ export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
 
 /** Only batch plain reads. A legacy receipt may import a retirement
  * into main, so that listing must retain the individual operations. */
-export function listedDraftsAllowedToRestore(
+export function listedDraftsAllowedToRestore(ids: string[]) {
+  return readListedDraftsAllowedToRestore(ids, null);
+}
+export function readListedDraftsAllowedToRestore(
   ids: string[],
+  returns: LandingReturn[] | null,
 ): ReadonlySet<string> | null {
   if (
     !desktopLandingSends() ||
@@ -289,7 +301,7 @@ export function listedDraftsAllowedToRestore(
     ids.some((id) => readRetirement(id) !== undefined)
   )
     return null;
-  return desktopAllowedDraftIds(ids);
+  return readDesktopAllowedDraftIds(ids, returns);
 }
 
 export function landingDraftMayRestore(draftId: string): boolean {

@@ -1,3 +1,4 @@
+import { accountPreferencesServedByMainProcess } from "@/lib/persist/preference-storage";
 import { landingSaveScope } from "./landing-save-scope";
 import { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
@@ -71,9 +72,14 @@ function editToken(row: LandingDraftTab, closed: boolean) {
 }
 
 function installedView(row: LandingDocument | LandingWrite) {
-  return row.supersedes === null && completeLandingContent(row)
-    ? { closed: row.portable.closed }
-    : {};
+  return {
+    ...(row.supersedes === null && completeLandingContent(row)
+      ? { closed: row.portable.closed }
+      : {}),
+    ...(accountPreferencesServedByMainProcess() && row.portable.runSettings
+      ? { portableSettings: row.portable.runSettings }
+      : {}),
+  };
 }
 
 export function rememberLandingSave(

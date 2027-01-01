@@ -84,8 +84,7 @@ vi.mock("../../../config", async (importActual) => {
 });
 
 const ORIGINAL_PATH = process.env.PATH;
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), "traycer-cli-path-scan-"));
@@ -93,7 +92,7 @@ beforeEach(() => {
   resourcesDir = join(work, "resources");
   mkdirSync(homeDir, { recursive: true });
   mkdirSync(resourcesDir, { recursive: true });
-  sandboxHome(homeDir);
+  restoreHome = sandboxHome(homeDir);
   Object.defineProperty(process, "resourcesPath", {
     value: resourcesDir,
     configurable: true,
@@ -111,16 +110,7 @@ afterEach(() => {
   } else {
     process.env.PATH = ORIGINAL_PATH;
   }
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
 });
 
 describe.skipIf(process.platform === "win32")(

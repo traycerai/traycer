@@ -114,7 +114,11 @@ interface TrackedChild {
 
 function spawnTracked(script: string): TrackedChild {
   const child = spawn("bun", [script], {
-    env: { ...process.env, HOME: h.home, USERPROFILE: h.home },
+    env: {
+      ...process.env,
+      HOME: h.home, // home-use HOME child config store subprocess
+      USERPROFILE: h.home, // home-use USERPROFILE child config store subprocess
+    },
     stdio: ["pipe", "pipe", "pipe"],
   });
   spawned.push(child);

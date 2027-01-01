@@ -31,6 +31,7 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { useHtmlCommentedSurface } from "./canvas-commented-surface";
+import { commentedElementGuard } from "./commented-element-now";
 import { commentedOnPage, useCommentedInPage } from "./commented-in-page";
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
@@ -744,6 +745,7 @@ export function CanvasSelectionProvider(
           sendToChat={{
             scope,
             frameFor: (path) => registry.get(path).frame,
+            guardOf: (draft) => commentedElementGuard(registry, draft),
             authorityFor: (path) =>
               canvasSourceAuthority(registry.get(path).source),
           }}
@@ -834,7 +836,13 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
-        registry.setCrashed(path, status === "crashed");
+        // A board without its page can't carry a failed comment's pin.
+        if (
+          status === "ready" ||
+          status === "unavailable" ||
+          status === "crashed"
+        )
+          registry.setCrashed(path, status !== "ready");
         const bridge = registry.get(path).bridge;
         registry.update(path, {
           readyDocument:

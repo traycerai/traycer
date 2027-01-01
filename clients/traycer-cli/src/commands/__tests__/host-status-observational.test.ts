@@ -24,6 +24,12 @@ import type {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "../../manifest/host-install";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // CLI-001: `host status` reads state, it never provisions. This used to call
 // `maybeAutoBootstrap` first, so asking a clean machine for its status could
 // install a host, register an OS service, and start it - none of which the

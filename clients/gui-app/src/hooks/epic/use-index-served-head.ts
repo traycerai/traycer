@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import type {
   EpicIndexLocalHead,
   EpicIndexPinnedRow,
@@ -54,7 +54,31 @@ export function useServedManifest(
     kept === fresh ||
     (kept !== null && fresh !== null && sameServedFiles(kept, fresh));
   if (!same) setKept(fresh);
-  return same ? kept : fresh;
+  return useLivePublication(same ? kept : fresh, head);
+}
+
+/** A publication update changes how a missing read ends, without changing
+ * the bytes or reloading the frame. Historical stamps have no upload state. */
+export function useLivePublication(
+  stable: ArtifactManifest | null,
+  head: ShownHead | ArtifactManifest | null,
+): ArtifactManifest | null {
+  const live = useMemo(() => {
+    if (stable === null) return null;
+    let current: ShownHead | ArtifactManifest | null = null;
+    return {
+      manifest: {
+        ...stable,
+        isPublished: (path: string) =>
+          current?.files[path]?.status === "published",
+      },
+      replace: (next: ShownHead | ArtifactManifest | null) => {
+        current = next;
+      },
+    };
+  }, [stable]);
+  useLayoutEffect(() => live?.replace(head), [live, head]);
+  return live?.manifest ?? null;
 }
 
 function sameServedFiles(a: ArtifactManifest, b: ArtifactManifest): boolean {

@@ -1147,6 +1147,61 @@ function createServedHarness(options: {
 }
 
 describe("served document", () => {
+  it.each([
+    {
+      away: "off screen",
+      suspend: (host: SandboxBridgeHost) => host.setWaitingOffScreen(true),
+      resume: (host: SandboxBridgeHost) => host.setWaitingOffScreen(false),
+    },
+    {
+      away: "connection away",
+      suspend: (host: SandboxBridgeHost) => host.setConnectionAway(true),
+      resume: (host: SandboxBridgeHost) => host.setConnectionAway(false),
+    },
+  ])(
+    "resumes the load watchdog after more than five minutes $away",
+    ({ suspend, resume }) => {
+      const harness = createServedHarness({
+        nonce: NONCE,
+        appRequests: null,
+        pages: null,
+      });
+      suspend(harness.host);
+      vi.advanceTimersByTime(5 * 60_000 + 1);
+
+      resume(harness.host);
+      expect(harness.host.status).toBe("loading");
+      vi.advanceTimersByTime(LOAD_TIMEOUT_MS - 1);
+      expect(harness.host.status).toBe("loading");
+      vi.advanceTimersByTime(1);
+      expect(harness.host.status).toBe("crashed");
+    },
+  );
+
+  it("counts overlapping pauses once and crashes after five active minutes despite repeated breaks", () => {
+    const { host } = createServedHarness({
+      nonce: NONCE,
+      appRequests: null,
+      pages: null,
+    });
+    // Interrupt each 15 s check after 10 s, leaving 10 s of the document's
+    // allowance for the last check.
+    for (let i = 0; i < 29; i += 1) {
+      vi.advanceTimersByTime(10_000);
+      host.setConnectionAway(true);
+      vi.advanceTimersByTime(1_000);
+      host.setWaitingOffScreen(true);
+      vi.advanceTimersByTime(1_000);
+      host.setConnectionAway(false);
+      vi.advanceTimersByTime(1_000);
+      host.setWaitingOffScreen(false);
+    }
+    vi.advanceTimersByTime(9_999);
+    expect(host.status).toBe("loading");
+    vi.advanceTimersByTime(1);
+    expect(host.status).toBe("crashed");
+  });
+
   it("needs no proxy handshake: the right nonce alone reaches ready", () => {
     const harness = createServedHarness({
       nonce: NONCE,

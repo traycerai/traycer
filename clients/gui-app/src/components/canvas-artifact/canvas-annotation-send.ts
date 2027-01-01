@@ -15,6 +15,7 @@ import {
   canvasAnnotationElement,
   canvasWindowCaptureBridge,
   captureCanvasRegionWithoutChrome,
+  type PhotographGuard,
 } from "./canvas-annotation-attach";
 import type { CanvasSelection } from "./canvas-selection-store";
 
@@ -69,6 +70,7 @@ export function canvasSelectionAnnotationRecord(
 export interface CanvasAnnotationCapture {
   /** Measured right before the capture, since the board can move while the picker closes. */
   readonly captureRect: () => CanvasBox | null;
+  readonly guard: PhotographGuard | null;
   /** Resolves once the caller's picker has left the screen. */
   readonly awaitPickerClosed: () => Promise<void>;
 }
@@ -90,6 +92,7 @@ export async function captureCanvasAnnotationCrop(
   const crop = await captureCanvasRegionWithoutChrome(
     bridge,
     capture.captureRect,
+    capture.guard,
   );
   return crop === null ? null : new Uint8Array(crop);
 }

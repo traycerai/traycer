@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -95,7 +96,11 @@ function spawnWorker(
     "bun",
     ["run", WORKER, boundary, gatePath, resultPath, platformMode],
     {
-      env: { ...process.env, HOME: home, USERPROFILE: home },
+      env: {
+        ...process.env,
+        HOME: home, // home-use HOME child install crash worker
+        USERPROFILE: home, // home-use USERPROFILE child install crash worker
+      },
       stdio: ["ignore", "ignore", "pipe"],
     },
   );
@@ -169,8 +174,7 @@ async function readBytes(path: string): Promise<string> {
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "traycer-host-apply-crash-"));
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
+  stubHome(home, vi);
   await seedInstallAndStage();
 });
 
