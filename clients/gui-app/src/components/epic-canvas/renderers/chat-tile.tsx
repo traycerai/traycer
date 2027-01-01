@@ -6452,6 +6452,7 @@ function useStartSideChatFromComposer(tile: {
         content: input.content,
         files: input.files,
         settings: input.settings,
+        historyOverride: input.historyOverride,
         ...(input.draftDeliveries === undefined
           ? {}
           : { draftDeliveries: input.draftDeliveries }),
