@@ -410,13 +410,13 @@ describe("runner Sentry capture", () => {
     },
   );
 
-  it("reports only verification measurements alongside the repeat count", async () => {
+  it("reports only the verification codes and measurements alongside the repeat count", async () => {
     const { CLI_ERROR_CODES, CliError } = await import("../errors");
     const verification = {
       rpcStep: "closed-after-connect",
+      diagnosis: "host-rpc-unreachable",
       observations: 2,
       longestGapMs: 500,
-      elapsedMs: 600,
     } as const;
     const err = new CliError({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,

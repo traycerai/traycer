@@ -437,9 +437,9 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
 
 export interface CliErrorInit {
   readonly verification?: {
+    readonly diagnosis: string;
     readonly rpcStep: string;
     readonly observations: number;
-    readonly elapsedMs: number;
     readonly longestGapMs: number;
   };
   readonly code: CliErrorCode;

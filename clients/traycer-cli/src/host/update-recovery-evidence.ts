@@ -97,15 +97,6 @@ export interface AttemptRecoveryEvidenceObservation {
   readonly fingerprint: string;
   /** Outside the evidence and fingerprint. Verify can report this token. */
   readonly runningDiagnosis: RunningEvidenceDiagnosis;
-  /**
-   * The host's OWN words for a refusal, when there was one; `null` otherwise.
-   *
-   * Deliberately not folded into the token above, which is a closed set of
-   * fixed strings precisely so it is always safe to render and to assert
-   * against. This is host-reported text, so it is carried separately and only
-   * ever surfaces in an error's `details` - never in a token, never in the
-   * fingerprint, and never in anything a decision reads.
-   */
   readonly runningRefusal: string | null;
   /**
    * Report the actual comparison on a classified reading. Callers must copy it
@@ -205,12 +196,11 @@ export async function observeAttemptRecoveryEvidence(
   };
   return {
     evidence,
-    rpcStep: runningAfter.rpcStep ?? runningBefore.rpcStep,
+    rpcStep: runningAfter.rpcStep,
     runningDiagnosis: flapped
       ? "host-restarted-during-probe"
       : runningAfter.diagnosis,
     // A changed fingerprint invalidates the refusal and identity proof.
-    // Keep refusal text only when it matches the diagnosis.
     runningRefusal: flapped ? null : runningAfter.refusal,
     identityCompared: flapped ? false : runningAfter.identityCompared,
     fingerprint: JSON.stringify({
@@ -419,26 +409,23 @@ type RunningObservation = {
   readonly identityCompared: boolean;
 };
 
-// No exception text or host-provided code leaves this classification.
 function rpcFailureStep(error: unknown): string {
   const e = finalRefusalOf(error);
   if (e instanceof CliError && e.code === CLI_ERROR_CODES.AUTH_NO_CREDENTIALS)
     return "no-credentials";
   if (!(e instanceof rpc.HostRpcError)) return "unknown";
-  if (rpc.isTargetAnswer(e) || e.doorRefusal) return "refused";
+  if (e.fatalDetails || e.doorRefusal || rpc.isTargetAnswer(e))
+    return "refused";
   const { message } = e;
-  const sent = rpc.mayHaveReachedHost(e);
+  if (message.startsWith("Malformed host frame")) return "unreadable";
+  if (!(e instanceof rpc.HostTransportFailureError)) return "unknown";
   if (isResponseTimeoutMessage(message))
-    return sent ? "response-timeout" : "handshake-timeout";
+    return rpc.wasRequestNotSent(e) ? "handshake-timeout" : "response-timeout";
   if (message.startsWith("WebSocket dial timed out")) return "connect-timeout";
   if (message.startsWith("WebSocket closed before open"))
     return "connect-failed";
   if (message.startsWith("WebSocket closed")) return "closed-after-connect";
-  if (message.startsWith("Malformed host frame")) return "unreadable";
-  if (!sent) return "transport-error";
-  return e instanceof rpc.HostTransportFailureError
-    ? "response-lost"
-    : "unreadable";
+  return "unknown";
 }
 
 async function readRunningObservation(
@@ -526,11 +513,9 @@ async function readRunningObservation(
     if (ending?.kind === "sign-in-rejected")
       return refusedRunning(ending.kind, true);
     const refusal = authenticatedRefusalReason(err);
+    const rpcStep = rpcFailureStep(err);
     return refusal === null
-      ? {
-          ...unreadableRunning("host-rpc-unreachable"),
-          rpcStep: rpcFailureStep(err),
-        }
+      ? { ...unreadableRunning("host-rpc-unreachable"), rpcStep }
       : refusedRunning(
           refusal,
           isRefusalAfterRejectedSignIn(finalRefusalOf(err)),
@@ -752,21 +737,8 @@ function authenticatedRefusalReason(caught: unknown): string | null {
   const err = finalRefusalOf(caught);
   if (!(err instanceof rpc.HostRpcError)) return null;
   if (err.code !== "UNAUTHORIZED" && err.code !== "FORBIDDEN") return null;
-  // Include the code for matching host logs. Cap host-supplied text here
-  // before `writer.fail` persists it and `host.status.operation.error` sends
-  // it to clients. Later runs and `host status` read the durable record.
-  // Neither decoder limits message size, so the bound matters regardless of
-  // what the GUI displays.
-  const detail = err.message.slice(0, REFUSAL_REASON_MAX_CHARS);
-  const suffix = err.message.length > REFUSAL_REASON_MAX_CHARS ? "..." : "";
-  return `${err.code}: ${detail}${suffix}`;
+  return err.code;
 }
-
-/**
- * Allow headroom over typical 60-character refusals while bounding the host's
- * contribution to the durable message.
- */
-const REFUSAL_REASON_MAX_CHARS = 200;
 
 function absentRunning(
   diagnosis: RunningEvidenceDiagnosis,
@@ -792,13 +764,6 @@ function unreadableRunning(
   };
 }
 
-/**
- * The one unreadable reading that carries the host's own words with it (Q19).
- *
- * Separate from `unreadableRunning` rather than a parameter on it, so every
- * other refusal site keeps a `null` it cannot forget to pass and this one
- * cannot be reached without a reason to carry.
- */
 function refusedRunning(
   reason: string,
   signInRejected: boolean,

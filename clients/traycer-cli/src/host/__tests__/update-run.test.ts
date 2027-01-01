@@ -729,12 +729,6 @@ const world = {
    * the exact cause it wants to see rendered (E13).
    */
   runningDiagnosis: "pid-metadata-absent" as RunningEvidenceDiagnosis,
-  /**
-   * The host's own refusal words, when the diagnosis above is a refusal (Q19).
-   * Production carries these OUT of the token deliberately - the token is a
-   * closed set of fixed strings, this is host-reported text - and the world
-   * models the same split rather than deriving one from the other.
-   */
   runningRefusal: null as string | null,
   /**
    * Set false for hosts too old to provide a start stamp for comparison.
@@ -887,9 +881,6 @@ function observationOfWorld(): AttemptRecoveryEvidenceObservation {
     evidence,
     runningDiagnosis:
       running === null ? world.runningDiagnosis : ("classified" as const),
-    // Q19: the host's own refusal words, present only when the world declares
-    // a refusal reading. Every other observation carries `null`, exactly as
-    // production does.
     runningRefusal: running === null ? world.runningRefusal : null,
     // Tracks the running leg, exactly as production does: a leg that read
     // nothing compared nothing. Every existing row models a stamped host, so
@@ -6142,8 +6133,7 @@ describe("ported: update-progress marker (T16)", () => {
           ...healthy,
           evidence: { ...healthy.evidence, running: { kind: "unreadable" } },
           runningDiagnosis: "host-refuses-authenticated-rpc",
-          runningRefusal:
-            "UNAUTHORIZED: no applicable key found in the JSON Web Key Set",
+          runningRefusal: "UNAUTHORIZED",
           identityCompared: false,
         };
       case "replaced":
@@ -6332,9 +6322,6 @@ describe("ported: update-progress marker (T16)", () => {
     });
     if (!(failure instanceof CliError)) throw failure;
     expect(failure.verification?.longestGapMs).toBeGreaterThanOrEqual(50_000);
-    expect(failure.verification?.elapsedMs).toBeGreaterThanOrEqual(
-      READINGS_BUDGET_MS,
-    );
   });
 
   it("a completion that does not confirm the host does not start the time limit again", async () => {
@@ -10155,6 +10142,200 @@ describe("What the host update could verify before the deadline", () => {
     },
   );
 
+  async function useRealEvidenceReader(version: string): Promise<void> {
+    const actual = await vi.importActual<
+      typeof import("../update-recovery-evidence")
+    >("../update-recovery-evidence");
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const executablePath = join(hostInstallDir(ENVIRONMENT), "host");
+    await writeFile(executablePath, "fixture");
+    mocks.observeAttemptRecoveryEvidence.mockImplementation(
+      async (
+        ...args: Parameters<typeof actual.observeAttemptRecoveryEvidence>
+      ) => {
+        await writeHostInstallRecord(ENVIRONMENT, {
+          ...installRecordOf("2.0.0"),
+          executablePath,
+          executableSha256: createHash("sha256")
+            .update("fixture")
+            .digest("hex"),
+        });
+        return actual.observeAttemptRecoveryEvidence(...args);
+      },
+    );
+    mocks.readHostPidMetadata.mockResolvedValue({
+      ...pidMetadata(version),
+      websocketUrl: "ws://127.0.0.1:1234/rpc",
+      processStartIdentity: RELEASED_ORIGIN_STAMP,
+      processStartIdentityRead: "present",
+    });
+  }
+
+  it.each([
+    "1.0.0+private.build.123",
+    "1.0.0-rc.2",
+    "123456789012345.1234.1",
+    "private-build",
+  ])("keeps %s out of the failure and repeat key", async (hostVersion) => {
+    await useRealEvidenceReader(hostVersion);
+    mocks.claimShutdownRpc.mockResolvedValue({ ready: true, hostVersion });
+    const error = await runHostUpdate(
+      { ...runArgs({}), verifyBudgetMs: 0 },
+      {},
+    ).catch((e: unknown) => e);
+    if (!(error instanceof CliError)) throw error;
+    const { cliSentryRepeatKey } =
+      await import("../../runner/sentry-repeat-gate");
+    const expected =
+      "Host 2.0.0 is installed, but another version answered instead. Run 'traycer host status' to check again.";
+    expect(error.message).toBe(expected);
+    expect((await requireRecord()).error?.message).toBe(expected);
+    expect(JSON.stringify(error)).not.toContain(hostVersion);
+    expect(cliSentryRepeatKey(error.code, error, error.message)).not.toContain(
+      "private",
+    );
+  });
+
+  it("reports an inconclusive identity recheck after two identical answers", async () => {
+    await useRealEvidenceReader("2.0.0");
+    mocks.claimShutdownRpc.mockImplementation(async () => {
+      mocks.identityVerdict.mockResolvedValueOnce("indeterminate");
+      return { ready: true, hostVersion: "2.0.0" };
+    });
+    await expect(
+      runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {}),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(
+        "we could not identify the running host",
+      ),
+      verification: { diagnosis: "host-restarted-during-probe" },
+    });
+    expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not attribute an older host's readiness to the installed version", async () => {
+    await useRealEvidenceReader("1.0.0");
+    mocks.claimShutdownRpc.mockResolvedValue({
+      ready: false,
+      hostVersion: "1.0.0",
+    });
+    await expect(
+      runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {}),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(
+        "we could not confirm that it is running",
+      ),
+      details: { diagnosis: "host-not-ready" },
+    });
+  });
+
+  it.each([
+    ["INCOMPATIBLE", "WebSocket dial timed out after 500ms"],
+    ["HOST_RESTARTING", "private"],
+  ])(
+    "recognizes the typed %s refusal before reading any text",
+    async (code, reason) => {
+      await useRealEvidenceReader("1.0.0");
+      const { hostFatalError } =
+        await import("@traycer-clients/shared/host-transport/ws-rpc-client");
+      mocks.claimShutdownRpc.mockRejectedValue(
+        hostFatalError(
+          {
+            kind: "fatalError",
+            details: {
+              code,
+              reason,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+              retryable: code === "HOST_RESTARTING",
+            },
+          },
+          "r",
+          "host.status",
+          "beforeRequest",
+        ),
+      );
+      await expect(
+        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {}),
+      ).rejects.toMatchObject({
+        details: { diagnosis: "host-rpc-unreachable" },
+        verification: { rpcStep: "refused" },
+      });
+    },
+  );
+
+  it.each([0, 60_000])(
+    "keeps refusal text private and distinct from identity failures with budget %i",
+    async (verifyBudgetMs) => {
+      await useRealEvidenceReader("1.0.0");
+      const { HostRpcError } =
+        await import("@traycer/protocol/host-transport/remote/rpc-types");
+      mocks.claimShutdownRpc.mockRejectedValue(
+        new HostRpcError({
+          code: "FORBIDDEN",
+          message: "private",
+          requestId: "r",
+          method: "host.status",
+          fatalDetails: null,
+        }),
+      );
+      const error = await runHostUpdate(
+        { ...runArgs({}), verifyBudgetMs },
+        {},
+      ).catch((e: unknown) => e);
+      expect(error).toMatchObject({
+        message: expect.stringContaining("a host refused the status check"),
+        verification: {
+          rpcStep: "refused",
+          diagnosis: "host-refuses-authenticated-rpc",
+        },
+        details: { refusal: "FORBIDDEN" },
+      });
+      expect(JSON.stringify(error)).not.toContain("private");
+      expect((await requireRecord()).error?.message).not.toContain("private");
+    },
+  );
+
+  it.each([1, 2])(
+    "clears the timeout after %i missed calls when an older host answers",
+    async (misses) => {
+      await useRealEvidenceReader("1.0.0");
+      const { HostTransportFailureError } =
+        await import("@traycer/protocol/host-transport/remote/rpc-types");
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      onTestFinished(() => {
+        clock.mockRestore();
+      });
+      for (let i = 0; i < misses; i++)
+        mocks.claimShutdownRpc.mockRejectedValueOnce(
+          new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "WebSocket frame timed out after 500ms",
+            requestId: "r",
+            method: "host.status",
+            fatalDetails: null,
+          }),
+        );
+      mocks.claimShutdownRpc.mockImplementation(async () => {
+        clock.mockReturnValue(now + 60_000);
+        return { ready: true, hostVersion: "1.0.0" };
+      });
+      await expect(
+        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 60_000 }, {}),
+      ).rejects.toMatchObject({
+        details: {
+          diagnosis:
+            misses === 1
+              ? "host-restarted-during-probe"
+              : "running-version-mismatch",
+        },
+        verification: { rpcStep: "none" },
+      });
+    },
+  );
+
   it.each([
     [
       "WebSocket closed before next frame (code=1006, reason='private')",
@@ -10170,38 +10351,13 @@ describe("What the host update could verify before the deadline", () => {
     ["WebSocket frame timed out after 500ms", false, "handshake-timeout"],
     ["WebSocket frame timed out after 500ms", true, "response-timeout"],
     ["Malformed host frame: private", true, "unreadable"],
+    ["WebSocket transport error: private", false, "unknown"],
   ] as const)(
     "reports %s (sent %s) as %s without exposing transport details",
     async (message, sent, rpcStep) => {
       const { HostTransportFailureError, markRequestNotSent } =
         await import("@traycer/protocol/host-transport/remote/rpc-types");
-      const actual = await vi.importActual<
-        typeof import("../update-recovery-evidence")
-      >("../update-recovery-evidence");
-      await seedInstalled("1.0.0");
-      world.runningVersion = "1.0.0";
-      const executablePath = join(hostInstallDir(ENVIRONMENT), "host");
-      await writeFile(executablePath, "fixture");
-      mocks.observeAttemptRecoveryEvidence.mockImplementation(
-        async (
-          ...args: Parameters<typeof actual.observeAttemptRecoveryEvidence>
-        ) => {
-          await writeHostInstallRecord(ENVIRONMENT, {
-            ...installRecordOf("2.0.0"),
-            executablePath,
-            executableSha256: createHash("sha256")
-              .update("fixture")
-              .digest("hex"),
-          });
-          return actual.observeAttemptRecoveryEvidence(...args);
-        },
-      );
-      mocks.readHostPidMetadata.mockResolvedValue({
-        ...pidMetadata("2.0.0"),
-        websocketUrl: "ws://127.0.0.1:1234/rpc",
-        processStartIdentity: RELEASED_ORIGIN_STAMP,
-        processStartIdentityRead: "present",
-      });
+      await useRealEvidenceReader("2.0.0");
       const error = new HostTransportFailureError({
         code: "RPC_ERROR",
         message,
@@ -10320,7 +10476,7 @@ describe("What the host update could verify before the deadline", () => {
   // short-circuits, and a host that is merely not answering yet does not.
 
   it("two refusals that follow a rejected sign-in end the leg as an expected sign-in error", async () => {
-    // The host runs the target and the refresh of the CLI's stored sign-in was
+    // The refresh of the CLI's stored sign-in was
     // rejected, so what failed is the credential. The CLI must say so with the
     // sign-in remedy and an expected code, not blame the host and ask for a
     // newer host. The durable record keeps the refusal code the GUI card reads.
@@ -10329,7 +10485,7 @@ describe("What the host update could verify before the deadline", () => {
     applyThenLeaveWorld(() => {
       world.runningVersion = null;
       world.runningDiagnosis = "sign-in-rejected";
-      world.runningRefusal = "UNAUTHORIZED: Token expired";
+      world.runningRefusal = "UNAUTHORIZED";
     });
 
     const failure = await runUpdate({}).then(
@@ -10353,13 +10509,12 @@ describe("What the host update could verify before the deadline", () => {
   });
 
   it("the line `traycer host update` prints for a host that refuses the authenticated call, word for word", async () => {
-    // Pinned whole: what the gate's ending is read as must not reword it.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     applyThenLeaveWorld(() => {
       world.runningVersion = null;
       world.runningDiagnosis = "host-refuses-authenticated-rpc";
-      world.runningRefusal = "UNAUTHORIZED: Token expired";
+      world.runningRefusal = "UNAUTHORIZED";
     });
     const failure = await runUpdate({}).then(
       () => null,
@@ -10369,7 +10524,7 @@ describe("What the host update could verify before the deadline", () => {
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
       message:
-        "host update: applied 2.0.0 and the host is running it, but it REFUSED this client's authenticated call, so the update could not be verified: UNAUTHORIZED: Token expired. The bytes ARE committed at 2.0.0. The host at this version cannot authenticate this CLI's calls, and retrying cannot change that. Run 'traycer host doctor' to inspect the credential plane; updating forward to a newer host is the recovery.",
+        "Host 2.0.0 is installed, but a host refused the status check. Run 'traycer host doctor' to check your sign-in.",
     });
   });
 
@@ -10389,7 +10544,7 @@ describe("What the host update could verify before the deadline", () => {
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.AUTH_REJECTED,
       message:
-        "host update: applied 2.0.0 and the host is running it, but this CLI's sign-in was rejected, so the update could not be verified. The bytes ARE committed at 2.0.0. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.",
+        "Host 2.0.0 is installed, but your sign-in was rejected. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.",
     });
   });
 
@@ -10405,8 +10560,7 @@ describe("What the host update could verify before the deadline", () => {
     applyThenLeaveWorld(() => {
       world.runningVersion = null;
       world.runningDiagnosis = "host-refuses-authenticated-rpc";
-      world.runningRefusal =
-        "UNAUTHORIZED: no applicable key found in the JSON Web Key Set";
+      world.runningRefusal = "UNAUTHORIZED";
     });
 
     const failure = await runUpdate({}).then(
@@ -10417,23 +10571,7 @@ describe("What the host update could verify before the deadline", () => {
     expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(2);
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
-      // The host's OWN words, which is the one fact the operator cannot
-      // reconstruct from a token.
-      details: {
-        refusal:
-          "UNAUTHORIZED: no applicable key found in the JSON Web Key Set",
-      },
-      message: expect.stringContaining("REFUSED this client's authenticated"),
-    });
-    // The remedy, pinned because the lane proved retrying is futile: the
-    // adopted host id persists on disk across installs and restarts, so this
-    // refusal recurs on every attempt. A message reading "transient, try
-    // again" would loop the operator forever.
-    expect(failure).toMatchObject({
-      message: expect.stringContaining("retrying cannot change"),
-    });
-    expect(failure).toMatchObject({
-      message: expect.stringContaining("updating forward to a newer host"),
+      message: expect.stringContaining("a host refused the status check"),
     });
     // NOT `verify-timeout`. Nothing timed out - the leg stopped early because
     // the host gave a definite answer - and a record saying otherwise sends
@@ -10445,108 +10583,6 @@ describe("What the host update could verify before the deadline", () => {
       phase: "verifying",
     });
   });
-
-  it.each([
-    // 1.2.0: fails enrollment against its OWN minted hostId.
-    ["UNAUTHORIZED: no applicable key found in the JSON Web Key Set"],
-    // 1.1.11: logs no enrollment attempt at all, same dead end.
-    ["FORBIDDEN: device credential file does not match this host"],
-  ])(
-    "Q19: every authenticated refusal classifies the same, whatever the host says (%s)",
-    async (reason) => {
-      // The lane measured two eras failing the same way by different routes -
-      // 1.2.0 mints its own hostId and is refused, 1.1.11 never attempts
-      // enrollment - and both must land on ONE token. They do by construction
-      // rather than by luck: the gate keys on the RPC error CODE, so nothing
-      // about a host's enrollment behaviour, its log wording or its hostId
-      // reaches the classification. Only `details.refusal` differs.
-      // Falsification: key the gate on the message text instead of the code
-      // and one of these rows reddens.
-      await seedInstalled("1.0.0");
-      world.runningVersion = "1.0.0";
-      applyThenLeaveWorld(() => {
-        world.runningVersion = null;
-        world.runningDiagnosis = "host-refuses-authenticated-rpc";
-        world.runningRefusal = reason;
-      });
-
-      const failure = await runUpdate({}).then(
-        () => null,
-        (error: unknown) => error,
-      );
-
-      expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(2);
-      expect(failure).toMatchObject({ details: { refusal: reason } });
-      expect((await requireRecord()).error).toMatchObject({
-        code: "host-refuses-rpc",
-      });
-    },
-  );
-
-  it.each([
-    [
-      "a JWKS refusal proves a credential plane answered",
-      "UNAUTHORIZED: no applicable key found in the JSON Web Key Set",
-      "The host's credential plane answered and rejected this client",
-      "The host at this version cannot authenticate",
-    ],
-    [
-      "a handshake-level refusal proves only that the host said no",
-      "FORBIDDEN: connection rejected",
-      "The host at this version cannot authenticate",
-      "credential plane answered and rejected",
-    ],
-  ])(
-    "Q21 fixup: the remedy is era-neutral - %s",
-    async (_label, refusal, expected, forbidden) => {
-      // The first version of this message said "the host has to be
-      // re-enrolled", which is FALSE for an older host: it has no coordination
-      // subsystem at all, so the sentence named a plane that does not exist on
-      // the operator's machine. And for hosts that DO have one, the Q18 host
-      // fix stops the refusal occurring.
-      //
-      // The era, proven: the coordination path is absent through 1.1.11 (its
-      // release provenance names build sha `5b45e06a60`, and the path is
-      // absent there) and present at `host-v1.2.0-rc.1`. Two earlier versions
-      // of this comment were wrong in opposite directions - one too wide, one
-      // too cautious. These rows never cared: the gate keys on what the refusal
-      // PROVES, so no movement of the era can redden them.
-      //
-      // So the sentence may only claim a credential plane when the refusal
-      // proves one answered - a key set was consulted - and must otherwise say
-      // the era-neutral thing that is true everywhere.
-      // Falsification: collapse `refusedMessage` to one arm and whichever row
-      // loses its `expected` reddens; drop the `forbidden` check and a
-      // regression to the old over-claim would pass silently.
-      await seedInstalled("1.0.0");
-      world.runningVersion = "1.0.0";
-      applyThenLeaveWorld(() => {
-        world.runningVersion = null;
-        world.runningDiagnosis = "host-refuses-authenticated-rpc";
-        world.runningRefusal = refusal;
-      });
-
-      const failure = await runUpdate({}).then(
-        () => null,
-        (error: unknown) => error,
-      );
-
-      expect(failure).toMatchObject({
-        message: expect.stringContaining(expected),
-      });
-      expect(failure).not.toMatchObject({
-        message: expect.stringContaining(forbidden),
-      });
-      // Never era-specific, on either row: nothing claims re-enrolment.
-      expect(failure).not.toMatchObject({
-        message: expect.stringContaining("re-enrol"),
-      });
-      // ...and both rows still say the update itself landed.
-      expect(failure).toMatchObject({
-        message: expect.stringContaining("and the host is running it"),
-      });
-    },
-  );
 
   it("Q19: a host that is merely NOT ANSWERING keeps its whole budget", async () => {
     // The other half, and the one that makes the first half safe: a host that
@@ -10587,7 +10623,7 @@ describe("What the host update could verify before the deadline", () => {
     applyThenLeaveWorld(() => {
       world.runningVersion = null;
       world.runningDiagnosis = "host-refuses-authenticated-rpc";
-      world.runningRefusal = "UNAUTHORIZED: rotating";
+      world.runningRefusal = "UNAUTHORIZED";
     });
     // ...and the very next reading is a different failure, which resets the
     // streak. The run must then ride the budget out like any other.
@@ -10639,7 +10675,7 @@ describe("What the host update could verify before the deadline", () => {
           running: { kind: "unreadable" as const },
         },
         runningDiagnosis: "host-refuses-authenticated-rpc" as const,
-        runningRefusal: "UNAUTHORIZED: unprovisioned host",
+        runningRefusal: "UNAUTHORIZED",
       };
     });
 
