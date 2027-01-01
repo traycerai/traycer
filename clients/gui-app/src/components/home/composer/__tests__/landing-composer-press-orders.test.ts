@@ -104,6 +104,7 @@ function makeComposer() {
         return null;
       const { answer, settle } = result.current(
         creating || state.checking ? "startup" : "staged",
+        false,
       );
       state.checking = creating;
       const before = cancels;

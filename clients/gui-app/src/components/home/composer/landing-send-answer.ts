@@ -383,6 +383,29 @@ function earlierRecords(id: string) {
   };
 }
 
+// Editors can leave and return while the same draft still has a read in
+// flight. A close ends that ownership even when the row immediately reopens.
+const outstanding = new Map<string, () => void>();
+
+function claimAnswer(account: string | null, draftId: string | null) {
+  if (draftId === null)
+    return { current: () => true, release: () => undefined };
+  const key = JSON.stringify([account, draftId]);
+  outstanding.get(key)?.();
+  let current = true;
+  const release = () => {
+    if (!current) return;
+    current = false;
+    stop();
+    outstanding.delete(key);
+  };
+  const stop = draftRuntimeRegistry.onBeforeClose((closed) => {
+    if (closed === draftId) release();
+  });
+  outstanding.set(key, release);
+  return { current: () => current, release };
+}
+
 interface SendAnswerInput {
   readonly answeringRef: RefObject<PressAnswer | null>;
   readonly surfaceKey: string;
@@ -391,7 +414,7 @@ interface SendAnswerInput {
   readonly createdDraftId: RefObject<string | null>;
   readonly mounted: RefObject<boolean>;
   readonly showRefusal: (reason: Refusal, waitFor: string | null) => void;
-  readonly toastUnsent: () => void;
+  readonly toastUnsent: (draftId: string, account: string | null) => void;
   readonly showChecking: (draftId: string, startup: boolean) => void;
 }
 
@@ -410,13 +433,14 @@ export function useSendAnswer(input: SendAnswerInput) {
   } = input;
 
   return useCallback(
-    (route: "startup" | "staged" | "host") => {
+    (route: "startup" | "staged" | "host", retry: boolean) => {
       let reason: ComposerHostNoticeState | "live" | null = null;
       let told = false;
       const hint = worktreeHintForPress();
       const account = signedInUserId();
       const cancelled = captureStageCancellation(readStagedSandbox(surfaceKey));
       const pressedId = currentDraftId.current ?? createdDraftId.current;
+      const claim = claimAnswer(account, pressedId);
       const wasOpen = landingDraftOpenNow(pressedId);
       const earlier =
         pressedId !== null && landingDraftHeldBySend(pressedId)
@@ -437,6 +461,8 @@ export function useSendAnswer(input: SendAnswerInput) {
         if (
           route === "startup" ||
           told ||
+          retry ||
+          !claim.current() ||
           !mounted.current ||
           answeringRef.current !== answer
         )
@@ -465,19 +491,24 @@ export function useSendAnswer(input: SendAnswerInput) {
         const task = draftRuntime(draftId)?.pendingTask;
         const view = task?.view.getState();
         if (view?.failed !== true) return false;
-        if (view !== viewBefore) return true;
+        // Reservation replaces the view synchronously. A Retry that never
+        // reserved anything still needs its original failure and control.
+        if (retry || view !== viewBefore) return true;
         task?.dismiss();
         return false;
       };
-      const report = (waitFor: string | null) => {
+      const report = (draftId: string | null, waitFor: string | null) => {
         if (mounted.current) showRefusal(reason, waitFor);
-        else if (waitFor === null) toastUnsent();
+        else if (waitFor === null && draftId !== null)
+          toastUnsent(draftId, account);
       };
       const finish = (accepted: boolean): void => {
+        const superseded = !claim.current();
+        claim.release();
         if (answeringRef.current !== answer) return;
         answeringRef.current = null;
         const draftId = pressedId ?? createdDraftId.current;
-        if (accepted || nobodyToTell(draftId)) return;
+        if (accepted || superseded || nobodyToTell(draftId)) return;
         const failed = currentFailure(draftId);
         let waitFor = null;
         if (draftId !== null && landingDraftHeldBySend(draftId)) {
@@ -492,7 +523,7 @@ export function useSendAnswer(input: SendAnswerInput) {
         // Another press can silence this one only by owning its answer above.
         // A stale read alone is never evidence of a send.
         if (messageStillGoing(draftId, surfaceKey, ownerId)) return;
-        report(waitFor);
+        report(draftId, waitFor);
       };
       const settle: SettlePress = (accepted) => {
         if (accepted) finish(true);

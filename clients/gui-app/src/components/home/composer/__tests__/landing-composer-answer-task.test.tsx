@@ -33,25 +33,19 @@ function send() {
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
 }
 
-it.for(["before", "after", "busy"] as const)(
+it.for(["before", "after"] as const)(
   "answers a stopped Send once (task admission %s)",
   async (when, { signal }) => {
     const { id } = await ready(signal);
     const begin = vi.fn(() => when !== "before");
     host.realBeginTask = begin;
-    if (when === "busy") {
-      const busy = vi
-        .spyOn(staged, "stagedHandoffRetryBusy")
-        .mockReturnValue(true);
-      onTestFinished(() => busy.mockRestore());
-    }
     const outcome = Promise.withResolvers<void>();
     host.realSubmit = ({ settled }) => {
       void outcome.promise.then(() => settled?.(false));
       return null;
     };
     send();
-    expect(begin).toHaveBeenCalledTimes(when === "busy" ? 0 : 1);
+    expect(begin).toHaveBeenCalledTimes(1);
     expect(host.submittedHost).toHaveBeenCalledTimes(when === "after" ? 1 : 0);
     if (when === "after") {
       expect(screen.queryByText(message)).toBeNull();
@@ -64,6 +58,26 @@ it.for(["before", "after", "busy"] as const)(
     expect(screen.queryAllByText(message)).toHaveLength(1);
   },
 );
+
+it("answers Send while Retry owns the handoff without inviting another send", async ({
+  signal,
+}) => {
+  const { id } = await ready(signal);
+  const busy = vi.spyOn(staged, "stagedHandoffRetryBusy").mockReturnValue(true);
+  const info = vi.spyOn(toast, "info").mockReturnValue("notice");
+  onTestFinished(() => {
+    busy.mockRestore();
+    info.mockRestore();
+  });
+  const begin = vi.fn(() => true);
+  host.realBeginTask = begin;
+  send();
+  expect(begin).not.toHaveBeenCalled();
+  expect(host.submittedHost).not.toHaveBeenCalled();
+  expect(draftById(id)?.content).toEqual(TYPED);
+  expect(screen.queryByText(message)).toBeNull();
+  expect(info).toHaveBeenCalledExactlyOnceWith("Retry is still in progress.");
+});
 
 it("explains Retry when the failed task belongs to another computer", async ({
   signal,

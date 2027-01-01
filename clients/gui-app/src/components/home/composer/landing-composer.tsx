@@ -1,4 +1,6 @@
 import { toast } from "sonner";
+import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import { draftTabIntent } from "@/lib/tab-navigation/intents";
 import type { NewBotPack } from "@/components/providers/provider-pack-readiness";
 import { WORKTREE_WAIT_HINT } from "../hooks/landing-workspace-context";
 import {
@@ -98,6 +100,7 @@ import { useHostBinding as useWriteHostBinding } from "@/lib/host/runtime";
 import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -1293,6 +1296,7 @@ interface CreatingAdmission {
 }
 
 interface ManualSendAuthority extends StagedSendScope {
+  readonly taskRetry?: true;
   readonly answer?: PressAnswer | undefined;
   readonly stopDeadline?: number | null;
   readonly press: WritePress;
@@ -1451,8 +1455,29 @@ function settleResult(result: boolean | Promise<boolean>, settle: SettlePress) {
   else void result.then(settle, () => settle(false));
 }
 
-function toastUnsent(): void {
-  toast.error(MESSAGE_NOT_SENT_NOTICE.message);
+function useUnsentToast() {
+  const router = use(CommandPaletteRouterContext);
+  return useCallback(
+    (draftId: string, account: string | null) => {
+      const drafts = useLandingDraftStore.getState();
+      if (drafts.activeDraftId === draftId) {
+        toast.error(MESSAGE_NOT_SENT_NOTICE.message);
+        return;
+      }
+      toast.error(MESSAGE_NOT_SENT_NOTICE.message, {
+        action: {
+          label: "Open draft",
+          onClick: () => {
+            if (signedInUserId() !== account || !landingDraftOpenNow(draftId))
+              return;
+            useLandingDraftStore.getState().openDraft(draftId);
+            router?.navigateToTabIntent(draftTabIntent(draftId));
+          },
+        },
+      });
+    },
+    [router],
+  );
 }
 
 /** The inline notice for a send's refusal; `null` clears it. */
@@ -3798,6 +3823,7 @@ function ComputerLandingComposer(
     },
     [showRecoveryNotice],
   );
+  const toastUnsent = useUnsentToast();
   const beginAnswer = useSendAnswer({
     answeringRef,
     surfaceKey: composerSurfaceKey,
@@ -3828,6 +3854,7 @@ function ComputerLandingComposer(
       const route = host ? "host" : "staged";
       const { answer, settle } = beginAnswer(
         older !== null || startsCreatingCheck(stage) ? "startup" : route,
+        authority.taskRetry === true,
       );
       return { authority: { ...authority, answer }, settle };
     },
@@ -3836,7 +3863,7 @@ function ComputerLandingComposer(
 
   // A press refused before admission cannot take another Send's answer.
   const refusePress = useCallback(() => {
-    if (answeringRef.current === null) beginAnswer("host").settle(false);
+    if (answeringRef.current === null) beginAnswer("host", false).settle(false);
   }, [beginAnswer]);
 
   const holdAccountPress = useCallback(
@@ -3847,7 +3874,7 @@ function ComputerLandingComposer(
       stage: StagedSandbox | null,
     ): boolean => {
       if (stage !== null || runtime === null || !editorRef.current) {
-        if (call === undefined) refusePress();
+        if (call === undefined && !authority.taskRetry) refusePress();
         return false;
       }
       const source = runtime;
@@ -4133,7 +4160,7 @@ function ComputerLandingComposer(
       if (draftSendPending()) return false;
       if (recoverOpening(call)) return false;
       if (stagedHandoffRetryBusy(composerSurfaceKey)) {
-        if (call === undefined) refusePress();
+        if (call === undefined) toast.info("Retry is still in progress.");
         return false;
       }
       takeDraftStart();
@@ -4167,7 +4194,6 @@ function ComputerLandingComposer(
       pressRef,
       draftSendPending,
       recoverOpening,
-      refusePress,
       beginPress,
       routeSend,
       captureManualAuthority,
@@ -4287,14 +4313,30 @@ function ComputerLandingComposer(
   useLayoutEffect(() => {
     if (actions.worktreeRefusal) showWorktreeWait();
   }, [actions.worktreeRefusal]);
-  const pressSend = useCallback(() => {
-    if (sendHint !== null && hasSubmittableContent) {
-      recoverSend();
-      sendNotice.current?.open();
-      return false;
-    }
-    return handleSubmit(undefined, undefined);
-  }, [sendHint, hasSubmittableContent, handleSubmit, recoverSend]);
+  const pressTask = useCallback(
+    (source: "send" | "retry") => {
+      if (sendHint !== null && hasSubmittableContent) {
+        recoverSend();
+        sendNotice.current?.open();
+        return false;
+      }
+      return handleSubmit(
+        undefined,
+        source === "retry"
+          ? { ...captureManualAuthority(true), taskRetry: true }
+          : undefined,
+      );
+    },
+    [
+      sendHint,
+      hasSubmittableContent,
+      handleSubmit,
+      recoverSend,
+      captureManualAuthority,
+    ],
+  );
+
+  const pressSend = useCallback(() => pressTask("send"), [pressTask]);
 
   useSendOnceReady({
     draftId,
@@ -4314,13 +4356,13 @@ function ComputerLandingComposer(
       }
       if (!canSubmit) {
         if (sendHint !== null && sendNotice.current) sendNotice.current.open();
-        else toastUnsent();
+        else toast.error(MESSAGE_NOT_SENT_NOTICE.message);
         return;
       }
-      if (isMobile) phoneLandingPress(() => void pressSend());
-      else void pressSend();
+      if (isMobile) phoneLandingPress(() => void pressTask("retry"));
+      else void pressTask("retry");
     });
-  }, [runtime, pressSend, canSubmit, resolvedHostId, isMobile, sendHint]);
+  }, [runtime, pressTask, canSubmit, resolvedHostId, isMobile, sendHint]);
 
   // A layout effect, so the staged handoff's effect (a passive one, declared
   // earlier) reads this render's submit, not the last one's. A send no host
