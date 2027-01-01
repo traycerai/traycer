@@ -138,7 +138,7 @@ interface RecordedCall {
 
 export interface AddFlowHarness {
   readonly reconnect: () => void;
-  readonly readProfiles: () => Promise<ListResponse>;
+  readonly unmount: () => void;
   readonly setHostVisible: (visible: boolean) => void;
   readonly created: Mock<(profileId: string) => void>;
   readonly calls: RecordedCall[];
@@ -183,7 +183,6 @@ export const ADD_FLOW_DEFAULTS = {
   failRename: false,
   freshlyLinkedProfile: false,
   awaitAnswers: [],
-  cancelAttempt: () => true,
   reactStrictMode: false,
   authService: null,
   recordEnvironment: false,
@@ -212,7 +211,6 @@ export const ADD_FLOW_DEFAULTS = {
   readonly failRename: boolean;
   readonly freshlyLinkedProfile: boolean;
   readonly reactStrictMode: boolean;
-  readonly cancelAttempt: () => boolean;
   readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
@@ -460,6 +458,8 @@ function echoedAwait(
 }
 
 export function renderAddFlow(input: {
+  readonly submit?: Promise<SubmitLoginCodeResponse>;
+  readonly startFailure?: Error;
   readonly offers: Offers;
   readonly profilesBefore: readonly ProviderProfile[];
   readonly profilesAfter: readonly ProviderProfile[];
@@ -485,7 +485,6 @@ export function renderAddFlow(input: {
   readonly failRename: boolean;
   readonly freshlyLinkedProfile: boolean;
   readonly reactStrictMode: boolean;
-  readonly cancelAttempt: () => boolean;
   readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
@@ -549,6 +548,7 @@ export function renderAddFlow(input: {
       },
       "providers.startLogin": (params) => {
         calls.push({ method: "providers.startLogin", params });
+        if (input.startFailure) throw input.startFailure;
         if (input.holdStart) {
           return new Promise<StartResponse>((resolve) => {
             releaseStart = () =>
@@ -619,11 +619,11 @@ export function renderAddFlow(input: {
       },
       "providers.cancelLogin": (params) => {
         calls.push({ method: "providers.cancelLogin", params });
-        return { cancelled: input.cancelAttempt() };
+        return { cancelled: true };
       },
       "providers.submitLoginCode": (params) => {
         calls.push({ method: "providers.submitLoginCode", params });
-        return { outcome: input.submitOutcome };
+        return input.submit ?? { outcome: input.submitOutcome };
       },
       "providers.touchLogin": (params) => {
         calls.push({ method: "providers.touchLogin", params });
@@ -725,7 +725,7 @@ export function renderAddFlow(input: {
   return {
     reconnect: () =>
       spine.notifyHostAvailabilityRecovered(HOST_ID, "reconnect"),
-    readProfiles: () => client.request("providers.list", { native: null }),
+    unmount: view.unmount,
     setHostVisible: (visible) => view.rerender(panel(visible)),
     created,
     calls,

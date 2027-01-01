@@ -26,7 +26,10 @@ import {
 } from "./provider-profile-add-flow-sign-in-outcomes-test-support";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  RetryableTransportError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { appLogger } from "@/lib/logger";
 import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
@@ -180,55 +183,195 @@ describe("Add a profile around one sign-in", () => {
     expect(methodCount(harness.calls, "providers.cancelLogin")).toBe(0);
   });
 
-  it.each(["cancel", "install"] as const)(
-    "reads back the complete host result when %s wins a simultaneous Cancel and approval",
-    async (winner) => {
-      const answer = Promise.withResolvers<AwaitResponse>();
-      const host: { state: "pending" | "cancelled" | "finalized" } = {
-        state: "pending",
-      };
-      const harness = renderAddFlow({
-        ...ADD_FLOW_DEFAULTS,
-        reactStrictMode: true,
-        offers: true,
-        profilesBefore: [],
-        profilesAfter: [],
-        outcome: null,
-        codePaste: true,
-        ownership: true,
-        awaitAnswers: [answer.promise],
-        cancelAttempt: () => {
-          if (host.state !== "pending") return false;
-          host.state = "cancelled";
-          answer.resolve(nothingChanged(null));
-          return true;
-        },
+  const interrupted = {
+    ...ADD_FLOW_DEFAULTS,
+    reactStrictMode: true,
+    offers: false,
+    profilesBefore: [],
+    profilesAfter: [],
+    outcome: null,
+    codePaste: true,
+    ownership: true,
+  };
+
+  it.each(["hidden", "removed"])(
+    "handles a late start when Settings is %s",
+    async (when) => {
+      const h = renderAddFlow({
+        ...interrupted,
+        holdStart: true,
+        holdAwait: true,
       });
-      await startApproval();
-      const install = () => {
-        if (host.state !== "pending") return;
-        host.state = "finalized";
-        harness.listProfiles([workProfile()]);
+      await pressAccount();
+      await waitFor(() =>
+        expect(methodCount(h.calls, "providers.startLogin")).toBe(1),
+      );
+      if (when === "hidden") h.setHostVisible(false);
+      else h.unmount();
+      act(() => {
+        h.releaseStart();
+      });
+      await waitFor(() => expect(h.queryClient.isMutating()).toBe(0));
+      if (when === "removed") {
+        expect(methodCount(h.calls, "providers.cancelLogin")).toBe(1);
+        return;
+      }
+      h.setHostVisible(true);
+      expect(methodCount(h.calls, "providers.cancelLogin")).toBe(0);
+      await screen.findByLabelText("Paste the code");
+      expect(methodCount(h.calls, "providers.startLogin")).toBe(1);
+      await waitFor(() =>
+        expect(methodCount(h.calls, "providers.awaitLogin")).toBe(1),
+      );
+    },
+  );
+
+  it("offers Retry without replaying a start whose reply was lost", async () => {
+    const h = renderAddFlow({
+      ...interrupted,
+      startFailure: new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "Connection ended",
+        requestId: "lost-start",
+        method: "providers.startLogin",
+        fatalDetails: null,
+      }),
+    });
+    await pressAccount();
+    await screen.findByText(/Sign-in did not start/);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(methodCount(h.calls, "providers.startLogin")).toBe(1);
+    expect(methodCount(h.calls, "providers.cancelLogin")).toBe(1);
+  });
+
+  it.each(["during", "after"])(
+    "settles a paste answered %s a hidden interval without resending it",
+    async (when) => {
+      const submit = Promise.withResolvers<{ outcome: "accepted" }>();
+      const first = Promise.withResolvers<AwaitResponse>();
+      const h = renderAddFlow({
+        ...interrupted,
+        awaitAnswers: [first.promise, nothingChanged(null)],
+        submit: submit.promise,
+      });
+      await pressAccount();
+      fireEvent.paste(await screen.findByLabelText("Paste the code"), {
+        clipboardData: { getData: () => "abcd#1234" },
+      });
+      await waitFor(() =>
+        expect(methodCount(h.calls, "providers.submitLoginCode")).toBe(1),
+      );
+      h.setHostVisible(false);
+      await act(async () => {
+        first.resolve(nothingChanged(null));
+        if (when === "during") submit.resolve({ outcome: "accepted" });
+        await first.promise;
+      });
+      h.setHostVisible(true);
+      await waitFor(() =>
+        expect(methodCount(h.calls, "providers.awaitLogin")).toBe(2),
+      );
+      if (when === "after")
+        await act(async () => {
+          submit.resolve({ outcome: "accepted" });
+          await submit.promise;
+        });
+      await waitFor(() => expect(h.queryClient.isMutating()).toBe(0));
+      expect(screen.queryByText("Sending the code…")).toBeNull();
+      await expectAddDidNotFinish(h);
+      expect(methodCount(h.calls, "providers.submitLoginCode")).toBe(1);
+    },
+  );
+
+  it("can close setup while a color save is waiting without cancelling the account", async () => {
+    const h = renderAddFlow({
+      ...interrupted,
+      offers: true,
+      profilesAfter: [workProfile()],
+      outcome: { kind: "signed-in", profileId: PROFILE_ID },
+    });
+    await pressAccount();
+    await expectSignedInDecision(h);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => {
+      h.releaseRecolor();
+    });
+    await waitFor(() => expect(h.queryClient.isMutating()).toBe(0));
+    expect(methodCount(h.calls, "providers.cancelLogin")).toBe(0);
+    expect(methodCount(h.calls, "providers.setEnabled")).toBe(1);
+    expect(h.created).not.toHaveBeenCalled();
+  });
+
+  it("finishes a profile whose color was saved while hidden", async () => {
+    const h = renderAddFlow({
+      ...interrupted,
+      offers: true,
+      profilesAfter: [workProfile()],
+      outcome: { kind: "signed-in", profileId: PROFILE_ID },
+    });
+    await pressAccount();
+    await expectSignedInDecision(h);
+    h.setHostVisible(false);
+    act(() => {
+      h.releaseRecolor();
+    });
+    await waitFor(() => expect(h.queryClient.isMutating()).toBe(0));
+    h.setHostVisible(true);
+    await waitFor(() => expect(h.created).toHaveBeenCalledWith(PROFILE_ID), {
+      timeout: 1500,
+    });
+    expect(h.created).toHaveBeenCalledTimes(1);
+    expect(methodCount(h.calls, "providers.setEnabled")).toBe(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each(["sending", "verifying"])(
+    "sends one cancellation during %s and ignores late replies",
+    async (when) => {
+      const submit = Promise.withResolvers<{ outcome: "accepted" }>();
+      const answer = Promise.withResolvers<AwaitResponse>();
+      const h = renderAddFlow({
+        ...interrupted,
+        offers: true,
+        awaitAnswers: [answer.promise],
+        submit: submit.promise,
+      });
+      await pressAccount();
+      fireEvent.paste(await screen.findByLabelText("Paste the code"), {
+        clipboardData: { getData: () => "abcd#1234" },
+      });
+      await waitFor(() =>
+        expect(methodCount(h.calls, "providers.submitLoginCode")).toBe(1),
+      );
+      if (when === "verifying") {
+        await act(async () => {
+          submit.resolve({ outcome: "accepted" });
+          await submit.promise;
+        });
+        await screen.findByText("Checking approval…");
+      }
+      expect(
+        screen.getByRole("button", { name: "Cancel sign-in" }),
+      ).toHaveProperty("disabled", false);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+      await waitFor(() =>
+        expect(methodCount(h.calls, "providers.cancelLogin")).toBe(1),
+      );
+      await act(async () => {
+        submit.resolve({ outcome: "accepted" });
         answer.resolve(
           nothingChanged({ kind: "signed-in", profileId: PROFILE_ID }),
         );
-      };
-      const cancel = screen.getByRole("button", { name: "Cancel sign-in" });
-      act(() => {
-        if (winner === "install") install();
-        fireEvent.click(cancel);
+        await answer.promise;
       });
-      await waitFor(() =>
-        expect(methodCount(harness.calls, "providers.cancelLogin")).toBe(1),
-      );
-      install();
-      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-      expect(host.state).toBe(winner === "install" ? "finalized" : "cancelled");
-      expect(await harness.readProfiles()).toEqual(
-        listBody(true, winner === "install" ? [workProfile()] : [], true),
-      );
+      await waitFor(() => expect(h.queryClient.isMutating()).toBe(0));
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
+      expect(h.created).not.toHaveBeenCalled();
+      expect(methodCount(h.calls, "providers.setEnabled")).toBe(0);
     },
   );
 

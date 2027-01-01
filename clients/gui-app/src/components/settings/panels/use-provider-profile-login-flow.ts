@@ -7,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useInsertionEffect,
   useRef,
   useState,
 } from "react";
@@ -490,7 +491,7 @@ function classifyAwaitResultForAttempt(
 ): AwaitLoginResolution {
   const { target, mode, existingProfileId, nextProfileId, awaitProfileId } =
     attempt;
-  return target === null && mode === "reauth" && existingProfileId === null
+  return target === null && isAmbientReauth(mode, existingProfileId)
     ? classifyAmbientAwaitResult(result)
     : classifyProfileAwaitResult(
         result,
@@ -540,18 +541,7 @@ function startAnswerRefusal(
   };
 }
 
-/**
- * The paste field's real-world phases, derived from the mutation lifecycle:
- * `"idle"` - nothing in flight, ready for a paste/submit (including right
- * after a submit RPC error, so the same code can be retried); `"submitting"`
- * - the `providers.submitLoginCode` relay RPC is in flight (host writes to
- * the child's stdin and returns almost instantly); `"verifying"` - the relay
- * succeeded (or errored in a way that carries no verdict - see `submitCode`'s
- * `onError`) and the real token exchange is running host-side, from
- * `awaitLogin` settles this attempt. That verifying window is the one most
- * easily mistaken for a dead UI, since `submitLoginCode.isPending` alone only
- * covers the near-instant relay leg.
- */
+/** The one-shot relay locks the field until it fails or approval ends. */
 export type ProviderProfileLoginFlowCodePastePhase =
   | "idle"
   | "submitting"
@@ -692,8 +682,8 @@ export interface ProviderProfileLoginFlow {
    *  `startPending`, which never cover this mutation. */
   readonly cancelPending: boolean;
   /**
-   * Locks dismissal during code delivery. An Add attempt can be cancelled
-   * once the host has accepted the code, even while approval is pending.
+   * Only an ambient login locks dismissal during the code exchange.
+   * Managed sign-ins can release the attempt without resending the code.
    */
   readonly commitPending: boolean;
   readonly codePaste: ProviderProfileLoginFlowCodePaste;
@@ -721,6 +711,13 @@ export function useProviderProfileOutcomeLoginFlow(
   profileOutcomes: CachedProviderProfilesReader | null,
 ): ProviderProfileLoginFlow {
   return useProviderDestinationLoginFlow(input, profileOutcomes, null, null);
+}
+
+function isAmbientReauth(
+  mode: ProviderProfileLoginFlowMode,
+  profileId: string | null,
+): boolean {
+  return mode === "reauth" && profileId === null;
 }
 
 export function useProviderDestinationLoginFlow(
@@ -835,11 +832,10 @@ export function useProviderDestinationLoginFlow(
   const submitOutcomeRef = useRef<
     "none" | "pending" | "accepted" | "noActiveLogin"
   >("none");
-  // The authenticated payload to resolve to, captured at the moment
-  // `awaitOutcomeRef` is set to `"authenticated"` - `settleAttempt` may run
-  // again later (a late `submitLoginCode` resolution re-invoking the
-  // arbiter after success already latched) and needs it without a second
-  // copy of `result` in scope.
+  const [submission, setSubmission] = useState<
+    "idle" | "submitting" | "verifying" | HostRpcError
+  >("idle");
+  // Captured alongside the authenticated verdict for settleAttempt.
   const successPayloadRef = useRef<{
     readonly recordProfileId: string | null;
     readonly recordEnvironmentId?: string;
@@ -854,9 +850,10 @@ export function useProviderDestinationLoginFlow(
   // attempt, on cancellation, and on unmount so a late tick can never
   // re-await a superseded or abandoned attempt.
   const repollTimerRef = useRef<number | null>(null);
-  // Latched by the unmount cleanup below so a re-poll already in flight at
-  // unmount cannot schedule its successor.
+  // Disconnect polling on hide. Keep one-shot writes until actual removal.
+  const hiddenRef = useRef(false);
   const unmountedRef = useRef(false);
+  const hiddenStartRef = useRef<(() => void) | null>(null);
   const lastStartOptionsRef = useRef<{
     readonly label: string | null;
     readonly shareSkillsAndPlugins: boolean;
@@ -896,35 +893,40 @@ export function useProviderDestinationLoginFlow(
   // even when Settings returns before the queued abort. Ask the host for
   // the same result on reconnect, without starting or cancelling a login.
   const resumeWait = useEffectEvent(() => {
-    if (state.kind === "waiting" || state.kind === "profile-pending")
+    if (
+      hiddenStartRef.current !== null ||
+      state.kind === "waiting" ||
+      state.kind === "profile-pending"
+    )
       resumeAwaitRef.current?.();
   });
 
-  // Unmount-only cleanup: callers conditionally unmount to discard the flow
-  // (the Settings panel's reauth section, and the in-chat banner the moment
-  // its reauth gate clears), and a re-poll surviving that would keep
-  // re-awaiting a discarded attempt. Clearing the timer alone is not enough:
-  // an already-dispatched `awaitOnce` resolves after unmount, and a
-  // still-pending verdict would arm a fresh timer on a dead hook - so the
-  // unmount is latched into `attemptAbandoned` too. Reset on every effect run
-  // rather than only at declaration: StrictMode's dev double-invoke unmounts
-  // and remounts, which would otherwise leave this latched on for good.
-  //
-  // Most waits are dropped as well. The Antigravity banner can disappear as
-  // auth updates before its guarded answer arrives, so its dispatched wait
-  // stays bounded and can retire the previous account's usage. StrictMode's
-  // setup runs again before the queued microtask and must not end the wait.
-  useEffect(() => {
-    unmountedRef.current = false;
-    resumeWait();
+  // Activity disconnects layout and passive effects when Settings hides.
+  // Insertion cleanup runs only when React actually removes the flow. Do
+  // not schedule updates in it. Release a start that nobody saw afterwards.
+  useInsertionEffect(() => {
     return () => {
       unmountedRef.current = true;
+      queueMicrotask(() => {
+        hiddenStartRef.current?.();
+        releaseLeaveOnUnmountRef.current();
+        settleOwedReleasesRef.current();
+      });
+    };
+  }, []);
+
+  useEffect(() => {
+    hiddenRef.current = false;
+    resumeWait();
+    hiddenStartRef.current = null;
+    return () => {
+      hiddenRef.current = true;
       clearRepollTimer();
-      releaseLeaveOnUnmountRef.current();
-      settleOwedReleasesRef.current();
       const wait = awaitAbortRef.current;
       queueMicrotask(() => {
-        if (!unmountedRef.current || wait === null) return;
+        if (!hiddenRef.current || wait === null) return;
+        // The Antigravity banner can disappear before a guarded reply that
+        // still needs to retire the previous account's usage.
         if (retainAwaitOnUnmount === true && retainPendingAmbientAwait(wait))
           return;
         wait.abort();
@@ -1174,7 +1176,7 @@ export function useProviderDestinationLoginFlow(
       if (attemptIdRef.current !== thisAttemptId) return;
       const awaitOutcome = awaitOutcomeRef.current;
       if (awaitOutcome === null) return;
-      const ambient = mode === "reauth" && existingProfileId === null;
+      const ambient = isAmbientReauth(mode, existingProfileId);
       if (awaitOutcome === "authenticated") {
         Analytics.getInstance().track(
           AnalyticsEvent.ProviderProfileLinkSucceeded,
@@ -1302,6 +1304,7 @@ export function useProviderDestinationLoginFlow(
       const holderId = supportsLoginOwnership ? crypto.randomUUID() : null;
       holderIdRef.current = holderId;
       resumeAwaitRef.current = null;
+      hiddenStartRef.current = null;
       let awaitAbort = new AbortController();
       awaitAbortRef.current = awaitAbort;
       attemptProfileRef.current = mode === "reauth" ? existingProfileId : null;
@@ -1310,16 +1313,13 @@ export function useProviderDestinationLoginFlow(
       deferredReleaseRef.current = null;
       awaitOutcomeRef.current = null;
       submitOutcomeRef.current = "none";
+      setSubmission("idle");
       successPayloadRef.current = null;
       listedOutcomeRef.current = null;
       liveLoginRef.current = null;
       lastAnswerRef.current = null;
       lastTouchAtRef.current = 0;
-      // Without this, a restart's fresh `CodePasteField`
-      // (remounted via `key={attemptId}`) would still render the PREVIOUS
-      // attempt's `submitError`/pending flags off the shared mutation
-      // object, since TanStack Query mutation state otherwise persists
-      // across separate `.mutate()` calls on the same hook instance.
+      // A restart owns a fresh paste field and its own delivery result.
       submitLoginCode.reset();
       touchLogin.reset();
       setAttemptId(thisAttemptId);
@@ -1500,7 +1500,7 @@ export function useProviderDestinationLoginFlow(
             cancelRequestedRef.current ||
             cancelledRef.current ||
             awaitAbort.signal.aborted ||
-            unmountedRef.current;
+            hiddenRef.current;
           const scheduleAuthPendingRepoll = (): boolean => {
             if (authPendingRepolls >= AMBIENT_AUTH_PENDING_REPOLL_CAP) {
               return false;
@@ -1515,7 +1515,7 @@ export function useProviderDestinationLoginFlow(
           };
           const settleRecordingEnd = (): void => {
             awaitOutcomeRef.current = null;
-            if (mode === "reauth" && existingProfileId === null) {
+            if (isAmbientReauth(mode, existingProfileId)) {
               releaseEndedAttempt();
               setState({ kind: "start" });
             } else {
@@ -1708,7 +1708,14 @@ export function useProviderDestinationLoginFlow(
             awaitAbortRef.current = awaitAbort;
             awaitOnce();
           };
-          awaitOnce();
+          if (hiddenRef.current) {
+            // The start completed in a hidden panel. Its old wait was aborted
+            // on hide. Only a return should start the first awaitLogin.
+            hiddenStartRef.current = () => {
+              if (abandonedStartHoldsLogin(data, target, loginCapability))
+                cancelProfile(nextProfileId);
+            };
+          } else awaitOnce();
         },
         // Every rejection is consumed here, abandoned or not; the hook's own
         // `onError` has already toasted it. The second argument of `then`,
@@ -1890,11 +1897,11 @@ export function useProviderDestinationLoginFlow(
   const verifying =
     state.kind === "waiting" &&
     !waitingForReaders &&
-    submitLoginCode.isSuccess &&
-    submitLoginCode.data.outcome === "accepted";
+    submission === "verifying";
   const commitPending =
-    (!waitingForReaders && submitLoginCode.isPending) ||
-    (mode === "reauth" && verifying);
+    isAmbientReauth(mode, existingProfileId) &&
+    !waitingForReaders &&
+    (submission === "submitting" || verifying);
 
   const cancel = useCallback((): void => {
     if (commitPending) return;
@@ -1963,7 +1970,8 @@ export function useProviderDestinationLoginFlow(
       // `state.profileId` may be `null` in the ambient reauth case - the
       // request still carries it (the wire contract's `profileId` is
       // nullable exactly for this), so no extra guard is needed here.
-      if (state.kind !== "waiting") return;
+      if (state.kind !== "waiting" || submitOutcomeRef.current === "pending")
+        return;
       const thisAttemptId = attemptIdRef.current;
       // Marks this attempt's submit verdict in flight *before* the request
       // goes out: if `awaitLogin` resolves not-authenticated while this is
@@ -1971,26 +1979,34 @@ export function useProviderDestinationLoginFlow(
       // instead of failing early (the lost-update race).
       submitOutcomeRef.current = "pending";
       setSubmittedLoginCode(code);
-      submitLoginCode.mutate(
-        { providerId, profileId: state.profileId },
-        {
-          onSuccess: (result) => {
-            if (attemptIdRef.current !== thisAttemptId) return;
-            submitOutcomeRef.current =
-              result.outcome === "noActiveLogin" ? "noActiveLogin" : "accepted";
-            settleAttempt(thisAttemptId);
-          },
-          onError: () => {
-            if (attemptIdRef.current !== thisAttemptId) return;
-            // An RPC-level failure carries no "no active child" verdict -
-            // treat it like "accepted" (nothing more to wait for) so a
-            // `notAuthenticated` await isn't left waiting on this submit
-            // forever.
-            submitOutcomeRef.current = "accepted";
-            settleAttempt(thisAttemptId);
-          },
-        },
-      );
+      setSubmission("submitting");
+      // This write is one-shot. Its promise outlives a hidden Activity's
+      // mutation observer, including when the reply arrives after a return.
+      const finish = (
+        outcome: "accepted" | "noActiveLogin" | HostRpcError,
+      ): void => {
+        if (
+          attemptIdRef.current !== thisAttemptId ||
+          unmountedRef.current ||
+          cancelledRef.current ||
+          cancelRequestedRef.current
+        )
+          return;
+        // A failed relay carries no verdict that the child has gone.
+        submitOutcomeRef.current =
+          outcome === "noActiveLogin" ? outcome : "accepted";
+        if (outcome === "accepted") setSubmission("verifying");
+        else if (outcome === "noActiveLogin") setSubmission("idle");
+        else setSubmission(outcome);
+        if (awaitOutcomeRef.current !== "authenticated")
+          settleAttempt(thisAttemptId);
+      };
+      void submitLoginCode
+        .mutateAsync({ providerId, profileId: state.profileId })
+        .then(
+          (result) => finish(result.outcome),
+          (error: HostRpcError) => finish(error),
+        );
     },
     [providerId, settleAttempt, state, submitLoginCode, setSubmittedLoginCode],
   );
@@ -2024,7 +2040,7 @@ export function useProviderDestinationLoginFlow(
   // Keep verifying an accepted code while waiting for the exchange,
   // except when waiting for readers.
   let codePastePhase: ProviderProfileLoginFlowCodePastePhase = "idle";
-  if (submitLoginCode.isPending) codePastePhase = "submitting";
+  if (submission === "submitting") codePastePhase = "submitting";
   else if (verifying) codePastePhase = "verifying";
 
   // Use starting for the start leg. StrictMode can leave the observer's
@@ -2051,7 +2067,7 @@ export function useProviderDestinationLoginFlow(
       attemptId,
       restartNotice,
       phase: codePastePhase,
-      submitError: submitLoginCode.error,
+      submitError: typeof submission === "string" ? null : submission,
       submit: submitCode,
       touch,
     },

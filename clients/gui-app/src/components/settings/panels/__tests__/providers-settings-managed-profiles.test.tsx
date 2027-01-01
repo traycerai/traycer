@@ -1275,17 +1275,17 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    // "submitting": mutation.isPending locks the field immediately and owns
-    // the visible status.
+    // The field locks as soon as submission starts. Cancel remains available.
     expect(input).toHaveProperty("readOnly", true);
     expect(screen.getByText("Sending the code…")).toBeDefined();
 
     const [, submitOptions] = firstSubmitLoginCodeCall();
-    act(() => {
+    await act(() => {
       providerMocks.submitLoginCodePending = false;
       providerMocks.submitLoginCodeSuccess = true;
       providerMocks.submitLoginCodeData = { outcome: "accepted" };
       submitOptions.onSuccess({ outcome: "accepted" });
+      return Promise.resolve();
     });
     view.rerender(
       <TooltipProvider>
@@ -1305,80 +1305,105 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.cancelLoginMutate).toHaveBeenCalledTimes(1);
   });
 
-  it("reattaches to a hidden reauthentication and ignores the previous wait", async () => {
-    providerMocks.listResult.data = {
-      providers: [codePasteReauthProviderState()],
-    };
-    const panel = (mode: "hidden" | "visible") => (
-      <TooltipProvider>
-        <Activity mode={mode}>
-          <ProvidersSettingsPanel />
-        </Activity>
-      </TooltipProvider>
-    );
-    const view = render(panel("visible"));
-    openProfilesTab();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
-    fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
-    fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
-    await waitFor(() =>
-      expect(providerMocks.startLoginMutate).toHaveBeenCalled(),
-    );
-    await act(() => {
-      firstStartLoginCall()[1].onSuccess({
-        url: "https://login.example.test",
-        started: true,
-        profileId: "managed-1",
+  it.each(["success", "cancel sending", "cancel approval"] as const)(
+    "handles a late start and reauthentication replies (%s)",
+    async (end) => {
+      providerMocks.listResult.data = {
+        providers: [codePasteReauthProviderState()],
+      };
+      const panel = (mode: "hidden" | "visible") => (
+        <TooltipProvider>
+          <Activity mode={mode}>
+            <ProvidersSettingsPanel />
+          </Activity>
+        </TooltipProvider>
+      );
+      const view = render(panel("visible"));
+      openProfilesTab();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
+      fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
+      fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+      await waitFor(() =>
+        expect(providerMocks.startLoginMutate).toHaveBeenCalled(),
+      );
+      view.rerender(panel("hidden"));
+      await act(() => {
+        firstStartLoginCall()[1].onSuccess({
+          url: "https://login.example.test",
+          started: true,
+          profileId: "managed-1",
+        });
+        return Promise.resolve();
       });
-      return Promise.resolve();
-    });
-    fireEvent.paste(screen.getByLabelText("Paste the code"), {
-      clipboardData: { getData: () => "abc123#xyz789" },
-    });
-    act(() => {
-      providerMocks.submitLoginCodePending = false;
-      providerMocks.submitLoginCodeSuccess = true;
-      providerMocks.submitLoginCodeData = { outcome: "accepted" };
-      firstSubmitLoginCodeCall()[1].onSuccess({ outcome: "accepted" });
-    });
-    view.rerender(panel("visible"));
-    expect(screen.getByText("Checking approval…")).toBeTruthy();
-    view.rerender(panel("hidden"));
-    view.rerender(panel("visible"));
-    await waitFor(() =>
-      expect(providerMocks.awaitLoginMutate).toHaveBeenCalledTimes(2),
-    );
-    const next = providerMocks.awaitLoginMutate.mock.calls.at(1);
-    if (!next) throw new Error("Missing second wait");
-    const [original, old] = firstAwaitLoginCall();
-    expect(next[0].request).toEqual(original.request);
-    act(() =>
-      old.onSuccess({ signInRecordingEnded: null, state: { profiles: [] } }),
-    );
-    expect(screen.getByText("Checking approval…")).toBeTruthy();
-    act(() =>
-      next[1].onSuccess({
-        signInRecordingEnded: null,
-        state: {
-          profiles: [
-            profile({
-              profileId: "managed-1",
-              kind: "managed",
-              label: "Work",
-              email: "personal@example.test",
-              tier: "Pro",
-              authStatus: "authenticated",
-              duplicateOfProfileId: null,
-              ambientDriftNotice: null,
-            }),
-          ],
-        },
-      }),
-    );
-    expect(screen.getByText("Signed in as")).toBeTruthy();
-    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
-    expect(providerMocks.cancelLoginMutate).not.toHaveBeenCalled();
-  });
+      expect(providerMocks.cancelLoginMutate).not.toHaveBeenCalled();
+      view.rerender(panel("visible"));
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+      fireEvent.paste(screen.getByLabelText("Paste the code"), {
+        clipboardData: { getData: () => "abc123#xyz789" },
+      });
+      const cancelReauth = () => {
+        const button = screen.getByRole("button", { name: "Cancel sign-in" });
+        expect(button).toHaveProperty("disabled", false);
+        fireEvent.click(button);
+        expect(providerMocks.cancelLoginMutate).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText("Checking approval…")).toBeNull();
+        expect(screen.queryByText("Sending the code…")).toBeNull();
+      };
+      if (end === "cancel sending") {
+        view.rerender(panel("visible"));
+        cancelReauth();
+        return;
+      }
+      await act(() => {
+        providerMocks.submitLoginCodePending = false;
+        providerMocks.submitLoginCodeSuccess = true;
+        providerMocks.submitLoginCodeData = { outcome: "accepted" };
+        firstSubmitLoginCodeCall()[1].onSuccess({ outcome: "accepted" });
+        return Promise.resolve();
+      });
+      view.rerender(panel("visible"));
+      expect(screen.getByText("Checking approval…")).toBeTruthy();
+      view.rerender(panel("hidden"));
+      view.rerender(panel("visible"));
+      await waitFor(() =>
+        expect(providerMocks.awaitLoginMutate).toHaveBeenCalledTimes(2),
+      );
+      const next = providerMocks.awaitLoginMutate.mock.calls.at(1);
+      if (!next) throw new Error("Missing second wait");
+      const [original, old] = firstAwaitLoginCall();
+      expect(next[0].request).toEqual(original.request);
+      if (end === "cancel approval") {
+        cancelReauth();
+        return;
+      }
+      act(() =>
+        old.onSuccess({ signInRecordingEnded: null, state: { profiles: [] } }),
+      );
+      expect(screen.getByText("Checking approval…")).toBeTruthy();
+      act(() =>
+        next[1].onSuccess({
+          signInRecordingEnded: null,
+          state: {
+            profiles: [
+              profile({
+                profileId: "managed-1",
+                kind: "managed",
+                label: "Work",
+                email: "personal@example.test",
+                tier: "Pro",
+                authStatus: "authenticated",
+                duplicateOfProfileId: null,
+                ambientDriftNotice: null,
+              }),
+            ],
+          },
+        }),
+      );
+      expect(screen.getByText("Signed in as")).toBeTruthy();
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+      expect(providerMocks.cancelLoginMutate).not.toHaveBeenCalled();
+    },
+  );
 
   it("proceeds to identity when awaitLogin succeeds after an earlier noActiveLogin submit response (fixup review finding 1, submit-first ordering)", async () => {
     providerMocks.listResult.data = {
@@ -1420,13 +1445,16 @@ describe("<ProvidersSettingsPanel />", () => {
     );
     expect(
       screen.getByRole("button", { name: "Cancel sign-in" }),
-    ).toHaveProperty("disabled", true);
+    ).toHaveProperty("disabled", false);
 
     const [, submitOptions] = firstSubmitLoginCodeCall();
     const [, awaitOptions] = firstAwaitLoginCall();
 
     // The submit response says no active login for this child...
-    act(() => submitOptions.onSuccess({ outcome: "noActiveLogin" }));
+    await act(() => {
+      submitOptions.onSuccess({ outcome: "noActiveLogin" });
+      return Promise.resolve();
+    });
     // ...but the in-flight `awaitLogin` re-probe is authoritative and finds
     // the profile signed in - it must win over the earlier `noActiveLogin`.
     act(() => {
@@ -1616,7 +1644,10 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByText("Signed in as")).toBeNull();
 
     // A late submit result must not restore the rejected attempt's identity.
-    act(() => submitOptions.onSuccess({ outcome: "noActiveLogin" }));
+    await act(() => {
+      submitOptions.onSuccess({ outcome: "noActiveLogin" });
+      return Promise.resolve();
+    });
 
     expect(screen.queryByText("Signed in as")).toBeNull();
     expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(2);
@@ -2132,7 +2163,10 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, submitOptions] = firstSubmitLoginCodeCall();
     const [, awaitOptions] = firstAwaitLoginCall();
 
-    act(() => submitOptions.onSuccess({ outcome: "noActiveLogin" }));
+    await act(() => {
+      submitOptions.onSuccess({ outcome: "noActiveLogin" });
+      return Promise.resolve();
+    });
     // The await re-probe agrees no profile is signed in - restart, not a
     // generic failure, and with the session-expired notice, not the
     // rejected-code one.
