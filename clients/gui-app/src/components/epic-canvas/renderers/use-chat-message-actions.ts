@@ -60,9 +60,8 @@ import {
 } from "@/lib/composer/tiptap-json-content";
 import {
   hashOnlyImageHashes,
-  imageNodesByHash,
+  commentPictureNodes,
   inlineHashOnlyImageBytes,
-  omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
 import { editIsSubmittable } from "@/lib/composer/composer-content";
@@ -469,12 +468,23 @@ interface LiveInlineEdit {
 
 function commentPictureHashes(
   comments: InlineEditState["comments"],
-): ReadonlySet<string> {
-  return new Set(
-    (comments ?? []).flatMap(({ imageHash }) =>
-      imageHash === null ? [] : [imageHash],
-    ),
+): ReadonlyArray<string> {
+  return (comments ?? []).flatMap(({ imageHash }) =>
+    imageHash === null ? [] : [imageHash],
   );
+}
+
+/** `content` without the pictures of `comments`, which their cards show. */
+function withoutCommentPictures(
+  content: JsonContent,
+  comments: InlineEditState["comments"],
+): JsonContent {
+  const pictures = commentPictureNodes(content, commentPictureHashes(comments));
+  if (pictures.length === 0) return content;
+  return {
+    ...content,
+    content: content.content?.filter((node) => !pictures.includes(node)),
+  };
 }
 
 /** `null` leaves the ids out, for a computer that does not know them. */
@@ -504,7 +514,10 @@ function withCommentPictures(
   comments: ReadonlyArray<BrowserAnnotationRecord>,
 ): JsonContent {
   if (original === null || comments.length === 0) return content;
-  const pictures = imageNodesByHash(original, commentPictureHashes(comments));
+  const pictures = commentPictureNodes(
+    original,
+    commentPictureHashes(comments),
+  );
   return { ...content, content: [...(content.content ?? []), ...pictures] };
 }
 
@@ -850,9 +863,9 @@ export function useChatMessageActions(
       const comments = getEditCommentsSupported()
         ? (message.browserAnnotations ?? [])
         : null;
-      const content = omitImageAtomsByHash(
+      const content = withoutCommentPictures(
         structuredClone(message.structuredContent),
-        commentPictureHashes(comments),
+        comments,
       );
       // Minted here, not in the reducer: React may invoke a reducer twice and
       // `uuidv4()` would answer differently each time.

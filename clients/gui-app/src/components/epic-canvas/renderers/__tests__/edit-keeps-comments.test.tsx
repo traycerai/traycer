@@ -187,6 +187,29 @@ it("leaves out a comment taken off the edit, with its picture", () => {
   });
 });
 
+it("keeps an attached image with the same bytes as a removed comment's picture", () => {
+  const attached = picture("1".repeat(64));
+  const edit = openEdit({
+    message: sentMessage([...WORDS, attached]),
+    supported: () => true,
+  });
+  expect(screen.getAllByRole("button", { name: /^Open Image#/ })).toHaveLength(
+    1,
+  );
+
+  fireEvent.click(
+    within(openList()).getAllByRole("button", { name: "Remove annotation" })[0],
+  );
+
+  expect(edit.sent()).toMatchObject({
+    keptAnnotationIds: ["comment-2"],
+    content: {
+      type: "doc",
+      content: [...WORDS, attached, COMMENT_PICTURES[1]],
+    },
+  });
+});
+
 it("puts a removed comment back in its place", () => {
   const edit = openEdit({
     message: sentMessage(WORDS),
