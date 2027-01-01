@@ -1,3 +1,4 @@
+import { lastFailedAttempt } from "../fallback/__tests__/fallback-fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -241,6 +242,39 @@ describe("BotServiceLines", () => {
   const traycer = { ...PICKED_SETTINGS, harnessId: "traycer" } as const;
 
   it.each([
+    ...(
+      [
+        [
+          "previous payer",
+          "traycer:team:team-a",
+          "billing",
+          "/team/Atlas/billing",
+        ],
+        ["unnamed turn", null, "billing", "/team/Birch/billing"],
+        [
+          "other failure",
+          "traycer:team:team-a",
+          "rate_limit",
+          "/team/Birch/billing",
+        ],
+        ["lost payer", "traycer:team:gone", "billing", null],
+      ] as const
+    ).map(([name, failedId, reason, path]) => ({
+      name,
+      profileId: "traycer:team:team-b",
+      owner: user,
+      selected: personal,
+      path,
+      attempt: lastFailedAttempt({
+        userMessageId: "message",
+        turnId: "turn",
+        failure: { reason },
+        eligibleRungs: ["switch"],
+        waitDisposition: "eligible",
+        switchDisposition: "eligible",
+        failedTuple: { ...traycer, profileId: failedId },
+      }),
+    })),
     {
       name: "named team",
       profileId: "traycer:team:team-a",
@@ -299,61 +333,64 @@ describe("BotServiceLines", () => {
       path: "/team/Atlas/billing",
       codex: true,
     },
-  ])(
-    "offers billing only for the bot's known payer ($name)",
-    ({ profileId, owner, selected, path, minor, codex }) => {
-      installPayers(HOST, selected);
-      if (minor !== undefined)
-        recordNegotiatedHostManifest(HOST, {
-          "providers.list": { major: 10, minor },
-        });
-      const entry = { ...remoteEntry(HOST, null), owner };
-      installHostConnectionRegistrySource({
-        directory: {
-          findById: (id) => (id === HOST ? entry : null),
-          onDirectoryChanged: () => ({ dispose: () => undefined }),
-        },
-        leases: null,
+  ])("offers billing only for the bot's known payer ($name)", (row) => {
+    const { profileId, owner, selected, path } = row;
+    const minor = "minor" in row ? row.minor : undefined;
+    const codex = "codex" in row && row.codex;
+    installPayers(HOST, selected);
+    if (minor !== undefined)
+      recordNegotiatedHostManifest(HOST, {
+        "providers.list": { major: 10, minor },
       });
-      onTestFinished(resetHostConnectionRegistryForTest);
+    const entry = { ...remoteEntry(HOST, null), owner };
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (id) => (id === HOST ? entry : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    onTestFinished(resetHostConnectionRegistryForTest);
 
-      const identity = {
-        epicId: EPIC_ID,
-        chatId: BOT,
-        hostId: HOST,
-        snapshotHostId: HOST,
-        userId: user.id,
-      };
-      const session = createLegacyChatSessionHarness(identity);
-      getChatSessionRegistry().acquire(
-        { ...identity, scopeKey: "credits" },
-        () => session.handle,
-      );
-      onTestFinished(() => disposeAllChatSessions());
-      emitLegacySnapshot(session.callbacks(), identity, {
-        pendingFallback: undefined,
-        pendingReturn: undefined,
-      });
-      const { store } = session.handle;
-      const chat = store.getState().chat;
-      if (!chat) throw new Error("missing chat");
-      const settings = { ...(codex ? PICKED_SETTINGS : traycer), profileId };
-      store.setState({ chat: { ...chat, settings } });
+    const identity = {
+      epicId: EPIC_ID,
+      chatId: BOT,
+      hostId: HOST,
+      snapshotHostId: HOST,
+      userId: user.id,
+    };
+    const session = createLegacyChatSessionHarness(identity);
+    getChatSessionRegistry().acquire(
+      { ...identity, scopeKey: "credits" },
+      () => session.handle,
+    );
+    onTestFinished(() => disposeAllChatSessions());
+    emitLegacySnapshot(session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    const { store } = session.handle;
+    const chat = store.getState().chat;
+    if (!chat) throw new Error("missing chat");
+    const settings = { ...(codex ? PICKED_SETTINGS : traycer), profileId };
+    store.setState({
+      chat: { ...chat, settings },
+      ...("attempt" in row ? { lastFailedAttempt: row.attempt } : {}),
+    });
 
-      file(BOT, CREDITS, 10);
-      mountLines();
-      expect(screen.getByText("Out of credits")).toBeDefined();
-      const button = { name: "Add credits" };
-      if (path === null) {
-        expect(screen.queryByRole("button", button)).toBeNull();
-        return;
-      }
-      fireEvent.click(screen.getByRole("button", button));
-      expect(openLink.mock.calls).toEqual([
-        [`https://auth.traycer.test${path}`, "account", expect.anything()],
-      ]);
-    },
-  );
+    file(BOT, CREDITS, 10);
+    mountLines();
+    expect(screen.getByText("Out of credits")).toBeDefined();
+    const button = { name: "Add credits" };
+    if (path === null) {
+      expect(screen.queryByRole("button", button)).toBeNull();
+      return;
+    }
+    fireEvent.click(screen.getByRole("button", button));
+    expect(openLink.mock.calls).toEqual([
+      [`https://auth.traycer.test${path}`, "account", expect.anything()],
+    ]);
+  });
 
   it.each([
     {

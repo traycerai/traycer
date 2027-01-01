@@ -13,6 +13,7 @@ import {
   providerIdSchema,
   type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
 import { AsksAccessContext } from "@/components/chat/asks-access-context";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
@@ -46,13 +47,17 @@ import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-regi
 import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import { useOpenLink } from "@/lib/links/open-link";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
+import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { cn } from "@/lib/utils";
 import {
   needsYouItemChatId,
   signInRanOut,
   useFiledNeedsYouItems,
 } from "@/stores/notifications/needs-you-items";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import type {
+  ChatSessionState,
+  ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import {
   useBotServiceNeedsStore,
   type BotServiceNeed,
@@ -383,14 +388,31 @@ function OutOfCredits({
   );
 }
 
+/**
+ * What ran out of credits: the failed turn, which keeps its account when the
+ * chat has moved to another since, else the chat as it is now.
+ */
+function settingsOutOfCredits({
+  chat,
+  lastFailedAttempt,
+}: Pick<
+  ChatSessionState,
+  "chat" | "lastFailedAttempt"
+>): ChatRunSettings | null {
+  const failed =
+    lastFailedAttempt?.failure.reason === "billing"
+      ? lastFailedAttempt.failedTuple
+      : null;
+  return namedTraycerAccount(failed) === null
+    ? (chat?.settings ?? null)
+    : failed;
+}
+
 function AddCredits(props: {
   readonly handle: ChatSessionStoreHandle;
   readonly hostId: string;
 }): ReactNode {
-  const settings = useStore(
-    props.handle.store,
-    (state) => state.chat?.settings ?? null,
-  );
+  const settings = useStore(props.handle.store, settingsOutOfCredits);
   const billingUrl = useChatBillingUrl(settings, props.hostId);
   const openLink = useOpenLink();
   if (billingUrl === null) return null;
