@@ -329,6 +329,33 @@ describe("Settings waiting for this computer's first environment status", () => 
     ).toBeTruthy();
   });
 
+  it("says a removal from another window didn't finish when Start runs into it", async () => {
+    vi.useFakeTimers();
+    const page = await mountRecovery({
+      state: "stopped",
+      section: "providers",
+      status: "local",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LOCAL_HOST_SLOW_START_THRESHOLD_MS);
+    });
+    vi.useRealTimers();
+    vi.spyOn(page.management, "getRemovalState").mockResolvedValue({
+      removedByUser: true,
+      removalIncomplete: true,
+    });
+    page.convergeReady.mockResolvedValueOnce({
+      kind: "ok",
+      value: { running: false, version: null },
+    });
+    fireEvent.click(startButton());
+    await screen.findByText(
+      "Removing Traycer from this computer didn't finish",
+      undefined,
+      FAST_WAIT,
+    );
+  });
+
   it("reinstalls once, then waits for the real default before opening Hosts", async () => {
     const page = await mountRecovery({
       state: "removed",

@@ -339,9 +339,13 @@ function useHostProvisioning(args: {
       // `true` it fetched before this settle.
       const management = hostManagementRef.current;
       if (management !== null) {
-        queryClient.setQueryData(runnerQueryKeys.hostRemovalState(management), {
+        const removalKey = runnerQueryKeys.hostRemovalState(management);
+        queryClient.setQueryData(removalKey, {
           removedByUser: isRemovedOutcome,
         });
+        // The outcome doesn't say whether that removal finished.
+        if (isRemovedOutcome)
+          void queryClient.invalidateQueries({ queryKey: removalKey });
       }
     },
     [queryClient],
