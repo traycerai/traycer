@@ -31,6 +31,7 @@ import type {
   AuthoredDraftEdit,
   DraftTakeAddress,
 } from "@traycer-clients/shared/draft-take-operations";
+import { pendingSandboxSendMessageId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { endSentCanvas, noteSentCanvas } from "./sent-canvas";
@@ -699,7 +700,7 @@ export function prepareDesktopSandboxDraftReturn(
     accountId,
     address: stampedAddress,
   });
-  endSentCanvas([sandboxSendId], false);
+  endSentCanvas([pendingSandboxSendMessageId(sandboxSendId)], false);
   heard(answer);
   if (answer.kind !== "chat-draft-send-settled")
     return { outcome: "held", draftId: undefined };

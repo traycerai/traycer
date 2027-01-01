@@ -3,12 +3,17 @@ import { expect, it, vi } from "vitest";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { desktopCanvasAnnotationImageHashes } from "@/stores/composer/composer-canvas-persistence";
+import {
+  SharedDraftHost,
+  typeInWindow,
+} from "./chat-draft-send-mirror-race.fixture";
 import { confirmTaskMessage } from "./chat-draft-send-recovery.fixture";
 import { canvasNote } from "./filled-after-send.fixture";
 import type { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import type { LandingSendsTestMain } from "./landing-sends-test-main";
 import {
   address,
+  publishDraftProjection,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -268,6 +273,46 @@ it("marks the box as changed when a refused message's comment comes back beside 
 
   expect(box(renderer)).toEqual(holding(SECOND, "one"));
   expect(revision()).toBeGreaterThan(typed);
+});
+
+it("keeps newly typed text whose save got no answer when a refused message's comment comes back", async () => {
+  const { main, ledger, renderer } = await start();
+  const host = new SharedDraftHost(null, target.hostId);
+  const { session } = await host.attach(renderer, "w1", harness.cleanup);
+  const messageId = await sendWithComment(main, renderer);
+  // Nothing tells the window that the new text is saved: its edit is refused,
+  // the record write fails and the save's claim gets no answer.
+  ledger.loseNextReply("w1", "claim-composer-save");
+  const call = renderer.landingSends.call.bind(renderer.landingSends);
+  vi.spyOn(renderer.landingSends, "call").mockImplementation((request) => {
+    if (request.kind === "author-draft") throw new Error("main did not answer");
+    return call(request);
+  });
+  const admitting = main.service.admitting.bind(main.service);
+  vi.spyOn(main.service, "admitting").mockImplementation((admit, pin) => {
+    const writes = admitting(admit, pin);
+    return {
+      ...writes,
+      setItem: (request) =>
+        JSON.stringify(request).includes("second")
+          ? Promise.reject(new Error("not saved"))
+          : writes.setItem(request),
+    };
+  });
+  // Typed in two strokes: only an edit on top of an unsaved one is guarded.
+  typeInWindow(renderer, "second");
+  typeInWindow(renderer, "second message");
+  await main.flush();
+  const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected an unsaved draft");
+  await session.flush([draftId]);
+
+  await refuse(main, renderer, messageId);
+  // Main put the refused draft back in the chat's record; a change from
+  // another window makes this one read it.
+  await publishDraftProjection(harness, main, ledger, "w2");
+
+  expect(box(renderer)).toEqual(holding(SECOND, "one"));
 });
 
 // The box is not emptied when it was edited while the send was waiting.

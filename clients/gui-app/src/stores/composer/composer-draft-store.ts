@@ -2299,12 +2299,15 @@ onSentCanvasEnd((ids, arrived) => {
           records,
           current.browserAnnotations,
         );
-        if (browserAnnotations.length > current.browserAnnotations.length)
-          drafts[key] = {
+        if (browserAnnotations.length > current.browserAnnotations.length) {
+          const next = {
             ...current,
             browserAnnotations,
             revision: current.revision + 1,
           };
+          drafts[key] = next;
+          carryUnansweredEdit(current, next);
+        }
       }
       return { drafts };
     });
@@ -2528,6 +2531,13 @@ export function noteUnansweredComposerSave(edit: DraftState): void {
       edit,
       displaced: edit[TYPED_ON] !== undefined,
     });
+}
+
+/** Text whose save failed stays protected when comments come back beside it. */
+function carryUnansweredEdit(from: DraftState, to: DraftState): void {
+  const failed = unansweredSaves.get(from.content);
+  if (failed?.edit.revision === from.revision)
+    unansweredSaves.set(to.content, { ...failed, edit: to });
 }
 
 function keepUnansweredEdit(

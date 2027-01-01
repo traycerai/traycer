@@ -1,3 +1,4 @@
+import { pendingSandboxSendMessageId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
@@ -172,13 +173,13 @@ async function handToSandbox(main: DesktopStateTestMain, renderer: Renderer) {
 it("keeps a comment sent to a resting sandbox until the message arrives, then leaves it out", async () => {
   const { main, ledger, renderer } = await start();
   await typeWithComment(main, renderer);
-  const { send } = await handToSandbox(main, renderer);
+  const { id, send } = await handToSandbox(main, renderer);
   expect(box(renderer)).toEqual(EMPTY_BOX);
   type(renderer, "second message");
   await main.flush();
   expect(JSON.stringify(await savedWindowEntry(main, "w1"))).toContain("one");
 
-  const messageId = crypto.randomUUID();
+  const messageId = pendingSandboxSendMessageId(id);
   const sent = renderer.session.handle.store.getState().sendSeededUserMessage({
     draftDeliveries: send.draftDeliveries,
     messageId,
@@ -203,6 +204,20 @@ it("keeps a comment sent to a resting sandbox until the message arrives, then le
   expect(box(again)).toEqual(holding(SECOND));
 });
 
+it("leaves the comment out once another window's delivery of a sandbox message arrives", async () => {
+  const { main, ledger, renderer } = await start();
+  await typeWithComment(main, renderer);
+  const { id } = await handToSandbox(main, renderer);
+  type(renderer, "second message");
+  await main.flush();
+
+  confirmTaskMessage(renderer, pendingSandboxSendMessageId(id));
+  await main.flush();
+
+  const again = await reload(main, ledger, renderer, "w1");
+  expect(box(again)).toEqual(holding(SECOND));
+});
+
 it("puts the comment back in the box when a sandbox send is returned", async () => {
   const locks = installFakeWebLocks();
   onTestFinished(() => {
@@ -220,16 +235,32 @@ it("puts the comment back in the box when a sandbox send is returned", async () 
   onTestFinished(owner.release);
   expect(await owner.ready).toBe(true);
 
-  const saving = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<"asked">();
+  const disk = Promise.withResolvers<void>();
   const awaitDurable = main.service.awaitDurable.bind(main.service);
-  vi.spyOn(main.service, "awaitDurable").mockImplementation((request) => {
-    saving.resolve();
+  vi.spyOn(main.service, "awaitDurable").mockImplementation(async (request) => {
+    asked.resolve("asked");
+    await disk.promise;
     return awaitDurable(request);
   });
 
-  // The return finishes only once main has written the box.
-  const returning = returnPendingSandboxMessage(id, false, false);
-  await Promise.race([saving.promise, returning]);
+  let finished = false;
+  const returning = returnPendingSandboxMessage(id, false, false).finally(
+    () => {
+      finished = true;
+    },
+  );
+  // A return that never asks ends first, and fails here.
+  expect(
+    await Promise.race([
+      asked.promise,
+      returning.then(() => "returned without asking"),
+    ]),
+  ).toBe("asked");
+  await main.flush();
+  expect(finished).toBe(false);
+
+  disk.resolve();
   await main.flush();
   expect(await returning).toMatchObject({ kind: "chat" });
   await main.flush();
