@@ -90,7 +90,10 @@ function makeHostManagement(
     restartHost: notImplemented("restartHost"),
     uninstallTraycer: notImplemented("uninstallTraycer"),
     getRemovalState: () => Promise.resolve({ removedByUser }),
-    clearRemoval: () => Promise.resolve(),
+    clearRemoval: () => {
+      removedByUser = false;
+      return Promise.resolve();
+    },
     getHostLogs: notImplemented("getHostLogs"),
     runDoctor: notImplemented("runDoctor"),
     availableVersions: notImplemented("availableVersions"),
@@ -640,6 +643,33 @@ describe("HostProvisioningController - retry/force gestures and the busy-keep la
     expect(readLifecycle()?.localHostState).toBe("ready");
     expect(readLifecycle()?.provisioning.hostBusy).toBe(true);
     expect(readLifecycle()?.provisioning.error?.message).toBe(message);
+  });
+
+  it("keeps a failed Retry while the host comes back busy, until it answers or stops", async () => {
+    const convergeReady = vi.fn((): Promise<MutationOutcome<ConvergeReadyOk>> =>
+      Promise.resolve({ kind: "deferred", message: "Start was deferred." }),
+    );
+    const host = makeHost(null);
+    Object.assign(host, { hostManagement: makeHostManagement(convergeReady) });
+    const { readLifecycle } = mountProvisioningLifecycle(host);
+    const message = () => readLifecycle()?.provisioning.error?.message;
+    const failRetry = async () => {
+      act(() => readLifecycle()?.provisioning.retry());
+      await waitFor(() => expect(message()).toBe("Start was deferred."));
+    };
+    const busy = { ...validSnapshot, availability: "busy" as const };
+
+    await failRetry();
+    act(() => host.setLocalHost(busy));
+    expect(message()).toBe("Start was deferred.");
+    act(() => host.setLocalHost(validSnapshot));
+    expect(message()).toBeUndefined();
+
+    act(() => host.setLocalHost(null));
+    await failRetry();
+    act(() => host.setLocalHost(busy));
+    act(() => host.setLocalHost(null));
+    expect(message()).toBeUndefined();
   });
 
   it("keeps a new Retry attached when the local host returns before the pending render", async () => {

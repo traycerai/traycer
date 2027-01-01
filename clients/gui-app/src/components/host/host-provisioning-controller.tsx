@@ -554,7 +554,7 @@ export function HostProvisioningController(props: {
   const laneStage = laneProgress?.stage ?? null;
   const installing = laneStage !== null && INSTALL_STAGES.has(laneStage);
   // A snapshot can arrive after Retry starts but before its pending render.
-  // Only a settled failure can be reset when the local host starts or stops.
+  // Only a settled failure can be reset when the local host answers or stops.
   const resetOnTransitionRef = useRef<(() => void) | null>(null);
   const { state, stage } = useLocalHostStartupState(
     runnerHost,
@@ -640,17 +640,27 @@ function useLocalHostStartupState(
   useEffect(() => {
     let cancelled = false;
     let previous: LocalHostState["kind"] | undefined;
+    let awaitingAnswer = false;
     const subscription = runnerHost.onLocalHostChange((next) => {
       if (cancelled) {
         return;
       }
       const nextState = computeLocalHostState(next);
       setState(nextState);
-      if (previous !== undefined && previous !== nextState.kind) {
+      // A host that comes back `busy` exists but has not answered yet, so the
+      // failed start still explains the wait until it is `available`.
+      const answered =
+        awaitingAnswer &&
+        nextState.kind === "ready" &&
+        nextState.snapshot.availability === "available";
+      const stopped = previous === "ready" && nextState.kind === "unavailable";
+      if (answered || stopped) {
         resetOnTransitionRef.current?.();
         resetOnTransitionRef.current = null;
-        if (nextState.kind === "unavailable") setStage("loading");
       }
+      if (stopped) setStage("loading");
+      if (nextState.kind === "unavailable") awaitingAnswer = true;
+      if (answered) awaitingAnswer = false;
       previous = nextState.kind;
     });
 

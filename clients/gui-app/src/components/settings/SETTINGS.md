@@ -851,9 +851,9 @@ the list notice and its retry stay above the card.
 
 The pressed button keeps its name and shows a spinner until the attempt ends. A
 failed start shows the reason and **Try again**. Both outlast leaving and
-reopening Settings. A change between
-ready and unavailable clears a settled error from this window. An attempt
-still in progress can report a failure after that change. Once the host
+reopening Settings. A settled error in this window clears once the host
+answers, or when it stops again. A host that is back but busy keeps it. An
+attempt still in progress can report a failure after that. Once the host
 runs, the page waits for its status to determine the Local or Personal default.
 
 A window with no target or serving computer waits until
