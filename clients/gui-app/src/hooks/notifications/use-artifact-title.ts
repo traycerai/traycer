@@ -3,6 +3,7 @@ import {
   queryOptions,
   skipToken,
   useQuery,
+  useQueryClient,
   type QueryFunction,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -65,7 +66,8 @@ export function useArtifactTitle({
     isDocumentVisible,
   );
   const openTaskTitle = useOpenTaskArtifactTitle(artifact);
-  const canAsk = client !== null && offered;
+  const gone = openTaskTitle === null;
+  const canAsk = client !== null && offered && !gone;
   const query = queryOptions({
     queryKey: artifactTitleQueryKeys.artifact(viewer ?? "", artifact),
     meta: stampHostRpcMethod(undefined, ARTIFACT_TITLES_METHOD),
@@ -73,10 +75,14 @@ export function useArtifactTitle({
     // Without a subscriber Query reads nothing and cancels what is on its way.
     subscribed: windowVisible,
     gcTime: SHOWN_MS,
-    staleTime: ({ state }) =>
-      state.data === undefined
-        ? 0
-        : state.data.sentAt + SHOWN_MS - state.dataUpdatedAt,
+    staleTime: ({ state }) => {
+      if (state.data === undefined) return 0;
+      const { sentAt } = state.data;
+      // Sent in the future: the clock was set back, so its age is unknown.
+      return sentAt > Date.now()
+        ? Number.NEGATIVE_INFINITY
+        : sentAt + SHOWN_MS - state.dataUpdatedAt;
+    },
     refetchInterval: READ_AGAIN_MS,
     refetchIntervalInBackground: false,
     // The interval starts anew, too late for a title that is not recent.
@@ -97,10 +103,20 @@ export function useArtifactTitle({
   useEffect(() => {
     if (readNow) void refetch({ cancelRefetch: false });
   }, [dataUpdatedAt, readNow, refetch]);
+  const queryClient = useQueryClient();
+  // The task can be closed before the next answer: what was read until now must
+  // not show again then.
+  useEffect(() => {
+    if (!gone) return;
+    void queryClient.resetQueries({
+      queryKey: artifactTitleQueryKeys.artifact(viewer ?? "", {
+        epicId,
+        artifactId,
+      }),
+    });
+  }, [artifactId, epicId, gone, queryClient, viewer]);
   // A query that may not read never counts as stale, so that is asked too.
-  return canAsk && openTaskTitle !== null && !isStale
-    ? (data?.title ?? null)
-    : null;
+  return canAsk && !isStale ? (data?.title ?? null) : null;
 }
 
 function titleReadOf(

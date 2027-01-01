@@ -1,12 +1,5 @@
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type {
   NotificationForegroundDisplay,
@@ -16,13 +9,11 @@ import {
   commentEntry,
   withoutTitles,
 } from "@/components/notifications/__tests__/collaboration-feed-fixture";
-import { Toaster } from "@/components/ui/sonner";
 import {
-  answerTitles,
-  requestTitles,
-  signInViewer,
-} from "@/hooks/notifications/__tests__/pool-viewer-client-test-support";
-import { createAppQueryClient } from "@/lib/query-client";
+  mountToastApp,
+  poolTitle,
+  type ToastApp,
+} from "@/lib/notifications/__tests__/comment-toast-test-support";
 import {
   buildNotificationActivationEnvelope,
   type NotificationActivationEnvelopeV1,
@@ -37,13 +28,14 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
 
-vi.mock(
-  "@/hooks/host/use-pool-viewer-client",
-  () =>
-    import("@/hooks/notifications/__tests__/pool-viewer-client-test-support"),
-);
-
 const NAME = "Winter menu";
+/** The person the auth service signs in. */
+const PROFILE = {
+  userId: "user-1",
+  userName: "Test User",
+  email: "test@example.com",
+};
+const VIEWER_CONTEXT = { userId: "user-1", username: "Test User" };
 /** How long a name may be shown. */
 const SHOWN_MS = 60_000;
 const SYSTEM_BODY = "Alice replied in a comment thread on a task";
@@ -114,36 +106,55 @@ const ENVELOPE_INPUT = {
   sender: null,
 } as const;
 
-let queryClient: QueryClient;
+let app: ToastApp;
 
-beforeEach(() => {
-  vi.useFakeTimers();
+beforeEach(async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   resetNotificationFeedDisplayReceiptsForTests();
   showNotification.mockClear();
-  requestTitles.mockReset();
-  answerTitles(NAME);
-  signInViewer();
-  queryClient = createAppQueryClient();
-  render(
-    <QueryClientProvider client={queryClient}>
-      <Toaster />
-    </QueryClientProvider>,
-  );
+  poolTitle.mockReset();
+  poolTitle.mockReturnValue(NAME);
+  app = await mountToastApp();
 });
 
 afterEach(async () => {
   toast.dismiss();
-  cleanup();
+  app.dispose();
   // The queries' timers run out on this clock.
   await vi.advanceTimersByTimeAsync(SHOWN_MS);
-  queryClient.clear();
   useAuthStore.getState().setSignedOut();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
+describe("a comment's pop-up before the host runtime is there", () => {
+  it("says Collaboration and takes the name once the runtime has started", async () => {
+    // Sign-in is known before the runtime is published; a change of account
+    // would take the pop-ups down.
+    useAuthStore.getState().setSignedIn(PROFILE, VIEWER_CONTEXT, []);
+    vi.useFakeTimers();
+    await act(() =>
+      displayCloudSnapshotArrivals([replyEntry("comment-1", 1)], target),
+    );
+    await elapse(1_000);
+    const toastButton = screen.getByRole("button", { name: NAMELESS_TOAST });
+    // A pop-up under the pointer does not close by itself.
+    fireEvent.mouseEnter(toastButton);
+
+    await app.startRuntime();
+    await elapse(1_000);
+
+    expect(screen.getByRole("button", { name: NAMED_TOAST })).toBeDefined();
+  });
+});
+
 describe("a comment's pop-up and system notification", () => {
+  beforeEach(async () => {
+    // The runtime starts on the real clock.
+    await app.startRuntime();
+    vi.useFakeTimers();
+  });
+
   it("names the artifact in the app's pop-up and never in the system notification", async () => {
     await act(() =>
       displayCloudSnapshotArrivals([replyEntry("comment-1", 1)], target),
@@ -203,7 +214,7 @@ describe("a comment's pop-up and system notification", () => {
         name: `Collaboration ${SYSTEM_BODY}`,
       }),
     ).toBeDefined();
-    expect(requestTitles).not.toHaveBeenCalled();
+    expect(app.titleCalls()).toEqual([]);
   });
 
   it("sums up a batch of two and asks for no name", async () => {
@@ -224,12 +235,12 @@ describe("a comment's pop-up and system notification", () => {
         name: "Traycer 2 new notifications",
       }),
     ).toBeDefined();
-    expect(requestTitles).not.toHaveBeenCalled();
+    expect(app.titleCalls()).toEqual([]);
   });
 
   it("loses the name when its minute ends without another successful read", async () => {
     await openNamedToast();
-    requestTitles.mockImplementation(() =>
+    poolTitle.mockImplementation(() =>
       Promise.reject(new Error("no connection")),
     );
 
@@ -243,14 +254,7 @@ describe("a comment's pop-up and system notification", () => {
     await openNamedToast();
 
     act(() => {
-      useAuthStore.getState().setUnverifiedSession(
-        {
-          userId: "viewer-1",
-          userName: "viewer-1",
-          email: "viewer-1@example.com",
-        },
-        { userId: "viewer-1", username: "viewer-1" },
-      );
+      useAuthStore.getState().setUnverifiedSession(PROFILE, VIEWER_CONTEXT);
     });
 
     expect(screen.queryByRole("button", { name: NAMED_TOAST })).toBeNull();

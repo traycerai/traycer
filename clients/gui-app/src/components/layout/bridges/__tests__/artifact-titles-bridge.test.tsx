@@ -422,6 +422,26 @@ describe("<ArtifactTitlesBridge />", () => {
     expect(screen.getByText("Spring menu")).toBeDefined();
   });
 
+  it("drops a title as a window is seen again after the clock was set back", async () => {
+    const app = await mountShowingTitle();
+    hideWindow();
+    const answer = Promise.withResolvers<string | null>();
+    serverTitle.mockReturnValue(answer.promise);
+    vi.setSystemTime(Date.now() - 600_000);
+
+    showWindow();
+
+    expectNoTitle();
+    await elapse(1_000);
+    expectNoTitle();
+    expect(app.titleCalls()).toHaveLength(2);
+
+    answer.resolve("Spring menu");
+    await elapse(1_000);
+
+    expect(screen.getByText("Spring menu")).toBeDefined();
+  });
+
   it("reads nothing while the window is hidden, and again once it is seen", async () => {
     const app = await mountShowingTitle();
 

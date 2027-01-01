@@ -30,6 +30,7 @@ import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { readHostServingDecision } from "@/lib/host/serving-decision";
+import { PoolRunnerHost } from "@/lib/host/test-support/pool-serving-runtime-world";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -63,10 +64,6 @@ export const POOL_WITH_TITLES = [
 /** What is answered, for every artifact asked about. */
 export const serverTitle =
   vi.fn<() => string | null | Promise<string | null>>();
-
-class PoolRunnerHost extends MockRunnerHost {
-  override readonly poolBaseUrl = poolEntry.websocketUrl ?? "";
-}
 
 export function signIn(userId: string): void {
   useAuthStore

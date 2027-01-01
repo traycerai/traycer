@@ -1,6 +1,11 @@
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { useArtifactTitle } from "@/hooks/notifications/use-artifact-title";
+import {
+  getHostBindingSnapshot,
+  HostRuntimeContext,
+  subscribeHostBindingSnapshot,
+} from "@/lib/host/runtime";
 import {
   commentNoticeText,
   type CommentNotice,
@@ -22,9 +27,17 @@ export function NotificationToastTitle(
   props: NotificationToastTitleProps,
 ): ReactNode {
   const { title, body, comment, onOpen } = props;
+  // Toasts are drawn beside the host runtime, so that they also show while it
+  // starts. The title is read through it once it is there.
+  const runtime = useSyncExternalStore(
+    subscribeHostBindingSnapshot,
+    getHostBindingSnapshot,
+  );
   if (comment !== null) {
     return (
-      <CommentToastTitle comment={comment} fallback={title} onOpen={onOpen} />
+      <HostRuntimeContext.Provider value={runtime}>
+        <CommentToastTitle comment={comment} fallback={title} onOpen={onOpen} />
+      </HostRuntimeContext.Provider>
     );
   }
   return (

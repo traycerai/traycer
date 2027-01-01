@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { StripNotifications } from "@/components/layout/tabs/side-strip/side-strip-nav-rows";
@@ -14,6 +15,7 @@ import {
   type HostNotificationFeedEntry,
 } from "@/stores/notifications/host-notifications-store";
 import { rowFromHostEntry } from "@/stores/notifications/merged-notifications";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -201,20 +203,25 @@ function Bell(): ReactNode {
   );
 }
 
+/** As in the app, the toasts are drawn beside the host runtime, not inside it. */
 export function Page(): ReactNode {
   return (
-    <FixtureProviders
-      queryClient={queryClient}
-      runnerHost={runnerHost}
-      messengerFactory={messengerFactory}
-    >
-      <ViewerContext>
-        <div className="h-safe-dvh bg-background text-foreground">
-          <Bell />
-        </div>
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostProvider runnerHost={runnerHost}>
         <Toaster />
-      </ViewerContext>
-    </FixtureProviders>
+      </RunnerHostProvider>
+      <FixtureProviders
+        queryClient={queryClient}
+        runnerHost={runnerHost}
+        messengerFactory={messengerFactory}
+      >
+        <ViewerContext>
+          <div className="h-safe-dvh bg-background text-foreground">
+            <Bell />
+          </div>
+        </ViewerContext>
+      </FixtureProviders>
+    </QueryClientProvider>
   );
 }
 

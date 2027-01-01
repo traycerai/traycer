@@ -77,6 +77,43 @@ function holdAnswers(): () => void {
   return () => held.resolve(SERVER_TITLE);
 }
 
+/** The task is closed in this window: it says nothing about the artifact. */
+function closeTask(): void {
+  act(() => __getOpenEpicRegistryForTests().disposeAll());
+}
+
+/**
+ * With a title shown and its refresh on the way, `remove` deletes the
+ * artifact; the task is then closed and the refresh answers late.
+ */
+async function deleteDuringRefreshThenClose(
+  task: {
+    readonly title: () => string | null;
+    readonly titles: ReadonlyArray<string | null>;
+  },
+  remove: () => Promise<void>,
+): Promise<void> {
+  const refresh = holdAnswers();
+  await elapse(50_000);
+  expect(requestTitles).toHaveBeenCalledTimes(2);
+  expect(task.title()).toBe(SERVER_TITLE);
+  const next = Promise.withResolvers<string>();
+  answerTitles(next.promise);
+
+  const beforeDeletion = task.titles.length;
+  await remove();
+  closeTask();
+  refresh();
+  await elapse(1_000);
+
+  expect(task.titles.slice(beforeDeletion)).not.toContain(SERVER_TITLE);
+  expect(requestTitles).toHaveBeenCalledTimes(3);
+  next.resolve("Restored doc");
+  await elapse(1_000);
+  expect(task.title()).toBe("Restored doc");
+  expect(task.titles.slice(beforeDeletion)).not.toContain(SERVER_TITLE);
+}
+
 /** The hook, and every title it has given. */
 function renderTitle(
   wrapper: (props: { readonly children: ReactNode }) => ReactNode,
@@ -127,6 +164,22 @@ function record(title: string, revision: number) {
     parentId: null,
     revision,
   });
+}
+
+/** The listed task saying that the artifact is deleted. */
+function tombstone(): LaneStateDelta {
+  return {
+    ...NO_LANE_STATE_CHANGES,
+    artifactTombstones: [
+      {
+        kind: "spec",
+        id: "doc",
+        title: SERVER_TITLE,
+        deletedAt: "2026-01-01T00:00:00.000Z",
+        revision: 2,
+      },
+    ],
+  };
 }
 
 /** A task that lists all its artifacts, with the hook mounted beside it. */
@@ -208,9 +261,19 @@ describe("useArtifactTitle beside a task read through its index", () => {
     await elapse(0);
 
     expect(task.title()).toBeNull();
-    await elapse(5_000);
+    await elapse(60_000);
     expect(task.title()).toBeNull();
-    expect(requestTitles).toHaveBeenCalledTimes(2);
+    expect(requestTitles).toHaveBeenCalledTimes(1);
+  });
+
+  it("never gives the old title again once a deleted artifact's task is closed", async () => {
+    const task = await openIndexedTask();
+    await task.holdArtifact();
+
+    await deleteDuringRefreshThenClose(task, async () => {
+      act(() => task.rig.lane.remove([markerOf("doc")]));
+      await elapse(0);
+    });
   });
 
   it("never shows the answer to a read the artifact was deleted during", async () => {
@@ -264,22 +327,17 @@ describe("useArtifactTitle beside a task that lists all its artifacts", () => {
   it("drops the title of a deleted artifact at once", async () => {
     const task = await openListedTask();
 
-    await task.commit({
-      ...NO_LANE_STATE_CHANGES,
-      artifactTombstones: [
-        {
-          kind: "spec",
-          id: "doc",
-          title: SERVER_TITLE,
-          deletedAt: "2026-01-01T00:00:00.000Z",
-          revision: 2,
-        },
-      ],
-    });
+    await task.commit(tombstone());
 
     expect(task.title()).toBeNull();
-    await elapse(5_000);
+    await elapse(60_000);
     expect(task.title()).toBeNull();
-    expect(requestTitles).toHaveBeenCalledTimes(2);
+    expect(requestTitles).toHaveBeenCalledTimes(1);
+  });
+
+  it("never gives the old title again once a deleted artifact's task is closed", async () => {
+    const task = await openListedTask();
+
+    await deleteDuringRefreshThenClose(task, () => task.commit(tombstone()));
   });
 });
