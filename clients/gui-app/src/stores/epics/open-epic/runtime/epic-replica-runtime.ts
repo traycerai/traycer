@@ -1116,10 +1116,23 @@ export function createEpicReplicaRuntime(
     }
   }
 
+  function queuedDeleteViewHolds(
+    command: CommandRecord<EpicWriteCommandIntent>,
+  ): boolean {
+    const view = queuedDeleteViews.get(command.commandId);
+    return (
+      command.mayHaveRun === true ||
+      view === undefined ||
+      (view === laneArm.artifactDeleteViewId() &&
+        view === recordsSink.read().artifactDeleteView?.id)
+    );
+  }
+
   function prepareWriteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): boolean {
     const { commandId, intent } = command;
+    if (!queuedDeleteViewHolds(command)) return false;
     if (!adoptedBeforeSend.has(commandId) && attemptedAdoptedId !== commandId) {
       if (
         installedArm === "lanes" &&
@@ -1873,14 +1886,12 @@ export function createEpicReplicaRuntime(
         }
         if (!wholeList) failArtifactMembership();
         if (!resumed) {
-          if (wholeList) {
+          const deleteViewId = laneArm.artifactDeleteViewId();
+          if (wholeList && deleteViewId !== null) {
             const previous = recordsSink.read();
             recordsSink.publish({
               ...previous,
-              artifactDeleteView: {
-                id: crypto.randomUUID(),
-                pendingCommandIds: [],
-              },
+              artifactDeleteView: { id: deleteViewId, pendingCommandIds: [] },
             });
           }
           records.publishLaneSnapshotLoaded();

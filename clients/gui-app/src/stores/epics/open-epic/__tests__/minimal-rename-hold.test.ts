@@ -145,6 +145,10 @@ interface RenameRig {
   readonly emitArtifactReplacement: (
     artifacts: readonly EpicArtifactRecord[],
   ) => Promise<void>;
+  readonly emitArtifactReplacementAt: (
+    artifacts: readonly EpicArtifactRecord[],
+    authorityEpoch: string,
+  ) => Promise<void>;
   readonly emitResumeTooOld: (title: string) => Promise<void>;
   readonly emitStatusAuthority: (authorityEpoch: string) => void;
 }
@@ -417,13 +421,14 @@ function makeRig(
   async function emitReplacementSnapshot(
     title: string,
     artifacts: readonly EpicArtifactRecord[],
+    authorityEpoch: string,
   ): Promise<void> {
-    emitStatusAuthority(REPLACEMENT_EPOCH);
+    emitStatusAuthority(authorityEpoch);
     await drain(handle);
     const parsed = epicStateSubscribeServerFrameSchemaV16.parse({
       kind: "snapshot",
       hasBinaryPayload: false,
-      authorityEpoch: REPLACEMENT_EPOCH,
+      authorityEpoch,
       basis: "authorityEpochChanged",
       position: 1,
       reconciledWithCloud: true,
@@ -437,13 +442,13 @@ function makeRig(
   }
 
   async function emitReplacement(title: string): Promise<void> {
-    await emitReplacementSnapshot(title, []);
+    await emitReplacementSnapshot(title, [], REPLACEMENT_EPOCH);
   }
 
   async function emitArtifactReplacement(
     artifacts: readonly EpicArtifactRecord[],
   ): Promise<void> {
-    await emitReplacementSnapshot(INITIAL_TITLE, artifacts);
+    await emitReplacementSnapshot(INITIAL_TITLE, artifacts, REPLACEMENT_EPOCH);
   }
 
   async function emitResumeTooOld(title: string): Promise<void> {
@@ -532,6 +537,8 @@ function makeRig(
     emitTitle,
     emitReplacement,
     emitArtifactReplacement,
+    emitArtifactReplacementAt: (artifacts, authorityEpoch) =>
+      emitReplacementSnapshot(INITIAL_TITLE, artifacts, authorityEpoch),
     emitResumeTooOld,
     emitStatusAuthority,
   };
@@ -2664,6 +2671,73 @@ describe("artifact write echo holds through the real records lane and queue", ()
       }
     },
   );
+
+  it("refuses a queued delete after another restore and sends the following delete", async () => {
+    const rig = makeRig(COMPUTER_HOST, undefined);
+    const otherId = "another-artifact";
+    try {
+      await seedArtifactScenario(rig, DELETE_HOLD);
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const first = await enqueueArtifactWrite(rig.handle, DELETE_HOLD.intent);
+      const sent = await rig.nextDispatch();
+      sent.resolve({ kind: "unknown-outcome", reason: "reply was lost" });
+      await waitForRecord(
+        rig.handle,
+        first,
+        (record) => record.delivery === "unknown-outcome",
+      );
+      const restore = rig.emitArtifactReplacement([
+        specRecord(ARTIFACT_ID, "Restored plan", null, 3),
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+      await restore;
+
+      const waiting = await enqueueArtifactWrite(rig.handle, {
+        kind: "delete-artifact",
+        artifactId: ARTIFACT_ID,
+        fromSelection: true,
+      });
+      expect(waiting).not.toBe(first);
+      expect(recordFor(rig.handle, waiting).delivery).toBe("queued");
+      const secondRestore = rig.emitArtifactReplacementAt(
+        [
+          specRecord(ARTIFACT_ID, "Restored again", null, 5),
+          specRecord(otherId, "Another artifact", null, 1),
+        ],
+        "rename-hold-epoch-3",
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      await secondRestore;
+      const following = await enqueueArtifactWrite(rig.handle, {
+        kind: "delete-artifact",
+        artifactId: otherId,
+      });
+      expect(recordFor(rig.handle, following).delivery).toBe("queued");
+
+      await vi.advanceTimersByTimeAsync(29_998);
+      expect(rig.dispatches.map(({ commandId }) => commandId)).toEqual([
+        first,
+        following,
+      ]);
+      expect(recordFor(rig.handle, first).resolution).toMatchObject({
+        kind: "superseded",
+        via: UNCONFIRMED_WRITE_EXPIRY,
+      });
+      expect(recordFor(rig.handle, waiting).state).toBe("abandoned");
+      expect(
+        rig.handle.store.getState().artifacts.byId[ARTIFACT_ID].title,
+      ).toBe("Restored again");
+      const next = await rig.nextDispatch();
+      expect(next.commandId).toBe(following);
+      next.resolve({ hostId: COMPUTER_HOST });
+      expect(
+        await rig.handle.store.getState().waitForWriteCommand(following),
+      ).toMatchObject({ state: "committed" });
+    } finally {
+      vi.useRealTimers();
+      rig.handle.dispose();
+    }
+  });
 
   it("tracks one successful delete for a row and selection that share it", async () => {
     const rig = makeRig(COMPUTER_HOST, undefined);
