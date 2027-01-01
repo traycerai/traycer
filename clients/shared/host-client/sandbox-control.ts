@@ -1,4 +1,6 @@
 import {
+  SANDBOX_BOOKING_PROGRESS_HEADER,
+  SANDBOX_BOOKING_PROGRESS_HEADER_VALUE,
   sandboxBookingResponseSchema,
   type SandboxBookingResponse,
 } from "@traycer/protocol/host/sandbox-booking";
@@ -358,6 +360,8 @@ function requestHeaders(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   headers[SANDBOX_MACOS_HEADER] = SANDBOX_MACOS_HEADER_VALUE;
+  headers[SANDBOX_BOOKING_PROGRESS_HEADER] =
+    SANDBOX_BOOKING_PROGRESS_HEADER_VALUE;
   if (init.body !== null) headers["Content-Type"] = "application/json";
   return headers;
 }
@@ -642,6 +646,13 @@ export function decodeSandboxBooking(
 ):
   | { readonly kind: "ok"; readonly response: SandboxBookingResponse }
   | SandboxControlFailure {
+  // A terminal operation can include a receipt even on a conflict. An
+  // ordinary request conflict still uses the standard refusal body.
+  if (status === 409) {
+    const failed = sandboxBookingResponseSchema.safeParse(body);
+    if (failed.success && failed.data.operation.status === "failed")
+      return { kind: "ok", response: failed.data };
+  }
   if (!isSuccess(status)) return failureOf(status, body);
   const parsed = sandboxBookingResponseSchema.safeParse(body);
   return parsed.success

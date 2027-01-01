@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   sandboxBookingListSchema,
   sandboxBookingPollSchema,
+  sandboxBookingPollResponseSchema,
   sandboxBookingReadSchema,
   sandboxBookingRecoverySchema,
   sandboxBookingRequestSchema,
@@ -16,6 +17,7 @@ import {
   sandboxSummarySchema,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  BALANCE_REFUSAL,
   BOOKED_MAC_ROW,
   BOOKING_CATALOGUE,
   BOOKING_HISTORY,
@@ -23,11 +25,17 @@ import {
   COMPLETED_BOOKING,
   EMPTY_BOOKING,
   FAILED_PURCHASE,
+  FREE_RETRY_BOOKING,
+  LIMIT_REFUSAL,
   LOST_REUSE,
+  PARTIAL_RETURN,
   PENDING_BOOKING,
+  PENDING_ORDER,
   PURCHASE_REQUEST,
   REUSE_OFFER,
   REUSE_REQUEST,
+  SETTLED_RETURN,
+  STARTING_POLL,
   TERM_OFFER,
   VOIDED_BOOKING,
   VOIDED_PURCHASE,
@@ -469,6 +477,150 @@ describe("booking answers", () => {
     expect(reuseAt("creating")).toBe(true);
     expect(reuseAt("paying")).toBe(false);
     expect(reuseAt("reserving")).toBe(false);
+  });
+
+  it("reads an unassigned order without paid dates and keeps the free offer on its own booking", () => {
+    const bookings = [PENDING_ORDER, FREE_RETRY_BOOKING];
+    expect(sandboxBookingListSchema.parse({ bookings }).bookings).toStrictEqual(
+      bookings,
+    );
+    expect(
+      sandboxBookingReadSchema.parse({ booking: PENDING_ORDER }).booking,
+    ).toStrictEqual(PENDING_ORDER);
+    for (const change of [
+      { clientRequestId: OTHER_REQUEST_ID },
+      { kind: "reuse" },
+      { cleanupPending: undefined },
+    ]) {
+      expect(
+        sandboxBookingSchema.safeParse({
+          ...PENDING_ORDER,
+          operation: { ...PENDING_ORDER.operation, ...change },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("allows cleanup without offering a retry until it finishes", () => {
+    const cleaning = {
+      ...FREE_RETRY_BOOKING,
+      operation: {
+        ...FREE_RETRY_BOOKING.operation,
+        cleanupPending: true,
+        retryOffer: null,
+      },
+    };
+    expect(sandboxBookingSchema.parse(cleaning)).toStrictEqual(cleaning);
+    for (const change of [
+      { cleanupPending: true },
+      { chargeSettled: false },
+      { retryOffer: { ...REUSE_OFFER, amountMc: 1 } },
+      {
+        retryOffer: { ...REUSE_OFFER, generation: REUSE_OFFER.generation + 1 },
+      },
+      { retryOffer: { ...REUSE_OFFER, bookingId: "booking-other" } },
+      {
+        retryOffer: {
+          ...REUSE_OFFER,
+          payer: { kind: "user", id: "different-user" },
+        },
+      },
+    ]) {
+      expect(
+        sandboxBookingSchema.safeParse({
+          ...FREE_RETRY_BOOKING,
+          operation: { ...FREE_RETRY_BOOKING.operation, ...change },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("rejects incomplete progress on pending and failed replies", () => {
+    for (const partial of [
+      { ...PENDING_BOOKING.operation, chargeSettled: false },
+      { ...FAILED_PURCHASE.operation, retryOffer: null },
+    ]) {
+      expect(
+        sandboxBookingResponseSchema.safeParse({ operation: partial }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("accepts starting purchase and reuse on keyed and poll responses", () => {
+    const keyed = (kind: "purchase" | "reuse") => ({
+      operation: {
+        ...STARTING_POLL.operation,
+        kind,
+        clientRequestId: PURCHASE_REQUEST.clientRequestId,
+      },
+    });
+    const pollReuse = {
+      operation: { ...STARTING_POLL.operation, kind: "reuse" },
+    };
+
+    expect(sandboxBookingPollResponseSchema.parse(STARTING_POLL)).toStrictEqual(
+      STARTING_POLL,
+    );
+    expect(sandboxBookingPollResponseSchema.parse(pollReuse)).toStrictEqual(
+      pollReuse,
+    );
+    expect(sandboxBookingResponseSchema.parse(keyed("purchase"))).toStrictEqual(
+      keyed("purchase"),
+    );
+    expect(sandboxBookingResponseSchema.parse(keyed("reuse"))).toStrictEqual(
+      keyed("reuse"),
+    );
+    expect(
+      sandboxBookingPollResponseSchema.safeParse(keyed("purchase")).success,
+    ).toBe(false);
+    expect(
+      sandboxBookingPollResponseSchema.safeParse({
+        ...STARTING_POLL,
+        clientRequestId: PURCHASE_REQUEST.clientRequestId,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("reads definitive payment refusals with settled progress", () => {
+    expect(sandboxBookingResponseSchema.parse(BALANCE_REFUSAL)).toStrictEqual(
+      BALANCE_REFUSAL,
+    );
+    expect(sandboxBookingResponseSchema.parse(LIMIT_REFUSAL)).toStrictEqual(
+      LIMIT_REFUSAL,
+    );
+    expect(
+      sandboxBookingResponseSchema.safeParse({
+        ...BALANCE_REFUSAL,
+        operation: { ...BALANCE_REFUSAL.operation, paymentRefusal: "other" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("round trips partial and settled returns through keyed, poll and booking reads", () => {
+    for (const returned of [PARTIAL_RETURN, SETTLED_RETURN]) {
+      const operation = {
+        ...FAILED_PURCHASE.operation,
+        returns: [returned],
+      };
+      const { clientRequestId: _clientRequestId, ...pollOperation } = operation;
+      const booking = {
+        ...BOOKING_HISTORY.bookings[1],
+        returns: [returned],
+      };
+
+      expect(sandboxBookingResponseSchema.parse({ operation })).toStrictEqual({
+        operation,
+      });
+      expect(
+        sandboxBookingPollResponseSchema.parse({ operation: pollOperation }),
+      ).toStrictEqual({ operation: pollOperation });
+      expect(
+        sandboxBookingListSchema.parse({ bookings: [booking] }).bookings,
+      ).toStrictEqual([booking]);
+      expect(sandboxBookingReadSchema.parse({ booking }).booking).toStrictEqual(
+        booking,
+      );
+    }
   });
 
   it("is polled by operation and recovered by payer and request key", () => {

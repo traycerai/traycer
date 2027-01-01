@@ -61,11 +61,18 @@ import {
   BOOKED_MAC_ROW,
   BOOKING_CATALOGUE,
   BOOKING_LIST,
+  BALANCE_REFUSAL,
   EMPTY_BOOKING,
+  FAILED_PURCHASE,
+  FREE_RETRY_BOOKING,
+  LIMIT_REFUSAL,
   LOST_REUSE,
+  PARTIAL_RETURN,
   PENDING_BOOKING,
+  PENDING_ORDER,
   PURCHASE_REQUEST,
   REUSE_OFFER,
+  SETTLED_RETURN,
   TERM_OFFER,
 } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import { RETURN_DAY_COST } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking-usage";
@@ -4139,6 +4146,7 @@ describe("the IAP proxy credential", () => {
       "x-traycer-list-read": "sandbox-page:user-action",
       Accept: "application/json",
       "x-traycer-sandbox-macos": "1",
+      "x-traycer-booking-progress": "1",
     });
     expect(Object.keys(headers)[0]).toBe("Proxy-Authorization");
   });
@@ -4161,6 +4169,7 @@ describe("the IAP proxy credential", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-sandbox-macos": "1",
+      "x-traycer-booking-progress": "1",
       "Content-Type": "application/json",
     });
     expect(Object.keys(headers)[0]).toBe("Proxy-Authorization");
@@ -4178,6 +4187,7 @@ describe("the IAP proxy credential", () => {
       "x-traycer-list-read": "shared-client:user-action",
       Accept: "application/json",
       "x-traycer-sandbox-macos": "1",
+      "x-traycer-booking-progress": "1",
     });
   });
 });
@@ -4312,6 +4322,9 @@ describe("the macOS opt-in", () => {
       expect(new Headers(init?.headers).get("x-traycer-sandbox-macos")).toBe(
         "1",
       );
+      expect(new Headers(init?.headers).get("x-traycer-booking-progress")).toBe(
+        "1",
+      );
     }
   });
 
@@ -4339,7 +4352,8 @@ describe("the macOS opt-in", () => {
 
 describe("booking shapes", () => {
   it("list: reads a booked row beside a booking with no sandbox", async () => {
-    stubFetch(async () => jsonResponse(200, BOOKING_LIST));
+    const bookings = [PENDING_ORDER, FREE_RETRY_BOOKING];
+    stubFetch(async () => jsonResponse(200, { ...BOOKING_LIST, bookings }));
 
     const result = await listSandboxesViaHttp(BASE, BEARER, null);
 
@@ -4347,7 +4361,7 @@ describe("booking shapes", () => {
     expect(result.response.sandboxes[0]?.booking).toStrictEqual(
       BOOKED_MAC_ROW.booking,
     );
-    expect(result.response.bookings).toStrictEqual([EMPTY_BOOKING]);
+    expect(result.response.bookings).toStrictEqual(bookings);
   });
 
   it("list: tells a missing auto-renew from false, and refuses null", async () => {
@@ -4396,6 +4410,29 @@ describe("booking shapes", () => {
       kind: "ok",
       response: LOST_REUSE,
     });
+  });
+
+  it.each([BALANCE_REFUSAL, LIMIT_REFUSAL])(
+    "booking: reads a settled payment refusal at HTTP 409",
+    (answer) => {
+      expect(decodeSandboxBooking(409, answer)).toStrictEqual({
+        kind: "ok",
+        response: answer,
+      });
+    },
+  );
+
+  it("booking: reads a keyed reservation failure at HTTP 409 with both return stages", () => {
+    for (const returned of [PARTIAL_RETURN, SETTLED_RETURN]) {
+      const answer = {
+        operation: { ...FAILED_PURCHASE.operation, returns: [returned] },
+      };
+
+      expect(decodeSandboxBooking(409, answer)).toStrictEqual({
+        kind: "ok",
+        response: answer,
+      });
+    }
   });
 
   it("booking: answers a refusal and an unreadable body as other calls do", () => {

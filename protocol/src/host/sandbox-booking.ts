@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
+// Send alongside the macOS reader header. Without both, omit progress and
+// payment detail and report "starting" as "creating" to the original readers.
+export const SANDBOX_BOOKING_PROGRESS_HEADER = "x-traycer-booking-progress";
+export const SANDBOX_BOOKING_PROGRESS_HEADER_VALUE = "1";
+
 // Booking times are absolute Unix milliseconds. Reject seconds and microseconds
 // rather than moving a charge or a work cutoff by three orders of magnitude.
 const timestamp = lazySchema(() =>
@@ -71,8 +76,11 @@ const reuseClaim = lazySchema(() =>
 );
 
 // A reuse offer displays zero. The claim itself carries no price.
+const reuseOffer = lazySchema(() =>
+  reuseClaim.extend({ amountMc: z.literal(0) }),
+);
 export const sandboxTermOfferSchema = lazySchema(() =>
-  z.union([purchaseQuote, reuseClaim.extend({ amountMc: z.literal(0) })]),
+  z.union([purchaseQuote, reuseOffer]),
 );
 export type SandboxTermOffer = z.infer<typeof sandboxTermOfferSchema>;
 
@@ -106,6 +114,81 @@ const termReturns = lazySchema(() =>
     ),
 );
 
+const purchaseStep = lazySchema(() =>
+  z.enum(["paying", "reserving", "creating", "starting"]),
+);
+const reuseStep = lazySchema(() => z.enum(["creating", "starting"]));
+const paymentRefusal = lazySchema(() => z.enum(["balance", "spend_limit"]));
+
+// Settled means the capture outcome is known, including a definitive refusal
+// or free reuse. It says nothing about how much has been returned.
+const progressFields = lazySchema(() =>
+  z.strictObject({
+    cleanupPending: z.boolean(),
+    chargeSettled: z.boolean(),
+    retryOffer: reuseOffer.nullable(),
+  }),
+);
+
+/** Shared account view. The original request key stays on the initiating computer. */
+export const sandboxBookingProgressSchema = lazySchema(() => {
+  const common = {
+    operationId: identifier,
+    ...progressFields.shape,
+    retryOffer: z.null(),
+  };
+  const pending = { ...common, status: z.literal("pending") };
+  const failed = { ...common, status: z.literal("failed") };
+  return z.union([
+    z.strictObject({
+      ...pending,
+      kind: z.literal("purchase"),
+      step: purchaseStep,
+    }),
+    z.strictObject({ ...pending, kind: z.literal("reuse"), step: reuseStep }),
+    z.strictObject({
+      ...failed,
+      kind: z.literal("purchase"),
+      code: z.literal("payment_failed"),
+      paymentRefusal: paymentRefusal.optional(),
+    }),
+    z.strictObject({
+      ...failed,
+      kind: z.literal("purchase"),
+      code: z.literal("reservation_failed"),
+    }),
+    z.strictObject({
+      ...failed,
+      kind: z.literal("reuse"),
+      code: z.literal("booking_taken"),
+    }),
+    z
+      .strictObject({
+        ...failed,
+        kind: z.enum(["purchase", "reuse"]),
+        code: z.literal("create_failed"),
+        retryOffer: reuseOffer.nullable(),
+      })
+      .refine(
+        (op) => !op.retryOffer || (op.chargeSettled && !op.cleanupPending),
+      ),
+  ]);
+});
+export type SandboxBookingProgress = z.infer<
+  typeof sandboxBookingProgressSchema
+>;
+
+function matchesBooking(
+  offer: z.infer<typeof reuseOffer>,
+  booking: { bookingId: string; payer: z.infer<typeof payer> },
+) {
+  return (
+    offer.bookingId === booking.bookingId &&
+    offer.payer.kind === booking.payer.kind &&
+    offer.payer.id === booking.payer.id
+  );
+}
+
 /**
  * A booking belongs to the payer even when sandboxId is explicitly null.
  * paidUntil is the customer's entitlement, independent of provider read-back.
@@ -126,8 +209,18 @@ export const sandboxBookingSchema = lazySchema(() =>
       autoRenew: z.boolean().optional(),
       autoRenewChangeUntil: timestamp.nullable(),
       returns: termReturns,
+      operation: sandboxBookingProgressSchema.optional(),
     })
     .refine((b) => {
+      const retry = b.operation?.retryOffer;
+      if (
+        retry &&
+        (b.status !== "active" ||
+          b.sandboxId !== null ||
+          retry.generation !== b.generation ||
+          !matchesBooking(retry, b))
+      )
+        return false;
       if (b.paidUntil === null)
         return (
           (b.status === "pending" || b.status === "failed") &&
@@ -145,10 +238,10 @@ export type SandboxBooking = z.infer<typeof sandboxBookingSchema>;
 
 // These account reads include history, even for a purchase that never had a row.
 export const sandboxBookingListSchema = lazySchema(() =>
-  z.object({ bookings: z.array(sandboxBookingSchema) }),
+  z.strictObject({ bookings: z.array(sandboxBookingSchema) }),
 );
 export const sandboxBookingReadSchema = lazySchema(() =>
-  z.object({ booking: sandboxBookingSchema }),
+  z.strictObject({ booking: sandboxBookingSchema }),
 );
 
 /**
@@ -193,75 +286,126 @@ export const sandboxBookingRecoverySchema = lazySchema(() =>
   z.strictObject({ payer, clientRequestId: uuid }),
 );
 
-/**
- * Pending means poll again, never submit a second purchase. Only a successful
- * operation supplies a row and host. A final failure can still owe credits.
- */
-export const sandboxBookingResponseSchema = lazySchema(() => {
+// Acceptance and recovery echo the private key. Polls on another authorized
+// computer use the same outcomes but must reject a key even on failure.
+function bookingOperation<Key extends z.ZodRawShape>(key: Key) {
   const identity = {
+    ...key,
     operationId: identifier,
     payer,
-    clientRequestId: uuid,
     bookingId: identifier,
   };
   const kind = z.enum(["purchase", "reuse"]);
+  const details = progressFields.partial().shape;
+  const pending = {
+    ...identity,
+    ...details,
+    status: z.literal("pending"),
+    code: z.literal("booking_pending"),
+    retryable: z.literal(true),
+  };
   const failed = {
     ...identity,
+    ...details,
     status: z.literal("failed"),
     retryable: z.literal(false),
   };
-  return z.strictObject({
-    operation: z.union([
-      z
-        .strictObject({
-          ...identity,
-          kind,
-          status: z.literal("pending"),
-          code: z.literal("booking_pending"),
-          retryable: z.literal(true),
-          step: z.enum(["paying", "reserving", "creating"]),
-        })
-        .refine((op) => op.kind === "purchase" || op.step === "creating"),
-      z.strictObject({
-        ...identity,
-        kind,
-        status: z.literal("succeeded"),
-        code: z.literal("sandbox_created"),
-        retryable: z.literal(false),
-        sandboxId: identifier,
-        hostId: identifier,
-      }),
-      z.strictObject({
-        ...failed,
-        kind: z.literal("reuse"),
-        code: z.literal("booking_taken"),
-        message: z.string().min(1),
-      }),
-      z.strictObject({
-        ...failed,
-        kind: z.literal("purchase"),
-        code: z.literal("reservation_failed"),
-        returns: z.tuple([
-          termReturn.refine((r) => r.targetMc === r.capturedMc),
-        ]),
-      }),
-      z.strictObject({
-        ...failed,
-        kind: z.literal("purchase"),
-        // Payment drew nothing, or the paid reservation survived a boot failure.
-        code: z.enum(["payment_failed", "create_failed"]),
-        returns: z.tuple([]),
-      }),
-      z.strictObject({
-        ...failed,
-        kind: z.literal("reuse"),
-        code: z.literal("create_failed"),
-      }),
-    ]),
-  });
-});
+  return z.union([
+    z.strictObject({
+      ...pending,
+      kind: z.literal("purchase"),
+      step: purchaseStep,
+    }),
+    z.strictObject({ ...pending, kind: z.literal("reuse"), step: reuseStep }),
+    z.strictObject({
+      ...identity,
+      kind,
+      status: z.literal("succeeded"),
+      code: z.literal("sandbox_created"),
+      retryable: z.literal(false),
+      sandboxId: identifier,
+      hostId: identifier,
+    }),
+    z.strictObject({
+      ...failed,
+      kind: z.literal("reuse"),
+      code: z.literal("booking_taken"),
+      message: z.string().min(1),
+    }),
+    z.strictObject({
+      ...failed,
+      kind: z.literal("purchase"),
+      code: z.literal("reservation_failed"),
+      returns: z.tuple([termReturn.refine((r) => r.targetMc === r.capturedMc)]),
+    }),
+    z.strictObject({
+      ...failed,
+      kind: z.literal("purchase"),
+      code: z.literal("payment_failed"),
+      paymentRefusal: paymentRefusal.optional(),
+      returns: z.tuple([]),
+    }),
+    z.strictObject({
+      ...failed,
+      kind: z.literal("purchase"),
+      code: z.literal("create_failed"),
+      returns: z.tuple([]),
+    }),
+    z.strictObject({
+      ...failed,
+      kind: z.literal("reuse"),
+      code: z.literal("create_failed"),
+    }),
+  ]);
+}
+
+// Older servers omit the entire group. A missing offer must never turn an
+// incomplete reply into permission to retry.
+function validProgress({
+  operation: op,
+}: {
+  operation: Partial<z.infer<typeof progressFields>> & {
+    code: string;
+    bookingId: string;
+    payer: z.infer<typeof payer>;
+    paymentRefusal?: z.infer<typeof paymentRefusal>;
+  };
+}) {
+  if (
+    op.cleanupPending === undefined &&
+    op.chargeSettled === undefined &&
+    op.retryOffer === undefined
+  )
+    return op.paymentRefusal === undefined;
+  if (
+    op.cleanupPending === undefined ||
+    op.chargeSettled === undefined ||
+    op.retryOffer === undefined
+  )
+    return false;
+  return (
+    op.retryOffer === null ||
+    (op.code === "create_failed" &&
+      op.chargeSettled &&
+      !op.cleanupPending &&
+      matchesBooking(op.retryOffer, op))
+  );
+}
+
+export const sandboxBookingResponseSchema = lazySchema(() =>
+  z
+    .strictObject({ operation: bookingOperation({ clientRequestId: uuid }) })
+    .refine(validProgress),
+);
 export type SandboxBookingResponse = z.infer<
   typeof sandboxBookingResponseSchema
+>;
+
+export const sandboxBookingPollResponseSchema = lazySchema(() =>
+  z.strictObject({ operation: bookingOperation({}) }).refine(validProgress),
+);
+export type SandboxBookingPollResponse = z.infer<
+  typeof sandboxBookingPollResponseSchema
 >;
 
 // Each entry is a settled movement on its effective date. A return reduces
