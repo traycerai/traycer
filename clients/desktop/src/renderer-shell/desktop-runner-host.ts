@@ -5,10 +5,9 @@ import type {
   RemoteMcpLoginResult,
 } from "@traycer/protocol/host/mcp-remote-login";
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import {
-  applyHostPqKeySignal,
-  type HostPqKeySignal,
-} from "@traycer-clients/shared/host-client/host-key-pin";
+import type { HostPqKeySignal } from "../ipc-contracts/platform-types";
+import { applyMainSignal } from "./start-with-host-pq-signals";
+import { DesktopListings } from "./desktop-listings";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
@@ -1133,6 +1132,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   >();
   private adoptedListingFenceSeq = 0;
   private latestFleetRevision = 0;
+  readonly nativeHostListings: DesktopListings;
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
@@ -1142,6 +1142,7 @@ export class DesktopRunnerHost implements IRunnerHost {
       this.remoteMcpLogin = options.bridge.remoteMcpLogin;
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.bridge.authnBaseUrl;
+    this.nativeHostListings = new DesktopListings(this.authnBaseUrl);
     this.relayBaseUrl = options.bridge.relayBaseUrl;
     this.poolBaseUrl = options.bridge.poolBaseUrl ?? "";
     this.hasLocalHost = options.bridge.localHostCapability !== "none";
@@ -1154,15 +1155,17 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.bridgeSubscriptions.push(
       this.platform.hostKeyPin.onPqSignal((signal) => {
         this.adoptedListingFenceSeq += 1;
-        applyHostPqKeySignal(signal);
+        applyMainSignal(signal);
       }),
       toDisposable(
-        this.windows.authSession.onChange(() => {
+        this.windows.authSession.onChange((session) => {
+          this.nativeHostListings.change(session);
           this.adoptedListingFenceSeq += 1;
         }),
       ),
       toDisposable(
         this.bridge.onRegisteredHostsChange((push) => {
+          this.nativeHostListings.publish(push);
           if (
             typeof push.fleetRevision === "number" &&
             push.fleetRevision > this.latestFleetRevision
@@ -1371,6 +1374,8 @@ export class DesktopRunnerHost implements IRunnerHost {
   ): Disposable | null {
     return toDisposable(
       this.bridge.onRegisteredHostsChange((push) => {
+        // Ordered pushes have already reached the native subscription.
+        if (push.directory) return;
         handler({
           identityKey: push.identityKey,
           response: push.response,
@@ -1411,6 +1416,7 @@ export class DesktopRunnerHost implements IRunnerHost {
     bearerToken: string,
     read: DirectoryRead | void,
   ): Promise<HostListFetchResult> {
+    const signal = this.nativeHostListings.begin(bearerToken);
     const fence = this.adoptedListingFenceSeq;
     const result = await this.bridge.listRegisteredHosts(
       bearerToken,
@@ -1419,6 +1425,10 @@ export class DesktopRunnerHost implements IRunnerHost {
     if (typeof read === "object" && "joined" in result && result.joined)
       read.joined();
     if (result.kind !== "ok") return result;
+    if (result.directory) {
+      if (signal.aborted) return { kind: "network-error" };
+      this.nativeHostListings.attach(result.response, result.directory, signal);
+    }
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {
         fence,
@@ -1966,6 +1976,7 @@ export class DesktopRunnerHost implements IRunnerHost {
       const subscription = this.bridgeSubscriptions.pop();
       subscription?.dispose();
     }
+    this.nativeHostListings.clear();
     this.localHostHandlers.clear();
     this.systemResumedHandlers.clear();
   }

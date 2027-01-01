@@ -1,3 +1,4 @@
+import { HostDelivery } from "../host-delivery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import type { RegisteredHostsPush } from "../../../ipc-contracts/host-types";
@@ -129,15 +130,7 @@ describe("registerRegisteredHostsBroadcast", () => {
 });
 
 describe("createRegisteredHostsPublisher", () => {
-  // `RegisteredHostsBroadcastBridge` is declared with ONLY `fanOut` +
-  // `disposeFns` (see the module under test) - there is no per-window send
-  // method on this surface for the publisher to reach for instead, so the
-  // strongest claim provable AT THIS LAYER is that the publisher's entire
-  // observable effect is one `fanOut` call with the exact payload. Whether
-  // `fanOut` itself actually reaches every window is a property of
-  // `RunnerIpcBridge.fanOut`'s own implementation, which lives outside this
-  // module and is not exercised here.
-  it("fans out the exact push on the registeredHostsChange channel through bridge.fanOut - the app-wide broadcast primitive", () => {
+  it("projects a released envelope for a window which has not announced support", () => {
     const fanOut = vi.fn();
     const bridge: RegisteredHostsBroadcastBridge = {
       disposeFns: [],
@@ -154,7 +147,9 @@ describe("createRegisteredHostsPublisher", () => {
     expect(fanOut).toHaveBeenCalledTimes(1);
     expect(fanOut).toHaveBeenCalledWith(
       RunnerHostEvent.registeredHostsChange,
-      push,
+      expect.any(HostDelivery),
     );
+    const delivery: HostDelivery = fanOut.mock.calls[0][1];
+    expect(delivery.forFrame(undefined)).toStrictEqual(push);
   });
 });

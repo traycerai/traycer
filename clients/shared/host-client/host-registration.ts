@@ -116,19 +116,25 @@ export function settleRegistrations(
     registry,
     offers,
     info,
-    (ids) => {
-      if (!ids.length || !observers.size) return;
-      for (const observer of [...observers]) {
-        if (!observers.has(observer)) continue;
-        try {
-          observer(store, registry, ids);
-        } catch {
-          console.error("[host-key-pin] registration observer failed");
-        }
-      }
-    },
+    (ids) => notifyObservers(store, registry, ids),
     progress,
   );
+}
+
+function notifyObservers(
+  store: RegistrationStore,
+  registry: string,
+  ids: readonly string[],
+) {
+  if (!ids.length || !observers.size) return;
+  for (const observer of [...observers]) {
+    if (!observers.has(observer)) continue;
+    try {
+      observer(store, registry, ids);
+    } catch {
+      console.error("[host-key-pin] registration observer failed");
+    }
+  }
 }
 
 type RegistrationRow = Pick<
@@ -292,8 +298,38 @@ export const memoryRegistrations: RegistrationStore = {
   },
 };
 
+// A desktop renderer mirrors receipts from its own main process. Sequence
+// orders snapshot/live overlap, including a fill at the same revision. No
+// second settlement, pin write or acceptance log runs in the window.
+const mirrored = new Map<string, number>();
+export function mirrorRegistrations(
+  changes: readonly {
+    registry: string;
+    hostId: string;
+    history: RegistrationHistory;
+    sequence: number;
+  }[],
+): void {
+  const updated = new Map<string, string[]>();
+  for (const { registry, hostId, history, sequence } of changes) {
+    const key = JSON.stringify([registry, hostId]);
+    if (sequence <= (mirrored.get(key) ?? 0)) continue;
+    mirrored.set(key, sequence);
+    const entries =
+      registries.get(registry) ?? new Map<string, RegistrationHistory>();
+    registries.set(registry, entries);
+    entries.set(hostId, history);
+    const ids = updated.get(registry) ?? [];
+    ids.push(hostId);
+    updated.set(registry, ids);
+  }
+  for (const [registry, ids] of updated)
+    notifyObservers(memoryRegistrations, registry, ids);
+}
+
 export function clearRegistrations(): void {
   registries.clear();
+  mirrored.clear();
 }
 
 /** Never use first-k for a new dial. Only an already attached legacy leg

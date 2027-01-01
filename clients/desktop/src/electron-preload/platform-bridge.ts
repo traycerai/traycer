@@ -1,3 +1,4 @@
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "../ipc-contracts/platform-types";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
 import {
@@ -329,7 +330,10 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
       verify: (hostId, code) =>
         invokeRunnerHost(RunnerHostInvoke.verifyHostKey, hostId, code),
       snapshotPqSignals: () =>
-        invokeRunnerHost(RunnerHostInvoke.hostPqKeySignalsSnapshot),
+        invokeRunnerHost(
+          RunnerHostInvoke.hostPqKeySignalsSnapshot,
+          CLIENT_CAPABILITY_HOST_RECOVERY,
+        ),
     },
     display: {
       list: () =>

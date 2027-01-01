@@ -1,8 +1,13 @@
-import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
+  readDesktopDirectory,
+  type ListTransport,
+  type DesktopView,
+  type DirectoryLogin,
+} from "../host/registered-host-list";
+import {
+  heldHostPqKey,
   acceptHostPqKeyForDial,
   admittedHostKeyIdentity,
-  applyHostKeyPinsGuarded,
   observeHostPqKeySignals,
   sameHostStaticKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -39,7 +44,6 @@ import {
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostTransportEndpoint } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
-  type HostListFetchResult,
   hostListItemToDirectoryEntry,
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
@@ -166,12 +170,8 @@ export interface BrowserSessionsHostDirectoryDeps {
     readonly websocketUrl: string;
     readonly version: string | null;
   } | null;
-  readonly bearerToken: () => string | null;
-  /** This reader receives the two-argument, unnumbered projection. */
-  readonly listRegisteredHosts: (
-    service: string,
-    bearer: string,
-  ) => Promise<HostListFetchResult>;
+  readonly login: () => DirectoryLogin | null;
+  readonly listRegisteredHosts: ListTransport;
   readonly now: () => number;
 }
 
@@ -199,11 +199,9 @@ export function createBrowserSessionsHostDirectory(
 ): BrowserSessionsHostDirectory {
   let cachedRemote = new Map<string, HostDirectoryEntry>();
   let listed: ReadonlySet<string> | null = null;
-  let inFlight: Promise<void> | null = null;
+  let inFlight: Promise<boolean> | null = null;
   let lastRefreshAt: number | null = null;
   let forced = false;
-  /** Registry reads that completed and were adopted. */
-  let readsAdopted = 0;
   /**
    * Bumped by `reset`. A read started under an earlier identity answers for
    * that identity: it is not adopted, joined or counted against the floor.
@@ -212,71 +210,79 @@ export function createBrowserSessionsHostDirectory(
   const listeners = new Set<() => void>();
   let stopKeyObservation: (() => void) | null = null;
 
-  const refresh = async (): Promise<void> => {
+  let view: DesktopView | null = null;
+  const refresh = async (waiting: () => boolean): Promise<boolean> => {
     const startedIn = generation;
-    const bearerToken = deps.bearerToken();
-    if (bearerToken === null) return;
-    const result = await deps.listRegisteredHosts(
-      deps.authnBaseUrl(),
-      bearerToken,
-    );
-    if (
-      startedIn !== generation ||
-      deps.bearerToken() !== bearerToken ||
-      result.kind !== "ok"
-    )
-      return;
-    const isCurrent = (): boolean =>
-      startedIn === generation && deps.bearerToken() === bearerToken;
-    const admitted = await applyHostKeyPinsGuarded(
-      result.response.hosts,
-      isCurrent,
-    );
-    if (!isCurrent()) return;
-    admitted.notify();
-    if (!isCurrent()) return;
-    const hosts = admitted.hosts;
+    const login = deps.login();
+    if (!login) return false;
+    const current = () =>
+      startedIn === generation &&
+      waiting() &&
+      deps.login() === login &&
+      !login.authority.signal.aborted;
+    const rawIds = new Set<string>();
+    const result = await readDesktopDirectory({
+      login,
+      caller: deps,
+      current,
+      rawIds,
+      blocked: [],
+      changed: null,
+      read: "desktop-browser:user-action",
+      check: undefined,
+      transport: deps.listRegisteredHosts,
+      service: deps.authnBaseUrl(),
+    });
+    if (!current() || result.kind === "discarded" || result.kind === "failed")
+      return false;
     const next = new Map<string, HostDirectoryEntry>();
-    for (const item of hosts) {
-      next.set(
-        item.hostId,
-        hostListItemToDirectoryEntry(item, deps.relayBaseUrl),
-      );
+    for (const id of result.ids) {
+      const decision = result.lookup(id);
+      if (decision.kind === "present")
+        next.set(
+          id,
+          hostListItemToDirectoryEntry(decision.row, deps.relayBaseUrl),
+        );
     }
     cachedRemote = next;
-    listed = new Set(result.response.hosts.map((host) => host.hostId));
-    readsAdopted += 1;
-    listVolume.note("hosts", "accepted");
-    for (const listener of Array.from(listeners)) listener();
+    view = result;
+    listed = rawIds;
+    for (const listener of [...listeners]) {
+      if (!current() || view !== result) return false;
+      listener();
+    }
+    return current() && view === result;
   };
 
-  const refreshOnce = (): Promise<void> => {
-    const running = inFlight;
-    if (running !== null) return running;
+  const refreshOnce = (): Promise<boolean> => {
+    // A miss never waits for another caller's already dispatched answer.
+    // Keep the background rate limit unless invalidation requires a new read.
+    if (inFlight && !forced) return Promise.resolve(false);
     // No bearer, no read - and therefore nothing to spend. Checked HERE as
     // well as inside `refresh`, because reaching that early return still
     // consumed the forced flag and still stamped the cooldown from the
     // `finally` below: an account switch sets `forced = true`, and any resolve
     // landing before the new bearer is installed would burn the one fresh read
     // it asked for and arm the floor against the read that could have answered.
-    if (deps.bearerToken() === null) return Promise.resolve();
+    if (!deps.login()) return Promise.resolve(false);
     const since = lastRefreshAt;
     if (
       !forced &&
       since !== null &&
       deps.now() - since < MISS_REFRESH_COOLDOWN_MS
     ) {
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
     // Consumed when the forced read STARTS, not when it succeeds: an
     // invalidation asks for one fresh read, and a failing registry must not
     // turn that request into a standing exemption from the floor.
     forced = false;
-    const started = refresh()
+    const started = refresh(() => true)
       .catch((error: unknown) => {
         log.warn("[browser-sessions] host registry read failed", {
           error: describeLogError(error),
         });
+        return false;
       })
       .finally(() => {
         // Stamped on every completed ATTEMPT, not on success. The floor
@@ -299,7 +305,7 @@ export function createBrowserSessionsHostDirectory(
       hostId,
       label: hostId,
       kind: "local",
-      owner: cachedRemote.get(hostId)?.owner ?? null,
+      owner: currentRemote(hostId)?.owner ?? null,
       websocketUrl: local.websocketUrl,
       version: local.version,
       transportDialability: "dialable",
@@ -308,7 +314,16 @@ export function createBrowserSessionsHostDirectory(
 
   const currentRemote = (hostId: string): RemoteHostDirectoryEntry | null => {
     const row = cachedRemote.get(hostId);
-    if (row === undefined || !isRemoteHostDirectoryEntry(row)) return null;
+    const decision = view?.lookup(hostId);
+    if (
+      row === undefined ||
+      !isRemoteHostDirectoryEntry(row) ||
+      decision?.kind !== "present" ||
+      (decision.row.registrationRevision === undefined &&
+        row.pqPublicKey === null &&
+        heldHostPqKey(hostId, row.publicKey) !== null)
+    )
+      return null;
     return row;
   };
 
@@ -318,20 +333,16 @@ export function createBrowserSessionsHostDirectory(
     subscribe: (listener) => {
       listeners.add(listener);
       stopKeyObservation ??= observeHostPqKeySignals((signal) => {
-        const row = currentRemote(signal.hostId);
+        const row = cachedRemote.get(signal.hostId);
         if (
-          row === null ||
+          !row ||
+          !isRemoteHostDirectoryEntry(row) ||
           !sameHostStaticKey(row.hostId, row.publicKey, signal.publicKey)
         )
           return;
-        if (signal.kind === "conflict") cachedRemote.delete(signal.hostId);
-        else if (row.pqPublicKey === null) {
-          const upgraded: RemoteHostDirectoryEntry = {
-            ...row,
-            pqPublicKey: signal.pqPublicKey,
-          };
-          cachedRemote.set(signal.hostId, upgraded);
-        }
+        // A notification invalidates use. Only a new listing supplies K.
+        if (signal.kind === "conflict" || row.pqPublicKey === null)
+          cachedRemote.delete(signal.hostId);
         for (const notify of listeners) notify();
       });
       return () => {
@@ -352,25 +363,25 @@ export function createBrowserSessionsHostDirectory(
       // generation as it stands once the read has settled. The loop lives no
       // longer than its confirmation: past that it starts no read, under any
       // identity, and waits on none.
-      const over = ended.then((): true => true);
-      const endsFirst = (read: Promise<void>): Promise<boolean> =>
-        Promise.race([read.then((): false => false), over]);
-      for (;;) {
-        const running = inFlight;
-        if (running !== null && (await endsFirst(running))) return false;
-        if (!stillWaiting()) return false;
-        const before = readsAdopted;
+      let finished = false;
+      const over = ended.then(() => {
+        finished = true;
+        return false;
+      });
+      const current = () => !finished && stillWaiting();
+      while (current()) {
         const startedIn = generation;
-        forced = true;
-        if (await endsFirst(refreshOnce())) return false;
-        if (generation === startedIn) return readsAdopted > before;
+        const adopted = await Promise.race([refresh(current), over]);
+        if (generation === startedIn) return adopted;
       }
+      return false;
     },
     reset: () => {
       generation += 1;
       inFlight = null;
       cachedRemote = new Map();
       listed = null;
+      view = null;
       lastRefreshAt = null;
       forced = true;
     },
@@ -405,7 +416,7 @@ export function createBrowserSessionsHostDirectory(
           return cached;
         forced = true;
       }
-      await refreshOnce();
+      if (!(await refreshOnce())) return null;
       const refreshed = currentRemote(hostId);
       return refreshed !== null &&
         acceptHostPqKeyForDial(

@@ -132,10 +132,9 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
   });
 
   bridge.pinHostAbsentFromCompleteFleet = (hostId) =>
+    fleet.confirmsAbsent(hostId) &&
     fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, hostId);
   bridge.selectionSnapshot = () => engine.snapshot();
-  bridge.joinPendingVerificationFleetRead = (session) =>
-    fleet.joinPendingVerificationRead(session);
   registerAttachSeqSync(bridge, engine);
   registerInvokes(bridge, engine);
   registerFleetRefresh(bridge, fleet);
@@ -144,12 +143,8 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
   // The app's one registry cadence. Registered here, beside the fleet source
   // it drives, because that source is what owns the fetch's race rules.
   registerRegisteredHostsBroadcast(bridge, fleet);
-  // ...and the reader that can make that cadence unnecessary. The local host
-  // already reads the same endpoint on the same interval with its own
-  // credential, so while its stream is healthy the poll above steps aside and
-  // these rows come from a read nobody paid twice for. Every failure - an
-  // older host, a stopped host, a dropped stream - puts the poll straight
-  // back, so this is an optimization that cannot become an outage.
+  // Inventory can refresh status between polls. Only the account read
+  // confirms a new computer, a new owner or different dial material.
   const localHostEndpoint = (): LocalHostEndpoint | null => {
     const snapshot = bridge.options.host.getSnapshot();
     if (snapshot === null || snapshot.websocketUrl === null) return null;

@@ -157,14 +157,55 @@ export function fetchRegisteredHostsViaHttp(
   read: OrderedHostRead | void,
 ): Promise<HostListFetchResult | DirectoryResult> {
   return read
-    ? orderedHosts(service, bearerToken, read, false)
+    ? readHostDirectory(service, bearerToken, read, orderedTransport)
     : fetchRegisteredHostsViaHttpWithSignal(service, bearerToken, null);
+}
+
+type RegistryTransport = (
+  service: string,
+  bearer: string,
+  check: HostRegistryCheck | undefined,
+  signal: AbortSignal,
+  correction: boolean,
+) => Promise<HostRegistryResult>;
+
+const orderedTransport: RegistryTransport = (
+  service,
+  token,
+  check,
+  signal,
+  correction,
+) => {
+  const label = correction
+    ? retryListRead("shared-client:user-action")
+    : "shared-client:user-action";
+  return check
+    ? readRegistry(service, token, label, check, ORDERED_INCLUDE, signal)
+    : fetchRegisteredHostsWithSignal(
+        service,
+        token,
+        signal,
+        label,
+        ORDERED_INCLUDE,
+      );
+};
+
+/** One issue, deadline and correction policy, including shells still on the
+ * released include set. The transport never applies pins. */
+export function readHostDirectory(
+  service: string,
+  bearer: string,
+  read: OrderedHostRead,
+  transport: RegistryTransport,
+): Promise<DirectoryResult> {
+  return orderedHosts(service, bearer, read, transport, false);
 }
 
 async function orderedHosts(
   service: string,
   bearer: string,
   read: OrderedHostRead,
+  transport: RegistryTransport,
   correction: boolean,
 ): Promise<DirectoryResult> {
   const { authority } = read;
@@ -189,9 +230,6 @@ async function orderedHosts(
     !issue.current()
       ? { kind: "discarded" }
       : { kind: "failed", cause: deadline.signal.aborted ? "timeout" : cause };
-  const label = correction
-    ? retryListRead("shared-client:user-action")
-    : "shared-client:user-action";
   let check = issue.corrective ? undefined : read.check;
   try {
     for (;;) {
@@ -207,22 +245,7 @@ async function orderedHosts(
       let candidate: ListCheckCandidate<HostListResponse> | undefined;
       try {
         const answer: HostRegistryResult = await untilAborted(
-          check
-            ? readRegistry(
-                service,
-                token,
-                label,
-                check,
-                ORDERED_INCLUDE,
-                attempt.signal,
-              )
-            : fetchRegisteredHostsWithSignal(
-                service,
-                token,
-                attempt.signal,
-                label,
-                ORDERED_INCLUDE,
-              ),
+          transport(service, token, check, attempt.signal, correction),
           attempt.signal,
         );
         candidate = answer.candidate;
@@ -269,6 +292,7 @@ async function orderedHosts(
         service,
         live.bearer(),
         { ...demand, current: () => live.current() },
+        transport,
         true,
       );
     }
@@ -298,12 +322,13 @@ export async function fetchRegisteredHostsUnpinned(
   bearerToken: string,
   read: ListRead | void,
   check: HostRegistryCheck | void,
+  signal: AbortSignal | void,
 ): Promise<HostRegistryResult> {
   if (!check)
     return fetchRegisteredHostsUnpinnedWithSignal(
       authnBaseUrl,
       bearerToken,
-      null,
+      signal ?? null,
       read,
     );
 
@@ -313,7 +338,7 @@ export async function fetchRegisteredHostsUnpinned(
     read,
     check,
     HOSTS_INCLUDE,
-    null,
+    signal ?? null,
   );
 }
 

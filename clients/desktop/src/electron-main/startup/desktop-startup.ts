@@ -1,3 +1,4 @@
+import { publishRegistrations } from "../ipc/host-delivery";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -1369,6 +1370,17 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       }
     },
   });
+  setHostKeyPinMismatchEmitter((entry) => {
+    bridge.fanOut(RunnerHostEvent.hostKeyPinMismatch, entry);
+  });
+  bridge.disposeFns.push(
+    publishRegistrations((delivery) =>
+      bridge.fanOut(RunnerHostEvent.hostPqKeySignal, delivery),
+    ),
+    observeHostPqKeySignals((signal) => {
+      bridge.fanOut(RunnerHostEvent.hostPqKeySignal, signal);
+    }),
+  );
   bridge.install();
   bridge.warmBearerKeys();
   registerConnectorAttemptIpc(
@@ -1453,14 +1465,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   setPendingCertificateEmitter((entry) => {
     bridge.fanOut(RunnerHostEvent.certificateErrorPending, entry);
   });
-  setHostKeyPinMismatchEmitter((entry) => {
-    bridge.fanOut(RunnerHostEvent.hostKeyPinMismatch, entry);
-  });
-  bridge.disposeFns.push(
-    observeHostPqKeySignals((signal) => {
-      bridge.fanOut(RunnerHostEvent.hostPqKeySignal, signal);
-    }),
-  );
   installScreenMonitor((reason, topology) => {
     bridge.refreshBrowserDisplayScale();
     bridge.fanOut(RunnerHostEvent.displayTopologyChange, { reason, topology });

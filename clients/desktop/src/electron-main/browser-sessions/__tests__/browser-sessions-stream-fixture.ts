@@ -1,3 +1,25 @@
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
+import { directoryLogin } from "../../host/registered-host-list";
+
+export function verifiedDirectory(userId: string, token: () => string | null) {
+  const session = new DesktopAuthSession();
+  return () => {
+    const bearer = token();
+    if (!bearer) return null;
+    if (session.get().token !== bearer)
+      session.setVerified(
+        {
+          status: "signed-in",
+          token: bearer,
+          profile: { userId, userName: userId, email: userId + "@example.com" },
+          credentialVersion: 0,
+        },
+        session.beginSet(),
+      );
+    return directoryLogin(session);
+  };
+}
 import type {
   BrowserForgetLedger,
   BrowserPrimaryProfileDelta,
@@ -486,7 +508,8 @@ export function hostListResultForOwner(
           displayName: "Remote",
           platform: "linux",
           kind: "personal",
-          publicKey: "cHVibGljS2V5",
+          publicKey: staticKeyHex(hostId),
+          pqPublicKey: null,
           createdAt: "2026-01-01T00:00:00.000Z",
           updatePolicy: "auto",
           status: {

@@ -1,3 +1,4 @@
+import { directoryLogin } from "../host/registered-host-list";
 import { DirectLoginRemovals } from "../browser-sessions/direct-login-removals";
 import { registerRemoteMcpLogin } from "./remote-mcp-login";
 import { showOpenDialog } from "../app/open-dialog";
@@ -1195,9 +1196,8 @@ export function registerBrowserViewIpc(
         version: snapshot.version,
       };
     },
-    bearerToken: () => jarPlanePrincipal()?.token ?? null,
-    listRegisteredHosts: (url, token) =>
-      fetchRegisteredHostsUnpinned(url, token, "desktop-browser:user-action"),
+    login: () => directoryLogin(bridge.authSession),
+    listRegisteredHosts: fetchRegisteredHostsUnpinned,
     now: () => Date.now(),
   });
   const signInBearer = mainSignInBearer(jarPlanePrincipal);

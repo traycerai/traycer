@@ -75,14 +75,28 @@ export type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
  * without issuing a duplicate `refreshHostFleet` and reject it as soon as a
  * newer fleet adoption publishes.
  */
+type HostLookup =
+  import("@traycer-clients/shared/host-client/ordered-directory").HostLookup;
+export interface DesktopDirectory {
+  readonly complete: boolean;
+  readonly decisions: readonly [
+    string,
+    (
+      | Pick<Extract<HostLookup, { kind: "present" }>, "kind" | "observedAt">
+      | Exclude<HostLookup, { kind: "present" }>
+    ),
+  ][];
+}
+
 export type DesktopHostListFetchResult = { readonly joined?: true } & (
   | {
       readonly kind: "ok";
       readonly response: HostListResponse;
+      readonly directory?: DesktopDirectory;
       readonly adoptedInFleetRevision?: number;
     }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
-  | { readonly kind: "network-error" }
+  | { readonly kind: "network-error"; readonly discarded?: true }
 );
 
 /**
@@ -107,6 +121,7 @@ export type DesktopHostListFetchResult = { readonly joined?: true } & (
 export interface RegisteredHostsPush {
   readonly identityKey: string | null;
   readonly response: HostListResponse;
+  readonly directory?: DesktopDirectory;
   readonly fleetRevision?: number;
 }
 export type {

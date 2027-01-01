@@ -4,6 +4,8 @@ import type {
 } from "@traycer/protocol/host/host-status";
 import {
   applyDirectoryRegistrations,
+  applyHostKeyPinsGuarded,
+  isHostKeyRowAdmitted,
   directoryRegistrationStore,
 } from "./host-key-pin";
 import {
@@ -58,6 +60,9 @@ export type DirectoryResult =
     });
 
 export interface DirectoryRead extends RegistrationRead {
+  /** Desktop alone can have the released pin store installed without an
+   * ordered adapter. It still needs review for an unnumbered replacement. */
+  legacyRefusal?(row: HostListItem, changedStaticKey: boolean): void;
   /** Live interest owns its own correction. A one-shot only spends a due check at issue. */
   readonly live?: {
     current(): boolean;
@@ -431,7 +436,7 @@ export class DirectoryIssue {
   private admit(
     row: HostListItem,
     member: Membership,
-    store: RegistrationStore,
+    store: RegistrationStore | undefined,
     observedAt: number,
   ): Slot {
     const { hostId, displayName, owner } = row;
@@ -455,7 +460,11 @@ export class DirectoryIssue {
     const status = () =>
       !access() || member.suspended || store !== directoryRegistrationStore()
         ? "stale"
-        : registrationStatus(store, registry, authority, row);
+        : store
+          ? registrationStatus(store, registry, authority, row)
+          : isHostKeyRowAdmitted(hostId, row.publicKey, row.pqPublicKey ?? null)
+            ? "current"
+            : "stale";
     const display = { displayName, owner, observedAt };
     return {
       access,
@@ -515,7 +524,10 @@ export class DirectoryIssue {
         slots.set(id, this.held(id, "excluded"));
         continue;
       }
-      if (!store) {
+      if (
+        !store &&
+        (!read.legacyRefusal || value.registrationRevision !== undefined)
+      ) {
         slots.set(id, this.held(id, "unavailable"));
         continue;
       }
@@ -527,7 +539,10 @@ export class DirectoryIssue {
         continue;
       }
       if (different) {
-        const compared = decideRegistration(store.get(registry, id), value);
+        const compared = decideRegistration(
+          store?.get(registry, id) ?? null,
+          value,
+        );
         if (typeof compared === "string" || compared.pending) {
           slots.set(
             id,
@@ -696,7 +711,7 @@ export class DirectoryIssue {
         console.error("[host-directory] listener failed");
       }
     };
-    if (store && offers.length) {
+    if (offers.length) {
       // A strict write may finish after other offers. Earlier receipts are
       // final for those IDs, even if the rest of the batch later fails.
       let settled: Set<string> | undefined;
@@ -720,8 +735,9 @@ export class DirectoryIssue {
             receipt.kind === "dirty"
           ) {
             if (
+              store &&
               registrationStatus(store, registry, read.authority, row) !==
-              "current"
+                "current"
             ) {
               slots.set(id, this.held(id, "stale"));
               continue;
@@ -751,6 +767,20 @@ export class DirectoryIssue {
             slots.set(id, this.admit(row, member, store, observedAt));
           } else {
             if (
+              store &&
+              read.legacyRefusal &&
+              receipt.kind === "conflict" &&
+              row.registrationRevision === undefined &&
+              !store.get(registry, id)
+            ) {
+              const held = store.legacy(registry, id);
+              if (held)
+                read.legacyRefusal(
+                  row,
+                  held.publicKey !== valid.get(id)?.value.publicKey,
+                );
+            }
+            if (
               receipt.kind === "conflict" &&
               !this.corrective &&
               row.registrationRevision !== undefined
@@ -769,18 +799,47 @@ export class DirectoryIssue {
       };
       let receipts: ReadonlyMap<string, Settlement>;
       try {
-        receipts = await applyDirectoryRegistrations(
-          store,
-          registry,
-          offers,
-          read.info,
-          (ready) => {
-            if (!eligible() || store !== directoryRegistrationStore()) return;
-            merge(ready, false);
-            for (const id of ready.keys()) (settled ??= new Set()).add(id);
-            publish(() => false);
-          },
-        );
+        if (!store) {
+          // Validate the entire answer and reserve membership before touching
+          // legacy pins. A refusal from an ordered store never enters here.
+          const legacy = new Map<string, Settlement>();
+          for (const offer of offers) {
+            const row = valid.get(offer.hostId)?.row;
+            const current = () =>
+              !directoryRegistrationStore() && offer.current();
+            if (!row || !current()) continue;
+            try {
+              const pinned = await applyHostKeyPinsGuarded([row], current);
+              if (!current()) continue;
+              pinned.notify();
+              if (!current()) continue;
+              if (pinned.hosts.length)
+                legacy.set(row.hostId, { kind: "unchanged" });
+              else {
+                read.legacyRefusal?.(
+                  row,
+                  pinned.changedStaticKeys?.has(row.hostId) === true,
+                );
+                legacy.set(row.hostId, { kind: "conflict" });
+              }
+            } catch (cause) {
+              legacy.set(row.hostId, { kind: "save-failed", cause });
+            }
+          }
+          receipts = legacy;
+        } else
+          receipts = await applyDirectoryRegistrations(
+            store,
+            registry,
+            offers,
+            read.info,
+            (ready) => {
+              if (!eligible() || store !== directoryRegistrationStore()) return;
+              merge(ready, false);
+              for (const id of ready.keys()) (settled ??= new Set()).add(id);
+              publish(() => false);
+            },
+          );
       } catch (cause) {
         receipts = new Map(
           offers.map(({ hostId }) => [

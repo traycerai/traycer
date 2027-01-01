@@ -1,3 +1,4 @@
+import { HostDelivery } from "./host-delivery";
 import { scrubSupportMessage } from "@traycer/protocol/utils/text/support-scrub";
 import type { RunnerHostInvokeFailure } from "../../ipc-contracts/runner-host-fault";
 import {
@@ -95,7 +96,6 @@ import type {
   TokenStoreChange,
   SignInSaveResult,
 } from "@traycer-clients/shared/platform/runner-host";
-import type { VerificationFleetReadResult } from "../selection/desktop-selection-ports";
 import {
   DesktopAuthSession,
   type VerifiedDesktopAuthSessionSnapshot,
@@ -242,6 +242,7 @@ export interface IpcManagedWindow {
   hide?(): void;
   focus(): void;
   readonly webContents: {
+    readonly mainFrame?: object;
     send(channel: string, payload: unknown): void;
     on?(event: "unresponsive", listener: () => void): void;
     removeListener?(event: "unresponsive", listener: () => void): void;
@@ -999,11 +1000,6 @@ export class RunnerIpcBridge {
   private finishRecordings: FinishSoundtrackRecordings | null = null;
   private endLandingPickCopy: (() => Promise<void>) | null = null;
   private warmBearerKeysFn: (() => Promise<void>) | null = null;
-  joinPendingVerificationFleetRead:
-    | ((
-        session: VerifiedDesktopAuthSessionSnapshot,
-      ) => Promise<VerificationFleetReadResult> | null)
-    | null = null;
   private readonly systemResumedListeners = new Set<() => void>();
 
   readonly sandboxArtifacts: SandboxArtifactServer;
@@ -1850,7 +1846,6 @@ export class RunnerIpcBridge {
     this.unsyncedSnapshotListeners.clear();
     this.beginMarkedDraftMove = null;
     this.warmBearerKeysFn = null;
-    this.joinPendingVerificationFleetRead = null;
     this.sandboxArtifacts.dispose();
     if (this.options.tray !== null) {
       this.options.tray.setEpicSelectedHandler(null);
@@ -2081,7 +2076,12 @@ export class RunnerIpcBridge {
       const withholdOwnership =
         channel === RunnerHostEvent.ownershipChange &&
         !this.perWindowState.isLandingBound(windowId);
-      record.window.webContents.send(channel, withholdOwnership ? [] : payload);
+      const contents = record.window.webContents;
+      if (payload instanceof HostDelivery) {
+        const projected = payload.forFrame(contents.mainFrame);
+        if (projected === undefined) return false;
+        contents.send(channel, projected);
+      } else contents.send(channel, withholdOwnership ? [] : payload);
       return true;
     } catch (err) {
       log.warn("[runner-ipc] webContents.send failed", {

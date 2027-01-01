@@ -1,3 +1,5 @@
+import type { HostPqKeySignal as MainSignal } from "../../ipc-contracts/platform-types";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DesktopSystemWake,
@@ -116,7 +118,7 @@ interface FakeBridgeHandle {
   emitSystemResumed(wake: DesktopSystemWake): void;
   systemResumedBridgeSubscriptionCount(): number;
   emitSystemSuspended(): void;
-  emitPqConflict(entry: HostPqKeySignal): void;
+  emitPqConflict(entry: MainSignal): void;
   pqConflictBridgeSubscriptionCount(): number;
   emitConnectorReturn(delivery: ConnectorReturnDelivery): void;
   connectorReturnBridgeSubscriptionCount(): number;
@@ -135,7 +137,7 @@ function buildFakeBridge(
   >();
   const systemResumedHandlers = new Set<(wake: DesktopSystemWake) => void>();
   const systemSuspendedHandlers = new Set<() => void>();
-  const pqConflictHandlers = new Set<(entry: HostPqKeySignal) => void>();
+  const pqConflictHandlers = new Set<(entry: MainSignal) => void>();
   const connectorReturnHandlers = new Set<
     (delivery: ConnectorReturnDelivery) => void
   >();
@@ -2489,6 +2491,138 @@ describe("DesktopRunnerHost.appIconBadge", () => {
     expect(setAppBadgeCount).toHaveBeenCalledTimes(1);
     expect(setAppBadgeCount).toHaveBeenCalledWith(6);
   });
+});
+
+it("keeps direct and live listings distinct through first K, revision-only replacement and sign-out", async () => {
+  const fake = buildFakeBridge(null);
+  const row: HostListItem = {
+    hostId: "office",
+    displayName: "Office",
+    owner: { kind: "user", id: "user-a" },
+    platform: null,
+    kind: "personal",
+    updatePolicy: "manual",
+    publicKey: staticKeyHex("office"),
+    pqPublicKey: null,
+    registrationRevision: "4",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: null,
+      lastSeenAt: null,
+    },
+  };
+  const listing: RegisteredHostsPush = {
+    identityKey: "user-a",
+    response: { hosts: [row] },
+    directory: {
+      complete: false,
+      decisions: [
+        [row.hostId, { kind: "present", observedAt: 42 }],
+        ["other", { kind: "withheld", reason: "duplicate" }],
+      ],
+    },
+  };
+  let signOut = () => {};
+  const host = new DesktopRunnerHost({
+    signInUrl: "https://auth.example.invalid",
+    bridge: {
+      ...fake.bridge,
+      listRegisteredHosts: async () => ({ kind: "ok", ...listing }),
+      windows: {
+        ...fake.bridge.windows,
+        authSession: {
+          ...fake.bridge.windows.authSession,
+          onChange(cb) {
+            signOut = () =>
+              cb({
+                status: "signed-out",
+                token: null,
+                profile: null,
+                credentialVersion: 1,
+              });
+            return { dispose: () => undefined };
+          },
+        },
+      },
+    },
+  });
+  const update = (
+    sequence: number,
+    registrationRevision: string,
+    pqPublicKey: string | null,
+  ) =>
+    fake.emitPqConflict({
+      kind: "registrations",
+      changes: [
+        {
+          kind: "registration",
+          sequence,
+          registry: "http://localhost:5005/api/v3/hosts",
+          hostId: row.hostId,
+          history: {
+            accepted: {
+              registrationRevision,
+              publicKey: row.publicKey,
+              pqPublicKey,
+            },
+            pending: null,
+          },
+        },
+      ],
+    });
+  try {
+    update(1, "4", null);
+    const direct = await host.listRegisteredHosts("token");
+    if (direct.kind !== "ok") throw new Error("listing failed");
+    const legacy = vi.fn();
+    const oldListener = host.onRegisteredHostsChange(legacy);
+    fake.emitRegisteredHostsChange(listing);
+    expect(legacy).not.toHaveBeenCalled();
+    oldListener?.dispose();
+    const native = host.nativeHostListings;
+    const current = native?.current("user-a", "token");
+    expect(current?.response.hosts).toEqual([row]);
+    if (!current) throw new Error("no live view");
+    expect(current.response).not.toBe(direct.response);
+    const own = native.directoryFor(direct.response);
+    const live = native.directoryFor(current.response);
+    expect(own?.lookup("other")).toMatchObject({
+      kind: "withheld",
+      reason: "duplicate",
+    });
+    const admission = own?.lookup(row.hostId);
+    if (admission?.kind !== "present") throw new Error("no admission");
+    const key = pqKeyWire("office");
+    update(2, "4", key);
+    expect(admission.status()).toBe("first-k");
+    update(3, "5", key);
+    expect(admission.status()).toBe("stale");
+    expect(live?.lookup(row.hostId)).toMatchObject({
+      kind: "withheld",
+      display: { displayName: "Office", observedAt: 42 },
+    });
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-a",
+      response: { hosts: [] },
+      directory: {
+        complete: false,
+        decisions: [[row.hostId, { kind: "withdrawn" }]],
+      },
+    });
+    expect(admission.access()).toBe(false);
+    fake.emitRegisteredHostsChange(listing);
+    expect(admission.access()).toBe(false);
+    signOut();
+    expect(live?.lookup(row.hostId)).toEqual({ kind: "withdrawn" });
+    expect(native.current("user-a", "token")).toBeNull();
+  } finally {
+    host.dispose();
+    clearHostKeyPinStore();
+  }
 });
 
 describe("DesktopRunnerHost.fleetHoldsListing", () => {
