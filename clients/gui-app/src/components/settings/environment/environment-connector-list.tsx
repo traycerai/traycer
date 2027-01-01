@@ -1020,8 +1020,7 @@ function standingRank(
     standing === "ended" ||
     standing === "stopped" ||
     standing === "bot-waits" ||
-    connectorApprovalEnded(service) ||
-    needsSentryFileApproval(service)
+    connectorApprovalEnded(service)
   )
     return NEEDS_THE_PERSON;
   return standing === "signed-out" ? NEEDS_A_LOGIN : SETTLED;

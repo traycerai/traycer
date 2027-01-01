@@ -44,6 +44,7 @@ import {
   connectorNamed,
   expectTile,
   isTile,
+  listedConnectors,
   menuOf,
   offeredBy,
   standingOf,
@@ -866,11 +867,15 @@ describe("Sentry's row once Sentry ended the connection or its approval", () => 
         approval: null,
         tools: null,
       }),
-      [],
+      [
+        { ...slackServiceRow(null, true), tools: null },
+        { ...slackServiceRow(null, true), catalogueId: "linear", tools: null },
+      ],
     );
     const { wire } = await mountConnectorReturns(harness, {});
     renderPage(harness);
     const row = await sentryRow("Connected · Acme");
+    expect(listedConnectors().rows).toEqual(["Linear", "Slack", "Sentry"]);
     expect(
       within(row).getByText(
         "Reconnect to let bots open files attached to events and feedback.",
