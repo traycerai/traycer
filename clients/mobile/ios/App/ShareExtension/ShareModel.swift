@@ -3,6 +3,7 @@ import Foundation
 struct ShareTask: Decodable, Identifiable, Hashable {
     let taskId: String
     let title: String
+    let hostId: String
     var id: String { taskId }
 }
 
@@ -42,6 +43,7 @@ final class ShareModel: ObservableObject {
     private struct Account: Decodable {
         let userId: String
         let tracyEnabled: Bool
+        let accountContext: PendingShare.Billing
     }
 
     private struct TaskPage: Decodable {
@@ -58,6 +60,9 @@ final class ShareModel: ObservableObject {
     @Published private(set) var unconfirmed: PendingShare?
     /// There is an earlier share and it cannot be read.
     @Published private(set) var unreadable = false
+    /// Nothing shows while the sheet is behind another app, nor after that
+    /// until its account is known to be signed in still.
+    @Published private(set) var covered = false
     @Published var note = ""
     @Published var picked: PickedDestination?
 
@@ -77,19 +82,15 @@ final class ShareModel: ObservableObject {
 
     func open(_ items: [NSExtensionItem]) async {
         do {
-            let account: Account = try await engine.call("account", [:])
-            userId = account.userId
-            tracyEnabled = account.tracyEnabled
-        } catch {
-            phase = .blocked(Self.failure(error).message)
-            return
-        }
-        do {
             content = try await SharedContent.read(items)
         } catch {
             phase = .blocked("Traycer can't send this. Share text, a link or up to \(SharedContent.imageLimit) images.")
             return
         }
+        // Only now: the other app may have taken long to hand over its content.
+        guard let account = await account() else { return }
+        userId = account.userId
+        tracyEnabled = account.tracyEnabled
         do {
             unconfirmed = try store.load()
         } catch {
@@ -111,10 +112,12 @@ final class ShareModel: ObservableObject {
 
     func send() async {
         guard canSend, let picked else { return }
+        phase = .sending
+        guard let account = await account() else { return }
         let messageId = UUID().uuidString.lowercased()
         sentMessageId = messageId
         let share = PendingShare(
-            userId: userId, destination: picked.destination, destinationName: picked.name,
+            userId: userId, billing: account.accountContext, destination: picked.destination, destinationName: picked.name,
             destinationDetail: picked.detail, note: note, content: content, messageId: messageId)
         await deliver(share)
     }
@@ -124,7 +127,8 @@ final class ShareModel: ObservableObject {
         await deliver(share)
     }
 
-    func discardUnconfirmed() {
+    func discardUnconfirmed() async {
+        guard phase == .editing, await account() != nil else { return }
         store.remove()
         unconfirmed = nil
         unreadable = false
@@ -137,7 +141,25 @@ final class ShareModel: ObservableObject {
     }
 
     func chats(in task: ShareTask) async throws -> [ShareChat] {
-        try await engine.call("chats", ["taskId": task.taskId])
+        try await engine.call("chats", ["taskId": task.taskId, "hostId": task.hostId])
+    }
+
+    func cover() { covered = true }
+
+    func uncover() async {
+        if phase != .opening { _ = await account() }
+        covered = false
+    }
+
+    /// The sheet's account while it is signed in. Without it the sheet ends:
+    /// what it shows is that account's, and a pending share stays stored.
+    private func account() async -> Account? {
+        do {
+            return try await engine.call("account", [:])
+        } catch {
+            phase = .blocked(Self.failure(error).message)
+            return nil
+        }
     }
 
     private func deliver(_ share: PendingShare) async {
@@ -148,6 +170,7 @@ final class ShareModel: ObservableObject {
             let _: ShareEngine.Empty = try await engine.call("send", share.wire)
             store.remove()
             unconfirmed = nil
+            guard phase == .sending else { return }
             phase = share.messageId == sentMessageId ? .sent(share.destinationName) : .editing
         } catch {
             let failure = Self.failure(error)
@@ -162,7 +185,7 @@ final class ShareModel: ObservableObject {
                     unconfirmed?.clientActionId = UUID().uuidString.lowercased()
                 }
             }
-            phase = .editing
+            if phase == .sending, await account() != nil { phase = .editing }
         }
     }
 

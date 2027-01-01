@@ -2459,7 +2459,8 @@ class MobileTokenStore implements ITokenStore {
   ) {
     const storage: RotationCodeStorage = SecureStoragePlugin;
     this.rotationCodes = new RotationCodeStore(
-      shared === null ? storage : shared.rotationCodes(storage),
+      storage,
+      shared?.rotationCodes ?? null,
     );
     this.hostTokens = createHostTokenSource({
       persistence: createSecureStorageHostTokenPersistence(

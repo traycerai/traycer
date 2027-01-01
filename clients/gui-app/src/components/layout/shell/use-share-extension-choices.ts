@@ -1,9 +1,17 @@
 import { useEffect, useMemo } from "react";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ShareChoices } from "@traycer-clients/shared/platform/runner-host";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { hostIdOfKey } from "@/stores/composer/composer-run-settings-persisted";
+import {
+  selectEpicRunSettingsEntry,
+  selectGlobalLastRunSettings,
+  useComposerRunSettingsStore,
+} from "@/stores/composer/composer-run-settings-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
@@ -18,21 +26,29 @@ export function useShareExtensionChoices(): void {
   const accountContext = useAccountContextStore(
     (state) => state.accountContext,
   );
-  const runSettings = useFirstRunSettings();
+  const tracySettings = useTracySettings(userId);
   useEffect(() => {
     if (shareExtension === null || userId === null) return;
     void shareExtension.setChoices({
       userId,
       tracyEnabled,
       accountContext,
-      runSettings,
+      tracySettings,
     });
-  }, [accountContext, runSettings, shareExtension, tracyEnabled, userId]);
+  }, [accountContext, shareExtension, tracyEnabled, tracySettings, userId]);
 }
 
-/** What an unused chat's composer starts from: the last used, then the default. */
-function useFirstRunSettings() {
-  const byHostId = useComposerRunSettingsStore(
+/** What Tracy's composer starts from on each computer before a first message. */
+function useTracySettings(
+  userId: string | null,
+): ShareChoices["tracySettings"] {
+  const byEpicHost = useComposerRunSettingsStore(
+    (state) => state.epicRunSettingsByEpicHost,
+  );
+  const legacyByEpic = useComposerRunSettingsStore(
+    (state) => state.legacyEpicRunSettingsByEpicId,
+  );
+  const byHost = useComposerRunSettingsStore(
     (state) => state.globalLastRunSettingsByHostId,
   );
   const legacy = useComposerRunSettingsStore(
@@ -50,10 +66,41 @@ function useFirstRunSettings() {
       serviceTier,
       ultracode: false,
     });
+    const state = {
+      epicRunSettingsByEpicHost: byEpicHost,
+      legacyEpicRunSettingsByEpicId: legacyByEpic,
+      globalLastRunSettingsByHostId: byHost,
+      legacyGlobalLastRunSettings: legacy,
+    };
+    const remembered = (hostId: string | null): ChatRunSettings | null =>
+      (userId === null
+        ? null
+        : selectEpicRunSettingsEntry(state, assistantTaskIdFor(userId), hostId)
+            ?.settings) ?? selectGlobalLastRunSettings(state, hostId);
+    const hostIds = new Set([
+      ...Object.keys(byHost),
+      ...Object.keys(byEpicHost).flatMap((key) => hostIdOfKey(key) ?? []),
+    ]);
+    const byHostId: Record<string, ChatRunSettings> = {};
+    for (const hostId of hostIds) {
+      const settings = remembered(hostId);
+      if (settings !== null) byHostId[hostId] = settings;
+    }
     return {
       byHostId,
       // Without a model it is not a choice yet: the composer asks the computer.
-      other: legacy ?? (defaults.model.length === 0 ? null : defaults),
+      other:
+        remembered(null) ?? (defaults.model.length === 0 ? null : defaults),
     };
-  }, [byHostId, legacy, permission, reasoning, selection, serviceTier]);
+  }, [
+    byEpicHost,
+    byHost,
+    legacy,
+    legacyByEpic,
+    permission,
+    reasoning,
+    selection,
+    serviceTier,
+    userId,
+  ]);
 }

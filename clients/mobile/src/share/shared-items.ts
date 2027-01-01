@@ -24,7 +24,7 @@ const sharedContextSchema: z.ZodType<SharedContext> = z.object({
   userId: z.string().min(1),
   tracyEnabled: z.boolean(),
   accountContext: accountContextSchema,
-  runSettings: z.object({
+  tracySettings: z.object({
     byHostId: z.record(z.string(), chatRunSettingsSchema),
     other: chatRunSettingsSchema.nullable(),
   }),

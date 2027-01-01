@@ -32,18 +32,14 @@ export interface ShareSend extends ShareIds {
   /** Whose chat this must still be: the person's own, or their team's. */
   readonly chatOwnerUserId: string;
   readonly content: JsonContent;
-  /**
-   * Asked right before each write: a sign-out, an account switch or Tracy
-   * turned off while the chat was opening rejects with what to say.
-   */
-  readonly permitted: () => Promise<SharePermit>;
-}
-
-export interface SharePermit {
   /** The account the message is billed to. */
   readonly accountContext: AccountContext;
-  /** What a chat nobody has written in yet starts with, if anything is known. */
-  readonly firstSettings: ChatRunSettings | null;
+  /**
+   * What the chat starts with if nobody has written in it, where that is known.
+   * Asked right before each write: a sign-out, or a choice in the app that no
+   * longer allows this share, rejects with what to say.
+   */
+  readonly firstSettings: () => Promise<ChatRunSettings | null>;
 }
 
 interface ChatFacts {
@@ -114,15 +110,15 @@ export function sendShare(
         refuse(new ShareFailure("no-access", facts.refusal.reason));
         return;
       }
-      let permit: SharePermit;
+      let firstSettings: ChatRunSettings | null;
       try {
-        permit = await send.permitted();
+        firstSettings = await send.firstSettings();
       } catch (error) {
         refuse(error instanceof ShareFailure ? error : unanswered());
         return;
       }
       if (settled || snapshot !== snapshots) return;
-      const settings = facts.settings ?? permit.firstSettings;
+      const settings = facts.settings ?? firstSettings;
       if (settings === null) {
         refuse(
           new ShareFailure(
@@ -142,7 +138,7 @@ export function sendShare(
         content: send.content,
         sender: { type: "user", userId: send.userId },
         settings,
-        accountContext: permit.accountContext,
+        accountContext: send.accountContext,
         sentFromHostId: null,
         deliveryPolicy: "auto",
         worktreeIntent: null,

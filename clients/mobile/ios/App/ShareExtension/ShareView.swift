@@ -41,7 +41,13 @@ struct ShareView: View {
                     }
                 }
         }
+        .overlay {
+            if model.covered {
+                Color(.systemBackground).ignoresSafeArea().overlay { ProgressView() }
+            }
+        }
         .onChange(of: model.phase) { _, phase in
+            if case .blocked = phase { path = [] }
             guard case .sent = phase else { return }
             UIAccessibility.post(notification: .announcement, argument: "Sent")
             Task {
@@ -91,12 +97,12 @@ struct ShareView: View {
                     Text("This may not have been sent. Trying again won't add it twice.")
                         .accessibilityIdentifier("share-unconfirmed")
                     Button("Try Again") { Task { await model.sendUnconfirmed() } }
-                    Button("Discard", role: .destructive) { model.discardUnconfirmed() }
+                    Button("Discard", role: .destructive) { Task { await model.discardUnconfirmed() } }
                 }
             } else if model.unreadable {
                 Section {
                     Text("An earlier share can't be opened, and may not have been sent.")
-                    Button("Discard", role: .destructive) { model.discardUnconfirmed() }
+                    Button("Discard", role: .destructive) { Task { await model.discardUnconfirmed() } }
                 }
             }
             if let failure = model.failure {
@@ -155,7 +161,7 @@ private struct ContentSection: View {
                 }
             }
             if let text = content.text { Text(text).lineLimit(8) }
-            if let url = content.url, content.text?.contains(url) != true {
+            if let url = content.separateURL {
                 Label(url, systemImage: "link").lineLimit(3)
             }
         }

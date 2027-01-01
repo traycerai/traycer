@@ -25,6 +25,12 @@ struct SharedContent: Codable {
     var url: String?
     var images: [SharedImage] = []
 
+    /// The link, unless the text holds it already (`share-message.ts`).
+    var separateURL: String? {
+        let words = (text ?? "").components(separatedBy: .whitespacesAndNewlines)
+        return url.flatMap { words.contains($0) ? nil : $0 }
+    }
+
     var isEmpty: Bool { (text ?? "").isEmpty && url == nil && images.isEmpty }
 
     struct Unreadable: Error {}
@@ -34,6 +40,7 @@ struct SharedContent: Codable {
     static func read(_ items: [NSExtensionItem]) async throws -> SharedContent {
         var content = SharedContent()
         for item in items {
+            var texts: [String] = []
             for provider in item.attachments ?? [] {
                 if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                     content.images.append(
@@ -43,31 +50,31 @@ struct SharedContent: Codable {
                     guard let url = value as? URL ?? (value as? Data).flatMap({ URL(dataRepresentation: $0, relativeTo: nil) }),
                           !url.isFileURL
                     else { throw Unreadable() }
-                    content.url = url.absoluteString
+                    if content.url == nil {
+                        content.url = url.absoluteString
+                    } else {
+                        texts.append(url.absoluteString)
+                    }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
                     let value = try await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier)
                     guard let text = value as? String ?? (value as? Data).flatMap({ String(data: $0, encoding: .utf8) })
                     else { throw Unreadable() }
-                    content.text = [content.text, text].compactMap { $0 }.joined(separator: "\n\n")
+                    texts.append(text)
                 } else {
                     throw Unreadable()
                 }
             }
-            content.add(caption: item.attributedContentText?.string ?? "")
+            // The text beside the attachments, which some apps repeat as one.
+            let caption = (item.attributedContentText?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let repeated = (texts + [content.url].compactMap { $0 })
+                .contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == caption }
+            if !caption.isEmpty, !repeated { texts.insert(caption, at: 0) }
+            if !texts.isEmpty {
+                content.text = ([content.text].compactMap { $0 } + texts).joined(separator: "\n\n")
+            }
         }
         guard !content.isEmpty, content.images.count <= imageLimit else { throw Unreadable() }
         return content
-    }
-
-    /// The text beside the attachments, which some apps repeat as one of them.
-    private mutating func add(caption: String) {
-        let caption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !caption.isEmpty, caption != url, text?.contains(caption) != true else { return }
-        if let shared = text, !caption.contains(shared) {
-            text = caption + "\n\n" + shared
-        } else {
-            text = caption
-        }
     }
 
     private static func image(from provider: NSItemProvider, number: Int) async throws -> SharedImage {

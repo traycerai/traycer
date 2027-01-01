@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { accountContextSchema } from "@traycer/protocol/common/schemas";
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import { manualRedirectFetch } from "../manual-redirect-fetch";
 import type { NativeAnswer } from "../native-environment-transport";
@@ -88,10 +89,15 @@ const inputSchema = z.discriminatedUnion("name", [
     query: z.string(),
     cursor: z.string().nullable(),
   }),
-  z.object({ name: z.literal("chats"), taskId: z.string() }),
+  z.object({
+    name: z.literal("chats"),
+    taskId: z.string(),
+    hostId: z.string(),
+  }),
   z.object({
     name: z.literal("send"),
     userId: z.string(),
+    accountContext: accountContextSchema,
     destination: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("tracy") }),
       z.object({
@@ -129,7 +135,7 @@ async function answer(call: unknown): Promise<unknown> {
     case "tasks":
       return share.tasks(input.query, input.cursor);
     case "chats":
-      return share.chats(input.taskId);
+      return share.chats(input);
     case "send":
       await share.send(input);
       return {};

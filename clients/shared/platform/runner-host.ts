@@ -1565,8 +1565,8 @@ export interface ShareChoices {
   readonly tracyEnabled: boolean;
   /** The account a message is billed to, as the app stamps it on a send. */
   readonly accountContext: AccountContext;
-  /** What a chat nobody has written in yet starts with, by its computer. */
-  readonly runSettings: {
+  /** What their Tracy starts with before its first message, by its computer. */
+  readonly tracySettings: {
     readonly byHostId: Readonly<Record<string, ChatRunSettings>>;
     /** For a computer not listed. */
     readonly other: ChatRunSettings | null;

@@ -37,6 +37,12 @@ export const accountChanged = (): ShareFailure =>
     "You switched accounts in Traycer. Close this and share again.",
   );
 
+export const billingChanged = (): ShareFailure =>
+  new ShareFailure(
+    "no-access",
+    "The account your messages are billed to changed in Traycer. Change it back, or share this again.",
+  );
+
 export const tracyOff = (): ShareFailure =>
   new ShareFailure("tracy-off", "Tracy is turned off in Traycer's settings.");
 

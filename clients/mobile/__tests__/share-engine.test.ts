@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
@@ -18,7 +19,7 @@ import {
   CHAT_SETTINGS,
   ME,
   MY_SIGN_IN,
-  NO_RUN_SETTINGS,
+  NO_TRACY_SETTINGS,
   computer,
   credentials,
   shareWorld,
@@ -36,6 +37,7 @@ const TEAMS: HostListItem["owner"] = {
   name: "Team",
 };
 const IDS = { messageId: "message-1", clientActionId: "action-1" };
+const PERSONAL: AccountContext = { type: "PERSONAL" };
 const NOTE: ShareMessage = {
   note: "Look at this",
   text: null,
@@ -80,7 +82,13 @@ function share(
   engine: ShareEngine,
   destination: ShareDestination,
 ): Promise<void> {
-  return engine.send({ userId: ME, destination, message: NOTE, ids: IDS });
+  return engine.send({
+    userId: ME,
+    accountContext: PERSONAL,
+    destination,
+    message: NOTE,
+    ids: IDS,
+  });
 }
 
 /** One chat as `epic.listCloudChats` lists it. */
@@ -175,12 +183,13 @@ describe("what a share puts on the chat's stream", () => {
       userId: ME,
       tracyEnabled: false,
       accountContext: { type: "TEAM", teamId: "team-1" },
-      runSettings: NO_RUN_SETTINGS,
+      tracySettings: NO_TRACY_SETTINGS,
     });
     const engine = await engineOver(items, [target]);
 
     await engine.send({
       userId: ME,
+      accountContext: { type: "TEAM", teamId: "team-1" },
       destination: picked(target),
       ids: IDS,
       message: {
@@ -240,31 +249,37 @@ describe("what a share puts on the chat's stream", () => {
     });
   });
 
-  it("does not repeat a link the shared text already holds", async () => {
+  it.each([
+    {
+      link: "a link that is a word of the shared text only once",
+      text: "Read https://x.co/doc",
+      paragraphs: ["Read https://x.co/doc"],
+    },
+    {
+      link: "a link that a longer one in the text only begins with",
+      text: "Read https://x.co/doc2",
+      paragraphs: ["Read https://x.co/doc2", null, "https://x.co/doc"],
+    },
+  ])("holds $link", async ({ text, paragraphs }) => {
     const target = serving("records", CHAT);
     accepts(target);
     const engine = await engineOver(signedInItems(false), [target]);
 
     await engine.send({
       userId: ME,
+      accountContext: PERSONAL,
       destination: picked(target),
       ids: IDS,
-      message: {
-        note: "",
-        text: "Read https://example.test/page",
-        url: "https://example.test/page",
-        images: [],
-      },
+      message: { note: "", text, url: "https://x.co/doc", images: [] },
     });
 
     expect(target.sends[0].frame.content).toEqual({
       type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [{ type: "text", text: "Read https://example.test/page" }],
-        },
-      ],
+      content: paragraphs.map((line) =>
+        line === null
+          ? { type: "paragraph" }
+          : { type: "paragraph", content: [{ type: "text", text: line }] },
+      ),
     });
   });
 });
@@ -339,6 +354,7 @@ describe("a picked chat that cannot take the share", () => {
     await expect(
       engine.send({
         userId: "user-other",
+        accountContext: PERSONAL,
         destination: picked(target),
         message: NOTE,
         ids: IDS,
@@ -471,6 +487,82 @@ describe("sharing to Tracy", () => {
   const askedOf = (target: FakeComputer): string[] =>
     target.relay.unaryRequests.map((request) => request.method);
 
+  const BY_COMPUTER = { ...CHAT_SETTINGS, model: "last-used-here" };
+  const OTHER = { ...CHAT_SETTINGS, model: "last-used-elsewhere" };
+
+  /** Shares to `destination`, a chat nobody has written in, on one computer. */
+  async function shareToUnused(
+    destination: "tracy" | "chat",
+    tracySettings: SharedContext["tracySettings"],
+  ): Promise<{ target: FakeComputer; sending: Promise<void> }> {
+    const state = destination === "tracy" ? TRACY : CHAT;
+    const target = serving("records", { ...state, settings: null });
+    knowsTracy(target, TRACY_TASK, target.hostId);
+    accepts(target);
+    const items = signedInItems(true);
+    items.choose({
+      userId: ME,
+      tracyEnabled: true,
+      accountContext: PERSONAL,
+      tracySettings,
+    });
+    const engine = await engineOver(items, [target]);
+    const sending = share(
+      engine,
+      destination === "tracy" ? { kind: "tracy" } : picked(target),
+    );
+    return { target, sending };
+  }
+
+  it.each<{
+    readonly whose: string;
+    readonly tracySettings: SharedContext["tracySettings"];
+    readonly settings: ChatRunSettings;
+  }>([
+    {
+      whose: "her computer's",
+      tracySettings: { byHostId: { "my-mac": BY_COMPUTER }, other: OTHER },
+      settings: BY_COMPUTER,
+    },
+    {
+      whose: "the fallback",
+      tracySettings: { byHostId: { "another-mac": BY_COMPUTER }, other: OTHER },
+      settings: OTHER,
+    },
+  ])(
+    "starts her unused chat with $whose settings",
+    async ({ tracySettings, settings }) => {
+      const { target, sending } = await shareToUnused("tracy", tracySettings);
+
+      await sending;
+
+      expect(target.sends[0].frame.settings).toEqual(settings);
+    },
+  );
+
+  it.each<{
+    readonly chat: string;
+    readonly destination: "tracy" | "chat";
+    readonly tracySettings: SharedContext["tracySettings"];
+  }>([
+    {
+      chat: "her unused chat when no settings are known for its computer",
+      destination: "tracy",
+      tracySettings: { byHostId: { "another-mac": BY_COMPUTER }, other: null },
+    },
+    {
+      chat: "another unused chat, whatever she was last sent with",
+      destination: "chat",
+      tracySettings: { byHostId: { "my-mac": BY_COMPUTER }, other: OTHER },
+    },
+  ])("refuses $chat", async ({ destination, tracySettings }) => {
+    const { target, sending } = await shareToUnused(destination, tracySettings);
+
+    await expect(sending).rejects.toMatchObject({ code: "refused" });
+
+    expect(target.sends).toEqual([]);
+  });
+
   it("finds her from the account and sends on the computer her chat runs on, never asking a team's", async () => {
     const team = computer({
       hostId: "team-box",
@@ -591,7 +683,20 @@ const WITHDRAWALS = [
         userId: ME,
         tracyEnabled: false,
         accountContext: { type: "PERSONAL" },
-        runSettings: NO_RUN_SETTINGS,
+        tracySettings: NO_TRACY_SETTINGS,
+      });
+    },
+  },
+  {
+    change: "a change of the billed account",
+    destination: "chat",
+    code: "no-access",
+    apply: (items: MemoryShareItems) => {
+      items.choose({
+        userId: ME,
+        tracyEnabled: true,
+        accountContext: { type: "TEAM", teamId: "team-1" },
+        tracySettings: NO_TRACY_SETTINGS,
       });
     },
   },
@@ -652,61 +757,6 @@ describe.each(WITHDRAWALS)(
   },
 );
 
-describe("a chat nobody has written in yet", () => {
-  const BY_COMPUTER = { ...CHAT_SETTINGS, model: "last-used-here" };
-  const OTHER = { ...CHAT_SETTINGS, model: "last-used-elsewhere" };
-
-  async function shareToUnused(
-    runSettings: SharedContext["runSettings"],
-  ): Promise<{ target: FakeComputer; sending: Promise<void> }> {
-    const target = serving("records", { ...CHAT, settings: null });
-    accepts(target);
-    const items = signedInItems(false);
-    items.choose({
-      userId: ME,
-      tracyEnabled: false,
-      accountContext: { type: "PERSONAL" },
-      runSettings,
-    });
-    const engine = await engineOver(items, [target]);
-    return { target, sending: share(engine, picked(target)) };
-  }
-
-  it.each<{
-    readonly whose: string;
-    readonly runSettings: SharedContext["runSettings"];
-    readonly settings: ChatRunSettings;
-  }>([
-    {
-      whose: "its computer's",
-      runSettings: { byHostId: { "my-mac": BY_COMPUTER }, other: OTHER },
-      settings: BY_COMPUTER,
-    },
-    {
-      whose: "the fallback",
-      runSettings: { byHostId: { "another-mac": BY_COMPUTER }, other: OTHER },
-      settings: OTHER,
-    },
-  ])("starts with $whose settings", async ({ runSettings, settings }) => {
-    const { target, sending } = await shareToUnused(runSettings);
-
-    await sending;
-
-    expect(target.sends[0].frame.settings).toEqual(settings);
-  });
-
-  it("is refused when no settings are known for its computer", async () => {
-    const { target, sending } = await shareToUnused({
-      byHostId: { "another-mac": BY_COMPUTER },
-      other: null,
-    });
-
-    await expect(sending).rejects.toMatchObject({ code: "refused" });
-
-    expect(target.sends).toEqual([]);
-  });
-});
-
 describe("a failure before anything went out", () => {
   it("is offline, not unconfirmed, when asking for Tracy fails", async () => {
     const target = serving("records", CHAT);
@@ -717,6 +767,20 @@ describe("a failure before anything went out", () => {
       name: "ShareFailure",
       code: "offline",
     });
+  });
+
+  it("is offline, not unconfirmed, when the keychain fails as Send is pressed", async () => {
+    const target = serving("records", CHAT);
+    const items = signedInItems(false);
+    const engine = await engineOver(items, [target]);
+    vi.spyOn(items, "get").mockRejectedValue(new Error("Keychain error"));
+
+    await expect(share(engine, picked(target))).rejects.toMatchObject({
+      name: "ShareFailure",
+      code: "offline",
+    });
+
+    expect(target.relay.attachGrants).toEqual([]);
   });
 
   it("is offline, not unconfirmed, when the keychain fails while connecting", async () => {
@@ -745,6 +809,7 @@ describe("a failure before anything went out", () => {
 
 describe("the chats a task offers", () => {
   const TASK = "task-1";
+  const LISTED = { taskId: TASK, hostId: "my-mac" };
 
   function listed(chats: readonly ShareChat[]): string[] {
     return chats.map((chat) => chat.destination.chatId);
@@ -831,7 +896,7 @@ describe("the chats a task offers", () => {
     );
     const engine = await engineOver(signedInItems(false), [target]);
 
-    expect(listed(await engine.chats(TASK)).sort()).toEqual([
+    expect(listed(await engine.chats(LISTED)).sort()).toEqual([
       "bot",
       "thread",
       "unstated-root",
@@ -856,12 +921,69 @@ describe("the chats a task offers", () => {
     );
     const engine = await engineOver(signedInItems(false), [target]);
 
-    const chats = await engine.chats(TASK);
+    const chats = await engine.chats(LISTED);
 
     expect(listed(chats).sort()).toEqual(["mine", "teams"]);
     expect(chats.filter((chat) => chat.team)).toEqual([
       expect.objectContaining({ title: "teams" }),
     ]);
+  });
+
+  it("are asked of the computer that listed the task, though the person's own is online", async () => {
+    const lister = computer({
+      hostId: "team-box",
+      owner: TEAMS,
+      connectivity: "connectable",
+    });
+    const own = serving("records", CHAT);
+    lists(lister, [], [record("kept-there", {})]);
+    lists(own, [], []);
+    const engine = await engineOver(signedInItems(false), [own, lister]);
+
+    const chats = await engine.chats({ taskId: TASK, hostId: lister.hostId });
+
+    expect(listed(chats)).toEqual(["kept-there"]);
+    expect(own.relay.unaryRequests).toEqual([]);
+  });
+
+  it("take the cloud's row over the record of the same person's chat, and only that one", async () => {
+    const target = serving("records", CHAT);
+    lists(
+      target,
+      [{ ...cloudChat("shared-id", "bot", null), isArchived: true }],
+      [
+        record("shared-id", {}),
+        record("shared-id", { ownerUserId: "user-other" }),
+      ],
+    );
+    const engine = await engineOver(signedInItems(false), [target]);
+
+    const chats = await engine.chats(LISTED);
+
+    expect(chats.map((chat) => chat.destination.ownerUserId)).toEqual([
+      "user-other",
+    ]);
+  });
+
+  it("are the cloud's when the computer's records cannot be read", async () => {
+    const target = serving("records", CHAT);
+    target.relay.unaryResponseFor = ({ method }) =>
+      method === "epic.listCloudChats"
+        ? {
+            result: { chats: [cloudChat("bot", "bot", null)] },
+            error: null,
+          }
+        : {
+            result: null,
+            error: {
+              code: "RPC_ERROR",
+              message: "it broke",
+              holders: undefined,
+            },
+          };
+    const engine = await engineOver(signedInItems(false), [target]);
+
+    expect(listed(await engine.chats(LISTED))).toEqual(["bot"]);
   });
 
   it("show a computer that came online since the last list", async () => {
@@ -876,8 +998,10 @@ describe("the chats a task offers", () => {
       connectivity: "offline",
     });
     lists(reader, [cloudChat("bot", "bot", null)], []);
+    // Back online, the computer that listed the task is the one asked.
+    lists(target, [cloudChat("bot", "bot", null)], []);
     const engine = await engineOver(signedInItems(false), [reader, target]);
-    await expect(engine.chats(TASK)).resolves.toMatchObject([
+    await expect(engine.chats(LISTED)).resolves.toMatchObject([
       { online: false },
     ]);
 
@@ -886,7 +1010,9 @@ describe("the chats a task offers", () => {
       status: { ...target.row.status, connectivity: "connectable" },
     };
 
-    await expect(engine.chats(TASK)).resolves.toMatchObject([{ online: true }]);
+    await expect(engine.chats(LISTED)).resolves.toMatchObject([
+      { online: true },
+    ]);
   });
 });
 
@@ -903,13 +1029,13 @@ describe("the tasks a share offers", () => {
       status: { ...target.row.status, connectivity: "connectable" as const },
     };
     const engine = await engineOver(signedInItems(false), [target]);
-    await expect(engine.tasks("", null)).rejects.toMatchObject({
+    await expect(engine.tasks("word", null)).rejects.toMatchObject({
       code: "offline",
     });
 
     target.row = online;
 
-    await expect(engine.tasks("", null)).resolves.toEqual({
+    await expect(engine.tasks("word", null)).resolves.toEqual({
       tasks: [],
       cursor: null,
     });

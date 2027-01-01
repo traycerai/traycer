@@ -1,4 +1,5 @@
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ChatKind } from "@traycer/protocol/host/bot/schemas";
 import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
@@ -15,6 +16,7 @@ import {
 import {
   ShareFailure,
   accountChanged,
+  billingChanged,
   noAccess,
   signedOut,
   tracyOff,
@@ -48,6 +50,8 @@ export type ShareDestination =
 export interface ShareTask {
   readonly taskId: string;
   readonly title: string;
+  /** The computer that listed it: a task kept on one is known nowhere else. */
+  readonly hostId: string;
 }
 
 export interface ShareChat {
@@ -79,6 +83,9 @@ interface ChatRow {
   readonly writable: boolean;
 }
 
+/** A person and their team can each have a chat of one id. */
+const chatKey = (chat: ChatRow): string => `${chat.ownerUserId} ${chat.chatId}`;
+
 function cloudChatRow(row: CloudChatSummaryV17): ChatRow {
   return {
     chatId: row.identity.chatId,
@@ -90,6 +97,11 @@ function cloudChatRow(row: CloudChatSummaryV17): ChatRow {
     updatedAt: row.metadataUpdatedAt,
     writable: row.isOwnedByViewer && !row.isArchived,
   };
+}
+
+function sameAccountContext(a: AccountContext, b: AccountContext): boolean {
+  if (a.type === "TEAM") return b.type === "TEAM" && a.teamId === b.teamId;
+  return a.type === b.type;
 }
 
 /** One share sheet's work, for the account it opened with. */
@@ -113,16 +125,15 @@ export class ShareEngine {
     );
   }
 
-  /** Who is sharing, and whether Tracy is theirs to pick. */
-  async account(): Promise<{
-    readonly userId: string;
-    readonly tracyEnabled: boolean;
-  }> {
-    const choices = await this.signIn.choices();
-    return {
-      userId: this.signIn.userId,
-      tracyEnabled: choices?.tracyEnabled === true,
-    };
+  /**
+   * Who is sharing, whether Tracy is theirs to pick, and what a message sent
+   * now is billed to. Rejects once the sheet's account is signed out.
+   */
+  async account(): Promise<
+    Pick<SharedContext, "userId" | "tracyEnabled" | "accountContext">
+  > {
+    const { userId, tracyEnabled, accountContext } = await this.live();
+    return { userId, tracyEnabled, accountContext };
   }
 
   async tasks(
@@ -136,23 +147,26 @@ export class ShareEngine {
     if (cursor === null && query.trim().length === 0) {
       this.computers.lookAgain();
     }
-    const page = await this.computers.request(
-      await this.readingComputer(),
-      "epic.listTasks",
-      {
-        limit: TASK_PAGE_SIZE,
-        ...(cursor === null ? {} : { cursor }),
-        filters: query.trim().length === 0 ? null : { query: query.trim() },
-        extensionPhaseVersion: CURRENT_PHASE_VERSION,
-        extensionEpicVersion: CURRENT_EPIC_VERSION,
-      },
-    );
+    const asked = await this.readingComputer();
+    const page = await this.computers.request(asked, "epic.listTasks", {
+      limit: TASK_PAGE_SIZE,
+      ...(cursor === null ? {} : { cursor }),
+      filters: query.trim().length === 0 ? null : { query: query.trim() },
+      extensionPhaseVersion: CURRENT_PHASE_VERSION,
+      extensionEpicVersion: CURRENT_EPIC_VERSION,
+    });
     return {
       tasks: page.tasks.flatMap(({ epic }) => {
         const light = epic?.light ?? null;
         return light === null
           ? []
-          : [{ taskId: light.id, title: light.title || "Untitled task" }];
+          : [
+              {
+                taskId: light.id,
+                title: light.title || "Untitled task",
+                hostId: asked.hostId,
+              },
+            ];
       }),
       cursor: page.hasMore ? (page.nextCursor ?? null) : null,
     };
@@ -162,16 +176,28 @@ export class ShareEngine {
    * The chats of a task this person can write in, theirs and their team's:
    * bots and their threads, never the agents those started.
    */
-  async chats(taskId: string): Promise<readonly ShareChat[]> {
+  async chats(
+    task: Pick<ShareTask, "taskId" | "hostId">,
+  ): Promise<readonly ShareChat[]> {
+    const { taskId } = task;
     this.computers.lookAgain();
-    const asked = await this.readingComputer();
-    const rows = (await this.chatRows(asked, taskId)).map(cloudChatRow);
-    const [chats, computers] = await Promise.all([
-      // The cloud lists none for a task kept on one computer.
-      rows.length > 0 ? rows : this.recordedChats(asked, taskId),
-      this.computers.list(),
-    ]);
-    return chats
+    const lister = await this.computers.find(task.hostId);
+    const asked =
+      lister === null || isOffline(lister)
+        ? await this.readingComputer()
+        : lister;
+    const cloud = (await this.chatRows(asked, taskId)).map(cloudChatRow);
+    const listed = new Set(cloud.map(chatKey));
+    // The cloud has no chat of a task kept on one computer, and not yet one
+    // that was just made.
+    const recorded = (
+      await this.recordedChats(asked, taskId).catch((error: unknown) => {
+        if (cloud.length === 0) throw error;
+        return [];
+      })
+    ).filter((chat) => !listed.has(chatKey(chat)));
+    const computers = await this.computers.list();
+    return [...cloud, ...recorded]
       .filter(
         (chat) =>
           chat.writable &&
@@ -201,10 +227,12 @@ export class ShareEngine {
 
   /**
    * Sends to `destination` and nowhere else. `userId` is the account the
-   * content was shared under; anyone else signed in by now sends nothing.
+   * content was shared under, and `accountContext` what it is billed to; once
+   * either is another in the app, nothing is sent.
    */
   async send(input: {
     readonly userId: string;
+    readonly accountContext: AccountContext;
     readonly destination: ShareDestination;
     readonly message: ShareMessage;
     readonly ids: ShareIds;
@@ -214,42 +242,57 @@ export class ShareEngine {
       throw new ShareFailure("refused", "There's nothing to send.");
     }
     this.computers.lookAgain();
-    const { destination } = input;
-    await this.permitted(destination);
-    const { chat, transport } = await this.reach(destination);
+    const { destination, accountContext } = input;
+    const { chat, transport } = await this.reach(input);
     await sendShare(transport.streamClient, {
       epicId: chat.taskId,
       chatId: chat.chatId,
       chatOwnerUserId: chat.ownerUserId,
       userId: this.signIn.userId,
       content: shareMessageContent(input.message),
-      permitted: async () => {
-        const { accountContext, runSettings } =
-          await this.permitted(destination);
-        return {
-          accountContext,
-          firstSettings:
-            runSettings.byHostId[chat.entry.hostId] ?? runSettings.other,
-        };
+      accountContext,
+      firstSettings: async () => {
+        const { tracySettings } = await this.permitted(input);
+        // Another chat's first turn is its task's choice, or its import's.
+        return destination.kind === "tracy"
+          ? (tracySettings.byHostId[chat.entry.hostId] ?? tracySettings.other)
+          : null;
       },
       ...input.ids,
     });
   }
 
-  /** The person's choices now, if they still are signed in and allow this. */
-  private async permitted(
-    destination: ShareDestination,
-  ): Promise<SharedContext> {
+  /** The person's choices now, while they are signed in. */
+  private async live(): Promise<SharedContext> {
     await this.signIn.bearer();
     const choices = await this.signIn.choices();
     if (choices === null) throw signedOut();
-    if (destination.kind === "tracy" && !choices.tracyEnabled) throw tracyOff();
+    return choices;
+  }
+
+  /** As `live`, and only while they allow this share as it was made. */
+  private async permitted(share: {
+    readonly destination: ShareDestination;
+    readonly accountContext: AccountContext;
+  }): Promise<SharedContext> {
+    const choices = await this.live();
+    if (share.destination.kind === "tracy" && !choices.tracyEnabled) {
+      throw tracyOff();
+    }
+    if (!sameAccountContext(share.accountContext, choices.accountContext)) {
+      throw billingChanged();
+    }
     return choices;
   }
 
   /** Nothing has gone out yet, so whatever fails here is a plain no. */
-  private async reach(destination: ShareDestination) {
+  private async reach(share: {
+    readonly destination: ShareDestination;
+    readonly accountContext: AccountContext;
+  }) {
+    const { destination } = share;
     try {
+      await this.permitted(share);
       const chat =
         destination.kind === "tracy"
           ? await this.locateTracy()
@@ -362,6 +405,8 @@ export class ShareEngine {
       online.find((computer) => isOwnComputer(computer, this.signIn.userId)) ??
       online.at(0);
     if (entry === undefined) {
+      // Trying again then finds one turned on since.
+      this.computers.lookAgain();
       throw new ShareFailure(
         "offline",
         "None of your computers is online. Turn one on, then try again.",

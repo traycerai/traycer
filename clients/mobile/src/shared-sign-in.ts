@@ -4,11 +4,7 @@ import type {
   ShareChoices,
   StoredCredentials,
 } from "@traycer-clients/shared/platform/runner-host";
-import {
-  ROTATION_CODE_KEY,
-  sharedRotationCodes,
-  type RotationCodeStorage,
-} from "./rotation-code";
+import { sharedRotationCodes, type RotationCodeStorage } from "./rotation-code";
 import {
   SHARED_CONTEXT_KEY,
   SHARED_CREDENTIALS_KEY,
@@ -51,7 +47,17 @@ export class MobileSharedSignIn implements IShareExtensionHost {
   private choices: ShareChoices | null = null;
   private choicesShared = false;
 
-  constructor(private readonly plugin: ShareExtensionPluginSlice) {}
+  /** The code the extension spends a refresh token with too. */
+  readonly rotationCodes: RotationCodeStorage;
+
+  constructor(private readonly plugin: ShareExtensionPluginSlice) {
+    const key = SHARED_ROTATION_CODE_KEY;
+    this.rotationCodes = sharedRotationCodes({
+      get: async () => (await plugin.get({ key })).value,
+      replace: async (expected, value) =>
+        (await plugin.replace({ key, expected, value })).replaced,
+    });
+  }
 
   async publish(credentials: StoredCredentials): Promise<void> {
     await this.attempt("sharing the sign-in", () =>
@@ -73,15 +79,26 @@ export class MobileSharedSignIn implements IShareExtensionHost {
     const { choices } = this;
     if (choices === null || this.choicesShared) return;
     const context: SharedContext = { version: 1, ...choices };
+    if (!choices.tracyEnabled) {
+      await this.attempt("withdrawing the suggestion", () =>
+        this.plugin.withdrawTracy(),
+      );
+    }
     const saved = await this.attempt("sharing the choices", async () => {
       await this.plugin.set({
         key: SHARED_CONTEXT_KEY,
         value: JSON.stringify(context),
       });
-      if (!choices.tracyEnabled) await this.plugin.withdrawTracy();
       return true;
     });
-    if (saved === true && this.choices === choices) this.choicesShared = true;
+    if (this.choices !== choices) return;
+    if (saved === true) {
+      this.choicesShared = true;
+      return;
+    }
+    // The choices still there may allow what these no longer do. Without any,
+    // the extension asks to open the app, which shares all of it again.
+    await this.attempt("clearing the choices", () => this.plugin.clear());
   }
 
   /** The later pair of `current`'s login, or `null` when there is none. */
@@ -102,48 +119,6 @@ export class MobileSharedSignIn implements IShareExtensionHost {
     if (Date.parse(shared.savedAt) > Date.parse(current.savedAt)) return shared;
     await this.publish(current);
     return null;
-  }
-
-  /**
-   * The rotation code's storage with the shared item in front. The app's own
-   * item is written as well, so a refresh is as safe as before where the
-   * shared one cannot be.
-   */
-  rotationCodes(own: RotationCodeStorage): RotationCodeStorage {
-    const key = SHARED_ROTATION_CODE_KEY;
-    const shared = sharedRotationCodes({
-      get: async () => (await this.plugin.get({ key })).value,
-      replace: async (expected, value) =>
-        (await this.plugin.replace({ key, expected, value })).replaced,
-    });
-    const read = (options: { key: string }): Promise<string | null> =>
-      this.attempt("reading the shared rotation code", async () => {
-        const { value } = await shared.get(options);
-        return value.length === 0 ? null : value;
-      });
-    return {
-      keys: async () => {
-        const [keys, code] = await Promise.all([
-          own.keys(),
-          read({ key: ROTATION_CODE_KEY }),
-        ]);
-        return code === null || keys.value.includes(ROTATION_CODE_KEY)
-          ? keys
-          : { value: [...keys.value, ROTATION_CODE_KEY] };
-      },
-      get: async (options) => {
-        const value = await read(options);
-        return value === null ? own.get(options) : { value };
-      },
-      set: async (options) => {
-        await this.attempt("sharing the rotation code", () =>
-          shared.set(options),
-        );
-        // The extension's, where it came first.
-        const winner = options.value === "" ? null : await read(options);
-        return own.set({ ...options, value: winner ?? options.value });
-      },
-    };
   }
 
   async setChoices(choices: ShareChoices): Promise<void> {

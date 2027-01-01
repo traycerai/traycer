@@ -28,7 +28,19 @@ enum ShareDestination: Codable, Equatable {
 
 /// One share with the ids it keeps for life, so sending it again adds it once.
 struct PendingShare: Codable {
+    /// What a message is billed to (`accountContextSchema`).
+    struct Billing: Codable {
+        let type: String
+        let teamId: String?
+
+        var wire: [String: Any] {
+            guard let teamId else { return ["type": type] }
+            return ["type": type, "teamId": teamId]
+        }
+    }
+
     let userId: String
+    let billing: Billing
     let destination: ShareDestination
     let destinationName: String
     let destinationDetail: String?
@@ -42,6 +54,7 @@ struct PendingShare: Codable {
     var wire: [String: Any] {
         [
             "userId": userId,
+            "accountContext": billing.wire,
             "destination": destination.wire,
             "message": [
                 "note": note,

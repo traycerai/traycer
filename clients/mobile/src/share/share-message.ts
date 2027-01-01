@@ -29,7 +29,7 @@ export function shareMessageContent(message: ShareMessage): JsonContent {
     message.note.trim(),
     text,
     // Safari and others hand over the address both ways.
-    text.includes(url) ? "" : url,
+    text.split(/\s+/).includes(url) ? "" : url,
   ].filter((part) => part.length > 0);
   const lines = parts.join("\n\n").split(/\r\n|\r|\n/);
   const paragraphs: JsonContent[] =

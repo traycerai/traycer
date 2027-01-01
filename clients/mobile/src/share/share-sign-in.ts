@@ -50,6 +50,7 @@ export class ShareSignIn {
         replace: (expected, value) =>
           items.replace(SHARED_ROTATION_CODE_KEY, expected, value),
       }),
+      null,
     );
   }
 

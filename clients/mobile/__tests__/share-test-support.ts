@@ -55,7 +55,7 @@ export function credentials(
   };
 }
 
-export const NO_RUN_SETTINGS: SharedContext["runSettings"] = {
+export const NO_TRACY_SETTINGS: SharedContext["tracySettings"] = {
   byHostId: {},
   other: null,
 };
@@ -112,7 +112,7 @@ export function signedInItems(tracyEnabled: boolean): MemoryShareItems {
     userId: ME,
     tracyEnabled,
     accountContext: { type: "PERSONAL" },
-    runSettings: NO_RUN_SETTINGS,
+    tracySettings: NO_TRACY_SETTINGS,
   });
   return items;
 }

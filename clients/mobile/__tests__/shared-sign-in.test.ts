@@ -3,6 +3,7 @@ import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-
 import { MobileRunnerHost } from "../src/mobile-runner-host";
 import { ShareSignIn, type ShareItems } from "../src/share/share-sign-in";
 import {
+  SHARED_CONTEXT_KEY,
   SHARED_CREDENTIALS_KEY,
   SHARED_ROTATION_CODE_KEY,
 } from "../src/share/shared-items";
@@ -15,7 +16,7 @@ import {
   FakeRefresh,
   ME,
   MemoryShareItems,
-  NO_RUN_SETTINGS,
+  NO_TRACY_SETTINGS,
   credentials,
 } from "./share-test-support";
 
@@ -47,6 +48,8 @@ class FakeShareExtension implements ShareExtensionPluginSlice {
   readonly items = new MemoryShareItems();
   suggestion: string | null = null;
   fails = false;
+  /** The choices alone cannot be written. */
+  choicesFail = false;
   /** Runs after a rotation code is read, before the answer is handed back. */
   afterCodeRead: () => Promise<void> = () => Promise.resolve();
   /** Runs before a `replace`. */
@@ -77,6 +80,9 @@ class FakeShareExtension implements ShareExtensionPluginSlice {
 
   async set({ key, value }: { readonly key: string; readonly value: string }) {
     this.check();
+    if (this.choicesFail && key === SHARED_CONTEXT_KEY) {
+      throw new Error("the choices cannot be written");
+    }
     await this.items.set(key, value);
   }
 
@@ -323,6 +329,33 @@ describe("one rotation code for the app and the extension", () => {
   });
 });
 
+describe("a rotation code the shared item cannot take", () => {
+  it("is kept by the app, which sends it again after a restart", async () => {
+    const app = host();
+    await signIn(app, SIGNED_IN);
+    // The code of a token spent before this one.
+    await extension.items.set(
+      SHARED_ROTATION_CODE_KEY,
+      JSON.stringify({
+        spentTokenDigest: "an-older-token",
+        rotationCode: "A".repeat(43),
+      }),
+    );
+    extension.beforeReplace = () =>
+      Promise.reject(new Error("the keychain is unavailable"));
+    authn.loseReplies = true;
+    await rotate(app, SIGNED_IN);
+    authn.loseReplies = false;
+
+    await expect(rotate(host(), SIGNED_IN)).resolves.toMatchObject({
+      outcome: "applied",
+    });
+
+    expect(authn.requests).toHaveLength(2);
+    expect(authn.requests[1]).toEqual(authn.requests[0]);
+  });
+});
+
 describe("when the app and the extension both find no code for a token", () => {
   function signal(): {
     readonly done: Promise<void>;
@@ -406,7 +439,7 @@ describe("the choices a share follows", () => {
       userId: ME,
       tracyEnabled: false,
       accountContext: { type: "TEAM", teamId: "team-1" },
-      runSettings: NO_RUN_SETTINGS,
+      tracySettings: NO_TRACY_SETTINGS,
     });
 
     await expect(sheet.choices()).resolves.toMatchObject({
@@ -420,7 +453,7 @@ describe("the choices a share follows", () => {
     userId: ME,
     tracyEnabled: true,
     accountContext: { type: "PERSONAL" },
-    runSettings: NO_RUN_SETTINGS,
+    tracySettings: NO_TRACY_SETTINGS,
   } as const;
 
   it("are saved again when the same account signs in after a clear", async () => {
@@ -433,6 +466,30 @@ describe("the choices a share follows", () => {
 
     const sheet = await ShareSignIn.open(extension.items, AUTHN_BASE_URL);
     await expect(sheet.choices()).resolves.toMatchObject(CHOICES);
+  });
+
+  it("take everything shared with them when turning Tracy off cannot be saved, until resume", async () => {
+    const app = host();
+    await signIn(app, SIGNED_IN);
+    await app.shareExtension?.setChoices(CHOICES);
+    await app.shareExtension?.messagedTracy(ME);
+    extension.choicesFail = true;
+
+    await app.shareExtension?.setChoices({ ...CHOICES, tracyEnabled: false });
+
+    expect([...extension.items.values.keys()]).toEqual([]);
+    expect(extension.suggestion).toBeNull();
+
+    extension.choicesFail = false;
+    resume();
+
+    await vi.waitFor(async () => {
+      const sheet = await ShareSignIn.open(extension.items, AUTHN_BASE_URL);
+      await expect(sheet.choices()).resolves.toMatchObject({
+        tracyEnabled: false,
+      });
+    });
+    expect(extension.shared()).toMatchObject({ token: SIGNED_IN.token });
   });
 
   it("are tried again on resume when saving them failed", async () => {
