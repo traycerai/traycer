@@ -844,6 +844,15 @@ function bootstrapMain(config: BootstrapConfig): void {
     anchor.setAttribute("target", "_self");
   };
 
+  // Safari on a phone opens a long-pressed link by itself, outside the page's
+  // service worker: its preview reads "Not found", and "Open" covers the app.
+  // Only the website is served over `https:`; the app shells keep their menu.
+  if (location.protocol === "https:") {
+    const callout = document.createElement("style");
+    callout.textContent = "a[href]{-webkit-touch-callout:none}";
+    document.head.append(callout);
+  }
+
   // A sandbox page may send a form nowhere (`form-action 'none'`), but Chrome
   // asks the framing page's `frame-src` first and paints its error page over a
   // served page that tries. So the send is refused here, before it starts.
