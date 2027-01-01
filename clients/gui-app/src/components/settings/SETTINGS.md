@@ -4866,7 +4866,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
         the face, so the picker draws no chip and no tooltip. A provider
         switch (rail click, ⌘-digit, an account on another provider) commits
         `judgeSwitchModel`: the row's `judgeDefaultModel` (only Claude Code
-        names one), else `""`, meaning that provider's first catalog model
+        names one), else `""`, meaning that provider's default model
         once it loads, as in the composer. A click on the provider already
         selected is not a switch: it keeps the model on show, as the
         composer's same click restores that provider's remembered model, so
