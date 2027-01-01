@@ -141,71 +141,6 @@ function chatJumpSettlementProbe(): Plugin {
   };
 }
 
-const isStylesheet = (id: string): boolean => /\.css(?:$|\?)/.test(id);
-
-/** Modules that import a stylesheet, directly or through others. */
-const styledModules = new Set<string>();
-
-/**
- * Keeps packing from changing a page's styles, or a test could pass only in
- * the bundle. A packed file brings what its modules import, and a stylesheet
- * applies once it loads, so `styledModules` stay out of packed files. Vite links
- * a page's stylesheets in the order of its files: this restores the order of
- * the page's imports.
- */
-function pageStyles(): Plugin {
-  const filesOf = new Map<string, ReadonlySet<string>>();
-  let importsOf: (id: string) => readonly string[] = () => [];
-  return {
-    name: "traycer:browser-tests-page-styles",
-    apply: "build",
-    buildEnd() {
-      const reached = [...this.getModuleIds()].filter(isStylesheet);
-      for (const id of reached)
-        for (const importer of this.getModuleInfo(id)?.importers ?? []) {
-          if (styledModules.has(importer)) continue;
-          styledModules.add(importer);
-          reached.push(importer);
-        }
-    },
-    generateBundle(_options, bundle) {
-      importsOf = (id) => this.getModuleInfo(id)?.importedIds ?? [];
-      for (const chunk of Object.values(bundle)) {
-        if (chunk.type !== "chunk" || chunk.viteMetadata === undefined)
-          continue;
-        for (const id of chunk.moduleIds.filter(isStylesheet))
-          filesOf.set(id, new Set(chunk.viteMetadata.importedCss));
-      }
-    },
-    transformIndexHtml: {
-      order: "post",
-      handler(html, { filename }) {
-        const seen = new Set<string>();
-        const files = new Set<string>();
-        const visit = (id: string): void => {
-          if (seen.has(id)) return;
-          seen.add(id);
-          importsOf(id).forEach(visit);
-          filesOf.get(id)?.forEach((file) => files.add(file));
-        };
-        visit(filename);
-        const inOrder = [...files];
-        const link = /<link rel="stylesheet"[^>]* href="\/([^"]+)"[^>]*>/g;
-        const links = [...html.matchAll(link)]
-          .map(([tag, file]) => {
-            const place = inOrder.indexOf(file);
-            if (place === -1)
-              throw new Error(`${filename} does not import ${file}`);
-            return { tag, place };
-          })
-          .sort((a, b) => a.place - b.place);
-        let next = 0;
-        return html.replace(link, (tag) => links[next++]?.tag ?? tag);
-      },
-    },
-  };
-}
-
 const specModules = modulesSpecsImport();
 const fixturePages = readdirSync(path.join(GUI_APP_ROOT, FIXTURE_DIR))
   .filter((name) => name.endsWith(".html"))
@@ -217,7 +152,6 @@ export default mergeConfig(base, {
     fixturePreviewHeaders(),
     legendListIntegrityProbe(),
     chatJumpSettlementProbe(),
-    pageStyles(),
   ],
   cacheDir: `node_modules/.vite/browser-tests-${port}`,
   optimizeDeps: {
@@ -241,25 +175,6 @@ export default mergeConfig(base, {
       input: [...fixturePages, ...specModules],
       preserveEntrySignatures: "strict",
       output: {
-        // By default every set of pages that shares a module gets a file of its
-        // own, and a heavy page then fetches 1,800 of them. Sets join a
-        // neighbour's file until it has about 100 KB. A page may then get
-        // modules it doesn't use; `strictExecutionOrder` keeps those from
-        // running.
-        strictExecutionOrder: true,
-        codeSplitting: {
-          groups: [
-            {
-              name: (id: string) => (styledModules.has(id) ? null : "shared"),
-              test: (id: string) =>
-                !isStylesheet(id) && !id.includes("/__tests__/"),
-              minShareCount: 2,
-              entriesAware: true,
-              entriesAwareMergeThreshold: 100_000,
-              includeDependenciesRecursively: false,
-            },
-          ],
-        },
         entryFileNames: (chunk: {
           readonly facadeModuleId: string | null;
         }): string => {
