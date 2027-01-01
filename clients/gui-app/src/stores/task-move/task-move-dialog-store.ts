@@ -108,10 +108,17 @@ export function chatMoveSwapKey(
   return `${epicId}\n${moveId}\n${chatId}`;
 }
 
+interface RequestDraft {
+  readonly moveId: string;
+  readonly recipientUserId: string;
+}
+
 interface TaskMoveDialogData {
   readonly target: TaskMoveDialogTarget | null;
   readonly requestTarget: TaskMoveDialogTarget | null;
   readonly acceptTarget: TaskMoveAcceptTarget | null;
+  /** Retry ids survive closing the menu and expiry of the failed mutation. */
+  readonly requestDrafts: ReadonlyMap<string, RequestDraft>;
   /** Preserved review choices keyed by `moveDraftKey`, surviving Settings link-out. */
   readonly draftsByKey: ReadonlyMap<string, MoveChoices>;
   /** Suspended dialog resumed automatically on return from Settings › Connectors. */
@@ -137,6 +144,7 @@ interface TaskMoveDialogState extends TaskMoveDialogData {
   readonly closeOverview: () => void;
   readonly openRequest: (target: TaskMoveDialogTarget) => void;
   readonly closeRequest: () => void;
+  readonly setRequestDraft: (key: string, draft: RequestDraft | null) => void;
   readonly openAccept: (target: TaskMoveAcceptTarget) => void;
   readonly closeAccept: () => void;
   readonly setDraftChoices: (key: string, choices: MoveChoices) => void;
@@ -190,6 +198,7 @@ function emptyDialogFields(): TaskMoveDialogData {
   return {
     target: null,
     requestTarget: null,
+    requestDrafts: new Map(),
     acceptTarget: null,
     draftsByKey: new Map(),
     suspendedForConnectors: null,
@@ -332,6 +341,13 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
     }),
   openRequest: (requestTarget) => set({ requestTarget }),
   closeRequest: () => set({ requestTarget: null }),
+  setRequestDraft: (key, draft) =>
+    set((state) => {
+      const requestDrafts = new Map(state.requestDrafts);
+      if (draft === null) requestDrafts.delete(key);
+      else requestDrafts.set(key, draft);
+      return { requestDrafts };
+    }),
   openAccept: (acceptTarget) =>
     set((state) => ({
       acceptTarget,

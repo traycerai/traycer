@@ -18,10 +18,13 @@ import type {
   TaskMovePreviewResponse,
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
+import { useSignInLifetime } from "@/hooks/auth/use-verified-session";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { taskMoveRefusalSentence } from "@/lib/task-move/task-move-overview";
 import { taskMoveFreezes } from "@/lib/task-move/task-move-progress";
 import { useHostBinding } from "@/lib/host";
 import {
@@ -33,6 +36,11 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import {
+  moveDraftKey,
+  useTaskMoveDialogStore,
+  type TaskMoveDialogTarget,
+} from "@/stores/task-move/task-move-dialog-store";
 
 /** How often an open move dialog reads the move again. */
 const TASK_MOVE_POLL_MS = 2_000;
@@ -69,11 +77,13 @@ async function sendTaskMove(
   return result;
 }
 
-function useTaskMoveSession(): {
+interface TaskMoveSession {
   readonly auth: AuthService | null;
   readonly viewerId: string;
   readonly ready: boolean;
-} {
+}
+
+function useTaskMoveSession(): TaskMoveSession {
   const auth = useHostBinding()?.auth ?? null;
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
@@ -238,16 +248,31 @@ const WRITE_FAILURE_LINES: Readonly<Record<TaskMoveWriteCall["op"], string>> = {
 export function useTaskMoveSendMutation(
   onAnswer: ((answer: TaskMoveRead, call: TaskMoveWriteCall) => void) | null,
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
-  const session = useTaskMoveSession();
+  return useTaskMoveWrite(
+    useTaskMoveSession(),
+    taskMoveMutationKeys.send(),
+    onAnswer,
+    null,
+  );
+}
+
+function useTaskMoveWrite(
+  session: TaskMoveSession,
+  mutationKey: readonly unknown[],
+  onAnswer: ((answer: TaskMoveRead, call: TaskMoveWriteCall) => void) | null,
+  current: (() => boolean) | null,
+): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   const queryClient = useQueryClient();
   return useMutation<TaskMoveRead, Error, TaskMoveWriteCall>({
-    mutationKey: taskMoveMutationKeys.send(),
+    mutationKey,
     mutationFn: async (call) => {
+      if (current?.() === false) throw new Error(UNAVAILABLE);
       const result = await sendTaskMove(session.auth, call);
       if (result.kind === "move" || result.kind === "refused") return result;
       throw new Error(UNAVAILABLE);
     },
     onSuccess: (answer, call) => {
+      if (current?.() === false) return;
       if (answer.kind === "move") {
         queryClient.setQueryData(
           taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
@@ -257,11 +282,85 @@ export function useTaskMoveSendMutation(
       overMenu(() => onAnswer?.(answer, call));
     },
     onError: (_error, call) => {
+      if (current?.() === false) return;
       overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
     },
-    onSettled: (_answer, _error, call) =>
-      queryClient.invalidateQueries({
+    onSettled: (_answer, _error, call) => {
+      if (current?.() === false) return;
+      return queryClient.invalidateQueries({
         queryKey: taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
-      }),
+      });
+    },
   });
+}
+
+/** Both Personal and the member picker request a move before reviewing it. */
+export function useSendTaskMoveRequest(
+  target: TaskMoveDialogTarget,
+  taskTitle: string,
+  members:
+    | readonly { readonly userId: string; readonly label: string }[]
+    | null,
+) {
+  const session = useTaskMoveSession();
+  const { auth, viewerId } = session;
+  const signIn = useSignInLifetime();
+  const queryClient = useQueryClient();
+  const mutationKey = taskMoveMutationKeys.request(signIn, target.taskId);
+  const sending = useIsMutatingOf({ mutationKey }) > 0;
+  const key = moveDraftKey(target.taskId, target.environmentId);
+  const current = () =>
+    auth !== null &&
+    signIn !== null &&
+    auth.chosenSignIn().userId === viewerId &&
+    signInLifetimeKey(auth) === signIn &&
+    authorizesCloudCapability(useAuthStore.getState().status);
+  const send = useTaskMoveWrite(
+    session,
+    mutationKey,
+    (answer, call) => {
+      if (call.op !== "request") return;
+      if (answer.kind === "refused") {
+        toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
+        return;
+      }
+      const dialogs = useTaskMoveDialogStore.getState();
+      dialogs.setRequestDraft(key, null);
+      if (dialogs.requestTarget === target) dialogs.closeRequest();
+      const held = answer.move;
+      const recipient =
+        held?.to.kind === "personal"
+          ? held.to.userId
+          : call.body.recipientUserId;
+      if (recipient === viewerId) {
+        dialogs.openAccept({
+          taskId: target.taskId,
+          moveId: held?.moveId ?? call.body.moveId,
+          taskTitle,
+        });
+        return;
+      }
+      const name =
+        members?.find((member) => member.userId === recipient)?.label ?? "them";
+      toast(`Asked ${name} to take over “${taskTitle}”.`);
+    },
+    current,
+  );
+
+  function request(recipientUserId: string): void {
+    // A second press can beat the pending render or come from a reopened menu.
+    if (!current() || queryClient.isMutating({ mutationKey }) > 0) return;
+    const dialogs = useTaskMoveDialogStore.getState();
+    const previous = dialogs.requestDrafts.get(key);
+    const moveId =
+      previous?.recipientUserId === recipientUserId
+        ? previous.moveId
+        : crypto.randomUUID();
+    dialogs.setRequestDraft(key, { moveId, recipientUserId });
+    send.mutate({
+      op: "request",
+      body: { taskId: target.taskId, moveId, recipientUserId },
+    });
+  }
+  return { viewerId, request, sending };
 }

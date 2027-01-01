@@ -12,24 +12,46 @@ import {
   baseMove,
   MOVE_ID,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import type { TaskMoveRead } from "../use-task-move-calls";
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
+  userId: "user-me",
+  toastError: vi.fn(),
 }));
+const auth = {
+  ...signalSource("user-me").auth,
+  taskMove: harness.taskMove,
+  chosenSignIn: () => ({
+    userId: harness.userId,
+    identityGeneration: 1,
+    accountGeneration: 1,
+    sessionFamily: "fixture-session",
+  }),
+};
 
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ auth: { taskMove: harness.taskMove } }),
+  useHostBinding: () => ({ auth }),
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
-const { useTaskMoveAvailable, useTaskMoveQuery, useTaskMoveSendMutation } =
-  await import("../use-task-move-calls");
+vi.mock("sonner", () => ({
+  toast: Object.assign(vi.fn(), { error: harness.toastError }),
+}));
+
+const {
+  useSendTaskMoveRequest,
+  useTaskMoveAvailable,
+  useTaskMoveQuery,
+  useTaskMoveSendMutation,
+} = await import("../use-task-move-calls");
 
 function moveIn(state: TaskMove["state"]): TaskMove {
   return baseMove({ state });
@@ -94,6 +116,12 @@ beforeEach(() => {
   queryClient = new QueryClient();
   harness.taskMove.mockReset();
   harness.taskMove.mockResolvedValue(answered(null, true));
+  harness.userId = "user-me";
+  harness.toastError.mockReset();
+  useTaskMoveDialogStore.setState(
+    useTaskMoveDialogStore.getInitialState(),
+    true,
+  );
   useAuthStore.setState({ status: "signed-in" });
 });
 
@@ -277,5 +305,86 @@ describe("useTaskMoveSendMutation", () => {
     expect(state?.data).toMatchObject({
       move: { state: "preparing" },
     });
+  });
+});
+
+describe("useSendTaskMoveRequest", () => {
+  const target = {
+    taskId: "task-1",
+    taskTitle: "Checkout latency",
+    environmentId: "env-acme",
+    teamName: "Acme",
+  } as const;
+
+  function mountRequest() {
+    return renderHook(
+      () => useSendTaskMoveRequest(target, target.taskTitle, null),
+      { wrapper },
+    );
+  }
+
+  it("sends only once for two presses before the pending render", async () => {
+    const request = mountRequest();
+    act(() => {
+      request.result.current.request("user-me");
+      request.result.current.request("user-me");
+    });
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(harness.taskMove).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["sign-out", "account switch"])(
+    "ignores a late review after %s",
+    async (change) => {
+      const pending = Promise.withResolvers<TaskMoveRead>();
+      harness.taskMove.mockReturnValueOnce(pending.promise);
+      const request = mountRequest();
+      act(() => request.result.current.request("user-me"));
+      await vi.waitFor(() => expect(harness.taskMove).toHaveBeenCalledOnce());
+      request.unmount();
+      if (change === "sign-out")
+        useAuthStore.setState({ status: "signed-out" });
+      else harness.userId = "user-other";
+      pending.resolve(
+        answered(
+          baseMove({
+            state: "requested",
+            from: { kind: "team", environmentId: target.environmentId },
+            to: { kind: "personal", userId: "user-me" },
+          }),
+          false,
+        ),
+      );
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
+    },
+  );
+
+  it("reuses the failed request id after reopening and shows the refusal without opening a review", async () => {
+    harness.taskMove.mockRejectedValueOnce(new Error("offline"));
+    const request = mountRequest();
+    act(() => request.result.current.request("user-me"));
+    request.unmount();
+    await vi.waitFor(() =>
+      expect(harness.toastError).toHaveBeenCalledWith(
+        "Couldn't send the request. Try again.",
+      ),
+    );
+    harness.taskMove.mockResolvedValueOnce({
+      kind: "refused",
+      code: "ADMIN_REQUIRED",
+    });
+    const retry = mountRequest();
+    act(() => retry.result.current.request("user-me"));
+    retry.unmount();
+    await vi.waitFor(() =>
+      expect(harness.toastError).toHaveBeenCalledWith(
+        "Only an Admin of the team that owns this task can move it.",
+      ),
+    );
+    expect(harness.taskMove.mock.calls[1]).toEqual(
+      harness.taskMove.mock.calls[0],
+    );
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
   });
 });

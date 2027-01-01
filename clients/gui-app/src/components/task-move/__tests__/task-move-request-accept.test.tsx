@@ -1,9 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import {
   baseMove,
   INPUTS,
@@ -11,6 +23,7 @@ import {
 } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import { TaskMoveSubmenu } from "../task-move-submenu";
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -20,6 +33,16 @@ const harness = vi.hoisted(() => ({
   retry: vi.fn(),
   declineGate: null as Promise<void> | null,
 }));
+const auth = {
+  ...signalSource("user-me").auth,
+  taskMove: harness.taskMove,
+  chosenSignIn: () => ({
+    userId: "user-me",
+    identityGeneration: 1,
+    accountGeneration: 1,
+    sessionFamily: "fixture-session",
+  }),
+};
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => vi.fn(),
@@ -30,7 +53,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   }) => options.select({ location: { pathname: "/", search: "" } }),
 }));
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ auth: { taskMove: harness.taskMove } }),
+  useHostBinding: () => ({ auth }),
   useHostClient: () => null,
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
@@ -182,6 +205,63 @@ afterEach(() => {
 });
 
 describe("task move request acceptance", () => {
+  it("opens the server move review after Personal's dropdown menu has unmounted", async () => {
+    const requestAnswer = Promise.withResolvers<unknown>();
+    harness.taskMove
+      .mockResolvedValueOnce({
+        kind: "move",
+        move: null,
+        startsAllowed: true,
+      })
+      .mockReturnValueOnce(requestAnswer.promise);
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TaskMoveDialogHost />
+        <DropdownMenu>
+          <DropdownMenuTrigger>Menu</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <TaskMoveSubmenu
+              taskId="task-1"
+              title="Checkout latency"
+              source={{ teamId: "team-acme", permissionRole: "editor" }}
+              dropdown
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByText("Menu"));
+    const moveMenu = await screen.findByRole("menuitem", { name: "Move to…" });
+    await waitFor(() =>
+      expect(moveMenu.getAttribute("aria-disabled")).not.toBe("true"),
+    );
+    await user.click(moveMenu);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Personal" }));
+
+    await waitFor(() => expect(calls("request")).toHaveLength(1));
+    expect(calls("request")[0]).toMatchObject({
+      body: { taskId: "task-1", recipientUserId: "user-me" },
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    requestAnswer.resolve({
+      kind: "move",
+      move: request(),
+      startsAllowed: true,
+    });
+    expect(
+      await screen.findByRole("heading", {
+        name: "Take over “Checkout latency”?",
+      }),
+    ).toBeTruthy();
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toMatchObject({
+      taskId: "task-1",
+      moveId: MOVE_ID,
+    });
+  });
+
   it("renders the merged take-over review with display names and no member email", async () => {
     mountAccept();
     expect(
