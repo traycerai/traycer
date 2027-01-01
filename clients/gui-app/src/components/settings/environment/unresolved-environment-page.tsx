@@ -1,22 +1,24 @@
+import { use, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import {
-  use,
-  useCallback,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+  useHostReadinessController,
+  type DefaultHostReadinessPresentation,
+} from "@/components/layout/host-readiness-controller-context";
+import { Button } from "@/components/ui/button";
+import { useRunnerHostRemovalStateQuery } from "@/hooks/runner/use-runner-host-removal-state-query";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useRunnerHost } from "@/providers/use-runner-host";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   HostReadFailure,
   HostScopeGate,
+  HostScopeNotice,
 } from "@/components/settings/host-scope/host-scope-gate";
 import {
   findHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import {
-  type SettingsHostScope,
-  type HostScope,
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
@@ -31,14 +33,6 @@ import { hostScopeNeedsUpdate } from "@/components/settings/host-scope/host-scop
 import { HostUpdateRequiredSlot } from "@/components/settings/host-scope/host-update-required-slot";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
-import {
-  currentViewerGeneration,
-  subscribeViewerGeneration,
-} from "@/stores/auth/viewer-generation";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { useHostReadRefusal } from "@/components/settings/host-scope/use-host-read-refusal";
-import { SingleHostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
-import { useHostsPageTabSelection } from "@/components/settings/panels/host-overview-tab-state";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -82,8 +76,28 @@ function useHostAwaitingUpdate(
   };
 }
 
-function useStatusFailure(hostId: string | null) {
+/** No configuration is known yet: never mount a configuration's editors. */
+export function UnresolvedEnvironmentPage(): ReactNode {
+  const { defaultHostPresentation: host } = useHostReadinessController();
+  const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const queryClient = useQueryClient();
+  const { hostId, isOwnComputer } = useSettingsEnvironmentDefaultHost(
+    scope,
+    scope.activeHostId,
+  );
+  const awaitedHost = isOwnComputer
+    ? findHostOption(scope.hosts, hostId)
+    : scope.host;
+  const awaitedScope =
+    awaitedHost === scope.host && hostId === scope.hostId
+      ? scope
+      : {
+          ...scope,
+          host: awaitedHost,
+          hostId: awaitedHost?.hostId ?? null,
+          hostLabel: awaitedHost?.name ?? scope.hostLabel,
+          isViewingActive: hostId !== null && hostId === scope.activeHostId,
+        };
   const subscribe = useQueryEntrySubscribe(
     hostId === null ? null : statusQueryKey(hostId),
   );
@@ -104,30 +118,6 @@ function useStatusFailure(hostId: string | null) {
     }
     void queryClient.invalidateQueries({ queryKey: statusQueryKey(hostId) });
   };
-  return { failure, retry };
-}
-
-/** No configuration is known yet: never mount a configuration's editors. */
-export function UnresolvedEnvironmentPage(): ReactNode {
-  const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
-  const { hostId, isOwnComputer } = useSettingsEnvironmentDefaultHost(
-    scope,
-    scope.activeHostId,
-  );
-  const awaitedHost = isOwnComputer
-    ? findHostOption(scope.hosts, hostId)
-    : scope.host;
-  const awaitedScope =
-    awaitedHost === scope.host && hostId === scope.hostId
-      ? scope
-      : {
-          ...scope,
-          host: awaitedHost,
-          hostId: awaitedHost?.hostId ?? null,
-          hostLabel: awaitedHost?.name ?? scope.hostLabel,
-          isViewingActive: hostId !== null && hostId === scope.activeHostId,
-        };
-  const { failure, retry } = useStatusFailure(hostId);
   const updateHost = useHostAwaitingUpdate(scope.hosts, hostId, scope.nowMs);
   if (updateHost !== null) {
     return (
@@ -150,13 +140,6 @@ export function UnresolvedEnvironmentPage(): ReactNode {
       </SettingsPanelShell>
     );
   }
-  if (scope.host === null && scope.listsFailed) {
-    return (
-      <HostScopeGate scope={scope} skeleton={null}>
-        {null}
-      </HostScopeGate>
-    );
-  }
   if (failure !== null) {
     return (
       <HostReadFailure
@@ -172,72 +155,78 @@ export function UnresolvedEnvironmentPage(): ReactNode {
       </HostReadFailure>
     );
   }
-  if (
-    isOwnComputer &&
-    awaitedHost !== null &&
-    use(SettingsSectionContext) === "host"
-  ) {
-    return <UnresolvedOwnHost host={awaitedHost} scope={awaitedScope} />;
-  }
-  return <SettingsPageLoading testId="environment-source-loading" />;
+  const waiting =
+    scope.host === null && scope.listsFailed ? (
+      <HostScopeGate scope={scope} skeleton={null}>
+        {null}
+      </HostScopeGate>
+    ) : (
+      <SettingsPageLoading testId="environment-source-loading" />
+    );
+  if (!isOwnComputer || host.localHostState !== "unavailable") return waiting;
+  return (
+    <OwnComputerWait host={host} hostId={hostId}>
+      {waiting}
+    </OwnComputerWait>
+  );
 }
 
-// The service can confirm an outage without knowing the environment. Hold
-// only the identity through startup, never a client or another host's controls.
-function UnresolvedOwnHost({
-  host,
-  scope,
-}: {
-  readonly host: HostScopeOption;
-  readonly scope: HostScope;
+function OwnComputerWait(props: {
+  readonly host: DefaultHostReadinessPresentation;
+  readonly hostId: string | null;
+  readonly children: ReactNode;
 }): ReactNode {
-  const viewer = useSyncExternalStore(
-    subscribeViewerGeneration,
-    currentViewerGeneration,
+  const { host, hostId } = props;
+  const runner = useRunnerHost();
+  const localId = useReactiveLocalHostId();
+  // Failover can turn off the window's removal read while Settings still
+  // waits for this computer. Only re-enable the controller's shared query
+  // for the machine the desktop identifies as its own.
+  const managed =
+    runner.hasLocalHost &&
+    runner.hostManagement !== null &&
+    (host.canManageHost || (localId !== null && hostId === localId));
+  const removal = useRunnerHostRemovalStateQuery({
+    enabled: managed && !host.canManageHost,
+  });
+  if (!managed) return props.children;
+
+  const action = recoveryAction(host, removal.isLoading);
+  if (action === null) return props.children;
+  return (
+    <HostScopeNotice
+      tone="idle"
+      title={
+        host.removed
+          ? "Traycer isn't installed on this computer"
+          : "Traycer isn't running on this computer"
+      }
+      detail={action.detail}
+      testId="settings-start-traycer"
+      action={
+        <Button
+          type="button"
+          size="sm"
+          disabled={host.provisioning}
+          aria-busy={host.provisioning}
+          onClick={host.removed ? host.reinstall : host.retryProvisioning}
+        >
+          {action.label}
+        </Button>
+      }
+    />
   );
-  const pending = useSettingsHostScopeStore(
-    (state) => state.pendingHostId !== null || state.editing !== null,
-  );
-  const refusal = useHostReadRefusal(host.hostId);
-  const owner = JSON.stringify([viewer, host.hostId]);
-  const [held, setHeld] = useState<string | null>(null);
-  const down =
-    !host.connectable &&
-    (host.health.state === "not-installed" || host.health.state === "stopped");
-  if (
-    pending ||
-    scope.listsFailed ||
-    refusal.refused ||
-    refusal.outdated ||
-    (!down && held !== owner)
-  ) {
-    if (held !== null) setHeld(null);
-    return <SettingsPageLoading testId="environment-source-loading" />;
-  }
-  if (held !== owner) setHeld(owner);
-  const row = { ...host, connectable: false };
-  const recovery: SettingsHostScope = {
-    ...scope,
-    host: row,
-    hosts: [row],
-    readHostAtDispatch: () => null,
-    status: down ? "unreachable" : "connecting",
-    client: null,
-    shownFromRow: true,
-    ...(down ? { localRecovery: true } : {}),
-    waitingPersonalHost: false,
-    accountListsAnswered: !scope.isLoading,
-  };
-  return <LocalHostRecovery key={owner} scope={recovery} />;
 }
 
-function LocalHostRecovery({
-  scope,
-}: {
-  readonly scope: SettingsHostScope;
-}): ReactNode {
-  const { tab, selectTab, scopePending } = useHostsPageTabSelection(scope);
-  return scopePending ? null : (
-    <SingleHostSettingsPanel scope={scope} tab={tab} onSelectTab={selectTab} />
-  );
+function recoveryAction(
+  host: DefaultHostReadinessPresentation,
+  checkingRemoval: boolean,
+) {
+  if (host.provisioning)
+    return { label: HOST_PROGRESS_IDLE_HEADING, detail: null };
+  if (host.removed) return { label: "Reinstall Traycer", detail: null };
+  const failure = host.ensureFailure ?? host.provisioningError;
+  if (failure !== null) return { label: "Try again", detail: failure.message };
+  if (host.stage === "loading" || checkingRemoval) return null;
+  return { label: "Start Traycer", detail: null };
 }

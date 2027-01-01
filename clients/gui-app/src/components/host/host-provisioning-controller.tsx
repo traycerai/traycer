@@ -249,6 +249,7 @@ function useHostProvisioning(args: {
   const statusQuery = useRunnerHostControllerStatusQuery();
   const attemptedRef = useRef(false);
   const [inBusyKeepFlow, setInBusyKeepFlow] = useState(false);
+  const [clearingRemoval, setClearingRemoval] = useState(false);
   const [removed, setRemoved] = useState(false);
   const canProvision = args.enabled && runnerHost.hostManagement !== null;
   const hasManagement = runnerHost.hostManagement !== null;
@@ -382,17 +383,22 @@ function useHostProvisioning(args: {
     // provisioning spinner immediately. Also mirror it into the removal-state
     // query cache - otherwise a `true` it fetched before this click would
     // still OR back in below and hold the surface on `removed`.
+    setClearingRemoval(true);
     setRemoved(false);
     queryClient.setQueryData(runnerQueryKeys.hostRemovalState(management), {
       removedByUser: false,
     });
     void management.clearRemoval().then(
-      () => run(false, "reinstall"),
+      () => {
+        run(false, "reinstall");
+        setClearingRemoval(false);
+      },
       (error: unknown) => {
         // The sentinel couldn't be cleared, so convergeReady would just
         // short-circuit back to the removed outcome. Restore the removed
         // surface instead of flashing a spinner through a wasted round-trip;
         // the user can retry Reinstall.
+        setClearingRemoval(false);
         setRemoved(true);
         queryClient.setQueryData(runnerQueryKeys.hostRemovalState(management), {
           removedByUser: true,
@@ -446,7 +452,8 @@ function useHostProvisioning(args: {
       // Removal reads stop once ready. Keep showing manual Retry and
       // forced update progress and errors while management is available,
       // even when the busy host is ready.
-      isProvisioning: hasManagement && convergeReady.isPending,
+      isProvisioning:
+        hasManagement && (clearingRemoval || convergeReady.isPending),
       error: hasManagement ? convergeReady.error : null,
       ensureFailure: hasManagement
         ? settledEnsureFailure(statusQuery.data, convergeReady.isPending)
@@ -463,6 +470,7 @@ function useHostProvisioning(args: {
       reinstall,
     }),
     [
+      clearingRemoval,
       convergeReady.error,
       convergeReady.isPending,
       statusQuery.data,

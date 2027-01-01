@@ -92,9 +92,8 @@ export function HostSettingsPanel() {
   return (
     <HostOverviewOpening>
       {scopePending ? null : (
-        <SingleHostSettingsPanel
+        <HostSettingsPanelInner
           key={scopeKey}
-          scope={scope}
           tab={tab}
           onSelectTab={selectTab}
         />
@@ -161,12 +160,11 @@ export function HostSettingsDetailPane(props: {
   );
 }
 
-export function SingleHostSettingsPanel(props: {
-  readonly scope: SettingsHostScope;
+function HostSettingsPanelInner(props: {
   readonly tab: HostOverviewTab;
   readonly onSelectTab: HostOverviewSelectTab;
 }) {
-  const { scope } = props;
+  const scope = useHostScope();
   const isMobile = useIsMobileViewport();
   const unresolved = scope.host === null || scope.status === "vanished";
   const pinned = !isMobile && !unresolved;
@@ -276,6 +274,7 @@ function renderOverviewBody(input: {
     // the host they belonged to, one boundary up.
     <HostOverviewPanel
       scope={scope}
+      shownFromRow={scope.shownFromRow}
       hasLocalBridge={input.hasLocalBridge}
       onLocalDoctorFix={input.onLocalDoctorFix}
       localDoctorFixPendingCode={input.localDoctorFixPendingCode}

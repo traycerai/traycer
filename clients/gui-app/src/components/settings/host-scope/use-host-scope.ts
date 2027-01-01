@@ -151,8 +151,6 @@ export interface SettingsHostScope extends HostScope {
    * to place it (`hostRowDemotion`): no environment is known to run it.
    */
   readonly shownFromRow: boolean;
-  /** The local service confirms the host is down while placement is unknown. */
-  readonly localRecovery?: true;
   /**
    * The saved Personal computer is listed by Personal and awaits its own
    * status read (or retries a failed one): keep verified members selectable

@@ -3,12 +3,11 @@ import {
   MAC_NAME,
   cleanupSettingsHostTest,
   expectNoRemoteHostControls,
-  expectOwnUpdatesOnly,
   expectUnresolvedOwnDefault,
   installRemoteEnvironmentClients,
+  OTHER_COMPUTER_IDS,
   installThreeAccountComputers,
   installThreeComputerAuthority,
-  ownHostSettingsTree,
   setRegistryOffline,
   syncAuthorityOptions,
 } from "./hosts-own-computer-restart-fixture";
@@ -18,15 +17,23 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type {
+  LocalHostSnapshot,
+  IHostManagement,
+} from "@traycer-clients/shared/platform/runner-host";
 import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import { LOCAL_HOST_SLOW_START_THRESHOLD_MS } from "@/components/host/host-provisioning-controller";
+import { HostReadinessControllerProvider } from "@/components/layout/host-readiness-controller";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { teamHostBoundary } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
+import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import {
   buildOverviewManagement,
-  openHostHeaderMenu,
+  NOT_INSTALLED_CONTROLLER_STATUS,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import {
   OTHER_HOST_ID,
@@ -35,69 +42,116 @@ import {
   deferred,
   mountWindowHost,
   personalStatusHandler,
-  shownHostName,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import { world } from "@/components/settings/personal/__tests__/local-pick-computer-away-mocks";
+import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
+import { SettingsSectionContext } from "@/components/settings/settings-section-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
+import { HostCompatibilityProvider } from "@/lib/host";
 import { answersShown } from "@/lib/query/answers-shown";
+
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
-function recoveryPage(input: {
-  readonly ownStatus: "refused" | "personal" | "local";
-  readonly removed: boolean;
+async function mountRecovery(input: {
+  readonly state: "removed" | "stopped" | "failed" | "no-local-host";
+  readonly section: "host" | "providers";
+  readonly status: "local" | "partial" | "refused";
 }) {
   const gate = deferred();
   const status = vi.fn(async () => {
-    if (input.ownStatus === "refused") throw new Error("status read refused");
     await gate.promise;
-    return environmentStatusFixture(
-      input.ownStatus === "local"
-        ? { planes: { records: "local", broker: "local", room: "local" } }
-        : { consent: { acceptedAt: 1, planHash: "plan-1" } },
-    );
+    if (input.status === "refused") throw new Error("status read refused");
+    return environmentStatusFixture({
+      planes: {
+        records: "local",
+        broker: input.status === "partial" ? "moved" : "local",
+        room: "local",
+      },
+    });
   });
-  const members =
-    input.ownStatus === "personal"
-      ? [OTHER_HOST_ID, WINDOW_HOST_ID]
-      : [OTHER_HOST_ID];
-  const list = vi.fn(() => ({
-    hosts: members.map((hostId) => ({
-      ...reachableHost,
-      hostId,
-      hostLabel: hostId,
-    })),
-  }));
   const harness = mountWindowHost({
     "environment.status": status,
     "environment.list": () => ({ environments: [PERSONAL_ENVIRONMENT] }),
-    "environment.host.list": list,
+    "environment.host.list": () => ({
+      hosts: [
+        { ...reachableHost, hostId: OTHER_HOST_ID, hostLabel: OTHER_HOST_ID },
+      ],
+    }),
+  });
+  let removedByUser = input.state === "removed";
+  const clear = deferred();
+  const converge = deferred();
+  const convergeReady = vi.fn<IHostManagement["convergeReady"]>(async () => {
+    await converge.promise;
+    return { kind: "ok" as const, value: { running: true, version: "99.0.0" } };
   });
   const management = buildOverviewManagement({
-    getRemovalState: () => Promise.resolve({ removedByUser: input.removed }),
-    convergeReady: () =>
+    getHostControllerStatus: () =>
       Promise.resolve({
-        kind: "ok",
-        value: { running: true, version: "99.0.0" },
+        ...NOT_INSTALLED_CONTROLLER_STATUS,
+        lastEnsureFailure:
+          input.state === "failed"
+            ? { message: "Traycer could not start.", code: null }
+            : null,
       }),
+    getRemovalState: () => Promise.resolve({ removedByUser }),
+    clearRemoval: vi.fn(async () => {
+      await clear.promise;
+      removedByUser = false;
+    }),
+    convergeReady,
   });
-  Object.assign(harness.runnerHost, { hostManagement: management });
-  const tree = ownHostSettingsTree(harness);
+  const hasLocalHost = input.state !== "no-local-host";
+  const listeners = new Set<(snapshot: LocalHostSnapshot | null) => void>();
+  let local: LocalHostSnapshot | null = null;
+  Object.assign(harness.runnerHost, {
+    hasLocalHost,
+    hostManagement: hasLocalHost ? management : null,
+    onLocalHostChange(handler: (snapshot: LocalHostSnapshot | null) => void) {
+      listeners.add(handler);
+      handler(local);
+      return { dispose: () => listeners.delete(handler) };
+    },
+  });
+  function publish(snapshot: LocalHostSnapshot | null) {
+    local = snapshot;
+    for (const handler of listeners) handler(local);
+  }
   installThreeAccountComputers();
   installRemoteEnvironmentClients();
-  world.clients.set(
-    OTHER_HOST_ID,
-    buildEnvironmentClient({
-      hostId: OTHER_HOST_ID,
-      handlers: personalStatusHandler("moved"),
-    }).client,
-  );
+  // The shared environment client defaults to a local entry. Readiness
+  // must see a real remote target when the window has failed over.
+  const other = world.directory.find((entry) => entry.hostId === OTHER_HOST_ID);
+  if (!other) throw new Error("Missing Personal computer");
+  const { client, hosts } = buildEnvironmentClient({
+    hostId: OTHER_HOST_ID,
+    handlers: personalStatusHandler("moved"),
+  });
+  hosts.set(OTHER_HOST_ID, other);
+  world.clients.set(OTHER_HOST_ID, client);
   const authority = installThreeComputerAuthority();
+  if (input.section === "providers") {
+    for (const id of OTHER_COMPUTER_IDS) authority.goCold(id);
+  }
   useSettingsEnvironmentPickStore.setState({ pick: null });
+  const directory = teamHostBoundary.directory;
+  if (directory === null) throw new Error("Missing test directory");
+  vi.spyOn(directory, "findById").mockImplementation(
+    (id) => world.directory.find((entry) => entry.hostId === id) ?? null,
+  );
+  vi.spyOn(directory, "list").mockImplementation(() =>
+    Promise.resolve(world.directory),
+  );
+  vi.spyOn(directory, "getLocalHostId").mockReturnValue(
+    hasLocalHost ? WINDOW_HOST_ID : null,
+  );
   function stop() {
+    publish(null);
     authority.goCold(WINDOW_HOST_ID);
     setRegistryOffline(WINDOW_HOST_ID);
     world.directory = world.directory.map((entry) =>
@@ -109,149 +163,310 @@ function recoveryPage(input: {
           }
         : entry,
     );
-    world.localService = {
-      state: input.removed ? "not-installed" : "stopped",
-      version: null,
-      listenUrl: null,
-      pid: null,
-    };
+    world.localService = hasLocalHost
+      ? {
+          state: removedByUser ? "not-installed" : "stopped",
+          version: null,
+          listenUrl: null,
+          pid: null,
+        }
+      : undefined;
     syncAuthorityOptions(authority);
   }
-  function start() {
-    world.directory = world.directory.map((entry) =>
-      entry.hostId === WINDOW_HOST_ID ? mockLocalHostEntry : entry,
+  stop();
+  if (input.state === "removed" && input.section === "host") {
+    await waitFor(
+      () => expect(authority.snapshot().effectiveHostId).toBe(OTHER_HOST_ID),
+      FAST_WAIT,
     );
-    world.localService = {
-      state: "running",
-      version: "99.0.0",
-      listenUrl: mockLocalHostEntry.websocketUrl,
-      pid: 1,
-    };
-    authority.connectComputer(WINDOW_HOST_ID);
-    authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+    authority.advance(0);
     syncAuthorityOptions(authority);
   }
-  return { tree, stop, start, gate, status, list, management };
-}
-
-describe("Hosts before this computer can answer its first status", () => {
-  afterEach(cleanupSettingsHostTest);
-
-  it("does not open another Personal computer's Updates after a refused read and a stop", async () => {
-    const page = recoveryPage({ ownStatus: "refused", removed: false });
-    useHostsPageStore.setState({ tab: "updates" });
-    const view = render(page.tree());
-    await screen.findByText("Couldn't read these settings.", {}, FAST_WAIT);
-    await waitFor(() => expect(page.list).toHaveBeenCalled(), FAST_WAIT);
+  function tree(open: boolean) {
+    return (
+      <harness.Wrapper>
+        <HostCompatibilityProvider>
+          <HostReadinessControllerProvider
+            startPageShown={false}
+            onOpenSettings={vi.fn()}
+            onConfigureShell={vi.fn()}
+          >
+            {open ? (
+              <TooltipProvider>
+                <SettingsSectionContext value={input.section}>
+                  <EnvironmentPickUpkeep />
+                  <PersonalPageFrame section={input.section}>
+                    {input.section === "host" ? (
+                      <HostsPage />
+                    ) : (
+                      "Provider settings"
+                    )}
+                  </PersonalPageFrame>
+                </SettingsSectionContext>
+              </TooltipProvider>
+            ) : null}
+          </HostReadinessControllerProvider>
+        </HostCompatibilityProvider>
+      </harness.Wrapper>
+    );
+  }
+  const view = render(tree(true));
+  function show(open: boolean) {
+    view.rerender(tree(open));
+  }
+  async function start() {
     await act(async () => {
-      page.stop();
-      view.rerender(page.tree());
+      removedByUser = false;
+      publish({
+        hostId: WINDOW_HOST_ID,
+        websocketUrl: "ws://127.0.0.1:4917/rpc",
+        version: "99.0.0",
+        pid: 1,
+        systemHostName: MAC_NAME,
+        displayName: MAC_NAME,
+        availability: "available",
+      });
+      world.directory = world.directory.map((entry) =>
+        entry.hostId === WINDOW_HOST_ID ? mockLocalHostEntry : entry,
+      );
+      world.localService = {
+        state: "running",
+        version: "99.0.0",
+        listenUrl: mockLocalHostEntry.websocketUrl,
+        pid: 1,
+      };
+      authority.connectComputer(WINDOW_HOST_ID);
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+      syncAuthorityOptions(authority);
+      show(true);
       await answersShown();
     });
-    expectNoRemoteHostControls();
-    expectUnresolvedOwnDefault();
-    expect(screen.getByText("Couldn't read these settings.")).toBeTruthy();
-  });
+    await waitFor(() => expect(status).toHaveBeenCalled(), FAST_WAIT);
+  }
+  return {
+    show,
+    start,
+    stop,
+    gate,
+    status,
+    clear,
+    converge,
+    convergeReady,
+    management,
+    authority,
+  };
+}
 
-  it("offers Reinstall on this computer without choosing an environment", async () => {
-    const page = recoveryPage({ ownStatus: "local", removed: true });
-    page.stop();
-    render(page.tree());
-    const reinstall = await screen.findByRole<HTMLButtonElement>(
-      "button",
-      { name: "Reinstall Traycer" },
+const busyButton = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: "Starting Traycer…" });
+const reinstall = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: "Reinstall Traycer" });
+const startButton = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: "Start Traycer" });
+
+describe("Settings waiting for this computer's first environment status", () => {
+  afterEach(cleanupSettingsHostTest);
+
+  it("reinstalls once, then waits for the real default before opening Hosts", async () => {
+    const page = await mountRecovery({
+      state: "removed",
+      section: "host",
+      status: "local",
+    });
+    await screen.findByText(
+      "Traycer isn't installed on this computer",
+      {},
       FAST_WAIT,
     );
-    expect(reinstall.disabled).toBe(false);
-    expect(shownHostName()).toBe(MAC_NAME);
-    expect(screen.getByTestId("host-identity-health").textContent).toContain(
-      "Not installed",
-    );
     expectUnresolvedOwnDefault();
-    expectNoRemoteHostControls();
+    expect(page.authority.snapshot().servingPeer?.kind).toBe("computer");
     expect(page.status).not.toHaveBeenCalled();
+    expect(page.convergeReady).not.toHaveBeenCalled();
+    fireEvent.click(reinstall());
+    expect(busyButton().disabled).toBe(true);
+    page.clear.resolve();
+    await waitFor(
+      () => expect(page.convergeReady).toHaveBeenCalledExactlyOnceWith(false),
+      FAST_WAIT,
+    );
+    await waitFor(() => expect(busyButton().disabled).toBe(true), FAST_WAIT);
+    page.converge.resolve();
+    await page.start();
+    expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
+    expectUnresolvedOwnDefault();
+    page.gate.resolve();
+    await screen.findByTestId("host-identity-card", {}, FAST_WAIT);
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick.kind).toBe(
+      "local",
+    );
   });
 
-  it("runs the bridge doctor for the stopped computer", async () => {
-    const page = recoveryPage({ ownStatus: "local", removed: false });
-    page.stop();
-    render(page.tree());
-    const menu = await openHostHeaderMenu();
-    expect(screen.getByTestId("host-identity-health").textContent).toContain(
-      "Stopped",
+  it("keeps Updates closed through launch and Start until a partly moved computer answers", async () => {
+    vi.useFakeTimers();
+    useHostsPageStore.setState({ tab: "updates" });
+    const page = await mountRecovery({
+      state: "stopped",
+      section: "host",
+      status: "partial",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LOCAL_HOST_SLOW_START_THRESHOLD_MS - 1);
+    });
+    expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    vi.useRealTimers();
+    expect(
+      screen.getByText("Traycer isn't running on this computer"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByRole("tab")).toBeNull();
+    fireEvent.click(startButton());
+    await waitFor(
+      () => expect(page.convergeReady).toHaveBeenCalledExactlyOnceWith(false),
+      FAST_WAIT,
     );
-    expect(screen.queryByText("Reinstall Traycer")).toBeNull();
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Run doctor" }));
+    await waitFor(() => expect(busyButton().disabled).toBe(true), FAST_WAIT);
+    page.converge.resolve();
+    await page.start();
+    expectNoRemoteHostControls();
+    expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
+    page.gate.resolve();
     await waitFor(
       () =>
-        expect(page.management.runDoctor).toHaveBeenCalledWith({
-          expectedHostId: WINDOW_HOST_ID,
-        }),
+        expect(
+          useSettingsEnvironmentPickStore.getState().defaultPick.kind,
+        ).toBe("personal"),
       FAST_WAIT,
     );
-    expectUnresolvedOwnDefault();
-    expect(page.status).not.toHaveBeenCalled();
   });
 
-  it.each(["personal", "local"] as const)(
-    "keeps this computer mounted while it starts and answers %s",
-    async (ownStatus) => {
-      const removed = ownStatus === "personal";
-      const page = recoveryPage({ ownStatus, removed });
-      page.stop();
-      const view = render(page.tree());
-      await waitFor(() => expect(page.list).toHaveBeenCalled(), FAST_WAIT);
-      const card = await screen.findByTestId(
-        "host-identity-card",
-        {},
-        FAST_WAIT,
-      );
-      if (removed) {
-        fireEvent.click(
-          await screen.findByRole(
-            "button",
-            { name: "Reinstall Traycer" },
-            FAST_WAIT,
-          ),
-        );
-        await waitFor(
-          () => expect(page.management.clearRemoval).toHaveBeenCalled(),
-          FAST_WAIT,
-        );
-      }
-      act(() => useHostsPageStore.getState().selectTab("updates"));
-      await act(async () => {
-        page.start();
-        view.rerender(page.tree());
-        await answersShown();
+  it("offers Try again for a launch failure the app already knows about", async () => {
+    const page = await mountRecovery({
+      state: "failed",
+      section: "providers",
+      status: "local",
+    });
+    await screen.findByText("Traycer could not start.", {}, FAST_WAIT);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(
+      () => expect(page.convergeReady).toHaveBeenCalledExactlyOnceWith(false),
+      FAST_WAIT,
+    );
+    page.converge.resolve();
+    await page.start();
+    page.gate.resolve();
+    await screen.findByText("Provider settings", {}, FAST_WAIT);
+  });
+
+  it("still offers Reinstall after a list refetch fails on Providers", async () => {
+    const page = await mountRecovery({
+      state: "removed",
+      section: "providers",
+      status: "local",
+    });
+    await screen.findByRole("button", { name: "Reinstall Traycer" }, FAST_WAIT);
+    expect(page.authority.snapshot().servingPeer?.kind).toBe("pool");
+    world.listsFailed = true;
+    world.options = null;
+    page.show(true);
+    expect(reinstall().disabled).toBe(false);
+    expectUnresolvedOwnDefault();
+  });
+
+  it.each([false, true])(
+    "keeps a failed Reinstall across leaving Settings (brief start %s)",
+    async (brief) => {
+      const page = await mountRecovery({
+        state: "removed",
+        section: "host",
+        status: "local",
       });
-      await waitFor(() => expect(page.status).toHaveBeenCalled(), FAST_WAIT);
-      expect(card.isConnected).toBe(true);
-      expect(screen.queryByTestId("hosts-list-pane")).toBeNull();
-      expect(screen.queryByText("Loading hosts…")).toBeNull();
-      expectUnresolvedOwnDefault();
-      expectOwnUpdatesOnly();
-      act(() => page.gate.resolve());
-      await waitFor(
-        () =>
-          expect(
-            useSettingsEnvironmentPickStore.getState().defaultPick.kind,
-          ).toBe(ownStatus),
+      page.convergeReady.mockImplementationOnce(async () => {
+        await page.converge.promise;
+        return {
+          kind: "failed",
+          message: "The installer could not write to the folder.",
+          errorCode: null,
+        };
+      });
+      await screen.findByRole(
+        "button",
+        { name: "Reinstall Traycer" },
         FAST_WAIT,
       );
-      if (ownStatus === "personal") {
-        await screen.findByTestId(
-          `hosts-list-row-${OTHER_HOST_ID}`,
+      expect(page.convergeReady).not.toHaveBeenCalled();
+      fireEvent.click(reinstall());
+      page.clear.resolve();
+      await waitFor(
+        () => expect(page.convergeReady).toHaveBeenCalled(),
+        FAST_WAIT,
+      );
+      if (brief) {
+        await page.start();
+        act(() => {
+          page.stop();
+          page.show(true);
+        });
+        page.show(false);
+      }
+      page.converge.resolve();
+      if (!brief) {
+        await screen.findByText(
+          "The installer could not write to the folder.",
           {},
           FAST_WAIT,
         );
-        expect(
-          screen
-            .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
-            .getAttribute("aria-current"),
-        ).toBe("true");
+        page.show(false);
       }
-      await waitFor(expectOwnUpdatesOnly, FAST_WAIT);
+      page.show(true);
+      await screen.findByText(
+        "The installer could not write to the folder.",
+        {},
+        FAST_WAIT,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(
+        () => expect(page.convergeReady).toHaveBeenCalledTimes(2),
+        FAST_WAIT,
+      );
+      expect(page.management.clearRemoval).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("keeps Diagnostics out of the wait and preserves a refused status read after another stop", async () => {
+    useHostsPageStore.setState({ tab: "diagnostics" });
+    const page = await mountRecovery({
+      state: "removed",
+      section: "host",
+      status: "refused",
+    });
+    await screen.findByRole("button", { name: "Reinstall Traycer" }, FAST_WAIT);
+    await page.start();
+    expect(screen.queryByText("Online")).toBeNull();
+    expect(screen.queryByText(/isn't running/)).toBeNull();
+    expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
+    page.gate.resolve();
+    await screen.findByText("Couldn't read these settings.", {}, FAST_WAIT);
+    act(() => {
+      page.stop();
+      page.show(true);
+    });
+    expect(screen.getByText("Couldn't read these settings.")).toBeTruthy();
+  });
+
+  it("never offers local recovery on a shell without a local host, even after the wait", async () => {
+    vi.useFakeTimers();
+    await mountRecovery({
+      state: "no-local-host",
+      section: "host",
+      status: "local",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LOCAL_HOST_SLOW_START_THRESHOLD_MS);
+    });
+    expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
 });
