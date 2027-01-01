@@ -45,6 +45,8 @@ const BASE_TREE = [
   "protocol/README.md",
   "scripts/test-worker-environment.ts",
   "scripts/test-poll-lasts-its-test.ts",
+  "scripts/vitest-cache-inputs.ts",
+  "scripts/vitest-run-temp.ts",
   "clients/shared/src/index.ts",
   "clients/traycer-cli/src/index.ts",
   "clients/gui-app/src/main.tsx",
@@ -185,6 +187,15 @@ describe("protocol-compat.yml reaches the protocol surface and the client transp
     ).toBe("true");
   });
 
+  it.each(["vitest-run-temp", "vitest-cache-inputs"])(
+    "runs on the shared Vitest setup in %s.ts",
+    (file) => {
+      expect(pushTouching("protocol-compat.yml", [`scripts/${file}.ts`])).toBe(
+        "true",
+      );
+    },
+  );
+
   it("runs on the poll setup file", () => {
     expect(
       pushTouching("protocol-compat.yml", [
@@ -229,6 +240,15 @@ describe("real-supervisor.yml reaches the CLI's launchd rows", () => {
       ]),
     ).toBe("true");
   });
+
+  it.each(["vitest-run-temp", "vitest-cache-inputs"])(
+    "runs on the shared Vitest setup in %s.ts",
+    (file) => {
+      expect(pushTouching("real-supervisor.yml", [`scripts/${file}.ts`])).toBe(
+        "true",
+      );
+    },
+  );
 
   it("runs on the poll setup file", () => {
     expect(

@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { RUN_ROOT_KEY } from "./run-root-key";
 import { checkScratchBase } from "./check-scratch-base";
+import { addCacheInputs } from "./vitest-cache-inputs";
 import path from "node:path";
 import process from "node:process";
 import type { Plugin } from "vitest/config";
@@ -138,11 +139,15 @@ function runsPrograms(root: string): boolean {
   }
 }
 
-/** Gives a run its own temp directory in `root` and removes it afterwards. */
+/**
+ * Gives a run its own temp directory in `root`, removed afterwards, and a module
+ * cache that notices changed settings and packages.
+ */
 export function vitestRunTemp(root: string = tmpdir()): Plugin {
   return {
     name: "traycer:vitest-run-temp",
-    configureVitest({ project, vitest }) {
+    configureVitest(context) {
+      const { project, vitest } = context;
       for (const base of new Set([
         tmpdir(),
         path.dirname(project.tmpDir),
@@ -153,6 +158,7 @@ export function vitestRunTemp(root: string = tmpdir()): Plugin {
       const run = state.current ?? trackRun(vitest, state);
       if (run.projects.has(project)) return;
       run.projects.add(project);
+      addCacheInputs(context);
       run.directories.add(path.resolve(project.tmpDir));
 
       const directory = mkdtempSync(path.resolve(root, "vt-"));

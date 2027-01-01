@@ -123,6 +123,8 @@ describe("Windows credential and identity change filter", () => {
     "scripts/test-worker-environment.ts",
     "scripts/check-scratch-base.ts",
     "scripts/run-root-key.ts",
+    "scripts/vitest-run-temp.ts",
+    "scripts/vitest-cache-inputs.ts",
     "protocol/src/config/__tests__/credentials.test.ts",
     "protocol/src/auth/registry.ts",
     "protocol/utils/text/support-scrub.ts",
