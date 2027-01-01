@@ -546,7 +546,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     // points at a `Show installation help` affordance that exists only there.
     // Naming a way forward that is nowhere on this screen is the dead end the
     // Overview card's own header warns about, so the banner keeps the count.
-    floorBlocker: null,
+    cliFloorBlocked: false,
     automaticActivation: matchesActivationPark(
       localUpdate.automaticActivation ?? null,
       localUpdate.view,

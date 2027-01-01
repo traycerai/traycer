@@ -34,7 +34,7 @@ describe("describeUpdateOperation — retained last-known phase copy", () => {
     const copy = describeUpdateOperation({
       view: retainedView({}),
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.primary).toBe("Last seen: Downloading update to v1.9.0");
   });
@@ -43,7 +43,7 @@ describe("describeUpdateOperation — retained last-known phase copy", () => {
     const copy = describeUpdateOperation({
       view: retainedView({}),
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.needsQualifiedMarker).toBe(false);
   });
@@ -55,7 +55,7 @@ describe("describeUpdateOperation — retained last-known phase copy", () => {
         qualified: true,
       },
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.primary).toBe("Update state unknown");
     expect(copy.needsQualifiedMarker).toBe(true);
@@ -70,7 +70,7 @@ describe("describeUpdateOperation — retained last-known phase copy", () => {
         targetVersion: "1.9.0",
       },
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.primary).toBe("Downloading update to v1.9.0");
     expect(copy.needsQualifiedMarker).toBe(true);
@@ -80,7 +80,7 @@ describe("describeUpdateOperation — retained last-known phase copy", () => {
     const copy = describeUpdateOperation({
       view: retainedView({ lastKnownKind: "idle", targetVersion: null }),
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.primary).toBe("Last seen: Host is up to date");
   });
@@ -89,7 +89,7 @@ describe("describeUpdateOperation — retained last-known phase copy", () => {
     const copy = describeUpdateOperation({
       view: retainedView({ lastKnownKind: "unknown" }),
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.primary).toBe("Update state unknown");
   });
@@ -109,7 +109,7 @@ describe("describeUpdateOperation — the coarse 'updating' kind", () => {
         progress: { kind: "indeterminate", bytes: null, totalBytes: null },
       },
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.primary).toBe("Updating host");
   });
@@ -124,7 +124,7 @@ describe("describeUpdateOperation — the coarse 'updating' kind", () => {
         progress: { kind: "indeterminate", bytes: null, totalBytes: null },
       },
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.primary).toBe("Updating host to v2.1.0");
   });
@@ -280,7 +280,7 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
     const copy = describeUpdateOperation({
       view: parkView(0),
       hostName: "host-a",
-      floorBlocker: "cli",
+      cliFloorBlocked: true,
     });
     expect(copy.primary).toBe(
       "Update waits for Traycer's command-line tools to be updated — see installation help",
@@ -289,16 +289,6 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
     // gets the substitution too rather than the one rendering that quietly
     // kept reading the old branch.
     expect(copy.accessibleLabel).toBe(`host-a: ${copy.primary}`);
-  });
-
-  it("names the app when the app is what is too old", () => {
-    expect(
-      describeUpdateOperation({
-        view: parkView(0),
-        hostName: "host-a",
-        floorBlocker: "app",
-      }).primary,
-    ).toBe("Update waits for a newer version of the Traycer app");
   });
 
   it("a positive session count does NOT keep the count sentence — the floor outranks it", () => {
@@ -311,7 +301,7 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
       describeUpdateOperation({
         view: parkView(2),
         hostName: "host-a",
-        floorBlocker: "cli",
+        cliFloorBlocked: true,
       }).primary,
     ).toBe(
       "Update waits for Traycer's command-line tools to be updated — see installation help",
@@ -323,14 +313,14 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
       describeUpdateOperation({
         view: parkView(0),
         hostName: "host-a",
-        floorBlocker: null,
+        cliFloorBlocked: false,
       }).primary,
     ).toBe("Update waits for work to finish");
     expect(
       describeUpdateOperation({
         view: parkView(null),
         hostName: "host-a",
-        floorBlocker: null,
+        cliFloorBlocked: false,
       }).primary,
     ).toBe("Update waits for work to finish");
   });
@@ -345,14 +335,14 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
       describeUpdateOperation({
         view: { ...parkView(0), kind: "downloading" },
         hostName: "host-a",
-        floorBlocker: "cli",
+        cliFloorBlocked: true,
       }).primary,
     ).toBe("Downloading update to v1.3.0-rc.3");
     expect(
       describeUpdateOperation({
         view: { ...parkView(0), kind: "waiting-to-activate" },
         hostName: "host-a",
-        floorBlocker: "cli",
+        cliFloorBlocked: true,
       }).primary,
     ).toBe("Update installed — restart host to finish");
   });
@@ -371,7 +361,7 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
           qualified: true,
         },
         hostName: "host-a",
-        floorBlocker: "cli",
+        cliFloorBlocked: true,
       }).primary,
     ).toBe(
       "Last seen: Update waits for Traycer's command-line tools to be updated — see installation help",
@@ -411,7 +401,7 @@ describe("describeUpdateOperation — work the session total does not name", () 
     return describeUpdateOperation({
       view,
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     }).primary;
   }
 
@@ -486,7 +476,7 @@ describe("describeUpdateOperation — finalizing-record", () => {
       describeUpdateOperation({
         view: finalizingView("2.1.0"),
         hostName: "host-a",
-        floorBlocker: null,
+        cliFloorBlocked: false,
       }).primary,
     ).toBe(
       "Updated to v2.1.0. The update record is still open; the next update reconciles it.",
@@ -507,7 +497,7 @@ describe("describeUpdateOperation — finalizing-record", () => {
       describeUpdateOperation({
         view: finalizingView(null),
         hostName: "host-a",
-        floorBlocker: null,
+        cliFloorBlocked: false,
       }).primary,
     ).toBe(
       "Updated. The update record is still open; the next update reconciles it.",
@@ -522,7 +512,7 @@ describe("describeUpdateOperation — finalizing-record", () => {
     const copy = describeUpdateOperation({
       view: finalizingView("2.1.0"),
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.assertive).toBe(false);
     expect(copy.needsQualifiedMarker).toBe(false);
@@ -554,7 +544,7 @@ describe("describeUpdateOperation — verification-refused", () => {
       describeUpdateOperation({
         view: refusedView("2.1.0"),
         hostName: "host-a",
-        floorBlocker: null,
+        cliFloorBlocked: false,
       }).primary,
     ).toBe(
       "Installed v2.1.0. The host is running but refused Traycer's authenticated check, so the update was not verified — see Diagnostics",
@@ -571,7 +561,7 @@ describe("describeUpdateOperation — verification-refused", () => {
       describeUpdateOperation({
         view: refusedView(null),
         hostName: "host-a",
-        floorBlocker: null,
+        cliFloorBlocked: false,
       }).primary,
     ).toBe(
       "Installed. The host is running but refused Traycer's authenticated check, so the update was not verified — see Diagnostics",
@@ -582,7 +572,7 @@ describe("describeUpdateOperation — verification-refused", () => {
     const copy = describeUpdateOperation({
       view: refusedView("2.1.0"),
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.assertive).toBe(false);
     expect(copy.needsQualifiedMarker).toBe(false);
@@ -605,7 +595,7 @@ describe("describeUpdateOperation — failed with the store-format floor code", 
     const copy = describeUpdateOperation({
       view: failedView({ errorCode: "E_HOST_STORE_FORMAT_FLOOR" }),
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.primary).toContain("Settings › Host");
     expect(copy.primary).toMatch(/cannot read|unable to read|can't read/i);
@@ -620,7 +610,7 @@ describe("describeUpdateOperation — failed with the store-format floor code", 
     const copy = describeUpdateOperation({
       view: failedView({ errorCode, errorMessage: "disk on fire" }),
       hostName: "host-a",
-      floorBlocker: null,
+      cliFloorBlocked: false,
     });
     expect(copy.primary).toBe("Update failed: disk on fire");
   });

@@ -23,9 +23,13 @@ import type { HostAvailableManifest } from "@traycer/protocol/host/maintenance/s
  */
 export const HOST_CLIENT_FLOOR_REASON_PREFIX = "Needs Traycer CLI ";
 
-/** The whole reason: unlike the CLI's, it has no version to name. */
+/**
+ * The whole reason: unlike the CLI's, it has no version to name. Released apps
+ * match it exactly, so its wording is part of the contract. It names the host's
+ * computer because the version list shows it on other computers too.
+ */
 export const HOST_APP_FLOOR_REASON =
-  "Needs a newer version of the Traycer app on this computer.";
+  "Needs a newer version of the Traycer app on the host's computer.";
 
 /** The wire asset's availability fields - what the predicate reads. */
 export type HostClientFloorAsset = Pick<

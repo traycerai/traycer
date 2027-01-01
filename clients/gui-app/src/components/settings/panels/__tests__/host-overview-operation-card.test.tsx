@@ -54,7 +54,6 @@ vi.mock("sonner", () => ({
   },
 }));
 
-import { HOST_APP_FLOOR_REASON } from "@traycer-clients/shared/host-version/client-floor-reason";
 import type { ReactNode } from "react";
 import {
   act,
@@ -102,6 +101,7 @@ import {
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
+import { appFloorManifest } from "@/components/settings/panels/__tests__/host-overview-updates-fixture";
 
 const ALL_OVERVIEW_METHODS = [
   "host.status",
@@ -439,24 +439,6 @@ function splitFloorManifest(): HostAvailableManifest {
       floorStagedManifest("1.3.0-rc.4").versions[0],
       clearStagedManifest("1.3.0-rc.3").versions[0],
     ],
-  };
-}
-
-/** The staged version refuses the Traycer app on that computer. */
-function appFloorStagedManifest(version: string): HostAvailableManifest {
-  const manifest = clearStagedManifest(version);
-  return {
-    ...manifest,
-    versions: manifest.versions.map((entry) => ({
-      ...entry,
-      platforms: {
-        "darwin-arm64": {
-          ...entry.platforms["darwin-arm64"],
-          available: false,
-          unavailableReason: HOST_APP_FLOOR_REASON,
-        },
-      },
-    })),
   };
 }
 
@@ -2163,23 +2145,6 @@ describe("HostOverviewOperationCard — a work park under an unmet CLI floor", (
     });
   }
 
-  it("names the app, and offers no command-line help, when the app is what is too old", async () => {
-    const fixture = floorParkFixture(appFloorStagedManifest("1.3.0-rc.3"));
-    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
-    hostBindingMock.current = bindingWith(fixture.client);
-    scopeOverrides.current = scopeFrom("host-a", fixture);
-    renderPanel();
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("host-overview-operation-phase").textContent,
-      ).toBe("Update waits for a newer version of the Traycer app");
-    });
-    expect(
-      screen.queryByTestId("host-overview-operation-installation-help"),
-    ).toBeNull();
-  });
-
   it("reads the command-line-tools sentence, not the zero-session count", async () => {
     const fixture = floorParkFixture(floorStagedManifest("1.3.0-rc.3"));
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
@@ -2266,7 +2231,7 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
     // `installDegrade` (no `host.update.install` negotiated) retires the
     // region: `HostOverviewUpdatesRegion` short-circuits to the degraded
     // notice and renders no remedy row at all. The card is behind no such
-    // gate. Falsifies a blocker read from `updates.cliFloor` alone, which is
+    // gate. Falsifies `cliFloorBlocked = updates.cliFloor !== null`, which is
     // true here — the check still runs and the walk still finds the floor.
     let checks = 0;
     const fixture = buildOverviewHostFixture({
@@ -2307,6 +2272,39 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
     expect(
       screen.getByTestId("host-overview-operation-phase").textContent,
     ).toBe("Update waits for work to finish");
+  });
+
+  it("does not say that a waiting update waits for the app when the app is too old", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.3.0-rc.2",
+      installation: managedInstallation(
+        installRecord("1.3.0-rc.2", "1.3.0-rc.2"),
+        stagedRecord("1.3.0-rc.3"),
+      ),
+      overrideHandlers: {
+        "host.status": () => parkStatus("1.3.0-rc.3", 0),
+        "host.update.check": () => ({
+          outcome: "ok" as const,
+          effectiveIncludePreReleases: true,
+          includePreReleasesSource: "explicit-include" as const,
+          manifest: appFloorManifest("1.3.0-rc.3"),
+        }),
+      },
+    });
+    bindFixture(fixture, ALL_OVERVIEW_METHODS);
+    renderPanel();
+    await selectHostOverviewTab("updates");
+
+    // The app's remedy is on screen, so the floor was read.
+    await screen.findByText(/This host update needs a newer version/);
+    expect(
+      screen.getByTestId("host-overview-operation-phase").textContent,
+    ).toBe("Update waits for work to finish");
+    expect(
+      screen.queryByRole("button", { name: "Show installation help" }),
+    ).toBeNull();
   });
 
   it("(J1b) a scope that turns UNUSABLE takes the help button with it, and the retained sentence drops the floor clause", async () => {

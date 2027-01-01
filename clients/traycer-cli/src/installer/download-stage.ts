@@ -20,6 +20,7 @@ import {
   type HostVersionsManifest,
   type RegistryClient,
 } from "../registry";
+import { requireHostClientFloor } from "../registry/require-client-floor";
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
@@ -1268,15 +1269,21 @@ export async function resolveUpdatePlan(
     installedVersion: installedFloorVersion(installed),
     targetVersion,
   });
-  // Resolved for a version already staged too: an older CLI can have staged a
-  // host this computer's app cannot use, and the apply asks no registry.
-  const resolved = await resolvePlanAsset(client, opts, targetVersion);
   if (
     identity.stageFingerprint !== null &&
     identity.stagedVersion === targetVersion
   ) {
+    // An older CLI can have staged a host this computer's app cannot use, and
+    // the apply asks no registry.
+    const entry = manifest.versions.find(
+      (candidate) => candidate.version === targetVersion,
+    );
+    if (entry !== undefined) {
+      await requireHostClientFloor(opts.environment, entry);
+    }
     return { kind: "already-staged", targetVersion, identity };
   }
+  const resolved = await resolvePlanAsset(client, opts, targetVersion);
   return {
     kind: "upgrade",
     targetVersion: resolved.entry.version,

@@ -6852,10 +6852,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       existing `Show installation help` rather than restating it, the same
       shape as "Update status unavailable — see Diagnostics". The WORK park
       only: `waiting-to-activate` names a restart into bytes already placed,
-      which no CLI upgrade unblocks. When the Traycer app on that machine is
-      what is too old, the sentence is "Update waits for a newer version of the
-      Traycer app", without the help button: a CLI upgrade repairs nothing
-      there. The landing banner passes `null` and
+      which no CLI upgrade unblocks. An app that is too old doesn't
+      substitute either: a stage that waits for work resumes without asking the
+      release list. The landing banner passes `false` and
       keeps the count, because it has no floor lane and so no affordance for
       the substituted sentence to point at.
       **THREE conditions, and the first shipped version had none of them

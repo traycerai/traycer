@@ -1394,7 +1394,7 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
           onForceRestart={() => undefined}
           onRestart={null}
           onForceUpdate={null}
-          floorBlocker={null}
+          cliFloorBlocked={false}
           foregroundHeldFinish={null}
           // Panel-level in production (`useHostUpdateCompletion`); this
           // failed attempt is not dismissed, which is the only half of the
@@ -1556,7 +1556,7 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
             onForceRestart={() => undefined}
             onRestart={null}
             onForceUpdate={null}
-            floorBlocker={null}
+            cliFloorBlocked={false}
             foregroundHeldFinish={null}
             completion={completion}
           />

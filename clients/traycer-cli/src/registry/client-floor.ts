@@ -130,7 +130,7 @@ export function hostClientFloorRefusalMessage(
 ): string {
   switch (refusal.kind) {
     case "app-below-epoch":
-      return `host registry: version '${resolvedVersion}' doesn't work with the version of the Traycer app on this computer. Update the Traycer app and open it once, then install the host.`;
+      return `host registry: version '${resolvedVersion}' doesn't work with the version of the Traycer app on the host's computer. Update the Traycer app there and open it once, then install the host.`;
     case "below-floor":
       return `host registry: version '${resolvedVersion}' requires Traycer CLI ${refusal.requiredCliVersion} or newer, and this is ${refusal.cliVersion}. Update Traycer first, then install the host.`;
     case "floor-unreadable":

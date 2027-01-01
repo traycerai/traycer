@@ -249,7 +249,6 @@ import { buildHostInstallCommand } from "../../commands/host-install";
 import { SERVICE_TASK_NOT_OWNED_MESSAGE } from "../../service/platforms/windows-task-gate";
 import { SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE } from "@traycer-clients/shared/platform/host-service-notices";
 import { simulateWindowsTask } from "../../__tests__/support/windows-task-conflict";
-import { stagedReleaseRegistry } from "../../__tests__/support/staged-release-registry";
 import { buildHostApplyCommand } from "../../commands/host-apply";
 import { makeCtx } from "../../commands/__tests__/command-test-helpers";
 import { createWindowsController } from "../../service/platforms/windows";
@@ -566,7 +565,20 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
           expectAttempt: null,
           expectGeneration: null,
           expectSequence: null,
-          registryClient: stagedReleaseRegistry(version),
+          registryClient: {
+            fetchManifest: async () => ({
+              schemaVersion: 1,
+              generatedAt: "2026-01-01T00:00:00.000Z",
+              latest: version,
+              versions: [],
+            }),
+            resolveAsset: async () => {
+              throw new Error("unexpected registry lookup");
+            },
+            downloadAndVerify: async () => {
+              throw new Error("unexpected download");
+            },
+          },
           verifyBudgetMs: 200,
           verifyPollIntervalMs: 5,
         },

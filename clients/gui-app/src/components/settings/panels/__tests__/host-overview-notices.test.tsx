@@ -628,7 +628,7 @@ describe("<HostOverviewOperationCard/> force controls are destructive, Restart s
         onForceRestart={null}
         onRestart={vi.fn()}
         onForceUpdate={null}
-        floorBlocker={null}
+        cliFloorBlocked={false}
         foregroundHeldFinish={null}
         completion={completion}
       />,
@@ -651,7 +651,7 @@ describe("<HostOverviewOperationCard/> force controls are destructive, Restart s
         onForceRestart={null}
         onRestart={null}
         onForceUpdate={vi.fn()}
-        floorBlocker={null}
+        cliFloorBlocked={false}
         foregroundHeldFinish={null}
         completion={completion}
       />,
@@ -672,7 +672,7 @@ describe("<HostOverviewOperationCard/> force controls are destructive, Restart s
         onForceRestart={vi.fn()}
         onRestart={null}
         onForceUpdate={null}
-        floorBlocker={null}
+        cliFloorBlocked={false}
         foregroundHeldFinish={null}
         completion={completion}
       />,
@@ -694,7 +694,7 @@ describe("<HostOverviewOperationCard/> tone", () => {
         onForceRestart={null}
         onRestart={null}
         onForceUpdate={null}
-        floorBlocker={null}
+        cliFloorBlocked={false}
         foregroundHeldFinish={null}
         completion={completion}
       />,

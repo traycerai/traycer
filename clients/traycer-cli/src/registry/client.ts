@@ -27,13 +27,7 @@ import {
 } from "../store/disk-room";
 import { hostHomeDir } from "../store/paths";
 import { MLDSA_SIDECAR_SUFFIX } from "@traycer-clients/shared/release-verify/mldsa";
-import { resolveCliVersion } from "../cli-version";
-import { installedAppEpoch } from "./app-epoch";
-import {
-  evaluateHostClientFloor,
-  hostClientFloorRefusalMessage,
-  isHostClientFloorRefusal,
-} from "./client-floor";
+import { requireHostClientFloor } from "./require-client-floor";
 import { parseHostVersionsManifestWithWarnings } from "./manifest-schema";
 import { resolveManifestUrl } from "./manifest-url";
 import { verifyLocalAsset } from "./verify-local-asset";
@@ -260,42 +254,7 @@ export async function createRegistryClient(
       // the yank refusal (a withdrawn version's floor is beside the point)
       // and before the platform-asset lookup, so the answer is about the CLI
       // rather than about which archives happened to publish.
-      const floor = evaluateHostClientFloor({
-        cliVersion: resolveCliVersion(process.env),
-        requiredCliVersion: entry.requiredCliVersion,
-        minimumEpoch: entry.minimumEpoch,
-        appEpoch: await installedAppEpoch(opts.environment),
-      });
-      if (floor.kind === "unreleased-cli") {
-        // Named exemption, and loud on purpose: a dev build IS below every
-        // floor by SemVer, and refusing it would leave `make dev-desktop`
-        // unable to install a floored host at all. The machine that hits this
-        // is the one best placed to understand the consequence.
-        logger.warn("Registry client floor waived for an unreleased CLI", {
-          environment: opts.environment,
-          resolvedVersion,
-          requiredCliVersion: floor.requiredCliVersion,
-        });
-      }
-      if (isHostClientFloorRefusal(floor)) {
-        const { kind: verdict, ...requirement } = floor;
-        logger.warn("Registry refused a version this computer cannot use", {
-          environment: opts.environment,
-          resolvedVersion,
-          ...requirement,
-          verdict,
-        });
-        throw cliError({
-          code: CLI_ERROR_CODES.HOST_CLIENT_FLOOR_UNMET,
-          message: hostClientFloorRefusalMessage(floor, resolvedVersion),
-          details: {
-            resolvedVersion,
-            ...requirement,
-            cliVersion: resolveCliVersion(process.env),
-          },
-          exitCode: 1,
-        });
-      }
+      await requireHostClientFloor(opts.environment, entry);
       const asset = entry.platforms[platformKey];
       if (asset === undefined || !asset.available) {
         const reason =

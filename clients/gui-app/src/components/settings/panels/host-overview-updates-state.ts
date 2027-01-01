@@ -1831,11 +1831,11 @@ function describeForceUpdateRefusal(input: {
   // cannot RESOLVE (nothing about the floor can be read - a deliberate
   // narrowing for a host whose record carries no platform against a
   // multi-platform entry; the CLI's own `host update --force` still works
-  // there); and a CLI floor. The floor is a PRODUCT gate, not a CLI one:
-  // the CLI would install the staged bytes, and the resulting host would
-  // then refuse the client that installed it, which is not a state this
-  // page offers to enter. The staged version is normally also the best
-  // target, whose floor renders the remedy card.
+  // there); and a floor, the CLI's or the app's. A current CLI refuses
+  // the staged bytes for it too; an older one would install them, and the
+  // resulting host would then refuse the client that installed it. The staged
+  // version is normally also the best target, whose floor renders the remedy
+  // card.
   if (entry === undefined) {
     // An absent entry, failed check, or incomplete refusal cannot name a
     // floor.
@@ -1851,17 +1851,16 @@ function describeForceUpdateRefusal(input: {
     return `Traycer couldn't verify that v${input.version} can be installed on ${input.hostName}. Select Check now and try again.`;
   }
   // The catalog ENTRY's own floor, read apart from the asset's authored
-  // reason: staged bytes install whatever the asset's availability says
-  // (the CLI's already-staged short-circuit resolves no asset and applies no
-  // floor), so a floor that is not a version - one this page cannot
-  // establish compatibility for, the same rule the projector applies when
-  // it reads the manifest - is refused here whether or not the asset
-  // carries the repairable prefix. A READABLE floor is left to the asset's
-  // verdict below: `available` is the executing CLI's own comparison
-  // against its own version, and the stored CLI manifest is no substitute
-  // for it in either direction (the stored copy can be newer than the
-  // executing one - see the remedy's older-copy sentence - or stale behind
-  // an upgrade the record has not re-read yet).
+  // reason: staged bytes install whatever the asset's availability says (the
+  // CLI's already-staged short-circuit resolves no asset), so a floor that is
+  // not a version - one this page cannot establish compatibility for, the
+  // same rule the projector applies when it reads the manifest - is refused
+  // here whether or not the asset carries the repairable prefix. A READABLE
+  // floor is left to the asset's verdict below: `available` is the executing
+  // CLI's own comparison against its own version, and the stored CLI manifest
+  // is no substitute for it in either direction (the stored copy can be newer
+  // than the executing one - see the remedy's older-copy sentence - or stale
+  // behind an upgrade the record has not re-read yet).
   const declaredFloor = entry.requiredCliVersion;
   if (declaredFloor !== null && !isValidHostVersion(declaredFloor)) {
     return `Traycer couldn't verify the command-line tools version v${input.version} needs on ${input.hostName}: its catalog entry declares a requirement this page cannot read.`;

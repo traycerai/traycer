@@ -86,7 +86,6 @@ import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/in
 import { readUpdateAttemptRecord } from "@traycer-clients/shared/host-update";
 import { readHostPidMetadata } from "../../host/pid-metadata";
 import { config } from "../../config";
-import { stagedReleaseRegistry } from "../../__tests__/support/staged-release-registry";
 import type { Environment } from "../../runner/environment";
 
 const home = vi.hoisted((): HomeRef => ({ path: null }));
@@ -725,10 +724,22 @@ async function stageRefusedUpdate(
     executableSha256: createHash("sha256").update(executable).digest("hex"),
   });
   await installManagedAuth(hostHome);
+  const unexpectedTransfer = async (): Promise<never> => {
+    throw new Error("the staged update should need no transfer");
+  };
   return {
     ...base,
     versionRequest: target,
-    registryClient: stagedReleaseRegistry(target),
+    registryClient: {
+      fetchManifest: async () => ({
+        schemaVersion: 1,
+        generatedAt: "2026-01-01T00:00:00.000Z",
+        latest: target,
+        versions: [],
+      }),
+      resolveAsset: unexpectedTransfer,
+      downloadAndVerify: unexpectedTransfer,
+    },
   };
 }
 
@@ -797,10 +808,22 @@ it("resumes a managed machine's staged update through cooperative stop", async (
     serveUpdateCalls(door, "restart", null);
     await publishComputer(environment);
   });
+  const unexpectedTransfer = async (): Promise<never> => {
+    throw new Error("the staged update should need no transfer");
+  };
   const args: HostUpdateRunArgs = {
     ...base,
     versionRequest: target,
-    registryClient: stagedReleaseRegistry(target),
+    registryClient: {
+      fetchManifest: async () => ({
+        schemaVersion: 1,
+        generatedAt: "2026-01-01T00:00:00.000Z",
+        latest: target,
+        versions: [],
+      }),
+      resolveAsset: unexpectedTransfer,
+      downloadAndVerify: unexpectedTransfer,
+    },
   };
   const env = { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" };
   computer.busy = true;

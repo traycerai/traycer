@@ -7,7 +7,6 @@ import {
   operationProgressBytes,
   operationProgressPercent,
   showsProgressBar,
-  type UpdateFloorBlocker,
 } from "@/components/home/host-update-operation-copy";
 import {
   offersForceRestart,
@@ -64,11 +63,11 @@ export function HostOverviewOperationCard(props: {
    * Reuse the update region's floor decision so the card agrees with
    * the choice between Update now and installation help.
    */
-  readonly floorBlocker: UpdateFloorBlocker | null;
+  readonly cliFloorBlocked: boolean;
   /**
-   * Direct installation-help action shown in the card when the CLI is the
-   * `floorBlocker` on a tab other than Updates (where the Updates answer card's own
-   * button is not visible). `null` on Updates and for every other blocker.
+   * Direct installation-help action shown in the card when `cliFloorBlocked`
+   * is active on a tab other than Updates (where the Updates answer card's own
+   * button is not visible). `null` on Updates or when not floor-blocked.
    */
   readonly onInstallationHelp?: (() => void) | null;
   readonly automaticActivation?: boolean;
@@ -92,7 +91,7 @@ export function HostOverviewOperationCard(props: {
   const copy = describeUpdateOperation({
     view,
     hostName: props.hostName,
-    floorBlocker: props.floorBlocker,
+    cliFloorBlocked: props.cliFloorBlocked,
     automaticActivation: props.automaticActivation === true,
   });
   const percent = operationProgressPercent(view);
