@@ -1906,23 +1906,27 @@ describe("a first read out when a change is missed", () => {
     expect(chat("w")).toBeDefined();
   });
 
-  it("keeps loss retries behind an untouched third batch", async () => {
+  it("keeps loss retries behind untouched IDs when the graph hold is replaced", async () => {
     answerList();
     streamOpens();
     noteChatListAnswered(session, STAMP, []);
     const ids = Array.from({ length: 125 }, (_, index) => `graph-${index}`);
     const end = holdReads();
-    await ask(...ids);
+    const release = ensureChatsHeld(session, ids, LOOKUP_HOST_ID);
+    await flush();
     await end(allAbsent(ids.slice(0, 50)));
     expect(computer.asked()[1]).toEqual(ids.slice(50, 100));
 
     noteChatListAnswered(session, STAMP, []);
     readWantedChatsAfterPositionLoss(session);
+    release();
+    ensureChatsHeld(session, [...ids, "graph-125"], LOOKUP_HOST_ID);
     await end(allAbsent(ids.slice(50, 100)));
 
     expect(computer.asked()[2]).toEqual([
       ...ids.slice(100),
-      ...ids.slice(0, 25),
+      "graph-125",
+      ...ids.slice(0, 24),
     ]);
   });
 
@@ -1980,7 +1984,8 @@ describe("a first read out when a change is missed", () => {
       noteChatListAnswered(session, STAMP, []);
       const end = holdReads();
       const ids = Array.from({ length: 151 }, (_, index) => `graph-${index}`);
-      await ask(...ids);
+      let releaseGraph = ensureChatsHeld(session, ids, LOOKUP_HOST_ID);
+      await flush();
       let draw = seed;
       for (let round = 0; round < 8; round += 1) {
         const pending = computer.asked()[round];
@@ -1993,6 +1998,15 @@ describe("a first read out when a change is missed", () => {
           { ...STAMP, revision: STAMP.revision + round + 1 },
           [],
         );
+        if (draw % 2 === 0) {
+          const offset = draw % ids.length;
+          releaseGraph();
+          releaseGraph = ensureChatsHeld(
+            session,
+            [...ids.slice(offset), ...ids.slice(0, offset)],
+            LOOKUP_HOST_ID,
+          );
+        }
         await end(allAbsent(pending));
         expect(computer.asked()[round + 1][0]).toBe(clicked);
         release();

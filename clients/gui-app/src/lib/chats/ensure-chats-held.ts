@@ -628,7 +628,6 @@ function holdChats(
     for (const id of want.ids) {
       if (isWanted(reader, id)) continue;
       reader.unwantedAt.set(id, reader.wantSeq);
-      reader.lastAttempt.delete(id);
     }
   };
 }
@@ -978,8 +977,10 @@ function schedulePump(reader: ChatLookupReader): void {
 function lookupOrder(reader: ChatLookupReader, state: OpenEpicState): string[] {
   const queued = new Map<string, boolean>();
   const beside = idsBesideList(reader);
+  const wanted = new Set<string>();
   for (const want of reader.wants) {
     for (const id of want.ids) {
+      wanted.add(id);
       const debt = reader.owed.get(id);
       if (!(debt?.ready ?? needsLookup(reader, id))) continue;
       const readable = !removedOn(state, id, want.hostId);
@@ -987,6 +988,9 @@ function lookupOrder(reader: ChatLookupReader, state: OpenEpicState): string[] {
       const foreground = readable && want.foreground;
       queued.set(id, foreground || queued.get(id) === true);
     }
+  }
+  for (const id of reader.lastAttempt.keys()) {
+    if (!wanted.has(id)) reader.lastAttempt.delete(id);
   }
   return [...queued]
     .sort(
