@@ -1,3 +1,4 @@
+import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import {
   DesktopStateService,
@@ -3182,11 +3183,9 @@ describe("RunnerIpcBridge", () => {
             ).resolves.toMatchObject({ outcome: "accepted" });
             break;
           }
-          case "no confirmation":
-            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-            break;
         }
       } finally {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         picker.resolve({ canceled: false, filePath: target });
       }
 
@@ -3202,9 +3201,13 @@ describe("RunnerIpcBridge", () => {
           code: "ENOENT",
         });
         if (change === "window closes") origin.sender.destroy();
-        else if (change === "no confirmation")
-          await vi.runOnlyPendingTimersAsync();
-        else {
+        else if (change === "no confirmation") {
+          const settled = vi.fn();
+          void Promise.resolve(result).then(settled);
+          await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS - 1);
+          expect(settled).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+        } else {
           if (change === "switch during confirmation") {
             await expect(switchAccount()).resolves.toMatchObject({
               outcome: "accepted",

@@ -1,3 +1,4 @@
+import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
 import { snapshotHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { captureWindowRegion } from "../app/window-capture";
@@ -114,8 +115,6 @@ import type {
 import { log, redactCrashComponentStack, redactLogText } from "../app/logger";
 import { parseRendererCrashTelemetryInput } from "../../ipc-contracts/renderer-crash-telemetry";
 
-const FILE_SAVE_VIEWER_TIMEOUT_MS = 1_000;
-
 /**
  * Registers IPC handlers that expose platform-integration primitives to the
  * renderer: recent documents, window-attention effects (flash/progress/badge),
@@ -219,7 +218,7 @@ export function registerPlatformIpc(
     if (sender.isDestroyed() || viewerChecks.has(requestId)) return false;
     const reply = Promise.withResolvers<boolean>();
     const cancel = (): void => reply.resolve(false);
-    const deadline = setTimeout(cancel, FILE_SAVE_VIEWER_TIMEOUT_MS);
+    const deadline = setTimeout(cancel, UNARY_RESPONSE_TIMEOUT_MS);
     viewerChecks.set(requestId, { sender, answer: reply.resolve });
     sender.once("destroyed", cancel);
     try {
