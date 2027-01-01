@@ -163,6 +163,7 @@ export interface MoveInputs {
   /** Already loaded grants. A team absent from this list has no known roster. */
   readonly collaborators: EpicCollaboratorsView | undefined;
   readonly targetTeamId: string | null;
+  readonly targetMemberCount?: number | null;
   readonly sourceEnvironmentId: string | null;
   /** Online personal computers not yet enrolled in Personal. */
   readonly notInPersonal: ReadonlyArray<string>;
@@ -351,6 +352,7 @@ interface Person {
 
 interface Team {
   readonly sharedAsEditor: boolean;
+  readonly memberCount: number | null;
   readonly kind: "team";
   readonly name: string | null;
   readonly members: readonly Person[] | null;
@@ -446,11 +448,13 @@ function teamOf(
   team: NonNullable<EpicCollaboratorsView["ownerTeam"]> | undefined,
   name: string | null,
   viewerUserId: string,
+  count: number | null,
 ): Team {
   const available =
     team && (team.teamMembersAvailable ?? team.members.length > 0);
   return {
     kind: "team",
+    memberCount: count ?? (team && available ? team.members.length : null),
     sharedAsEditor: team?.role === "editor",
     name: personName(team?.teamId ?? null, name ?? undefined),
     members:
@@ -546,8 +550,9 @@ function sidesOf(
   inputs: MoveInputs,
   trees: readonly MoveTree[],
   target: TargetComputer | null,
+  labels: ReadonlyMap<string, string | null>,
 ): Pick<MoveFacts, "now" | "after" | "access"> {
-  const { collaborators, viewerUserId, direction, names } = inputs;
+  const { collaborators, viewerUserId, direction } = inputs;
   const owning = collaborators?.ownerTeam;
   const source =
     direction === "personal-to-team"
@@ -556,6 +561,7 @@ function sidesOf(
           owning ?? undefined,
           personName(inputs.sourceEnvironmentId, owning?.teamName),
           viewerUserId,
+          null,
         );
   // A personal task can have an editor in the ownerTeam slot.
   const sharedById = new Map(
@@ -573,6 +579,7 @@ function sidesOf(
           inputs.targetTeamId ? sharedById.get(inputs.targetTeamId) : undefined,
           inputs.teamName,
           viewerUserId,
+          inputs.targetMemberCount ?? null,
         );
   const owners = source === null ? personalOwners(inputs) : [source];
   const readers =
@@ -583,22 +590,10 @@ function sidesOf(
           ...collaborators.directUsers.map((row) =>
             personOf(row.userId, inputs),
           ),
-          ...shared.map((team) => teamOf(team, team.teamName, viewerUserId)),
+          ...shared.map((team) =>
+            teamOf(team, team.teamName, viewerUserId, null),
+          ),
         ];
-  const memberLabels = new Set(
-    inputs.chats.flatMap((chat) => {
-      const name = names.get(chat.ownerUserId);
-      return name ? [name] : [];
-    }),
-  );
-  const labels = new Map(
-    [...inputs.sources, ...inputs.targets].map((host) => [
-      host.hostId,
-      host.label === "A member" || memberLabels.has(host.label)
-        ? null
-        : personName(host.hostId, host.label),
-    ]),
-  );
   const computers = (hostIds: readonly string[]) =>
     [...new Set(hostIds)].map((hostId) => ({
       hostId,
@@ -894,7 +889,10 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
   };
 }
 
-function workOf(inputs: MoveInputs): ComputerWork[] {
+function workOf(
+  inputs: MoveInputs,
+  labels: ReadonlyMap<string, string | null>,
+): ComputerWork[] {
   const hosts = new Map<string, Set<string>>();
   for (const chat of inputs.chats) {
     const ids = hosts.get(chat.hostId) ?? new Set<string>();
@@ -905,7 +903,7 @@ function workOf(inputs: MoveInputs): ComputerWork[] {
     .filter((source) => hosts.has(source.hostId))
     .map((source): ComputerWork => {
       const { hostId, state } = source;
-      const label = personName(hostId, source.label) ?? "a computer";
+      const label = labels.get(hostId) ?? null;
       if (state !== "ok")
         return {
           hostId,
@@ -1049,9 +1047,22 @@ export function buildMoveOverview(
   inputs: MoveInputs,
   choices: MoveChoices,
 ): MoveFacts {
+  const memberLabels = new Set(
+    inputs.chats.map((chat) => inputs.names.get(chat.ownerUserId)),
+  );
+  const labels = new Map<string, string | null>();
+  for (const host of [...inputs.sources, ...inputs.targets]) {
+    const label = personName(host.hostId, host.label);
+    labels.set(
+      host.hostId,
+      label === "A member" || (label !== null && memberLabels.has(label))
+        ? null
+        : label,
+    );
+  }
   const targets = inputs.targets.map((host) => ({
     ...host,
-    label: personName(host.hostId, host.label) ?? "Another computer",
+    label: labels.get(host.hostId) ?? "Another computer",
   }));
   const target = pickTarget(targets, choices.targetHostId);
   const personal = inputs.direction === "team-to-person";
@@ -1100,8 +1111,12 @@ export function buildMoveOverview(
       (tree) => !inMovePreview(tree) && tree.fate.kind !== "already-at-target",
     )
     .reduce((total, tree) => total + tree.members.length, 0);
-  const sides = sidesOf({ ...inputs, preview: evaluated }, trees, target);
-  const labels = new Map(sides.now.computers.map((c) => [c.hostId, c.label]));
+  const sides = sidesOf(
+    { ...inputs, preview: evaluated },
+    trees,
+    target,
+    labels,
+  );
   return {
     direction: inputs.direction,
     teamName: inputs.teamName,
@@ -1112,10 +1127,7 @@ export function buildMoveOverview(
       evaluated === null || selectedClashes.length > 0
         ? null
         : Math.max(0, evaluated.stayingChats - ownStaying),
-    work: workOf(inputs).map((c) => ({
-      ...c,
-      label: labels.get(c.hostId) ?? null,
-    })),
+    work: workOf(inputs, labels),
     target,
     targetOptions: [
       ...targets.filter((host) => !isTargetAsleepOrOffline(host)),

@@ -1184,6 +1184,7 @@ function OverviewFixture(): ReactElement {
                         {
                           kind: "team",
                           sharedAsEditor: false,
+                          memberCount: 1,
                           name: "Acme Platform",
                           members: [
                             {

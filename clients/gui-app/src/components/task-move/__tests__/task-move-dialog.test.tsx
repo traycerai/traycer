@@ -500,6 +500,36 @@ describe("task move review", () => {
     };
   }
 
+  it("counts the destination team without an existing grant and keeps names out of computer labels", async () => {
+    const inputs = outdatedTeamInputs();
+    const name = "Dana Whitfield";
+    harness.inputs = {
+      ...inputs,
+      targetMemberCount: 12,
+      names: new Map([["user-me", name]]),
+      targets: inputs.targets.map((target) => ({ ...target, label: name })),
+      sources: inputs.sources.map((source) =>
+        source.hostId === MINI
+          ? { ...source, label: " " + name + " ", state: "off" }
+          : source,
+      ),
+    };
+    mount();
+    const table = await screen.findByRole("table");
+    expect(
+      within(table).getByRole("row", { name: /Can open it/ }).textContent,
+    ).toContain("Everyone in Target Team (12)");
+    expect(
+      within(table).getByRole("row", { name: /Bots run on/ }).textContent,
+    ).not.toContain(name);
+    expect(await screen.findByText("The computer is off.")).toBeTruthy();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: /Stays/ }));
+    const source = screen.getByRole("group", { name: "Another computer" });
+    expect(source.textContent).toContain("Off, not checked");
+  });
+
   it("requires fresh confirmation after a saved date changes and after closing", async () => {
     const teamInputs = outdatedTeamInputs();
     harness.inputs = teamInputs;

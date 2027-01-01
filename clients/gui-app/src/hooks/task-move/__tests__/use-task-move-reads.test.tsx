@@ -541,7 +541,7 @@ describe("useTaskMoveReads for a team's task", () => {
     expect(result.current.loading).toBe(false);
   });
 
-  it("asks the team's computers that are on and names a member's computer it cannot reach by the member", async () => {
+  it("asks the team's reachable computers without using the owner's name for a missing computer", async () => {
     harness.collaborators = TEAM_OWNED;
     harness.hostLists = new Map([
       ["env-north", []],
@@ -558,7 +558,7 @@ describe("useTaskMoveReads for a team's task", () => {
       result.current.inputs.sources.find(
         (source) => source.hostId === "host-dana",
       ),
-    ).toEqual({ hostId: "host-dana", label: "Dana Whitfield", state: "off" });
+    ).toEqual({ hostId: "host-dana", label: "", state: "off" });
   });
 });
 
@@ -603,6 +603,7 @@ describe("useTaskMoveReads for a person's task", () => {
       teamName: "Acme Platform",
     });
     await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.inputs.targetMemberCount).toBe(3);
     expect(result.current.inputs.direction).toBe("personal-to-team");
     expect(harness.asked).toEqual(["host-box"]);
   });

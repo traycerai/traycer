@@ -109,7 +109,6 @@ function computeSourceLabels(input: {
   readonly viewerUserId: string;
   readonly environmentId: string;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
-  readonly names: ReadonlyMap<string, string>;
 }): ReadonlyMap<string, string> | null {
   if (input.teamHosts === null || !input.known) return null;
   return sourceLabelsOf({
@@ -120,7 +119,6 @@ function computeSourceLabels(input: {
         ? input.viewerUserId
         : input.environmentId,
     sourceTeamHosts: input.sourceTeamHosts,
-    names: input.names,
   });
 }
 
@@ -230,7 +228,6 @@ export function useTaskMoveReads(
     viewerUserId,
     environmentId: target.environmentId,
     sourceTeamHosts,
-    names,
   });
   const askedHostIds = askedHostIdsOf(
     sourceLabels ?? NO_LABELS,
@@ -272,6 +269,7 @@ export function useTaskMoveReads(
     preview: null,
     collaborators: owner.collaborators,
     targetTeamId: owner.targetTeamId,
+    targetMemberCount: owner.targetMemberCount,
     sourceEnvironmentId: owner.sourceEnvironmentId,
     names,
     notInPersonal: local.labels,
@@ -501,8 +499,7 @@ function sourcePlace(input: {
 }
 
 function memberToAsk(member: EnvironmentMembersListMember, viewerId: string) {
-  if (member.inviteState !== "accepted" || member.userId === viewerId)
-    return null;
+  if (member.userId === viewerId) return null;
   const name = displayPersonName(member.displayName);
   return name === member.userId || name === member.email?.trim() ? null : name;
 }
@@ -511,14 +508,18 @@ function useMoveMemberNames(environmentId: string | null, viewerId: string) {
   const list = useEnvironmentMembersList(environmentId, environmentId !== null);
   const admins: string[] = [];
   const editors: string[] = [];
-  if (list.isError || list.isPending) return { admins, editors };
+  if (environmentId === null || list.isError || list.isPending)
+    return { admins, editors, count: null };
+  const members = new Set<string>();
   for (const member of list.members) {
+    if (member.inviteState !== "accepted") continue;
+    members.add(member.userId);
     const name = memberToAsk(member, viewerId);
     if (!name) continue;
     if (member.effectiveRole === "admin") admins.push(name);
     if (member.effectiveRole === "editor") editors.push(name);
   }
-  return { admins, editors };
+  return { admins, editors, count: members.size };
 }
 
 function useMovePermissions(
@@ -535,13 +536,12 @@ function useMovePermissions(
   )?.effectiveRole;
   const { admins: sourceAdminNames, editors: sourceEditorNames } =
     useMoveMemberNames(sourceId, viewerId);
-  const { admins: targetAdminNames } = useMoveMemberNames(
-    destination?.environmentId ?? null,
-    viewerId,
-  );
+  const { admins: targetAdminNames, count: targetMemberCount } =
+    useMoveMemberNames(destination?.environmentId ?? null, viewerId);
   const targetAdmin = destination?.effectiveRole === "admin";
   return {
     targetTeamId: destination?.ownerId ?? null,
+    targetMemberCount,
     permissions: {
       sourceAdmin: sourceRole === "admin",
       sourceCanEdit: sourceRole === "admin" || sourceRole === "editor",
@@ -611,6 +611,7 @@ function useTaskMoveOwner(
   readonly source: MovePlaceLabel | null;
   readonly collaborators: EpicCollaboratorsView | undefined;
   readonly targetTeamId: string | null;
+  readonly targetMemberCount: number | null;
   readonly sourceEnvironmentId: string | null;
   readonly names: ReadonlyMap<string, string>;
   readonly teamHosts: ReadonlyArray<EnvironmentHostSummary> | null;
@@ -779,10 +780,8 @@ function sourceLabelsOf(input: {
   readonly direction: MoveDirection;
   readonly destinationOwnerId: string;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
-  readonly names: ReadonlyMap<string, string>;
 }): ReadonlyMap<string, string> {
-  const { chats, direction, destinationOwnerId, sourceTeamHosts, names } =
-    input;
+  const { chats, direction, destinationOwnerId, sourceTeamHosts } = input;
   const labels = new Map<string, string>();
   const teamLabels = new Map(
     sourceTeamHosts.map((host) => [host.hostId, host.hostLabel ?? ""]),
@@ -790,13 +789,7 @@ function sourceLabelsOf(input: {
   for (const chat of chats) {
     if (chat.identity.ownerUserId === destinationOwnerId) continue;
     if (direction === "personal-to-team" && !chat.isOwnedByViewer) continue;
-    const member = chat.isOwnedByViewer
-      ? undefined
-      : names.get(chat.identity.ownerUserId);
-    labels.set(
-      chat.ownerHostId,
-      teamLabels.get(chat.ownerHostId) ?? member ?? "",
-    );
+    labels.set(chat.ownerHostId, teamLabels.get(chat.ownerHostId) ?? "");
   }
   return labels;
 }
@@ -850,7 +843,7 @@ function withUnreached(
         : [
             {
               hostId,
-              label: label.length > 0 ? label : "A member",
+              label,
               state: "off",
             },
           ],
