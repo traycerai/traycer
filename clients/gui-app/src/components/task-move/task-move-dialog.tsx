@@ -33,7 +33,6 @@ import {
   useTaskMoveDeclining,
   useTaskMovePreviewQuery,
   useTaskMoveQuery,
-  isOpenMoveRequest,
   useTaskMoveSendMutation,
   useTaskMoveStarting,
   type TaskMovePreviewRead,
@@ -47,6 +46,7 @@ import {
 import {
   useAcceptedRequest,
   useRequestDeadline,
+  useCancelMoveRequest,
 } from "@/hooks/task-move/use-task-move-request";
 import { MEMBERS } from "@/components/settings/environment/members-page.definitions";
 import { useTaskMoveNavigation } from "@/hooks/task-move/use-task-move-navigation";
@@ -1121,7 +1121,8 @@ function useStartedMoveHandOff(
         (!answer.move || answer.move.state === "cancelled"))
     ) {
       if (viewerId.length > 0) discardPending(viewerId, taskId, moveId);
-      toast("The move didn't start. Check it, then press Move again.");
+      if (answer.move?.state === "requested")
+        toast("The move didn't start. Check it, then press Move again.");
       return;
     }
     handOff();
@@ -1255,7 +1256,12 @@ function TaskMoveRequestDialog(props: {
   const { target, onClose } = props;
   const { picker, reads, members, taskTitle, send } = useRequestPicker(props);
   const current = useTaskMoveQuery(target.taskId, "review");
-  const cancel = useTaskMoveSendMutation(null);
+  const { send: cancel, cancelRequest } = useCancelMoveRequest(
+    target.taskId,
+    current.refetch,
+    () => useTaskMoveDialogStore.getState().requestTarget === target,
+    null,
+  );
   const move = current.data?.kind === "move" ? current.data.move : null;
   const late = useRequestDeadline(move);
   const facts = buildMoveFacts(reads.inputs, INITIAL_MOVE_CHOICES);
@@ -1318,21 +1324,7 @@ function TaskMoveRequestDialog(props: {
             .getState()
             .setMoveHidden(target.taskId, move.moveId, false);
       }}
-      onCancelRequest={(moveId) => {
-        void current.refetch().then(({ data, isError }) => {
-          if (
-            !isError &&
-            data?.kind === "move" &&
-            data.move?.moveId === moveId &&
-            isOpenMoveRequest(data.move) &&
-            useTaskMoveDialogStore.getState().requestTarget === target
-          )
-            cancel.mutate({
-              op: "cancel",
-              body: { taskId: target.taskId, moveId },
-            });
-        });
-      }}
+      onCancelRequest={(moveId) => void cancelRequest(moveId)}
       onTakeBack={checkAgain}
     />
   );

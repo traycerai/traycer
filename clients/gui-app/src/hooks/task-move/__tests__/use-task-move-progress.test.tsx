@@ -40,7 +40,7 @@ const harness = vi.hoisted(() => ({
   ownedByViewer: true,
   projectedTitle: "Turn",
   asked: [] as string[],
-  refetch: vi.fn(),
+  poll: vi.fn(),
   directory: [] as RemoteHostDirectoryEntry[],
   readyHostIds: new Set<string>(),
   chatRecordRefsByKey: {} as Record<string, ChatRecordRef>,
@@ -179,9 +179,10 @@ vi.mock("@/stores/notifications/merged-notifications", () => ({
     ),
 }));
 vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
-  useTaskMoveQuery: (taskId: string | null) => {
+  useTaskMoveQuery: (taskId: string | null, poll: unknown) => {
     harness.readTask(taskId);
-    return { data: undefined, refetch: harness.refetch };
+    harness.poll(poll);
+    return { data: undefined };
   },
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
@@ -223,7 +224,7 @@ beforeEach(() => {
   harness.ownedByViewer = true;
   harness.projectedTitle = "Turn";
   harness.asked = [];
-  harness.refetch.mockClear();
+  harness.poll.mockClear();
   harness.directory = [];
   harness.readyHostIds = new Set();
   harness.chatRecordRefsByKey = {};
@@ -248,14 +249,15 @@ describe("useTaskMove", () => {
   it("refreshes an open editor task for each new invitation even with an older notice present", () => {
     harness.role = "editor";
     const view = renderHook(() => useTaskMove("task-1"));
-    expect(harness.refetch).not.toHaveBeenCalled();
+    expect(harness.poll).toHaveBeenLastCalledWith("while-moving");
     harness.asked = ["first"];
     view.rerender();
-    expect(harness.refetch).toHaveBeenCalledOnce();
+    expect(harness.poll).toHaveBeenLastCalledWith({ invitations: "first" });
     harness.asked = ["first", "second"];
     view.rerender();
-    view.rerender();
-    expect(harness.refetch).toHaveBeenCalledTimes(2);
+    expect(harness.poll).toHaveBeenLastCalledWith({
+      invitations: "first,second",
+    });
   });
 
   it("reads while a request is present and keeps reading after the request clears once start was recorded", () => {

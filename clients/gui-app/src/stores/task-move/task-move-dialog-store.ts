@@ -31,7 +31,8 @@ export interface TaskMoveAcceptTarget {
 export interface WaitingTaskMoveRequest {
   readonly sourceEnvironmentId: string | null;
   readonly moveId: string;
-  readonly line: string;
+  /** Sender cancellation has no banner but still determines which setup may appear. */
+  readonly line: string | null;
   /** `open`: the viewer is asked; `cancel`: they may cancel it. */
   readonly action: "open" | "cancel" | "closed" | null;
   readonly teamName: string;

@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
@@ -205,12 +199,8 @@ export function useTaskMove(taskId: string): TaskMove | null {
   );
   const query = useTaskMoveQuery(
     editable || invitations || watching ? taskId : null,
-    "while-moving",
+    invitations ? { invitations } : "while-moving",
   );
-  const { refetch } = query;
-  useEffect(() => {
-    if (invitations) void refetch();
-  }, [invitations, refetch]);
   return query.data?.kind === "move" ? query.data.move : null;
 }
 

@@ -29,6 +29,7 @@ import type { TaskMoveRead } from "../use-task-move-calls";
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   userId: "user-me",
+  generation: 1,
   toastError: vi.fn(),
   toast:
     vi.fn<
@@ -44,7 +45,7 @@ const auth = {
   taskMove: harness.taskMove,
   chosenSignIn: () => ({
     userId: harness.userId,
-    identityGeneration: 1,
+    identityGeneration: harness.generation,
     accountGeneration: 1,
     sessionFamily: "fixture-session",
   }),
@@ -55,7 +56,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => harness.userId,
 }));
 
 vi.mock("sonner", () => ({
@@ -133,6 +134,7 @@ beforeEach(() => {
   harness.taskMove.mockReset();
   harness.taskMove.mockResolvedValue(answered(null, true));
   harness.userId = "user-me";
+  harness.generation = 1;
   harness.toastError.mockReset();
   harness.toast.mockReset();
   useTaskMoveDialogStore.setState(
@@ -151,6 +153,59 @@ afterEach(() => {
 });
 
 describe("useTaskMoveQuery polling", () => {
+  it("starts a new read for an invitation even during the first get", async () => {
+    const old = Promise.withResolvers<TaskMoveRead>();
+    const requested = answered(moveIn("requested"), false);
+    harness.taskMove
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue(requested);
+    const view = renderHook(
+      (ids: string) =>
+        useTaskMoveQuery("task-1", ids ? { invitations: ids } : "while-moving"),
+      { wrapper, initialProps: "" },
+    );
+    expect(getCalls()).toHaveLength(1);
+    view.rerender("new");
+    expect(getCalls()).toHaveLength(2);
+    await waitForMoveQuery("success", true);
+    await act(async () => {
+      old.resolve(answered(moveIn("cancelled"), true));
+      await old.promise;
+    });
+    expect(
+      queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
+    ).toEqual(requested);
+  });
+
+  it("recovers an unavailable invitation with short gaps then a minute and stops on closure", async () => {
+    harness.taskMove
+      .mockResolvedValueOnce(answered(moveIn("cancelled"), true))
+      .mockResolvedValue({ kind: "unavailable" });
+    const view = renderHook(
+      (ids: string) =>
+        useTaskMoveQuery("task-1", ids ? { invitations: ids } : "while-moving"),
+      { wrapper, initialProps: "" },
+    );
+    await waitForMoveQuery("success", true);
+    view.rerender("new");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCalls()).toHaveLength(2);
+    for (const gap of [500, 1000, 2000, 60000]) {
+      const before = getCalls().length;
+      await vi.advanceTimersByTimeAsync(gap - 1);
+      expect(getCalls()).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getCalls()).toHaveLength(before + 1);
+    }
+    harness.taskMove.mockResolvedValue(answered(moveIn("cancelled"), true));
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(getCalls()).toHaveLength(7);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(getCalls()).toHaveLength(7);
+  });
+
   it("reads every 2 seconds while polled, and stops when the view stops polling", async () => {
     const view = renderHook(
       (props: { poll: boolean }) => useTaskMoveQuery("task-1", props.poll),
@@ -307,9 +362,14 @@ describe("useTaskMoveSendMutation", () => {
     },
   };
 
-  it.each(["start", "decline", "cancel"] as const)(
-    "ignores a late %s after changing sign-ins",
-    async (op) => {
+  it.each([
+    ["start", "user-me"],
+    ["start", "user-next"],
+    ["decline", "user-next"],
+    ["cancel", "user-next"],
+  ] as const)(
+    "ignores a late %s after changing sign-ins to %s",
+    async (op, nextUser) => {
       const answer = Promise.withResolvers<TaskMoveRead>();
       const started = Promise.withResolvers<void>();
       harness.taskMove.mockImplementation(() => {
@@ -328,13 +388,18 @@ describe("useTaskMoveSendMutation", () => {
       } as const;
       const sending = view.result.current.mutateAsync(calls[op]);
       await started.promise;
-      harness.userId = "user-next";
+      harness.userId = nextUser;
+      harness.generation++;
+      view.rerender();
       answer.resolve(
         answered(moveIn(op === "start" ? "preparing" : "cancelled"), false),
       );
       await sending;
       expect(
         queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
+      ).toBeUndefined();
+      expect(
+        queryClient.getQueryData(taskMoveQueryKeys.move("user-next", "task-1")),
       ).toBeUndefined();
       expect(onAnswer).not.toHaveBeenCalled();
     },

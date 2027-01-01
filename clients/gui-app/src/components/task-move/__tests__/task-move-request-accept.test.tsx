@@ -280,7 +280,19 @@ beforeEach(() => {
   );
   harness.taskMove.mockReset();
   harness.taskMove.mockImplementation((call) => {
-    if (call.op === "start" && !harness.closed) harness.started = true;
+    if (call.op === "start" && harness.closed) {
+      harness.current = {
+        ...request(),
+        state: "cancelled",
+        endReason: "cancelled",
+      };
+      return Promise.resolve({
+        kind: "move",
+        move: harness.current,
+        startsAllowed: true,
+      });
+    }
+    if (call.op === "start") harness.started = true;
     if (harness.started)
       return Promise.resolve({
         kind: "move",
@@ -393,7 +405,22 @@ describe("task move request acceptance", () => {
     await waitFor(() => expect(accept).toHaveProperty("disabled", false));
     await userEvent.click(accept);
     expect(calls("start")).toHaveLength(1);
+    await screen.findByText("Acme Platform cancelled the request.");
+    expect(harness.toast).not.toHaveBeenCalledWith(
+      expect.stringContaining("press Move"),
+    );
     expect(useTaskMoveDialogStore.getState().started).toBeNull();
+  });
+
+  it("describes cancelling a Personal review in another window without a decline", async () => {
+    harness.requesterId = "user-me";
+    harness.current = {
+      ...request(),
+      state: "cancelled",
+      endReason: "declined",
+    };
+    mountAccept();
+    await screen.findByText("The move was cancelled.");
   });
 
   it("stops reading a closed review and names the task that stayed", async () => {

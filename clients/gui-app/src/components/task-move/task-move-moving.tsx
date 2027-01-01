@@ -54,10 +54,12 @@ import { taskMoveMutationKeys } from "@/lib/query-keys/task-move-query-keys";
 import { TaskMoveSourceActivity } from "./task-move-source-activity";
 import { useStopAgentOnHost } from "@/hooks/agent/use-stop-agent-on-host";
 import { useFollowMovedTask } from "@/hooks/task-move/use-follow-moved-task";
-import { useRequestDeadline } from "@/hooks/task-move/use-task-move-request";
+import {
+  useRequestDeadline,
+  useCancelMoveRequest,
+} from "@/hooks/task-move/use-task-move-request";
 import {
   useTaskMoveQuery,
-  isOpenMoveRequest,
   useTaskMoveSendMutation,
 } from "@/hooks/task-move/use-task-move-calls";
 import {
@@ -1048,10 +1050,16 @@ function TaskMoveRequestBar(props: {
     false,
   );
   const openAccept = useTaskMoveDialogStore((state) => state.openAccept);
-  const send = useTaskMoveSendMutation((answer) => {
-    if (answer.kind !== "refused") return;
-    toast(taskMoveRequestRefusalSentence(answer.code, request.teamName));
-  });
+  const { send, cancelRequest } = useCancelMoveRequest(
+    epicId,
+    current.refetch,
+    () => useTaskMoveDialogStore.getState().requests.get(epicId) === request,
+    (answer) => {
+      if (answer.kind !== "refused") return;
+      toast(taskMoveRequestRefusalSentence(answer.code, request.teamName));
+    },
+  );
+  if (request.line === null) return null;
   return (
     <TaskMoveRequestBarView
       line={request.line}
@@ -1059,21 +1067,7 @@ function TaskMoveRequestBar(props: {
       onReview={() =>
         openAccept({ taskId: epicId, moveId: request.moveId, taskTitle: null })
       }
-      onCancel={() => {
-        void current.refetch().then(({ data, isError }) => {
-          const latest = data?.kind === "move" ? data.move : null;
-          if (
-            !isError &&
-            latest?.moveId === request.moveId &&
-            isOpenMoveRequest(latest) &&
-            useTaskMoveDialogStore.getState().requests.get(epicId) === request
-          )
-            send.mutate({
-              op: "cancel",
-              body: { taskId: epicId, moveId: request.moveId },
-            });
-        });
-      }}
+      onCancel={() => void cancelRequest(request.moveId)}
       pending={current.isFetching || send.isPending}
     />
   );
@@ -1090,8 +1084,9 @@ function usePublishedRequest(
   const setTaskRequest = useTaskMoveDialogStore(
     (state) => state.setTaskRequest,
   );
+  const cancelled = move?.state === "cancelled";
   const taskTitle = useRegisteredEpicTitle(
-    move?.state === "requested" || move?.state === "cancelled" ? epicId : null,
+    move?.state === "requested" || cancelled ? epicId : null,
   );
   const waiting =
     move === null ? null : taskMoveRequestLine(move, surroundings, taskTitle);
@@ -1099,12 +1094,15 @@ function usePublishedRequest(
   const late = useRequestDeadline(move);
   const sourceEnvironmentId = requestSource(move);
   const line = late ? "The deadline has passed." : (waiting?.line ?? null);
-  const action = late ? null : (waiting?.action ?? null);
+  const waitingAction = late ? null : (waiting?.action ?? null);
+
   const teamName = waiting?.teamName ?? "";
   useEffect(() => {
+    const closed = cancelled && sourceEnvironmentId !== null;
+    const action = closed ? "closed" : waitingAction;
     setTaskRequest(
       epicId,
-      moveId === null || line === null
+      moveId === null || (line === null && !closed)
         ? null
         : { moveId, line, action, teamName, sourceEnvironmentId },
     );
@@ -1112,7 +1110,8 @@ function usePublishedRequest(
     epicId,
     moveId,
     line,
-    action,
+    cancelled,
+    waitingAction,
     teamName,
     sourceEnvironmentId,
     setTaskRequest,

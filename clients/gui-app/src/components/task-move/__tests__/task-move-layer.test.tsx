@@ -271,7 +271,7 @@ describe("task move progress layer", () => {
     expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
   });
 
-  it.each(["preparing", "requested"] as const)(
+  it.each(["preparing", "requested", "unavailable"] as const)(
     "only cancels the same unanswered request after reading %s",
     async (state) => {
       useTaskMoveDialogStore.getState().reset();
@@ -287,6 +287,8 @@ describe("task move progress layer", () => {
         move: { ...harness.move, state },
         startsAllowed: true,
       });
+      if (state === "unavailable")
+        harness.taskMove.mockResolvedValue({ kind: "unavailable" });
       const client = new QueryClient();
       client.setQueryData(taskMoveQueryKeys.move("user-me", "task-1"), {
         kind: "move",
@@ -296,17 +298,39 @@ describe("task move progress layer", () => {
       render(tree(client, true));
       harness.taskMove.mockClear();
       act(() => {
-        fireEvent.click(screen.getByRole("button", { name: "Cancel request" }));
+        const button = screen.getByRole("button", { name: "Cancel request" });
+        button.click();
+        if (state === "requested") button.click();
       });
       await waitFor(() =>
         expect(client.isFetching() + client.isMutating()).toBe(0),
       );
       expect(harness.taskMove.mock.calls[0]?.[0]).toMatchObject({ op: "get" });
+      if (state === "unavailable")
+        expect(harness.toast).toHaveBeenCalledWith(
+          "Couldn't check the request. Try again.",
+        );
       expect(
         harness.taskMove.mock.calls.filter(([call]) => call.op === "cancel"),
       ).toHaveLength(state === "requested" ? 1 : 0);
     },
   );
+
+  it("retains the source for setup after the sender cancels without a banner", () => {
+    useTaskMoveDialogStore.getState().reset();
+    harness.move = baseMove({
+      state: "cancelled",
+      endReason: "cancelled",
+      from: { kind: "team", environmentId: "env-beta" },
+      to: { kind: "personal", userId: "user-alex" },
+      requestedByUserId: "user-me",
+    });
+    render(tree(new QueryClient(), true));
+    expect(screen.queryByTestId("task-move-request-bar")).toBeNull();
+    expect(
+      useTaskMoveDialogStore.getState().requests.get("task-1"),
+    ).toMatchObject({ sourceEnvironmentId: "env-beta", action: "closed" });
+  });
 
   it("withdraws Review at the deadline while waiting for confirmation", async () => {
     vi.useFakeTimers();

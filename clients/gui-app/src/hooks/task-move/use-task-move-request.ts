@@ -1,3 +1,6 @@
+import { useRef } from "react";
+import { toast } from "sonner";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { useServerClockSkew } from "@/lib/clock/use-server-clock-skew";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -5,6 +8,8 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import {
   useTaskMoveQuery,
+  isOpenMoveRequest,
+  useTaskMoveSendMutation,
   type TaskMoveRead,
 } from "@/hooks/task-move/use-task-move-calls";
 import { displayPersonName } from "@/lib/identity/person-name";
@@ -16,6 +21,38 @@ import {
 } from "@/lib/task-move/task-move-progress";
 import type { TaskMoveAcceptTarget } from "@/stores/task-move/task-move-dialog-store";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+
+/** A recipient can accept between showing Cancel and pressing it. */
+export function useCancelMoveRequest(
+  taskId: string,
+  refetch: UseQueryResult<TaskMoveRead>["refetch"],
+  stillCurrent: () => boolean,
+  onAnswer: ((answer: TaskMoveRead) => void) | null,
+) {
+  const send = useTaskMoveSendMutation(onAnswer);
+  const checking = useRef(false);
+  async function cancelRequest(moveId: string) {
+    if (checking.current || send.isPending) return;
+    checking.current = true;
+    try {
+      const { data, isError } = await refetch();
+      if (!stillCurrent()) return;
+      if (isError || data?.kind !== "move") {
+        toast("Couldn't check the request. Try again.");
+        return;
+      }
+      if (data.move?.moveId === moveId && isOpenMoveRequest(data.move))
+        await send
+          .mutateAsync({ op: "cancel", body: { taskId, moveId } })
+          .catch(() => {
+            // The shared mutation reports write failures.
+          });
+    } finally {
+      checking.current = false;
+    }
+  }
+  return { send, cancelRequest };
+}
 
 export function useRequestDeadline(move: TaskMove | null): boolean {
   const { offsetMs } = useServerClockSkew();
@@ -129,6 +166,14 @@ function startedBy(move: TaskMove | null, viewerId: string): boolean {
   );
 }
 
+function selfReturn(move: TaskMove, viewerId: string) {
+  return (
+    move.requestedByUserId === viewerId &&
+    move.to.kind === "personal" &&
+    move.to.userId === viewerId
+  );
+}
+
 function acceptClosedLine(
   read: TaskMoveRead | undefined,
   move: TaskMove | null,
@@ -150,14 +195,16 @@ function acceptClosedLine(
   if (move === null) {
     return taskMoveRequestRefusalSentence("MOVE_ENDED", team);
   }
-  if (move.state === "cancelled" && move.endReason === "cancelled") {
-    return `${context.teamName ?? "The team"} cancelled the request.`;
-  }
-  if (move.state === "cancelled")
+  if (move.state === "cancelled") {
+    if (selfReturn(move, viewerId)) return "The move was cancelled.";
+    if (move.endReason === "cancelled") {
+      return `${context.teamName ?? "The team"} cancelled the request.`;
+    }
     return (
       requestOutcome(move, "You", context.taskTitle, team) ??
       taskMoveEndedLine(move, "You")
     );
+  }
   if (startedBy(move, viewerId)) return null;
   if (move.state !== "requested") return "This request was already answered.";
   if (move.to.kind !== "personal" || move.to.userId !== viewerId) {

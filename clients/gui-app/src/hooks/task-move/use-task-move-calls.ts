@@ -1,9 +1,11 @@
+import { useEffect } from "react";
 import {
   keepPreviousData,
   queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
+  type Query,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -98,7 +100,27 @@ function useTaskMoveSession(): TaskMoveSession {
   };
 }
 
-type MovePoll = boolean | "while-moving" | "each-minute" | "review";
+type MovePoll =
+  | boolean
+  | "while-moving"
+  | "each-minute"
+  | "review"
+  | { readonly invitations: string };
+
+const FIRST_MOVE_RETRY_MS = [500, 1_000, 2_000];
+// The task controller and its visible surface share one read of each notice.
+const invitationReads = new WeakMap<
+  Query<TaskMoveRead>,
+  { ids: string; errors: number }
+>();
+function invitationInterval(query: Query<TaskMoveRead>) {
+  const start = invitationReads.get(query)?.errors ?? 0;
+  return (
+    FIRST_MOVE_RETRY_MS[query.state.errorUpdateCount - start - 1] ??
+    TASK_MOVE_ASK_MS
+  );
+}
+
 function reviewInterval(read: TaskMoveRead | undefined): number | false {
   return read?.kind === "move" && read.move?.state === "requested"
     ? TASK_MOVE_POLL_MS
@@ -130,7 +152,9 @@ export function useTaskMoveQuery(
   poll: MovePoll,
 ): UseQueryResult<TaskMoveRead> {
   const session = useTaskMoveSession();
-  return useQuery(
+  const client = useQueryClient();
+  const invitations = typeof poll === "object" ? poll.invitations : "";
+  const result = useQuery(
     // `auth` is the session of the viewer the key already names.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<TaskMoveRead>({
@@ -148,8 +172,10 @@ export function useTaskMoveQuery(
             taskMoveFreezes(query.state.data.move))
         )
           return TASK_MOVE_POLL_MS;
+        if (invitations && query.state.status === "error")
+          return invitationInterval(query);
         const waiting =
-          poll === "while-moving" &&
+          (poll === "while-moving" || invitations) &&
           query.state.data?.kind === "move" &&
           query.state.data.move?.state === "requested";
         return poll === "each-minute" || waiting ? TASK_MOVE_ASK_MS : false;
@@ -158,6 +184,24 @@ export function useTaskMoveQuery(
       queryFn: () => readTaskMove(session.auth, taskId),
     }),
   );
+  const { refetch } = result;
+  const { viewerId, ready } = session;
+  useEffect(() => {
+    if (!invitations || !ready || !taskId) return;
+    const queryKey = taskMoveQueryKeys.move(viewerId, taskId);
+    const query = client
+      .getQueryCache()
+      .find<TaskMoveRead>({ queryKey, exact: true });
+    if (!query || invitationReads.get(query)?.ids === invitations) return;
+    invitationReads.set(query, {
+      ids: invitations,
+      errors: query.state.errorUpdateCount,
+    });
+    // Refetch alone can join a get that began before this invitation.
+    void client.cancelQueries({ queryKey, exact: true });
+    void refetch();
+  }, [client, viewerId, ready, taskId, invitations, refetch]);
+  return result;
 }
 
 function ownReview(move: TaskMove | null, viewerId: string): boolean {
