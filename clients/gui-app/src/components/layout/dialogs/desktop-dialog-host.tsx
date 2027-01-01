@@ -1,4 +1,4 @@
-import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
+import { DeferredDraftsDialog } from "@/components/composer/drafts/deferred-drafts-dialog";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { appLogger } from "@/lib/logger";
@@ -211,7 +211,7 @@ function OpenDraftsDialog(props: {
   const hostId = useEffectiveHostId();
   const activeEpicId = useActiveEpicId();
   return (
-    <DraftsDialog
+    <DeferredDraftsDialog
       hostId={hostId}
       entryPoint={props.entryPoint}
       activeEpicId={activeEpicId}

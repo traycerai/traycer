@@ -19,7 +19,7 @@ import {
 } from "@/lib/analytics";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
+import { DeferredDraftsDialog } from "@/components/composer/drafts/deferred-drafts-dialog";
 import { isPoolDraftRow, type PoolDraftRow } from "@/lib/drafts/pool-drafts";
 import { DraftRow } from "@/components/composer/drafts/draft-row";
 import { findDraftRowElement } from "@/components/composer/drafts/draft-row-element";
@@ -438,7 +438,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
     <>
       {picker}
       {detail !== null && (
-        <DraftsDialog
+        <DeferredDraftsDialog
           initialDetail={detail}
           hostId={effectiveHostId}
           activeEpicId={null}

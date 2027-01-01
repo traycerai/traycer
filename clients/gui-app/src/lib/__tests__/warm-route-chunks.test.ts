@@ -16,6 +16,7 @@ const LATE_PARTS = [
   "@/components/layout-editor/inspector/inspector-panel",
   "@/components/layout-editor/ghost-depiction",
   "@/components/task-bots/bot-settings-dialog",
+  "@/components/composer/drafts/drafts-dialog",
   "@/components/factory-dashboard/task-dashboard-dialog",
   "@/components/epic-canvas/panels/epic-usage-dialog",
   "@/components/usage-analytics/echarts-chart",
@@ -64,6 +65,7 @@ const COMPONENT_EXPORTS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   ["@/providers/draft-surface-provider", ["DraftSurfaceProvider"]],
   ["@/components/layout-editor/inspector/inspector-panel", ["InspectorPanel"]],
   ["@/components/layout-editor/ghost-depiction", ["GhostDepiction"]],
+  ["@/components/composer/drafts/drafts-dialog", ["DraftsDialog"]],
   ["@/components/task-bots/bot-settings-dialog", ["BotSettingsDialogMount"]],
   [
     "@/components/factory-dashboard/task-dashboard-dialog",

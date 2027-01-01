@@ -45,6 +45,14 @@ export const botSettingsDialog = deferredComponent(
   null,
 );
 
+export const draftsDialog = deferredComponent(
+  () =>
+    import("@/components/composer/drafts/drafts-dialog").then(
+      (module) => module.DraftsDialog,
+    ),
+  null,
+);
+
 export const taskDashboard = deferredWindow(
   () =>
     import("@/components/factory-dashboard/task-dashboard-dialog").then(

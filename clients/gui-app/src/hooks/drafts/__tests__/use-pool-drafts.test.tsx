@@ -10,7 +10,16 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { draftsDialog } from "@/components/late-parts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -199,6 +208,8 @@ async function listedRow() {
   if (!isPoolDraftRow(row)) throw new Error("Expected a published draft");
   return row;
 }
+
+beforeAll(() => draftsDialog.preload());
 
 beforeEach(() => {
   queryClient = new QueryClient();
