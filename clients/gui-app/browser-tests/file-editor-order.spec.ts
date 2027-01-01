@@ -59,6 +59,11 @@ test("delayed focus keeps the second composition at its insertion point", async 
   await compose("語");
   await cdp.send("Input.insertText", { text: "語" });
   await checkFile(page, "日本語" + original);
+  await page.keyboard.press("ControlOrMeta+z");
+  // The editor groups adjacent inserts. Replay must keep their order.
+  await checkFile(page, original);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await checkFile(page, "日本語" + original);
 });
 
 test("Escape cancels the second composition and releases the caret", async ({
@@ -114,8 +119,17 @@ for (const commit of [false, true]) {
       // Replace the rows without moving focus. Chromium drops the preedit.
       await page.locator("#wrap").dispatchEvent("click");
       await nextFrames(page, 4);
-      if (commit) await cdp.send("Input.insertText", { text: "あ" });
-      const prefix = (commit ? "あ" : "") + first + "\n";
+      if (commit) {
+        await cdp.send("Input.insertText", { text: "あ" });
+      } else {
+        // Check the redraw itself released composition, before any click or key.
+        await page.locator("#format").dispatchEvent("click");
+        await expect(page.locator("#test-state")).toHaveAttribute(
+          "data-model",
+          "agent-" + original,
+        );
+      }
+      const prefix = (commit ? "あ" : "agent-") + first + "\n";
       await lines(page)
         .last()
         .click({ position: { x: 1, y: 8 } });
@@ -133,6 +147,24 @@ for (const commit of [false, true]) {
   );
 }
 
+async function startWithoutEnd(page: Page) {
+  await page.evaluate(() => {
+    window.addEventListener(
+      "compositionend",
+      (event) => event.stopImmediatePropagation(),
+      { capture: true, once: true },
+    );
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", {
+    text: "あ",
+    selectionStart: 1,
+    selectionEnd: 1,
+  });
+  await expect(lines(page).first()).toHaveText("あ" + first);
+  return cdp;
+}
+
 test("a click after a dropped composition end places the next key", async ({
   page,
 }) => {
@@ -148,29 +180,71 @@ test("a click after a dropped composition end places the next key", async ({
       })
       .toBe(true);
   await caretIsOn(lines(page).first());
-  await page.evaluate(() => {
-    window.addEventListener(
-      "compositionend",
-      (event) => event.stopImmediatePropagation(),
-      true,
-    );
-  });
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Input.imeSetComposition", {
-    text: "あ",
-    selectionStart: 1,
-    selectionEnd: 1,
-  });
-  await expect(lines(page).first()).toHaveText("あ" + first);
+  await startWithoutEnd(page);
   await lines(page)
     .last()
     .click({ position: { x: 1, y: 8 } });
   // The editor paints its own caret once it has taken the click.
   await caretIsOn(lines(page).last());
   await page.keyboard.type("x");
+  // Swallowing a real commit can leave Chromium's preedit on the first row.
+  // Check the clicked row and the complete document the editor saves.
+  await expect(lines(page).last()).toHaveText("x" + second);
   const state = page.locator("#test-state");
   await expect(state).toHaveAttribute("data-model", first + "\nx" + second);
   await expect(state).toHaveAttribute("data-saved", first + "\nx" + second);
+  await expect(state).toHaveAttribute("data-status", "clean");
+});
+
+async function cancelWithoutEnd(page: Page) {
+  const cdp = await startWithoutEnd(page);
+  await cdp.send("Input.imeSetComposition", {
+    text: "",
+    selectionStart: 0,
+    selectionEnd: 0,
+  });
+}
+
+test("a slow click after a lost composition end and ArrowRight places the next key", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await nextFrames(page, 3);
+  await cancelWithoutEnd(page);
+  await page.keyboard.press("ArrowRight");
+  await nextFrames(page, 3);
+  const row = lines(page).last();
+  const box = await boxOf(row);
+  await page.mouse.move(box.x + 1, box.y + 8);
+  // A quick click can deliver selectionchange after pointerup resets the guard.
+  await row.evaluate((line) => {
+    document.addEventListener("selectionchange", function observe() {
+      const root = line.getRootNode();
+      if (!(root instanceof ShadowRoot)) return;
+      const range = document.getSelection()?.getComposedRanges({
+        shadowRoots: [root],
+      })[0];
+      if (!range || !line.contains(range.startContainer)) return;
+      line.setAttribute("data-selection-seen", "true");
+      document.removeEventListener("selectionchange", observe);
+    });
+  });
+  await page.mouse.down();
+  await expect(row).toHaveAttribute("data-selection-seen", "true");
+  await page.mouse.up();
+  await page.keyboard.type("x");
+  await checkFile(page, first + "\nx" + second);
+});
+
+test("typing after a lost composition end allows a clean disk reread", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await cancelWithoutEnd(page);
+  await page.keyboard.type("x");
+  await checkFile(page, "x" + original);
+  await page.locator("#format").dispatchEvent("click");
+  await checkFile(page, "agent-x" + original);
 });
 
 for (const data of ["", "あ"]) {

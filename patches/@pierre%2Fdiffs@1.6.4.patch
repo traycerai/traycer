@@ -263,15 +263,16 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  			addEventListener(contentEl, "pointerdown", (e) => {
  				this.#canMountSelectionAction = true;
  				this.#suppressNativeSelectionSync = false;
-@@ -1078,6 +1152,7 @@ var Editor = class {
+@@ -1078,6 +1152,8 @@ var Editor = class {
  					})]).flat();
  					selectEventDisposes.push(...annotationDisposes);
  				}
++				if (e.button === 0) this.#abandonComposition();
 +				this.#placedSelection = void 0;
  				this.#isContentMouseDown = true;
  				const isAltColumnDrag = e.button === 0 && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
  				this.#selectionStart = void 0;
-@@ -1214,6 +1289,7 @@ var Editor = class {
+@@ -1214,6 +1290,7 @@ var Editor = class {
  					this.#cancelEditPrediction(true);
  					return;
  				}
@@ -279,7 +280,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  				e.preventDefault();
  				this.#handleInput(e.inputType, e.data);
  			}),
-@@ -1230,9 +1306,8 @@ var Editor = class {
+@@ -1230,9 +1307,8 @@ var Editor = class {
  			addEventListener(contentEl, "compositionend", (e) => {
  				if (!targetIsContentElement(e)) return;
  				this.#shouldIgnoreSelectionChange = false;
@@ -290,7 +291,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  			}, { passive: true })
  		];
  		const deletionsCode = this.#fileContainer?.shadowRoot?.querySelector("[data-deletions]");
-@@ -1781,6 +1856,7 @@ var Editor = class {
+@@ -1781,6 +1857,7 @@ var Editor = class {
  		const gutterWidthChanged = this.#getGutterWidth() !== prevGutterWidth;
  		const contentWidthChanged = this.#getContentWidth() !== prevContentWidth;
  		if (!gutterWidthChanged && !contentWidthChanged) return;
@@ -298,7 +299,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#lineElementsCache.clear();
  		this.#lastAccessedCharX = void 0;
  		this.#metrics.clearTextWidthCache();
-@@ -1790,10 +1866,9 @@ var Editor = class {
+@@ -1790,10 +1867,9 @@ var Editor = class {
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -310,7 +311,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#renderCarets();
  	};
  	#remeasureMetricsOnFontLoad() {
-@@ -1962,7 +2037,7 @@ var Editor = class {
+@@ -1962,7 +2038,7 @@ var Editor = class {
  				}
  				this.#contentElement?.focus({ preventScroll });
  				queueRender(() => {
@@ -319,7 +320,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  				});
  			});
  		} else if (shouldFocus?.() !== false) this.#contentElement?.focus({ preventScroll });
-@@ -2072,6 +2147,7 @@ var Editor = class {
+@@ -2072,6 +2148,7 @@ var Editor = class {
  		];
  		try {
  			winSelection.setBaseAndExtent(anchorNode, clampDomOffset(anchorNode, anchorOffset), focusNode, clampDomOffset(focusNode, focusOffset));
@@ -327,7 +328,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		} catch (err) {
  			console.error("[diffs/editor] failed to update window selection:", err);
  		}
-@@ -3423,7 +3499,17 @@ var Editor = class {
+@@ -3423,7 +3500,17 @@ var Editor = class {
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -346,7 +347,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		else if (textDocument != null) {
  			this.#applySuspendedDocumentChange?.(textDocument, newLineAnnotations);
  			if (newLineAnnotations != null) this.#lineAnnotations = newLineAnnotations;
-@@ -3433,7 +3519,7 @@ var Editor = class {
+@@ -3433,7 +3520,7 @@ var Editor = class {
  		this.#checkpointEditSessionState();
  		this.#recordEditPredictionHistory(change, options?.editSource ?? "user");
  		this.#scheduleEditPrediction();
