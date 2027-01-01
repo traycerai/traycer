@@ -1,5 +1,6 @@
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { useId, useRef, useState, type ReactNode } from "react";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type {
   SandboxCatalogue,
   SandboxCatalogueProvider,
@@ -35,8 +36,17 @@ import { TYPED_PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useRefreshPickerBalances } from "@/hooks/sandboxes/use-refresh-picker-balances";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
+import {
+  useAccountCredits,
+  useSandboxCreateAccount,
+} from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
+import {
+  creditsOfAccount,
+  payerChoiceValue,
+  payerOfChoice,
+} from "@/lib/sandboxes/sandbox-payer";
 import {
   roundSandboxShape,
   sandboxShapeProblem,
@@ -75,8 +85,10 @@ import {
   NO_DESKTOP_ON_WINDOWS,
   SANDBOXES_CANT_BE_CREATED,
   SHAPE_SHEET_NOTE,
+  TEAM_ACCOUNT_UNAVAILABLE,
   USE_THESE_SETTINGS,
   awakePriceDollars,
+  configurationLabel,
   diskOutOfRangeLine,
   formatSandboxDollars,
   newSandboxRowLabel,
@@ -89,13 +101,14 @@ import {
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const MB_PER_GIB = 1024;
 const NAME_MAX_LENGTH = 191;
 
 /**
  * The New row's gear (and the staged chip's): the staged create's shape,
- * name, region and idle and resting periods, costs and access.
+ * name, payer, region and idle and resting periods, costs and access.
  * `Use these settings` writes the stage and the
  * person's remembered pick for this configuration; nothing is created, and
  * the configuration's shared defaults are never written from here.
@@ -112,11 +125,15 @@ export function SandboxShapeSheet(props: {
    */
   readonly initialShape: StageShape | null;
   readonly initialName: string;
+  /** Who the staged create asks to pay; `null` for the default. */
+  readonly initialAccount: AccountContext | null;
   readonly context: ShapeSheetContext;
+  /** `account` is who was chosen to pay, `null` where the default was left. */
   readonly onUseShape: (
     shape: StageShape,
     name: string,
     wakeString: string | null,
+    account: AccountContext | null,
   ) => void;
 }): ReactNode {
   const copy = stageConfigurationCopy(props.configuration);
@@ -160,11 +177,14 @@ function ShapeSheetBody(props: {
   readonly defaults: SandboxConfigurationDefaults | null;
   readonly initialShape: StageShape | null;
   readonly initialName: string;
+  /** Who the staged create asks to pay; `null` for the default. */
+  readonly initialAccount: AccountContext | null;
   readonly context: ShapeSheetContext;
   readonly onUseShape: (
     shape: StageShape,
     name: string,
     wakeString: string | null,
+    account: AccountContext | null,
   ) => void;
 }): ReactNode {
   const catalogue = useSandboxCatalogue(true);
@@ -212,11 +232,12 @@ function ShapeSheetBody(props: {
       catalogue={catalogue.data}
       initialShape={shape}
       initialName={props.initialName}
+      initialAccount={props.initialAccount}
       configuration={props.configuration}
       context={props.context}
       onCancel={() => props.onOpenChange(false)}
-      onUseShape={(next, name, wake) => {
-        props.onUseShape(next, name, wake);
+      onUseShape={(next, name, wake, account) => {
+        props.onUseShape(next, name, wake, account);
         props.onOpenChange(false);
       }}
     />
@@ -525,6 +546,8 @@ function ShapeSheetForm(props: {
   readonly catalogue: SandboxCatalogue;
   readonly initialShape: StageShape;
   readonly initialName: string;
+  /** Who the staged create asks to pay; `null` for the default. */
+  readonly initialAccount: AccountContext | null;
   readonly configuration: StageConfiguration;
   readonly context: ShapeSheetContext;
   readonly onCancel: () => void;
@@ -532,6 +555,7 @@ function ShapeSheetForm(props: {
     shape: StageShape,
     name: string,
     wakeString: string | null,
+    account: AccountContext | null,
   ) => void;
 }): ReactNode {
   const { catalogue, initialShape, configuration } = props;
@@ -539,6 +563,7 @@ function ShapeSheetForm(props: {
   const user = useAuthUser().data ?? null;
   useRefreshPickerBalances();
   const teamBalanceMc = useTeamBundleBalances();
+  const payer = useSheetPayer(configuration, props.initialAccount);
   const [{ form, offeredShape }, setState] = useState<SheetState>(() => {
     const opening =
       shapeSheetProvider(catalogue, initialShape, initialShape.os) ??
@@ -581,10 +606,11 @@ function ShapeSheetForm(props: {
   const { shape, problems } = readForm(form, provider);
   const wake = wakeString(provider.suspendFidelity);
   const price = stagePrice(catalogue, shape ?? offeredShape);
-  const balance = stageBalanceMc(user, configuration, teamBalanceMc);
+  const { credits } = payer;
+  const balance = stageBalanceMc(user, configuration, credits, teamBalanceMc);
   const needsCredits = stageNeedsCredits(balance, price);
   const cost = priceClause({
-    configuration,
+    credits,
     price,
     needsCredits,
     shortfallMc: stageCreditShortfallMc(balance, price),
@@ -603,7 +629,12 @@ function ShapeSheetForm(props: {
       onSubmit={(event) => {
         event.preventDefault();
         if (shape === null) return;
-        props.onUseShape(shape, stagedSandboxName(form.name), wake);
+        props.onUseShape(
+          shape,
+          stagedSandboxName(form.name),
+          wake,
+          payer.chosen,
+        );
       }}
     >
       {/* The sentences stand closer to the title than the first row does. */}
@@ -635,6 +666,9 @@ function ShapeSheetForm(props: {
             onChange={(event) => edit({ name: event.target.value })}
           />
         </ShapeRow>
+        {configuration.kind === "team" ? null : (
+          <PayerRow id={`${ids}-payer`} payer={payer} />
+        )}
         <SystemRow
           id={`${ids}-os`}
           offered={offeredOses(catalogue)}
@@ -718,7 +752,7 @@ function ShapeSheetForm(props: {
           <CostStrip
             price={price}
             stale={shape === null}
-            paidFrom={paidFromLabel(stageConfigurationCopy(configuration))}
+            paidFrom={paidFromLabel(credits)}
           />
           {needsCredits || price === null ? (
             <p
@@ -764,6 +798,83 @@ function ShapeSheetForm(props: {
         </Button>
       </DialogFooter>
     </form>
+  );
+}
+
+interface SheetPayer {
+  /** The account the choice shows. */
+  readonly account: AccountContext;
+  /** Whose credits that is; `null` for a team the app cannot name. */
+  readonly credits: StageConfiguration | null;
+  /** The person's choice, or `null` while they leave the default. */
+  readonly chosen: AccountContext | null;
+  readonly choose: (account: AccountContext) => void;
+}
+
+function useSheetPayer(
+  configuration: StageConfiguration,
+  initialAccount: AccountContext | null,
+): SheetPayer {
+  const next = useSandboxCreateAccount();
+  const accountCredits = useAccountCredits();
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const [picked, choose] = useState(initialAccount);
+  // A team the person has left is no choice, so the default shows again.
+  const chosen =
+    picked === null || creditsOfAccount(picked, teams) === null ? null : picked;
+  return {
+    account: chosen ?? next,
+    credits: accountCredits(configuration, chosen),
+    chosen,
+    choose,
+  };
+}
+
+/** Who pays for a sandbox of the person's own: them, or a team they are in. */
+function PayerRow(props: {
+  readonly id: string;
+  readonly payer: SheetPayer;
+}): ReactNode {
+  const { account, credits, choose } = props.payer;
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const payerName =
+    credits === null ? TEAM_ACCOUNT_UNAVAILABLE : configurationLabel(credits);
+  return (
+    <ShapeRow
+      id={props.id}
+      label="Paid by"
+      field={teams.length > 0}
+      refusal={null}
+      hint={null}
+    >
+      {teams.length === 0 ? (
+        <p className="flex items-center text-ui-sm wrap-anywhere sm:min-h-8">
+          {payerName}
+        </p>
+      ) : (
+        <Select
+          value={credits === null ? "" : payerChoiceValue(account)}
+          onValueChange={(value) => {
+            // Radix's hidden select reports "" while its options change.
+            if (value !== "") choose(payerOfChoice(value));
+          }}
+        >
+          <SelectTrigger id={props.id} className="w-full">
+            <SelectValue placeholder={payerName} />
+          </SelectTrigger>
+          <SelectContent align="end">
+            <SelectItem value={payerChoiceValue({ type: "PERSONAL" })}>
+              {configurationLabel({ kind: "personal" })}
+            </SelectItem>
+            {teams.map((team) => (
+              <SelectItem key={team.teamId} value={team.teamId}>
+                {team.slug}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </ShapeRow>
   );
 }
 

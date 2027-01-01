@@ -1,6 +1,5 @@
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
-  HOST_FROZEN_WORD,
   sandboxRowStateWord,
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
@@ -13,6 +12,7 @@ import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
   awakePrimaryAction,
   facingMemberName,
+  sandboxFrozenWord,
   sandboxIdleKind,
   sandboxRowActions,
   type SandboxRowAction,
@@ -147,25 +147,32 @@ export function sandboxStatePill(
     : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
 }
 
-/** The pill beside the state of a sandbox that is out of credits. */
-export const SANDBOX_FROZEN_PILL: SandboxStatusPill = {
-  word: HOST_FROZEN_WORD,
-  tone: "warning",
-  dot: "solid",
-};
+/**
+ * The pill beside the state of a frozen sandbox, `null` for one that is not:
+ * `Out of credits`, or that its team stopped paying.
+ */
+export function sandboxFrozenPill(
+  summary: Pick<SandboxSummary, "state" | "frozen">,
+  payerLost: boolean,
+): SandboxStatusPill | null {
+  const word = sandboxFrozenWord(summary, payerLost);
+  return word === null ? null : { word, tone: "warning", dot: "solid" };
+}
 
 /**
- * The state's pill, and `Out of credits` beside it on a frozen sandbox:
- * frozen is a condition shown next to the state, never a state of its own.
+ * The state's pill, and beside it why a frozen sandbox cannot run: frozen is a
+ * condition shown next to the state, never a state of its own.
  */
 export function sandboxStatusPills(
   summary: Pick<
     SandboxSummary,
     "state" | "updating" | "frozen" | "capacityWait" | "wakeOperationId"
   >,
+  payerLost: boolean,
 ): readonly SandboxStatusPill[] {
   const state = sandboxStatePill(summary);
-  return summary.frozen ? [state, SANDBOX_FROZEN_PILL] : [state];
+  const frozen = sandboxFrozenPill(summary, payerLost);
+  return frozen === null ? [state] : [state, frozen];
 }
 
 /**

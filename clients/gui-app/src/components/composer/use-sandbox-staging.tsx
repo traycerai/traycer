@@ -47,6 +47,7 @@ import {
 } from "@/components/settings/host-scope/host-choice-consequence";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
 import {
+  keptNewCreate,
   newRowFacts,
   newRowPresentation,
   useNewSandboxRowInputs,
@@ -69,6 +70,7 @@ import {
   restingTargetFor,
   restingVerb,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useSampledNowForDisplay } from "@/lib/relative-time";
@@ -360,6 +362,12 @@ export function useSandboxStaging(input: {
     [surfaceKey],
   );
 
+  const created = listedCreatedSandbox(stage, input.hosts);
+  const accountCredits = useAccountCredits();
+  const kept = useMemo(
+    () => (created === null ? keptNewCreate(stage) : null),
+    [created, stage],
+  );
   const rows = useMemo(
     () =>
       newRowFacts({
@@ -368,8 +376,10 @@ export function useSandboxStaging(input: {
         catalogue,
         defaults: defaultsFor,
         scope,
+        accountCredits,
+        kept,
       }),
-    [catalogue, defaultsFor, scope, teamBalanceMc, user],
+    [catalogue, accountCredits, defaultsFor, kept, scope, teamBalanceMc, user],
   );
   const audienceFor = useCallback(
     (configuration: StageConfiguration): StageAudience =>
@@ -405,8 +415,6 @@ export function useSandboxStaging(input: {
     },
     [surfaceKey],
   );
-
-  const created = listedCreatedSandbox(stage, input.hosts);
 
   const stageNew = useCallback(
     (facts: NewRowFacts): boolean => {
@@ -663,6 +671,7 @@ export function useSandboxStaging(input: {
   const sheetFacts = newRowOf(rows, sheetKey);
   const stagedNewTarget =
     sheetFacts === null ? null : stagedNewTargetOf(stage, sheetKey);
+  const keptAccount = kept === null ? null : kept.account;
   const sheet =
     sheetFacts === null ? null : (
       <SandboxShapeSheet
@@ -682,6 +691,7 @@ export function useSandboxStaging(input: {
             : stagedNewTarget.shape
         }
         initialName={stagedNewTarget === null ? "" : stagedNewTarget.name}
+        initialAccount={stagedNewTarget === null ? null : keptAccount}
         context={{
           audience: audienceFor(sheetFacts.configuration),
           reachHost: reachFor(
@@ -689,13 +699,14 @@ export function useSandboxStaging(input: {
             configurationPrincipal(sheetFacts.configuration, viewerUserId),
           ),
         }}
-        onUseShape={(shape, name, wake) => {
+        onUseShape={(shape, name, wake, account) => {
           placeNew({
             kind: "new",
             configuration: sheetFacts.configuration,
             shape,
             name,
             wakeString: wake,
+            ...(account === null ? {} : { account }),
           });
           const key = stageConfigurationKey(sheetFacts.configuration);
           const memory = useSandboxShapeMemoryStore.getState();

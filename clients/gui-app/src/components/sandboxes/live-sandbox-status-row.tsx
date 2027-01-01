@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxesCostToday } from "@/hooks/sandboxes/use-sandboxes-cost-today";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
@@ -32,10 +33,8 @@ import { formatMemoryBytesOrUnavailable } from "@/lib/resources/memory-metric";
 import type { GuestResourceSnapshotWire } from "@traycer/protocol/host/resources/subscribe";
 import { sandboxRowActionLabel } from "@/lib/sandboxes/sandbox-row-lines";
 import { openSandboxUsageFromCard } from "@/stores/sandboxes/sandbox-usage-navigation";
-import {
-  sandboxConfigurationOf,
-  useSandboxConfigurations,
-} from "@/hooks/sandboxes/use-sandbox-configurations";
+import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
+import { useSandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
 import {
   sandboxOperationShown,
@@ -79,20 +78,15 @@ function useLiveSandboxControls(
   readOnly: boolean,
 ): LiveSandboxControls {
   const epic = useMaybeOpenEpicHandle();
-  const configuration = sandboxConfigurationOf(
-    summary,
-    useSandboxConfigurations(),
-  );
+  const credits = sandboxCreditsOf(summary, useSandboxConfigurations());
   // Settings' answer for the row; only an out-of-credits row reads it, so
   // only that row asks whether the person is the team's Admin.
   const teamBillingAdmin = useTeamBillingAdmin(
-    summary.frozen && configuration?.kind === "team"
-      ? configuration.teamId
-      : null,
+    summary.frozen && credits?.kind === "team" ? credits.teamId : null,
   );
   const frozenOffersAddCredits =
-    configuration !== null &&
-    sandboxFrozenOffersAddCredits(configuration, teamBillingAdmin);
+    credits !== null &&
+    sandboxFrozenOffersAddCredits(credits, teamBillingAdmin);
   const offer = sandboxCardOffer(summary, frozenOffersAddCredits);
   // A read-only row, or one waiting for capacity, shows no actions.
   const acts = !readOnly && sandboxCapacityWait(summary) === null;
@@ -131,6 +125,7 @@ export function LiveSandboxStatusRow(
 ): ReactNode {
   const { summary } = props;
   const controls = useLiveSandboxControls(summary, props.readOnly);
+  const payerLost = useSandboxPayerLost();
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -139,7 +134,7 @@ export function LiveSandboxStatusRow(
   return (
     <SandboxStatusRow
       name={summary.displayName}
-      pills={sandboxStatusPills(summary)}
+      pills={sandboxStatusPills(summary, payerLost(summary))}
       timer={sandboxStatusTimer(summary, null)}
       details={idleTag === null ? shape : [...shape, idleTag]}
       onSelect={controls.onSelect}
@@ -166,10 +161,11 @@ export function LiveSandboxTile(props: {
   const { summary } = props;
   const cost = useSandboxesCostToday([summary.id]);
   const controls = useLiveSandboxControls(summary, props.readOnly);
+  const payerLost = useSandboxPayerLost();
   return (
     <SandboxTile
       name={summary.displayName}
-      pills={sandboxStatusPills(summary)}
+      pills={sandboxStatusPills(summary, payerLost(summary))}
       timer={sandboxStatusTimer(summary, props.creatingSince)}
       worker={props.worker}
       shape={props.shape}
@@ -389,17 +385,14 @@ function SandboxCardNotice(props: {
   readonly onConfirm: (dialog: "stop" | "destroy") => void;
 }): ReactNode {
   const { summary, operation } = props;
-  const configuration = sandboxConfigurationOf(
-    summary,
-    useSandboxConfigurations(),
-  );
+  const credits = sandboxCreditsOf(summary, useSandboxConfigurations());
   const verb = useSandboxVerb(summary);
   return (
     <SandboxOperationFailure
       suspendTarget={suspendTarget(summary, props.canSuspend)}
       sandboxId={summary.id}
       name={summary.displayName}
-      configuration={configuration ?? undefined}
+      configuration={credits ?? undefined}
       operation={operation}
       busy={verb.isPending}
       onDetails={() => requestSandboxPage(summary.id, null)}

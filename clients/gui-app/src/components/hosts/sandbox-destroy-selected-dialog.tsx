@@ -1,3 +1,4 @@
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import {
   useCallback,
   useId,
@@ -75,6 +76,8 @@ export function SandboxDestroySelectedDialog(props: {
           sandbox.id,
           sandboxBatchTargetLine(
             sandbox,
+            // Its words are not read here, only what it ends.
+            false,
             sandboxBatchGuardOf(sandbox, sandbox),
             { kind: "unknown" },
           ).ends,
@@ -224,10 +227,12 @@ function BatchTarget(props: {
     opened.hostId,
     current?.state === "awake",
   );
+  const payerLost = useSandboxPayerLost();
   const { dot, text, ends } =
     settledLine(outcome) ??
     sandboxBatchTargetLine(
       current,
+      current !== null && payerLost(current),
       sandboxBatchGuardOf(opened, current ?? opened),
       report,
     );

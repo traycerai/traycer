@@ -162,7 +162,7 @@ describe("parseSandboxCreateRequest", () => {
   };
 
   it("returns a valid request unchanged, nulls kept as the server's defaults", () => {
-    expect(parseSandboxCreateRequest(VALID)).toEqual(VALID);
+    expect(parseSandboxCreateRequest(VALID)).toStrictEqual(VALID);
   });
 
   it("passes a resting period of 0, which is never", () => {
@@ -222,6 +222,14 @@ describe("parseSandboxCreateRequest", () => {
     }
   });
 
+  it.each([{ type: "PERSONAL" }, { type: "TEAM", teamId: "acme" }])(
+    "forwards the $type payer",
+    (accountContext) => {
+      const request = { ...VALID, accountContext };
+      expect(parseSandboxCreateRequest(request)).toStrictEqual(request);
+    },
+  );
+
   it("throws on each bad field, naming it", () => {
     const cases: readonly [string, Record<string, unknown>][] = [
       ["os", { os: "plan9" }],
@@ -236,6 +244,7 @@ describe("parseSandboxCreateRequest", () => {
       ["region", { region: undefined }],
       ["idleMinutes", { idleMinutes: undefined }],
       ["region", { region: "" }],
+      ["accountContext", { accountContext: { type: "TEAM" } }],
       ["displayName", { displayName: "" }],
       ["idleMinutes", { idleMinutes: 0 }],
       ["createdByHostId", { createdByHostId: "" }],
@@ -287,7 +296,7 @@ describe("parseSandboxPatchRequest", () => {
   });
 
   it("returns a valid request unchanged, 0 kept as a resting period of never", () => {
-    expect(parseSandboxPatchRequest(VALID)).toEqual(VALID);
+    expect(parseSandboxPatchRequest(VALID)).toStrictEqual(VALID);
     expect(
       parseSandboxPatchRequest({
         displayName: null,
@@ -309,8 +318,17 @@ describe("parseSandboxPatchRequest", () => {
     }
   });
 
+  it.each([{ type: "PERSONAL" }, { type: "TEAM", teamId: "acme" }])(
+    "forwards the $type payer",
+    (accountContext) => {
+      const request = { ...VALID, accountContext };
+      expect(parseSandboxPatchRequest(request)).toStrictEqual(request);
+    },
+  );
+
   it("throws on each bad field, naming it", () => {
     const cases: readonly [string, Record<string, unknown>][] = [
+      ["accountContext", { accountContext: { type: "TEAM" } }],
       ["displayName", { displayName: "" }],
       // A missing key is not a null: only an explicit null leaves it as is.
       ["displayName", { displayName: undefined }],

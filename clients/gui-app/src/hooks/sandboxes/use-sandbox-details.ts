@@ -1,3 +1,4 @@
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   type SandboxSummary,
@@ -7,6 +8,7 @@ import {
   sandboxFailureMessageFor,
   type SandboxFailureReader,
 } from "@/hooks/sandboxes/sandbox-failure-copy";
+import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -57,7 +59,9 @@ export function useSandboxDetails(summary: SandboxSummary): SandboxDetails {
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const configurations = useSandboxConfigurations();
   const configuration = sandboxConfigurationOf(summary, configurations);
-  const buysTeamCredits = useOffersAddCredits(configuration);
+  const credits = sandboxCreditsOf(summary, configurations);
+  const buysTeamCredits = useOffersAddCredits(credits);
+  const payerLost = useSandboxPayerLost();
   const now = useSampledNow();
   const entry = sandboxDetailsEntry({
     summary,
@@ -67,11 +71,13 @@ export function useSandboxDetails(summary: SandboxSummary): SandboxDetails {
     // Personal only once every team answered: a team row from a server
     // that names no creator is never the viewer's.
     personal: configurations.complete && configuration?.kind === "personal",
+    payerLost: payerLost(summary),
     now,
   });
   const failed = operation?.kind === "failed" ? operation : null;
-  const teamName =
-    configuration?.kind === "team" ? configuration.teamName : null;
+  const team = credits?.kind === "team" ? credits : null;
+  const teamName = team?.teamName ?? null;
+  const paysForOwn = team?.paysForOwn === true;
   return {
     entry,
     failure:
@@ -81,8 +87,8 @@ export function useSandboxDetails(summary: SandboxSummary): SandboxDetails {
             sandboxVerbFailureLine(failed.verb, summary.displayName),
             operationFailureMessage(
               failed.error,
-              { buysTeamCredits, teamName },
-              configuration !== null,
+              { buysTeamCredits, teamName, paysForOwn },
+              credits !== null,
             ),
             `Support reference: ${failed.reference}`,
           ],
@@ -112,18 +118,18 @@ function withOperationFailure(
 }
 
 /**
- * While ownership is unknown, a credits refusal from any pot but the team's reads
+ * While who pays is unknown, a credits refusal from any pot but the team's reads
  * as it does for that reader, with no amount told as the person's own.
  */
 function operationFailureMessage(
   error: Error,
   reader: SandboxFailureReader,
-  ownerKnown: boolean,
+  payerKnown: boolean,
 ): string {
   if (!(error instanceof SandboxOperationError)) return error.message;
   const { failure } = error;
   if (
-    !ownerKnown &&
+    !payerKnown &&
     failure.kind === "refused" &&
     failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT &&
     failure.reason !== "unverified" &&

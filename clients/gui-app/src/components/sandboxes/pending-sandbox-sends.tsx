@@ -26,6 +26,11 @@ import {
   runPendingDispatch,
 } from "@/lib/sandboxes/pending-sandbox-dispatch";
 import { appLogger } from "@/lib/logger";
+import {
+  accountContextSchema,
+  type AccountContext,
+} from "@traycer/protocol/common/schemas";
+import type { PendingStageRetryRequest } from "@/lib/sandboxes/pending-stage-storage";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
@@ -195,10 +200,8 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useBillingUrlOf } from "@/hooks/sandboxes/use-configuration-billing-url";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
-import {
-  sandboxConfigurationOf,
-  useSandboxConfigurations,
-} from "@/hooks/sandboxes/use-sandbox-configurations";
+import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
+import { useSandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useOpenLink } from "@/lib/links/open-link";
 import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
@@ -215,6 +218,7 @@ import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   sandboxCapacityWait,
   type SandboxWakeOutcome,
+  SANDBOX_OUT_OF_CREDITS,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -322,6 +326,7 @@ import {
   RETRY,
   STOP,
   DETAILS,
+  ownSandboxOutOfCreditsLine,
   teamCreditsRanOutLine,
   configurationLabel,
   sandboxAwakeChargeSentence,
@@ -404,6 +409,7 @@ import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import {
   holdHandoffOwner,
   readStagedSandbox,
+  pressedCreateAccount,
   stagedCreateNeedsFreshKey,
   stagedSandboxProvedGone,
   stagedSandboxRested,
@@ -1704,6 +1710,8 @@ interface PendingStageObservation {
   readonly stage: StagedSandbox;
   readonly action: PendingStageRetryAction;
   readonly manualRetry: boolean;
+  /** Who a manual retry's press was shown would pay. */
+  readonly pressedAccount: AccountContext | undefined;
   readonly decision: PendingSendTransition;
   /** The row the decision observed; a withdrawal keeps a resting sandbox. */
   readonly rowState: HostSandboxState | null;
@@ -1733,9 +1741,7 @@ function pendingStageObservation(
   const action = retry?.action ?? "send-again";
   const requestedRetry =
     retry !== undefined &&
-    retry.userId === send.userId &&
-    retry.clientRequestId === stage.clientRequestId &&
-    retry.id !== stage.retryHandledId &&
+    retryStillAsked(retry, send, stage) &&
     !retryAimsAtGoneSandbox(action, stage);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const decision = transitionPendingSend(
@@ -1757,6 +1763,7 @@ function pendingStageObservation(
     stage,
     action,
     manualRetry: requestedRetry,
+    pressedAccount: retry?.pressedAccount,
     decision,
     rowState,
   };
@@ -1788,7 +1795,7 @@ function executePendingStageDecision(
   plan: PendingStageObservation,
   runner: StagedSandboxRunner,
 ): boolean {
-  const { send, stage, action, manualRetry, decision, rowState } = plan;
+  const { send, stage, manualRetry, decision, rowState } = plan;
   if (
     decision.effects.includes("retry") &&
     (Object.hasOwn(send, "landingSource")
@@ -1805,7 +1812,7 @@ function executePendingStageDecision(
       .report(pendingSendSurfaceKey(send.id), { failure: null });
   if (running) {
     if (manualRetry && decision.effects.includes("retry"))
-      executePendingStageRetry(send, stage, action, runner);
+      executePendingStageRetry(plan, runner);
     else executePendingStageRun(send, stage, runner);
     return true;
   }
@@ -5362,11 +5369,12 @@ function PendingDispatchSettingsDetail(props: {
   readonly principal: SandboxConfigurationCopy | null | undefined;
 }): ReactNode {
   const configurations = useSandboxConfigurations();
-  const funding =
-    props.principal ??
-    (props.row === null
-      ? null
-      : sandboxConfigurationOf(props.row, configurations));
+  const credits =
+    props.row === null ? null : sandboxCreditsOf(props.row, configurations);
+  // The settings' principal is whose sandbox it is, which a team can pay for.
+  const funding = props.row?.payerTeamId
+    ? credits
+    : (props.principal ?? credits);
   return (
     <div className="flex w-full flex-col gap-1">
       <p>{sandboxAwakeChargeSentence(funding)}</p>
@@ -5424,20 +5432,22 @@ function PendingDispatchCreditsLine(props: {
   readonly row: SandboxSummary | null;
 }): ReactNode {
   const configurations = useSandboxConfigurations();
-  const configuration =
-    props.row === null
-      ? null
-      : sandboxConfigurationOf(props.row, configurations);
-  const offersAddCredits = useOffersAddCredits(configuration);
+  const credits =
+    props.row === null ? null : sandboxCreditsOf(props.row, configurations);
+  const offersAddCredits = useOffersAddCredits(credits);
   // Not known whose: a team's row (only a team agent sandbox names a creator)
   // reads as the sandbox page's header does for a team it cannot name; a row
   // not in hand, or one that may be the person's own, has no line.
-  if (configuration === null)
+  if (credits === null) {
+    if (props.row?.payerTeamId) return SANDBOX_OUT_OF_CREDITS;
     return props.row !== null && props.row.createdBy !== null
       ? unnamedTeamCreditsRanOut(configurations.complete)
       : null;
-  if (configuration.kind === "team" && !offersAddCredits)
-    return teamCreditsRanOutLine(configuration.teamName);
+  }
+  if (credits.kind === "team" && credits.paysForOwn)
+    return ownSandboxOutOfCreditsLine(credits.teamName);
+  if (credits.kind === "team" && !offersAddCredits)
+    return teamCreditsRanOutLine(credits.teamName);
   return pendingDispatchLineCopy(props.kind, "credits");
 }
 
@@ -5449,14 +5459,12 @@ function PendingDispatchRemedy(props: {
   readonly failure: "credits" | "settings";
 }): ReactNode {
   const configurations = useSandboxConfigurations();
-  const configuration =
-    props.row === null
-      ? null
-      : sandboxConfigurationOf(props.row, configurations);
+  const credits =
+    props.row === null ? null : sandboxCreditsOf(props.row, configurations);
   const billingUrlOf = useBillingUrlOf();
   const openLink = useOpenLink();
   const addCredits =
-    useOffersAddCredits(configuration) && props.failure === "credits";
+    useOffersAddCredits(credits) && props.failure === "credits";
   if (props.failure === "settings" && props.row !== null)
     return (
       <SandboxRetryApplyingButton
@@ -5472,8 +5480,8 @@ function PendingDispatchRemedy(props: {
       onClick={() => {
         if ((useAuthStore.getState().profile?.userId ?? null) !== props.userId)
           return;
-        if (addCredits && configuration !== null)
-          void openLink(billingUrlOf(configuration), "account", null);
+        if (addCredits && credits !== null)
+          void openLink(billingUrlOf(credits), "account", null);
         else requestSandboxPage(props.id, null);
       }}
     >
@@ -6043,17 +6051,36 @@ function retryAimsAtGoneSandbox(
   );
 }
 
-/** Manual stage retries preserve the captured failure until the runner has read it. */
-function executePendingStageRetry(
+/**
+ * Whether a request is still this stage's to run. One whose payer cannot be
+ * read runs nothing, since its Retry may create again.
+ */
+function retryStillAsked(
+  retry: PendingStageRetryRequest,
   send: PendingSandboxSend,
   stage: StagedSandbox,
-  action: PendingStageRetryAction,
+): boolean {
+  return (
+    retry.userId === send.userId &&
+    retry.clientRequestId === stage.clientRequestId &&
+    retry.id !== stage.retryHandledId &&
+    (retry.pressedAccount === undefined ||
+      accountContextSchema.safeParse(retry.pressedAccount).success)
+  );
+}
+
+/** Manual stage retries preserve the captured failure until the runner has read it. */
+function executePendingStageRetry(
+  { send, stage, action, pressedAccount }: PendingStageObservation,
   runner: StagedSandboxRunner,
 ): void {
+  const surfaceKey = pendingSendSurfaceKey(send.id);
   let fresh = false;
   if (action === "retry-creation") fresh = true;
   else if (action === "retry-stage") fresh = stagedCreateNeedsFreshKey(stage);
-  runner(pendingSendSurfaceKey(send.id), fresh, {
+  if (fresh && pressedAccount !== undefined)
+    useStagedSandboxStore.getState().report(surfaceKey, { pressedAccount });
+  runner(surfaceKey, fresh, {
     taskId: send.epicId,
     resume: false,
   });
@@ -6109,6 +6136,7 @@ function usePendingStagedSendRetry(
           stage: current,
           action,
           manualRetry: true,
+          pressedAccount: pressedCreateAccount(current),
           decision: plan,
           rowState: null,
         },

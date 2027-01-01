@@ -1,5 +1,10 @@
 import { jsonValuesEqual, storedJsonEquals } from "@/lib/json-values-equal";
-import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import {
+  sameCreatePayer,
+  type StoredReturnedSandbox,
+} from "@/lib/sandboxes/returned-sandbox";
+import type { StagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
+import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   isTaskTerminalSurface,
@@ -7,6 +12,7 @@ import {
   newBotTaskOfStage,
   landingDraftIdOfOwnSurfaceKey,
 } from "@/stores/host/surface-host-selection-store";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import type {
   SandboxRateLimit,
@@ -66,6 +72,11 @@ export type StagedSandboxTarget =
       readonly name: string;
       /** The class's wake string, or `null` for a class this build does not know. */
       readonly wakeString: string | null;
+      /**
+       * Who the person chose to pay for this sandbox of their own. Absent
+       * while they left it to the account Settings shows.
+       */
+      readonly account?: AccountContext;
     }
   | {
       readonly kind: "existing";
@@ -170,7 +181,7 @@ export interface StagedChatLaunch {
   readonly historyOverride: RunHistoryOverride | undefined;
 }
 
-export interface StagedSandbox {
+export interface StagedSandbox extends StagedCreateOrigin {
   /** Preparation before Send only places the draft and its workspace. */
   readonly draftStart?: boolean;
   /** Account that owns a persisted pending-send stage. */
@@ -196,8 +207,6 @@ export interface StagedSandbox {
    * server answers with the same row. `null` before the first send.
    */
   readonly clientRequestId: string | null;
-  /** A draft create predates Send. An explicit null means no task existed. */
-  readonly createTaskId?: string | null;
   /** A returned or moved draft keeps the earlier sandbox create. */
   readonly keptCreateRequestId?: string;
   /**
@@ -210,6 +219,16 @@ export interface StagedSandbox {
   /** The created (or woken) sandbox, once the server named it. */
   readonly createdSandboxId: string | null;
   readonly createdHostId: string | null;
+  /**
+   * Who pays for the created sandbox, as its create answered, which need not
+   * be who the create named. Its listed row says so from then on.
+   */
+  readonly createdAccount?: AccountContext;
+  /**
+   * Who a press was shown would pay, for the key its run makes. It can wait
+   * for a check, and the account Settings shows can change before that ends.
+   */
+  readonly pressedAccount?: AccountContext;
   /** When the first action ran (epoch ms); `null` while staged. */
   readonly startedAt: number | null;
   readonly step: StagedSandboxStep;
@@ -282,6 +301,37 @@ export function stagedCreateNeedsFreshKey(stage: StagedSandbox): boolean {
     return stage.target.kind === "new" && stage.failure.code !== "wake";
   }
   return stage.createdSandboxId === null && refusedBeforeCreate(stage.failure);
+}
+
+/** The account the stage's create named; `null` before it has a key. */
+export function stagedCreateAccount(
+  stage: StagedSandbox,
+): AccountContext | null {
+  return stage.clientRequestId === null
+    ? null
+    : (stage.createAccount ?? { type: "PERSONAL" });
+}
+
+/** Who the person chose to pay for the new sandbox; `null` for no choice. */
+export function chosenCreateAccount(
+  target: StagedSandboxTarget,
+): AccountContext | null {
+  return target.kind === "new" ? (target.account ?? null) : null;
+}
+
+/**
+ * The account its next create names: the one its key went out with, else the
+ * person's choice for this sandbox. `null` leaves it to the default.
+ */
+export function nextCreateAccount(stage: StagedSandbox): AccountContext | null {
+  return stagedCreateNeedsFreshKey(stage)
+    ? chosenCreateAccount(stage.target)
+    : stagedCreateAccount(stage);
+}
+
+/** Who a press on the stage is shown will pay; read as the press is made. */
+export function pressedCreateAccount(stage: StagedSandbox): AccountContext {
+  return nextCreateAccount(stage) ?? readSandboxCreateAccount();
 }
 
 /**
@@ -358,6 +408,9 @@ interface StagedSandboxStoreState {
         | "phase"
         | "clientRequestId"
         | "createTaskId"
+        | "createAccount"
+        | "pressedAccount"
+        | "createdAccount"
         | "keptCreateRequestId"
         | "ownerId"
         | "createdSandboxId"
@@ -466,6 +519,7 @@ function launchKeptByRename(
     previous.configuration === target.configuration &&
     previous.shape === target.shape &&
     previous.wakeString === target.wakeString &&
+    previous.account === target.account &&
     previous.name !== target.name &&
     (trimmed === ""
       ? /^sandbox-[a-z0-9]{4}$/.test(target.name)
@@ -638,18 +692,43 @@ function withStage(
   return { ...bySurface, [surfaceKey]: next };
 }
 
-/** Keep the original task only as long as the create key it describes. */
+/** Keep what a create was sent with only as long as the key it describes. */
 function stageForCreateKey(
   stage: StagedSandbox,
   surfaceKey: string,
   key: string,
 ): StagedSandbox {
-  if (stage.clientRequestId === key) return stage;
-  if (preparingDraft(stage))
-    return { ...stage, createTaskId: newBotTaskOfStage(surfaceKey) };
-  if (stage.createTaskId === undefined) return stage;
-  const { createTaskId: _previous, ...rest } = stage;
+  const { pressedAccount, ...current } = stage;
+  if (stage.clientRequestId === key) return current;
+  return {
+    ...withoutCreateOrigin(current),
+    ...(preparingDraft(stage)
+      ? { createTaskId: newBotTaskOfStage(surfaceKey) }
+      : {}),
+    ...newCreateAccount(stage.target, pressedAccount),
+  };
+}
+
+function withoutCreateOrigin(stage: StagedSandbox): StagedSandbox {
+  const {
+    createTaskId: _task,
+    createAccount: _account,
+    createdAccount: _created,
+    ...rest
+  } = stage;
   return rest;
+}
+
+/** Who a key minted now asks to pay. A team's sandbox is its team's to pay. */
+function newCreateAccount(
+  target: StagedSandboxTarget,
+  pressed: AccountContext | undefined,
+): Pick<StagedCreateOrigin, "createAccount"> {
+  return target.kind === "new" && target.configuration.kind === "personal"
+    ? {
+        createAccount: pressed ?? target.account ?? readSandboxCreateAccount(),
+      }
+    : {};
 }
 
 function freshStage(target: StagedSandboxTarget): StagedSandbox {
@@ -1055,7 +1134,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               return { ...stage, phase: "staged", failure: null };
             }
             return {
-              ...stage,
+              ...withoutCreateOrigin(stage),
               phase: "staged",
               clientRequestId: null,
               createAttempt: null,
@@ -1082,6 +1161,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           clientRequestId: stage.clientRequestId,
           sendId: surfaceKey.slice(PENDING_SEND_SURFACE_PREFIX.length),
           action,
+          pressedAccount: pressedCreateAccount(stage),
         });
         if (id !== null) await useStagedSandboxStore.persist.rehydrate();
         return id;
@@ -1288,6 +1368,8 @@ export function handOverStagedSandbox(input: {
     StagedSandbox,
     "clientRequestId" | "ownerId" | "sendTaken" | "openTerminal"
   >;
+  /** {@link pressedCreateAccount}, where the press waited before this. */
+  readonly pressedAccount?: AccountContext;
   readonly restoreCurrent: (() => boolean) | null;
 }): {
   readonly restore: () => boolean;
@@ -1302,6 +1384,7 @@ export function handOverStagedSandbox(input: {
     stage,
     current,
     patch,
+    pressedAccount,
     restoreCurrent,
   } = input;
   const creates = stageCreates.get(stage);
@@ -1396,6 +1479,9 @@ export function handOverStagedSandbox(input: {
         ...stage,
         ...(patch.ownerId !== stage.ownerId ? { chatLaunch: null } : {}),
         ...patch,
+        ...(patch.clientRequestId === stage.clientRequestId
+          ? { pressedAccount }
+          : newCreateAccount(stage.target, pressedAccount)),
         ...(stage.draftStart === true ? { draftStart: false } : {}),
         userId,
       };
@@ -1658,31 +1744,48 @@ export interface TerminalPress {
   readonly userId: string | null;
 }
 
+/** Whether a saved create is paid as the press on `stage` was shown. */
+function savedForPayerShown(
+  saved: StoredReturnedSandbox,
+  stage: StagedSandbox,
+): boolean {
+  if (stage.target.configuration.kind === "team") return true;
+  const createAccount = stage.pressedAccount ?? pressedCreateAccount(stage);
+  return sameCreatePayer(saved, { createAccount });
+}
+
 /**
  * Before a terminal press keys its run. A pick with no key takes up the
  * request saved for its exact target, whichever window or session saved it.
- * A saved request this stage did not make is not this press's to replace,
- * and the press makes nothing.
+ * One that somebody else pays for than the press was shown is only put on the
+ * stage (`shown`), for another press to run. A saved request this stage did
+ * not make, or whose key another account pays under, is not this press's to
+ * replace, and the press makes nothing.
  */
 export function admitTerminalPress(
   press: TerminalPress,
   stage: StagedSandbox,
-): "admitted" | "adopted" | "declined" {
+): "admitted" | "adopted" | "shown" | "declined" {
   if (press.userId === null) return "declined";
   const saved = readTerminalRequest(press.userId, press.anchor);
-  if (saved === null || saved.clientRequestId === stage.clientRequestId)
-    return "admitted";
+  if (saved === null) return "admitted";
+  if (saved.clientRequestId === stage.clientRequestId)
+    return sameCreatePayer(saved, stage) ? "admitted" : "declined";
   if (
     stage.clientRequestId !== null ||
     saved.clientRequestId === null ||
     !jsonValuesEqual(saved.target, stage.target)
   )
     return "declined";
+  // An earlier press's failure can ask for a fresh key. It says nothing of this
+  // one, whose own account pays.
   useStagedSandboxStore.getState().report(press.surfaceKey, {
     clientRequestId: saved.clientRequestId,
     keptCreateRequestId: saved.clientRequestId,
+    createAccount: saved.createAccount,
+    failure: null,
   });
-  return "adopted";
+  return savedForPayerShown(saved, stage) ? "adopted" : "shown";
 }
 
 export type SaveTerminalRequestOutcome =
@@ -1731,13 +1834,20 @@ export async function saveTerminalRequest(input: {
   if (!isCurrent()) return "stale";
   if (userId === null) return "refused";
   const saved = readTerminalRequest(userId, anchor);
+  const createAccount = readStagedSandbox(surfaceKey)?.createAccount;
   if (saved?.clientRequestId === clientRequestId) {
+    if (!sameCreatePayer(saved, { createAccount })) return "conflict";
     rememberTerminalRequestAnchor(surfaceKey, clientRequestId, anchor);
     return "saved";
   }
   if (saved !== null && saved.clientRequestId !== before.clientRequestId)
     return "conflict";
-  const request = { target: before.target, clientRequestId, userId };
+  const request: StoredReturnedSandbox = {
+    target: before.target,
+    clientRequestId,
+    ...(createAccount === undefined ? {} : { createAccount }),
+    userId,
+  };
   // Marked first: a Cancel while the write waits for its lock removes it.
   installedTerminalRequests.set(surfaceKey, { userId, anchor, request });
   const written = await swapTerminalRequestIf({

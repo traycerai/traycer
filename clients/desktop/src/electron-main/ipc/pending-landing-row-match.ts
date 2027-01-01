@@ -9,20 +9,19 @@ import {
 import { pendingLandingMarkerMatch } from "@/lib/sandboxes/pending-landing-marker";
 import { pendingLandingSetup } from "./pending-landing-setup";
 import type { PendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-return-record";
+import { stagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
 
 export interface PendingLandingRowMatch {
   readonly runSettingsKey: string;
   readonly images: readonly PendingLandingImage[];
 }
 
-/** The proposal and its later proof must agree on the original create task. */
+/** The proposal and its later proof must agree on what the create was sent with. */
 export function pendingLandingSandbox(source: PendingLandingReturnRecord) {
   return {
     target: source.target,
     clientRequestId: source.clientRequestId,
-    ...(source.createTaskId === undefined
-      ? {}
-      : { createTaskId: source.createTaskId }),
+    ...stagedCreateOrigin(source),
     userId: source.accountId,
   };
 }

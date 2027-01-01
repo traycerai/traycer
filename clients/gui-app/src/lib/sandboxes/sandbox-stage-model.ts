@@ -34,6 +34,12 @@ export type StageConfiguration =
       readonly kind: "team";
       readonly teamId: string;
       readonly teamName: string;
+      /**
+       * The team pays for a person's own sandbox. That person's part of the
+       * team's credits can run out while the team still has some, so an empty
+       * one is never told as the team's.
+       */
+      readonly paysForOwn?: true;
     };
 
 /** The id a configuration is remembered under: `personal` or the team id. */
@@ -68,18 +74,19 @@ export function stageConfigurations(
 export type TeamBalanceMc = (teamId: string) => number | null;
 
 /**
- * The balance a create or wake in this configuration draws on: the personal
- * credits, or the team's own (its bundles pay for every wake of its
- * sandboxes). `null` while unknown.
+ * The balance a create in this configuration draws on: the team's own for a
+ * team's sandbox (its bundles pay for every wake), the personal credits for
+ * one the person pays. `null` while unknown, and for a person's sandbox a
+ * team pays: what the member may spend there is the server's to say.
  */
 export function stageBalanceMc(
   user: AuthenticatedUser | null,
   configuration: StageConfiguration,
+  credits: StageConfiguration | null,
   teamBalanceMc: TeamBalanceMc,
 ): number | null {
-  return configuration.kind === "personal"
-    ? sandboxBalanceMc(user)
-    : teamBalanceMc(configuration.teamId);
+  if (configuration.kind === "team") return teamBalanceMc(configuration.teamId);
+  return credits?.kind === "personal" ? sandboxBalanceMc(user) : null;
 }
 
 /**
@@ -124,16 +131,18 @@ export function stageCreditShortfallMc(
 export type StageAudience = "private" | "shared";
 
 export interface StagePriceInput {
-  readonly configuration: StageConfiguration;
+  /** Whose credits pay; `null` where that is a team the app cannot name. */
+  readonly credits: StageConfiguration | null;
   readonly price: StagePrice | null;
   readonly needsCredits: boolean;
   readonly shortfallMc: number | null;
 }
 
 export function priceClause(input: StagePriceInput): string {
-  const copy = stageConfigurationCopy(input.configuration);
+  const copy =
+    input.credits === null ? null : stageConfigurationCopy(input.credits);
   if (input.needsCredits) {
-    return copy.kind === "team"
+    return copy?.kind === "team"
       ? teamCreditsShortLine(copy.teamName, input.shortfallMc)
       : notEnoughCreditsLine(input.shortfallMc);
   }

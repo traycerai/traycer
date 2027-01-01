@@ -1,8 +1,5 @@
 import type { ReactNode } from "react";
-import {
-  HOST_FROZEN_WORD,
-  HOST_SANDBOX_UPDATING_WORD,
-} from "@traycer/protocol/host/host-status";
+import { HOST_SANDBOX_UPDATING_WORD } from "@traycer/protocol/host/host-status";
 import type { HostBusyBreakdown } from "@traycer/protocol/host/status/index";
 import {
   describeHostBusy,
@@ -12,6 +9,7 @@ import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import {
   hostOptionKindLabel,
   sandboxStateWord,
+  hostFrozenWord,
   sandboxWordYieldsToHealth,
 } from "@/components/settings/host-scope/host-option-model";
 import {
@@ -123,15 +121,16 @@ function HostIdentityFactLine(props: {
   readonly busyBreakdown: HostBusyBreakdown | null;
 }): ReactNode {
   const { host } = props;
+  const frozenWord = hostFrozenWord(host);
   return (
     <div
       className="mt-1.5 flex min-w-0 flex-wrap md:flex-nowrap md:whitespace-nowrap items-center gap-x-1 gap-y-1 text-ui-xs text-muted-foreground"
       data-testid="host-identity-fact-line"
     >
       <HostIdentityState host={host} />
-      {host.sandbox?.frozen === true ? (
-        <span className="text-warning-foreground">{HOST_FROZEN_WORD}</span>
-      ) : null}
+      {frozenWord === null ? null : (
+        <span className="text-warning-foreground">{frozenWord}</span>
+      )}
       <HostProvenanceFacts
         platform={formatPlatform(host.platform)}
         architecture={formatArchitecture(host.platform)}

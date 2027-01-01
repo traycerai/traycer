@@ -109,6 +109,7 @@ function stageForMove(id: string) {
   const destination = storeReturnedSandbox({
     target: STAGED_NEW_TARGET,
     clientRequestId,
+    createAccount: { type: "PERSONAL" },
   });
   return { surfaceKey, staged, destination, clientRequestId };
 }

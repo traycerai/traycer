@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import type { AccountContext } from "@traycer/protocol/common/schemas";
+import {
+  accountContextSchema,
+  type AccountContext,
+} from "@traycer/protocol/common/schemas";
 import {
   HOST_SANDBOX_STATES,
   hostUpdatePolicySchema,
@@ -290,13 +293,14 @@ export interface SandboxSummary {
   readonly createdBy: SandboxMember | null;
   /**
    * The member paying for the current wake and its resting storage on a team
-   * sandbox; `null` on a personal sandbox (its owner pays), before any wake,
-   * and from a server before it.
+   * sandbox; `null` before any wake and from a server before it. A person's
+   * own sandbox has no such member: {@link SandboxSummary.payerTeamId} says
+   * who pays for it.
    */
   readonly wakePayer: SandboxMember | null;
   /**
-   * The team whose credit pays for a personal sandbox, chosen when it was
-   * created and never changed. `null` when its owner pays and on a team's
+   * The team that pays for a person's own sandbox now, which its owner can
+   * change after the create. `null` when the owner pays, and on a team's
    * sandbox, which its team pays for; absent from a server before the field.
    */
   readonly payerTeamId?: string | null;
@@ -1137,10 +1141,10 @@ export interface SandboxCreateRequest {
 }
 
 /**
- * `PATCH /api/sandboxes/:id` body: rename the row and change its idle and
- * resting periods. Each `null` leaves that setting unchanged. A changed
- * resting period restarts the resting clock from the save. The answer is
- * `200 { sandbox }`, or `sandbox_not_found`.
+ * `PATCH /api/sandboxes/:id` body: rename the row, change its idle and
+ * resting periods, and change who pays for it. Each `null` leaves that
+ * setting unchanged. A changed resting period restarts the resting clock from
+ * the save. The answer is `200 { sandbox }`, or `sandbox_not_found`.
  */
 export interface SandboxPatchRequest {
   /** Sent alone with null settings. Only 204 confirms dismissal. */
@@ -1154,6 +1158,12 @@ export interface SandboxPatchRequest {
    * `null` can keep meaning unchanged), or `null` to keep the period.
    */
   readonly destroyAfterRestingMinutes: number | null;
+  /**
+   * The account that pays for a personal sandbox from now on, as on a create;
+   * absent means no change. Only its owner may send it, and only while the
+   * sandbox does not run. The row answers it as `payerTeamId`.
+   */
+  readonly accountContext?: AccountContext;
 }
 
 export const sandboxPatchRequestSchema: z.ZodType<SandboxPatchRequest> =
@@ -1163,6 +1173,7 @@ export const sandboxPatchRequestSchema: z.ZodType<SandboxPatchRequest> =
       displayName: z.string().min(1).max(191).nullable(),
       idleMinutes: z.number().int().min(2).nullable(),
       destroyAfterRestingMinutes: z.number().int().nonnegative().nullable(),
+      accountContext: accountContextSchema.optional(),
     }),
   );
 

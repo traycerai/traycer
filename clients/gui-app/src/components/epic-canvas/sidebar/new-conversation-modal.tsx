@@ -294,6 +294,7 @@ import {
   captureStagedSend,
   withDraftSendCheck,
   preparingDraft,
+  pressedCreateAccount,
   readStagedSandbox,
   useSandboxPicked,
   useStagedSandbox,
@@ -1818,12 +1819,14 @@ function ComputerNewConversationModalBody(
     const staged = readStagedSandbox(surfaceKey);
     if (staged === null) return;
     const settings = pickedRunSettings(toolbarStore.getState());
+    const pressedAccount = pressedCreateAccount(staged);
     void handStagedSandbox(
       surfaceKey,
       staged,
       () => {
         const handed = handPendingSandboxSend({
           fromSurfaceKey: surfaceKey,
+          pressedAccount,
           epicId,
           request: { kind: "terminal" },
           content: createEmptyNewConversationContent(),
@@ -2694,6 +2697,7 @@ function ComputerNewConversationModalBody(
           ?.revision ?? 0;
 
       const stageCurrent = captureStagedSend(stagedKey, staged);
+      const pressedAccount = pressedCreateAccount(staged);
       const startChanged = (): void => {
         if (preparingDraft(staged) && signedInUserId() === account)
           raiseHostNotice({
@@ -2749,6 +2753,7 @@ function ComputerNewConversationModalBody(
               const handed = handPendingSandboxSend({
                 fromSurfaceKey: stagedKey,
                 stageCurrent,
+                pressedAccount,
                 epicId,
                 // The pane this modal was opened for, as the ordinary create takes it.
                 request: {

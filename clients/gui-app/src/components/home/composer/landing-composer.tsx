@@ -251,6 +251,7 @@ import {
   preparingDraft,
   captureStagedSend,
   withDraftSendCheck,
+  pressedCreateAccount,
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
@@ -2744,6 +2745,7 @@ function ComputerLandingComposer(
         pickerStore.getState().knownSlashCommands,
       );
       const stageCurrent = captureStagedSend(composerSurfaceKey, staged);
+      const pressedAccount = pressedCreateAccount(staged);
       const stillCurrent = (): boolean =>
         stagedSubmitAttempt.current === attempt &&
         current() &&
@@ -2794,7 +2796,10 @@ function ComputerLandingComposer(
             removal,
           });
         }
-        if (stagedSend.intercept(launch) && stagedOwnerId !== null) {
+        if (
+          stagedSend.intercept(launch, pressedAccount) &&
+          stagedOwnerId !== null
+        ) {
           openStartPageChat({
             draftId: stagedOwnerId,
             content,
@@ -2981,6 +2986,7 @@ function ComputerLandingComposer(
                 desktopSource,
                 fromSurfaceKey: composerSurfaceKey,
                 expectedStage: readStagedSandbox(composerSurfaceKey) ?? staged,
+                pressedAccount,
                 stageCurrent: () => stillCurrent() && issueCurrent(),
                 unwindCurrent: () =>
                   scope !== null &&

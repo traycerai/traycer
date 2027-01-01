@@ -21,6 +21,7 @@ import {
 } from "react";
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type {
   SandboxSummary,
   SandboxVerbGesture,
@@ -60,13 +61,22 @@ import {
   stagePrice,
   stageProviderForShape,
   stageSmallestShape,
+  type StageConfiguration,
 } from "@/lib/sandboxes/sandbox-stage-model";
+import { sandboxPayerAccount } from "@/lib/sandboxes/sandbox-payer";
+import {
+  useAccountCredits,
+  type AccountCredits,
+} from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   useSandboxOperation,
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
-import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
+import {
+  retryPayerLine,
+  sandboxShapeLabel,
+} from "@/lib/sandboxes/sandbox-strings";
 import { stagedResubmitTiming } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { noteStartPageStopped } from "@/stores/sandboxes/opening-send-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
@@ -103,6 +113,8 @@ import {
   handoffOwnerLive,
   holdHandoffOwner,
   isTerminalRequestRetiring,
+  chosenCreateAccount,
+  nextCreateAccount,
   wakeHandoffOwner,
   markStagedSandboxInUse,
   preparingDraft,
@@ -111,6 +123,7 @@ import {
   readStagedSandbox,
   stagedSandboxLineage,
   type StagedSandboxLineage,
+  stagedCreateAccount,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
   stagedWaitWithdrawal,
@@ -149,9 +162,13 @@ export interface StagedSandboxSend {
    * 1 started, or is already running): the surface starts nothing. `false`
    * when nothing is staged, or the stage is in its handoff and the surface's
    * own start should run. A plain terminal passes `null`. A Start Page send
-   * without a host for its task passes the captured chat launch.
+   * without a host for its task passes the captured chat launch. A start that
+   * waited since its press passes `pressedCreateAccount` from then.
    */
-  readonly intercept: (chatLaunch: StagedChatLaunch | null) => boolean;
+  readonly intercept: (
+    chatLaunch: StagedChatLaunch | null,
+    pressedAccount: AccountContext | null,
+  ) => boolean;
   /** The setup line, above the draft. */
   readonly line: ReactNode;
 }
@@ -541,7 +558,10 @@ export function useStagedSandboxSend(input: {
   );
 
   const intercept = useCallback(
-    (chatLaunch: StagedChatLaunch | null): boolean => {
+    (
+      chatLaunch: StagedChatLaunch | null,
+      pressedAccount: AccountContext | null,
+    ): boolean => {
       if (surfaceKey === null) return false;
       const current = readStagedSandbox(surfaceKey);
       if (current === null) return false;
@@ -562,9 +582,12 @@ export function useStagedSandboxSend(input: {
       // it is busy. A boot with no send (a terminal ask started it, or the
       // draft that sent is gone) is handed off with this one.
       if (current.phase === "staged" || current.failure !== null) {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { ownerId, chatLaunch, sendTaken: true });
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          ownerId,
+          chatLaunch,
+          sendTaken: true,
+          pressedAccount: pressedAccount ?? undefined,
+        });
         run(stagedCreateNeedsFreshKey(current));
       } else if (!current.sendTaken) {
         useStagedSandboxStore
@@ -745,6 +768,37 @@ function stagedTerminalOnly(
   return stage.openTerminal && !stage.sendTaken;
 }
 
+/** Whose credits pay for the stage's sandbox: its row's account, else its create's. */
+function stageCredits(
+  stage: StagedSandbox,
+  listedAccount: AccountContext | null,
+  accountCredits: AccountCredits,
+): StageConfiguration | null {
+  const { configuration } = stage.target;
+  if (listedAccount !== null)
+    return accountCredits(configuration, listedAccount);
+  return stage.target.kind === "existing"
+    ? configuration
+    : accountCredits(
+        configuration,
+        stage.createdAccount ??
+          stagedCreateAccount(stage) ??
+          chosenCreateAccount(stage.target),
+      );
+}
+
+/** Who a Retry that creates the stage's sandbox again draws on. */
+function stageRetryPayer(
+  stage: StagedSandbox,
+  accountCredits: AccountCredits,
+): string | null {
+  return stage.target.kind === "new" && stagedCreateNeedsFreshKey(stage)
+    ? retryPayerLine(
+        accountCredits(stage.target.configuration, nextCreateAccount(stage)),
+      )
+    : null;
+}
+
 /**
  * The cost for an eligible early start and the facts the setup line needs. For the
  * shape refusal the region, the shape and whether a smaller one is affordable.
@@ -786,8 +840,17 @@ export function useSetupLineFacts(
     sandboxList.dataUpdatedAt,
     operation,
   );
+  const accountCredits = useAccountCredits();
+  const listed = stageRow !== undefined;
+  const payerTeamId = stageRow?.payerTeamId;
   return useMemo(() => {
     if (stage === null) return null;
+    const credits = stageCredits(
+      stage,
+      listed ? sandboxPayerAccount({ payerTeamId }) : null,
+      accountCredits,
+    );
+    const retryPayer = stageRetryPayer(stage, accountCredits);
     if (stage.target.kind === "existing" || catalogue === null) {
       return {
         costLine: null,
@@ -801,9 +864,18 @@ export function useSetupLineFacts(
         sandboxWakeRefusalMessage,
         capacityWaitSummary,
         terminalOnly,
+        credits,
+        retryPayer,
       };
     }
     const { shape, configuration } = stage.target;
+    const nextCredits = accountCredits(configuration, nextCreateAccount(stage));
+    const balance = stageBalanceMc(
+      user,
+      configuration,
+      nextCredits,
+      teamBalanceMc,
+    );
     const price = stagePrice(catalogue, shape);
     const smallest = stageSmallestShape(catalogue, shape);
     const region =
@@ -816,14 +888,11 @@ export function useSetupLineFacts(
           ({ team }) => team.id === configuration.teamId,
         ) === true) &&
       price !== null &&
-      !stageNeedsCredits(
-        stageBalanceMc(user, configuration, teamBalanceMc),
-        price,
-      );
+      !stageNeedsCredits(balance, price);
     return {
       costLine: canPrepare
         ? priceClause({
-            configuration,
+            credits: nextCredits,
             price,
             needsCredits: false,
             shortfallMc: null,
@@ -838,10 +907,7 @@ export function useSetupLineFacts(
       smallerShapeAffordable:
         smallest !== null &&
         !smallest.isStaged &&
-        !teamCannotCoverAnHour(
-          stageBalanceMc(user, configuration, teamBalanceMc),
-          smallest.awakeMcPerHour,
-        ),
+        !teamCannotCoverAnHour(balance, smallest.awakeMcPerHour),
       sandboxAwake,
       setupHeld,
       sandboxStoppable,
@@ -849,9 +915,14 @@ export function useSetupLineFacts(
       sandboxWakeRefusalMessage,
       capacityWaitSummary,
       terminalOnly,
+      credits,
+      retryPayer,
     };
   }, [
     catalogue,
+    accountCredits,
+    listed,
+    payerTeamId,
     readinessLine,
     sandboxAwake,
     setupHeld,

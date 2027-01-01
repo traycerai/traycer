@@ -6,16 +6,14 @@
  * uses for the host-RPC providers, so the card and the popover can never
  * disagree.
  *
- * `TraycerSubscriptionView` is the shared body (credit/rate-limit breakdown -
- * no tier/trial badge; feedback: "badge is not needed, just show plan, bonus
- * and credits"). Unlike `ProviderRateLimitDetail`, it is NOT
- * variant-parameterized: the Traycer body has no per-model / extra-window rows
- * to drop, so the Overview-vs-detail difference is purely the surrounding
- * chrome (account cards or picker, the "Manage subscription" link), which each
- * caller composes around this body. Each bucket (Plan/Bonus/Bundle/Artifacts)
- * renders through `CreditMeterRow`, the same shared `MeterRow` shell the
- * Codex/Claude windows use, so Traycer's own bars read identically
- * (feedback: "bar similar to claude/codex").
+ * `TraycerSubscriptionView` is the shared body (no tier/trial badge; feedback:
+ * "badge is not needed"). On a plan that uses credits it shows the credit left,
+ * which the caller renders for its own size (`credit-left-views.tsx`: the full
+ * lines on the card, the small version in the popover). When the server does
+ * not say what is left, it shows a consumed/total bar per bucket instead. Each
+ * bucket (Plan/Bonus/Bundle/Artifacts) renders through `CreditMeterRow`, the
+ * same shared `MeterRow` shell the Codex/Claude windows use, so Traycer's own
+ * bars read identically (feedback: "bar similar to claude/codex").
  *
  * One thing this body reads from outside its props: `isMobileApp()`, which
  * decides whether credit amounts are denominated in `$` (desktop, browser) or
@@ -99,7 +97,7 @@ export function TraycerAccountSelect({
 }
 
 /**
- * The shared subscription body: either the credit breakdown (credit-based
+ * The shared subscription body: either the account's credit (credit-based
  * statuses - FREE and the V3 plans - and any plan the server reports plan
  * credits for) or the rate-limit view
  * (legacy / v2 plans without plan credits) - see `usesCreditView`. The single
@@ -108,17 +106,25 @@ export function TraycerAccountSelect({
 export function TraycerSubscriptionView({
   subscription,
   accountContext,
+  creditLeft,
 }: {
   readonly subscription: TraycerSubscription;
   readonly accountContext: AccountContext;
+  /** The credit left, drawn for the caller's size; null when the server does not say. */
+  readonly creditLeft: ReactNode;
 }): ReactNode {
-  return usesCreditView(subscription) ? (
-    <CreditBreakdownView breakdown={creditBreakdown(subscription)} />
-  ) : (
-    <RateLimitView
-      subscription={subscription}
-      accountContext={accountContext}
-    />
+  if (!usesCreditView(subscription)) {
+    return (
+      <RateLimitView
+        subscription={subscription}
+        accountContext={accountContext}
+      />
+    );
+  }
+  return (
+    creditLeft ?? (
+      <CreditBreakdownView breakdown={creditBreakdown(subscription)} />
+    )
   );
 }
 

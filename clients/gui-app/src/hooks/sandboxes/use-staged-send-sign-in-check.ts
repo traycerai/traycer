@@ -28,6 +28,7 @@ import type {
 } from "@/components/home/composer/composer-host-notice";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import {
@@ -35,7 +36,10 @@ import {
   type SandboxAgentRemedies,
 } from "@/lib/sandboxes/sandbox-agent-refusal";
 import { modelCoveredByCatalog } from "@/stores/composer/composer-toolbar-store";
-import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
+import {
+  nextCreateAccount,
+  type StagedSandbox,
+} from "@/stores/composer/staged-sandbox-store";
 
 export interface StagedSendSignInCheck {
   /** Advisory render-time copy; Send always verifies the balance afresh. */
@@ -96,6 +100,7 @@ export function useStagedSendSignInCheck(
   const isTeamAdmin = useTeamBillingAdminOf(teamIds);
   const teamBalanceMc = useTeamBundleBalances();
   const readTeamBalance = useReadTeamBundleBalance();
+  const accountCredits = useAccountCredits();
   const runnerHost = useRunnerHost();
   const openLink = useOpenLink();
   const addCreditsAction = useCallback(
@@ -141,7 +146,12 @@ export function useStagedSendSignInCheck(
       ) {
         const { configuration, shape } = stage.target;
         const price = stagePrice(catalogue.data, shape);
-        const balance = stageBalanceMc(user, configuration, teamBalance);
+        const balance = stageBalanceMc(
+          user,
+          configuration,
+          accountCredits(configuration, nextCreateAccount(stage)),
+          teamBalance,
+        );
         if (stageNeedsCredits(balance, price)) {
           const shortfall = stageCreditShortfallMc(balance, price);
           return {
@@ -176,6 +186,7 @@ export function useStagedSendSignInCheck(
       active,
       catalogue.data,
       addCreditsAction,
+      accountCredits,
       checksModel,
       modelNotice,
       onChooseModel,

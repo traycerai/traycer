@@ -254,6 +254,7 @@ describe("<SandboxShapeSheet />", () => {
           defaults={null}
           initialShape={null}
           initialName=""
+          initialAccount={null}
           context={{
             audience: "private",
             reachHost: null,
@@ -288,6 +289,7 @@ describe("<SandboxShapeSheet />", () => {
         defaults={null}
         initialShape={null}
         initialName=""
+        initialAccount={null}
         context={{ audience: "private", reachHost: null }}
         onUseShape={() => undefined}
       />,

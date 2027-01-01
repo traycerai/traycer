@@ -757,6 +757,27 @@ describe("<SandboxTileStateFrame />", () => {
     },
   );
 
+  it("explains a lost seat on the frozen tile without blaming the balance", () => {
+    setSandboxEntry("suspended", true);
+    frozenOnThePersonsOwnSandbox();
+    mocks.list = {
+      sandboxes: [
+        sandboxSummaryFixture({
+          id: "sbx_1",
+          hostId: HOST_ID,
+          state: "suspended",
+          frozen: true,
+          frozenAt: 1,
+          payerTeamId: "former",
+        }),
+      ],
+    };
+    renderFrame(null);
+    const text = screen.getByTestId("sandbox-tile-overlay").textContent;
+    expect(text).toContain("The team no longer pays");
+    expect(text).not.toMatch(/out of credits|credits ran out/i);
+  });
+
   it("overlays a frozen sandbox with the frozen line and its destroy date, and offers no wake", () => {
     const frozenAt = new Date(2026, 9, 9, 12).getTime();
     setSandboxEntry("suspended", true);

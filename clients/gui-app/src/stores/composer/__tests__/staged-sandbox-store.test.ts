@@ -640,6 +640,7 @@ describe("a retry request written by a window that does not own the send", () =>
       clientRequestId,
       sendId: "mailbox-send",
       action: "send-again",
+      pressedAccount: { type: "PERSONAL" },
     });
     expect(requestId).not.toBeNull();
     expect(readStagedSandbox(surface)?.retryRequest).toBeUndefined();

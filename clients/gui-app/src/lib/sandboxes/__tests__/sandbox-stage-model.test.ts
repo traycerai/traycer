@@ -39,7 +39,7 @@ const ACME = { kind: "team", teamId: "team-acme", teamName: "Acme" } as const;
 
 function input(overrides: Partial<StagePriceInput>): StagePriceInput {
   return {
-    configuration: PERSONAL,
+    credits: PERSONAL,
     price: {
       awakeMcPerHour: 120,
       suspendedMcPerHour: 4,
@@ -58,7 +58,7 @@ describe("priceClause", () => {
     expect(priceClause(input({}))).toBe(
       "$0.12 an hour while awake · uses your credits",
     );
-    const team = priceClause(input({ configuration: ACME }));
+    const team = priceClause(input({ credits: ACME }));
     expect(team).toBe("$0.12 an hour while awake · uses Acme's credits");
     expect(team).not.toContain("your Acme");
   });
@@ -88,7 +88,7 @@ describe("priceClause", () => {
   it("names the team's credits when a team is short, and Personal's without a name", () => {
     const team = priceClause(
       input({
-        configuration: {
+        credits: {
           kind: "team",
           teamId: "team-pool",
           teamName: "pool-e2e-fixture",

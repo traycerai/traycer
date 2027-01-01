@@ -1,3 +1,4 @@
+import { v5 as uuidv5 } from "uuid";
 import { QueryClient } from "@tanstack/react-query";
 import {
   act,
@@ -27,6 +28,11 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
 import {
@@ -350,7 +356,7 @@ beforeEach(() => {
   clearSandboxFailedRowRetryStorage();
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
+    knownAttempts: {},
   });
 });
 
@@ -366,7 +372,7 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
+    knownAttempts: {},
   });
   clearSandboxFailedRowRetryStorage();
 });
@@ -1257,6 +1263,7 @@ describe("SandboxFailedRowActions Retry", () => {
         ),
       );
 
+      chooseAcme();
       const originalGetItem = window.localStorage.getItem.bind(
         window.localStorage,
       );
@@ -1280,9 +1287,14 @@ describe("SandboxFailedRowActions Retry", () => {
             expectedCallCount,
           ),
         );
-        const key =
-          binding.auth.createSandbox.mock.calls[expectedCallCount - 1]?.[0]
-            .clientRequestId;
+        const request =
+          binding.auth.createSandbox.mock.calls[expectedCallCount - 1][0];
+        expect(request.accountContext).toEqual(ACME_ACCOUNT);
+        if (expectedCallCount === 2)
+          useAccountContextStore.setState({
+            accountContext: { type: "PERSONAL" },
+          });
+        const key = request.clientRequestId;
         if (expectedCallCount === 2) expect(key).not.toBe(firstKey);
         else
           expect(key).toBe(
@@ -1336,12 +1348,28 @@ describe("SandboxFailedRowActions Retry", () => {
       );
       const keys: Array<string | null> = [];
       try {
-        signInAs("account-a");
+        await screen.findByRole("button", { name: "Retry" });
+        act(() => {
+          signInAs("account-a");
+          chooseAcme();
+        });
         for (
           let expectedCallCount = 1;
           expectedCallCount <= 3;
           expectedCallCount += 1
         ) {
+          const team = expectedCallCount === 1;
+          if (!team)
+            act(() => {
+              useAccountContextStore.setState({
+                accountContext: { type: "PERSONAL" },
+              });
+            });
+          expect(
+            screen.getByText(
+              team ? "Retry uses Acme's credits." : "Retry uses your credits.",
+            ),
+          ).toBeTruthy();
           await userEvent.click(
             await screen.findByRole("button", { name: "Retry" }),
           );
@@ -1350,6 +1378,10 @@ describe("SandboxFailedRowActions Retry", () => {
               expectedCallCount,
             ),
           );
+          expect(
+            binding.auth.createSandbox.mock.calls[expectedCallCount - 1][0]
+              .accountContext,
+          ).toEqual(team ? ACME_ACCOUNT : { type: "PERSONAL" });
           keys.push(
             binding.auth.createSandbox.mock.calls[expectedCallCount - 1]?.[0]
               .clientRequestId ?? null,
@@ -1373,6 +1405,14 @@ describe("SandboxFailedRowActions Retry", () => {
   );
 
   it.each([
+    [
+      "400 payer_not_available",
+      {
+        ...refusalWith(400, "payer_not_available"),
+        message: "Acme cannot pay for this sandbox.",
+      },
+      false,
+    ],
     ["402", refusedCreate(), false],
     ["network error", { kind: "network-error", detail: "offline" }, true],
   ] as const)(
@@ -1401,7 +1441,10 @@ describe("SandboxFailedRowActions Retry", () => {
       );
       const [firstButton, secondButton] =
         screen.getAllByTestId("sandbox-row-retry");
-      act(() => signInAs("account-a"));
+      act(() => {
+        signInAs("account-a");
+        chooseAcme();
+      });
 
       act(() => {
         fireEvent.click(firstButton);
@@ -1416,11 +1459,21 @@ describe("SandboxFailedRowActions Retry", () => {
       expect(secondButton).toHaveProperty("disabled", true);
       expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1);
 
+      act(() => {
+        useAccountContextStore.setState({
+          accountContext: { type: "PERSONAL" },
+        });
+      });
       act(() => answer.resolve(firstAnswer));
       await waitFor(() => {
         expect(firstButton).toHaveProperty("disabled", false);
         expect(secondButton).toHaveProperty("disabled", false);
       });
+      expect(
+        screen.getAllByText(
+          keepsKey ? "Retry uses Acme's credits." : "Retry uses your credits.",
+        ),
+      ).toHaveLength(2);
       await userEvent.click(secondButton);
       await waitFor(() =>
         expect(binding.auth.createSandbox).toHaveBeenCalledTimes(2),
@@ -1429,6 +1482,199 @@ describe("SandboxFailedRowActions Retry", () => {
       const secondKey =
         binding.auth.createSandbox.mock.calls[1]?.[0].clientRequestId;
       expect(secondKey === firstKey).toBe(keepsKey);
+      expect(
+        binding.auth.createSandbox.mock.calls.map(
+          ([request]) => request.accountContext,
+        ),
+      ).toEqual([ACME_ACCOUNT, keepsKey ? ACME_ACCOUNT : { type: "PERSONAL" }]);
+    },
+  );
+
+  it.each([
+    ["legacy", {}, 1, { type: "PERSONAL" }],
+    ["malformed", { account: { type: "TEAM", teamId: "" } }, 2, ACME_ACCOUNT],
+  ] as const)(
+    "uses the right attempt and displayed payer for a %s saved Retry",
+    async (_kind, record, attempt, account) => {
+      const line =
+        account.type === "TEAM"
+          ? "Retry uses Acme's credits."
+          : "Retry uses your credits.";
+      const storageKey = sandboxFailedRowRetryStorageKey(
+        `account-a:${FAILED_SANDBOX_ID}`,
+      );
+      window.localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          attempt: 1,
+          writtenAt: 1,
+          ...record,
+        }),
+      );
+      const binding = createFakeSandboxBinding();
+      binding.auth.createSandbox.mockResolvedValue(refusedCreate());
+      renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      act(() => {
+        signInAs("account-a");
+        chooseAcme();
+      });
+      expect.soft(screen.queryByText(line)).toBeTruthy();
+      await userEvent.click(retry);
+      await waitFor(() =>
+        expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1),
+      );
+      const suffix = account.type === "TEAM" ? ":team-1" : "";
+      expect(binding.auth.createSandbox.mock.calls[0][0]).toMatchObject({
+        accountContext: account,
+        clientRequestId: uuidv5(
+          `sandbox-failed-row-retry:${storageKey}:${attempt}${suffix}`,
+          uuidv5.URL,
+        ),
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "shows another window's payer before sending its Retry, initially Acme: %s",
+    async (team) => {
+      const binding = createFakeSandboxBinding();
+      binding.auth.createSandbox.mockResolvedValue({
+        kind: "network-error",
+        detail: "timeout",
+      });
+      renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      act(() => {
+        signInAs("account-a");
+        chooseAcme();
+        if (!team)
+          useAccountContextStore.setState({
+            accountContext: { type: "PERSONAL" },
+          });
+      });
+      const personal = "Retry uses your credits.";
+      const acme = "Retry uses Acme's credits.";
+      expect(screen.getByText(team ? acme : personal)).toBeTruthy();
+      const key = sandboxFailedRowRetryStorageKey(
+        `account-a:${FAILED_SANDBOX_ID}`,
+      );
+      const account = team ? { type: "PERSONAL" } : ACME_ACCOUNT;
+      localStorage.setItem(
+        key,
+        JSON.stringify({ attempt: 3, writtenAt: 1, account }),
+      );
+      fireEvent.click(retry);
+      expect(binding.auth.createSandbox).not.toHaveBeenCalled();
+      expect(screen.getByText(team ? personal : acme)).toBeTruthy();
+      await userEvent.click(retry);
+      expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1);
+      expect(binding.auth.createSandbox.mock.calls[0][0]).toMatchObject({
+        accountContext: account,
+        clientRequestId: uuidv5(
+          `sandbox-failed-row-retry:${key}:3${team ? "" : ":team-1"}`,
+          uuidv5.URL,
+        ),
+      });
+    },
+  );
+
+  it.each(["invalid JSON", "closed storage", "remembered", "another window"])(
+    "recovers an uncertain Retry after %s",
+    async (kind) => {
+      const binding = createFakeSandboxBinding();
+      binding.auth.createSandbox.mockResolvedValue({
+        kind: "network-error",
+        detail: "timeout",
+      });
+      const key = sandboxFailedRowRetryStorageKey(
+        `account-a:${FAILED_SANDBOX_ID}`,
+      );
+      const mount = () =>
+        renderFailedRow(
+          binding,
+          PERSONAL_CONFIGURATION,
+          "editor",
+          createQueryClient(),
+        );
+      const press = async () => {
+        const button = await screen.findByRole("button", { name: "Retry" });
+        const index = binding.auth.createSandbox.mock.calls.length;
+        await userEvent.click(button);
+        await waitFor(() => expect(button).toHaveProperty("disabled", false));
+        return binding.auth.createSandbox.mock.calls[index][0].clientRequestId;
+      };
+      if (kind === "remembered")
+        localStorage.setItem(
+          key,
+          JSON.stringify({ attempt: 3, writtenAt: 1, account: ACME_ACCOUNT }),
+        );
+      const view = mount();
+      await screen.findByRole("button", { name: "Retry" });
+      act(() => {
+        signInAs("account-a");
+        chooseAcme();
+      });
+      const first = await press();
+      const reload = async () => {
+        useSandboxFailedRowRetryStore.setState({
+          knownAttempts: {},
+          byAccountAndRow: {},
+        });
+        const fresh = mount();
+        await screen.findByRole("button", { name: "Retry" });
+        act(() => {
+          signInAs("account-a");
+          chooseAcme();
+        });
+        return fresh;
+      };
+      if (kind !== "remembered") view.unmount();
+      localStorage.setItem(key, "{");
+      const read = localStorage.getItem.bind(localStorage);
+      const spy = vi.spyOn(Storage.prototype, "getItem");
+      try {
+        if (kind === "closed storage")
+          spy.mockImplementation((k) => {
+            if (k === key) throw new Error("closed");
+            return read(k);
+          });
+        const current = kind === "remembered" ? view : await reload();
+        const next = await press();
+        if (kind === "remembered") {
+          expect(next).toBe(first);
+          return;
+        }
+        expect(next).not.toBe(first);
+        expect(next).not.toBe(
+          uuidv5(`sandbox-failed-row-retry:${key}:0`, uuidv5.URL),
+        );
+        if (kind === "another window") {
+          localStorage.setItem(
+            key,
+            JSON.stringify({ attempt: 0, writtenAt: 1, account: ACME_ACCOUNT }),
+          );
+          expect(await press()).toBe(first);
+        } else {
+          if (kind === "invalid JSON") {
+            current.unmount();
+            await reload();
+          }
+          expect(await press()).toBe(next);
+        }
+      } finally {
+        spy.mockRestore();
+      }
     },
   );
 
@@ -1446,6 +1692,7 @@ describe("SandboxFailedRowActions Retry", () => {
     );
     const retry = await screen.findByRole("button", { name: "Retry" });
     signInAs("account-a");
+    chooseAcme();
     await userEvent.click(retry);
     await waitFor(() =>
       expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1),
@@ -1459,6 +1706,8 @@ describe("SandboxFailedRowActions Retry", () => {
       ),
     );
     firstView.unmount();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    useSandboxFailedRowRetryStore.setState({ knownAttempts: {} });
 
     renderFailedRow(
       binding,
@@ -1473,9 +1722,10 @@ describe("SandboxFailedRowActions Retry", () => {
       expect(binding.auth.createSandbox).toHaveBeenCalledTimes(2),
     );
 
-    expect(binding.auth.createSandbox.mock.calls[1]?.[0].clientRequestId).toBe(
-      firstKey,
-    );
+    expect(binding.auth.createSandbox.mock.calls[1][0]).toMatchObject({
+      clientRequestId: firstKey,
+      accountContext: ACME_ACCOUNT,
+    });
   });
 
   it("keeps unresolved Retry keys separate by account for the same row", async () => {
@@ -1559,7 +1809,7 @@ describe("SandboxFailedRowActions Retry", () => {
           useSandboxFailedRowRetryStore.getState().byAccountAndRow[
             `account-a:${FAILED_SANDBOX_ID}`
           ],
-        ).toEqual({ key: firstKey, inFlight: true, attempt: 0 }),
+        ).toMatchObject({ key: firstKey, inFlight: true }),
       );
       view.unmount();
 

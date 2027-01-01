@@ -1,5 +1,7 @@
 import {
   cleanup,
+  act,
+  fireEvent,
   render as renderWithoutQueryClient,
   screen,
 } from "@testing-library/react";
@@ -121,6 +123,31 @@ afterEach(() => {
 });
 
 describe("<ChatSandboxFooter /> a resting sandbox", () => {
+  it("offers the sandbox page to change a lost payer only after membership is known", () => {
+    const { status, shareableTeams } = useAuthStore.getState();
+    const base = resting("suspended", { team: false });
+    if (base.kind !== "resting") throw new Error("expected a resting state");
+    const line = lineOf({
+      ...base,
+      sandbox: { ...base.sandbox, payerTeamId: "former" },
+    });
+    try {
+      useAuthStore.setState({ status: "unverified", shareableTeams: [] });
+      render(<ChatSandboxFooter line={line} typingStarts changeHost={null} />);
+      expect(screen.queryByText(/The team no longer pays/)).toBeNull();
+      act(() => useAuthStore.setState({ status: "signed-in" }));
+      expect(
+        screen.getByText(/The team no longer pays for this sandbox/),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Change who pays" }));
+      expect(useSandboxPageRequestStore.getState().request?.sandboxId).toBe(
+        base.sandbox.id,
+      );
+    } finally {
+      act(() => useAuthStore.setState({ status, shareableTeams }));
+    }
+  });
+
   it("keeps payer actions and own-credit wording out while configuration is unknown", () => {
     const knownState = resting("suspended", { team: false });
     if (knownState.kind !== "resting") {
@@ -350,12 +377,7 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
       <ChatSandboxFooter line={lineOf(state)} typingStarts changeHost={null} />,
     );
 
-    const payerLine = sandboxFrozenCause({
-      kind: "team",
-      teamId: "team-a",
-      teamName: "Acme",
-      environmentId: "team-a",
-    });
+    const payerLine = sandboxFrozenCause({ kind: "team", teamName: "Acme" });
     const paragraph = screen.getByText(payerLine);
     expect(paragraph.className).toContain("wrap-anywhere");
     expect(paragraph.parentElement?.className).toContain("flex-col");
