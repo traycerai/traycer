@@ -735,6 +735,7 @@ function presentationFromLifecycle(args: {
     provisioningError: args.lifecycle.provisioning.error,
     ensureFailure: args.lifecycle.provisioning.ensureFailure,
     provisioning: args.lifecycle.provisioning.isProvisioning,
+    recoveryInFlight: args.lifecycle.provisioning.recoveryInFlight,
     removed: args.lifecycle.provisioning.removed,
     hostBusy: args.lifecycle.provisioning.hostBusy,
     canManageHost:

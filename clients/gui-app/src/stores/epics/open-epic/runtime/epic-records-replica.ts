@@ -59,7 +59,6 @@ import {
   captureAdoptionBaseline,
   captureDependentAdoptionProof,
   matchesAdoptionBaseline,
-  matchesDeleteConfirmation,
   type ConfirmedStructuralWrite,
   type DependentAdoptionProof,
   type DeleteAdoptionWitness,
@@ -124,10 +123,6 @@ export interface EpicRecordsReplica {
   captureDeleteSendWitness(
     intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
   ): DeleteAdoptionWitness | null;
-  validateDeleteConfirmation(
-    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
-    baseline: DeleteAdoptionWitness,
-  ): boolean;
   stampDependentWriteAdoption(input: DependentWriteAdoptionInput): boolean;
 
   applyEarlyMeta(meta: EarlyMetaEpic): void;
@@ -585,8 +580,7 @@ export function createEpicRecordsReplica(
     const raw = readAdoptionRawState();
     if (raw === null) return null;
     const baseline = captureAdoptionBaseline(raw, intent);
-    if (baseline === null || !matchesDeleteConfirmation(intent, baseline))
-      return null;
+    if (baseline === null) return null;
     if (overlay.overlay().size === 0) return baseline;
     // A gesture may depend on an earlier optimistic move or delete. The
     // displayed metadata can veto that capture; its values cannot prove it.
@@ -648,29 +642,6 @@ export function createEpicRecordsReplica(
     return raw === null
       ? null
       : deleteWitnessAfterAcknowledgedMoves(raw, intent);
-  }
-
-  function validateDeleteConfirmation(
-    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
-    baseline: DeleteAdoptionWitness,
-  ): boolean {
-    const raw = readAdoptionRawState();
-    if (raw === null) return false;
-    const fromRecords = captureAdoptionBaseline(raw, intent);
-    if (fromRecords?.kind !== "delete-artifact") return false;
-    const disclosed = new Set(
-      baseline.descendants.map(({ artifact }) => artifact.id),
-    );
-    // An acknowledged move can explain an extra child in the confirmed view.
-    // Only Records can prove that a child has left the cascade.
-    if (
-      fromRecords.descendants.some(
-        ({ artifact }) => !disclosed.has(artifact.id),
-      )
-    )
-      return false;
-    const current = deleteWitnessAfterAcknowledgedMoves(raw, intent);
-    return current !== null && matchesAdoptionBaseline(baseline, current);
   }
 
   function validateEarlierWriteOverlays(
@@ -1099,7 +1070,6 @@ export function createEpicRecordsReplica(
     captureDependentWriteAdoption,
     validateWriteAdoption,
     captureDeleteSendWitness,
-    validateDeleteConfirmation,
     validateEarlierWriteOverlays,
     stampDependentWriteAdoption,
 

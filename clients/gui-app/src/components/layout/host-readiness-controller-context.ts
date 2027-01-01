@@ -8,6 +8,7 @@ import type {
   HostEnsureFailure,
   MutationProgress,
 } from "@traycer-clients/shared/platform/runner-host";
+import type { HostRecoveryAction } from "@/components/host/host-provisioning-controller";
 import type { HostStatusSnapshot } from "@/lib/host/compatibility-state";
 import { dialableHostEndpointFor } from "@/lib/host/transport-key";
 import { admitsLocalPlane, type AuthStatus } from "@/stores/auth/auth-store";
@@ -97,6 +98,8 @@ export interface DefaultHostReadinessPresentation {
    */
   readonly ensureFailure: HostEnsureFailure | null;
   readonly provisioning: boolean;
+  /** The recovery a person pressed, until its attempt settles. */
+  readonly recoveryInFlight: HostRecoveryAction | null;
   readonly removed: boolean;
   readonly hostBusy: boolean;
   readonly canManageHost: boolean;
@@ -438,6 +441,7 @@ const EMPTY_DEFAULT_HOST_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
