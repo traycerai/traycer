@@ -66,6 +66,7 @@ import {
 } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useReadsThroughIndex } from "@/hooks/epic/use-reads-through-index";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   useArtifactById,
@@ -115,7 +116,7 @@ export function ObjectArtifactTile(props: {
   readonly epicId: string;
 }) {
   const { node, epicId } = props;
-  const indexed = useArtifactIndexDisplaySession() !== null;
+  const indexed = useReadsThroughIndex();
   const phone = useIsMobileViewport();
   if (node.type !== "file" && node.type !== "html" && node.type !== "canvas")
     return (

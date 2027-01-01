@@ -13,6 +13,7 @@ import {
   type LiveHtmlBundle,
 } from "@/hooks/epic/use-epic-html-artifact-version";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { artifactManifestsEqual } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 
@@ -64,25 +65,16 @@ export function useStableManifest(
   return useLivePublication(kept, manifest);
 }
 
-/** Snapshot refreshes must not replace a running document with identical bytes. */
-export function artifactManifestsEqual(
-  left: ArtifactManifest | null,
-  right: ArtifactManifest | null,
-): boolean {
-  if (left === right) return true;
-  if (left === null || right === null) return false;
-  const paths = Object.keys(left.files);
-  if (paths.length !== Object.keys(right.files).length) return false;
-  return paths.every((path) => {
-    if (!Object.hasOwn(right.files, path)) return false;
-    const a = left.files[path];
-    const b = right.files[path];
-    return (
-      a.sha256 === b.sha256 &&
-      a.byteLength === b.byteLength &&
-      a.mediaType === b.mediaType
-    );
-  });
+/**
+ * The card's host, or the last one it had while there is none: a page on show
+ * stays through that.
+ */
+export function useLastClient(
+  client: ChatAttachmentScopeValue["client"],
+): ChatAttachmentScopeValue["client"] {
+  const [last, setLast] = useState(client);
+  if (client !== null && client !== last) setLast(client);
+  return client ?? last;
 }
 
 /**
@@ -91,18 +83,19 @@ export function artifactManifestsEqual(
  * `onCaptureMissing`.
  */
 export function useCaptureReadSpan(
-  scope: ChatAttachmentScopeValue,
+  client: ChatAttachmentScopeValue["client"],
+  epicId: string,
   stampedManifest: ArtifactManifest | null,
   onCaptureMissing: (manifest: ArtifactManifest | null) => void,
 ): ArtifactReadSpan {
   return useMemo<ArtifactReadSpan>(() => {
     const read = createHostObjectReader({
-      epicId: scope.epicId,
+      epicId,
       request: (method, params, signal) => {
-        if (scope.client === null) {
+        if (client === null) {
           return Promise.reject(new Error("Artifact host is unavailable"));
         }
-        return scope.client.requestWithSignal(method, params, signal);
+        return client.requestWithSignal(method, params, signal);
       },
     });
     const stampedHashes = new Set(
@@ -120,7 +113,7 @@ export function useCaptureReadSpan(
       }
       return result;
     };
-  }, [scope.client, scope.epicId, stampedManifest, onCaptureMissing]);
+  }, [client, epicId, stampedManifest, onCaptureMissing]);
 }
 
 /**

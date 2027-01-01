@@ -287,6 +287,7 @@ function waitForRead<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
 /** One document context per mounted artifact, and the manifest it serves. */
 export class ArtifactServer {
   private manifest: ArtifactManifest;
+  private readSpan: ArtifactReadSpan;
   private readonly warned: Map<string, Set<string>>;
   private readonly cache = new Map<string, CachedBytes>();
   private readonly pending = new Map<string, Promise<ReadResult>>();
@@ -308,6 +309,7 @@ export class ArtifactServer {
     this.treePrefix = options.treePath === "" ? "" : `${options.treePath}/`;
     this.outside = options.resolveOutsideReference ?? NO_OUTSIDE_REFERENCE;
     this.manifest = options.manifest;
+    this.readSpan = options.readSpan;
     this.warned = options.warned ?? new Map<string, Set<string>>();
   }
 
@@ -319,6 +321,33 @@ export class ArtifactServer {
    */
   replaceManifest(manifest: ArtifactManifest): void {
     this.manifest = manifest;
+  }
+
+  /**
+   * Reads the artifact's own files through `readSpan` from here on, for a
+   * mounted document that stays while what reads it changes. A read under way
+   * is asked again through it unless its bytes may be kept.
+   */
+  replaceReadSpan(readSpan: ArtifactReadSpan): void {
+    const previous = this.readSpan;
+    if (previous === readSpan) return;
+    this.readSpan = readSpan;
+    this.pending.clear();
+    if (this.keepsBytesOf(previous)) return;
+    this.cache.clear();
+    this.cacheBytes = 0;
+  }
+
+  /**
+   * Whether bytes read through `readSpan` may be served now. What was read
+   * under one fence is never handed out under another, though it names the
+   * same object.
+   */
+  private keepsBytesOf(readSpan: ArtifactReadSpan): boolean {
+    return (
+      readSpan === this.readSpan ||
+      (!readSpanFences.has(readSpan) && !readSpanFences.has(this.readSpan))
+    );
   }
 
   dispose(): void {
@@ -341,15 +370,14 @@ export class ArtifactServer {
     const file = this.resolveOwn(path);
     // A reference outside this folder is resolved only by the frame's request.
     if (!file?.compose) return "arrived";
-    const current = this.currencyOf(file);
-    if (current?.() === false) return "waiting";
+    if (this.currencyOf(file)?.() === false) return "waiting";
     if (
       !Number.isSafeInteger(file.entry.byteLength) ||
       file.entry.byteLength < 0
     )
       return "waiting";
     const result = await waitForRead(this.documentBytes(path, file), signal);
-    if (current?.() === false) return "waiting";
+    if (this.currencyOf(file)?.() === false) return "waiting";
     if (result.kind !== "unavailable") return "arrived";
     return isStillToCome(result, file.entry) ? "waiting" : "unreachable";
   }
@@ -371,8 +399,9 @@ export class ArtifactServer {
     if (resolved === "unavailable") return this.outsideUnavailable(request);
     if (resolved === null) return this.outsideMissing(request);
     const missing = "kind" in resolved;
-    const isCurrent = missing ? resolved.isCurrent : this.currencyOf(resolved);
-    if (isCurrent?.() === false) {
+    const currency = (): (() => boolean) | undefined =>
+      missing ? resolved.isCurrent : this.currencyOf(resolved);
+    if (currency()?.() === false) {
       if (!missing && !resolved.compose)
         this.reportUnavailable(path, resolved.entry);
       return this.outsideUnavailable(request);
@@ -380,13 +409,15 @@ export class ArtifactServer {
     const reply = missing
       ? this.outsideMissing(request)
       : await this.serveFile(request, resolved, lifetime);
+    // After the read: another reader may have answered it.
+    const isCurrent = currency();
     return isCurrent === undefined ? reply : { ...reply, isCurrent };
   }
 
   /** What a file's bytes are served under: its reference's, or the own fence. */
   private currencyOf(file: ResolvedFile): (() => boolean) | undefined {
     if (file.bound !== null) return file.bound.isCurrent;
-    const fence = readSpanFences.get(this.options.readSpan);
+    const fence = readSpanFences.get(this.readSpan);
     return fence === undefined ? undefined : () => fence(file.entry.sha256);
   }
 
@@ -609,7 +640,26 @@ export class ArtifactServer {
     };
   }
 
+  /** A range, asked again when its reader was replaced under it. */
   private async rangeBytes(
+    file: ResolvedFile,
+    offset: number,
+    length: number,
+    signal: AbortSignal,
+  ): Promise<Uint8Array | Unavailable> {
+    for (;;) {
+      const reader = this.readSpan;
+      const read = await this.readRange(file, offset, length, signal);
+      if (
+        file.bound !== null ||
+        reader === this.readSpan ||
+        (read instanceof Uint8Array && this.keepsBytesOf(reader))
+      )
+        return read;
+    }
+  }
+
+  private async readRange(
     file: ResolvedFile,
     offset: number,
     length: number,
@@ -694,9 +744,18 @@ export class ArtifactServer {
         : `outside:${bound.authorityKey}:${entry.sha256}:${index}`;
     const cached = this.cached(key, entry);
     if (cached !== null) return Promise.resolve(cached);
+    const reader = this.readSpan;
     return this.coalesce(key, async () => {
-      const result = await this.loadBlock(file, index);
-      if (result.kind !== "unavailable") this.insert(key, result);
+      const result = await this.loadBlock(
+        file,
+        index,
+        bound?.readSpan ?? reader,
+      );
+      if (
+        result.kind !== "unavailable" &&
+        (bound !== null || this.keepsBytesOf(reader))
+      )
+        this.insert(key, result);
       return result;
     });
   }
@@ -717,9 +776,9 @@ export class ArtifactServer {
   private async loadBlock(
     file: ResolvedFile,
     index: number,
+    readSpan: ArtifactReadSpan,
   ): Promise<ReadResult> {
     const { entry, bound } = file;
-    const readSpan = bound?.readSpan ?? this.options.readSpan;
     const offset = index * BLOCK_BYTES;
     const bytes = new Uint8Array(
       Math.min(BLOCK_BYTES, entry.byteLength - offset),

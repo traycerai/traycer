@@ -19,6 +19,7 @@ import { useArtifactTreeOnlyOpener } from "@/components/epic-canvas/renderers/us
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
+import { useReadsThroughIndex } from "@/hooks/epic/use-reads-through-index";
 import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { displayTitle } from "@/lib/display-title";
@@ -37,6 +38,7 @@ import {
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { classifyHref } from "@/markdown/links/classify-href";
 import { resolveArtifactRelativeLinkPath } from "@/markdown/links/resolve-artifact-relative-link";
+import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -203,9 +205,9 @@ function authoredTreeLinkFor(link: SandboxArtifactLink): {
   };
 }
 
-// Choose the wrapper by retained session. Switching on index availability
-// would remount and reload the frame. Indexed links still require an active
-// session and use its serving peer.
+// Choose the wrapper by how the task is read, not by whether its index can be
+// asked now: switching on that would remount and reload the frame. Indexed
+// links still require an active session and use its serving peer.
 export function HtmlArtifactLinks(props: {
   readonly epicId: string;
   readonly viewTabId: string | null;
@@ -217,7 +219,7 @@ export function HtmlArtifactLinks(props: {
   const tileHost = use(TabHostContext);
   const epicHandle = useMaybeOpenEpicHandle();
   const source = useIndexArtifactPathSource();
-  const onLane = useArtifactIndexDisplaySession() !== null;
+  const onLane = useReadsThroughIndex();
   if (props.viewTabId === null || epicHandle === null) return props.children;
   if (onLane) {
     return (
@@ -318,6 +320,7 @@ function IndexedTreeLinks({
   const queryClient = useQueryClient();
   const { openTile } = useEpicTileNavigation();
   const visible = use(PaneVisibilityContext);
+  const hasIndex = useArtifactIndexDisplaySession() !== null;
   const current = useRef<IndexedLinkView | null>(null);
 
   useLayoutEffect(() => {
@@ -342,6 +345,15 @@ function IndexedTreeLinks({
         return;
       }
       view.click?.drop();
+      const target = indexedLinkTarget(link, epicId, pagePlacement);
+      if (
+        target !== null &&
+        !hasIndex &&
+        artifactsAwaitIndex(handle.store.getState())
+      ) {
+        toast("Loading artifacts…");
+        return;
+      }
       const click = beginPagedLinkClick({
         handle,
         session: source?.session ?? null,
@@ -353,7 +365,6 @@ function IndexedTreeLinks({
         once: true,
         signal: click.signal,
       });
-      const target = indexedLinkTarget(link, epicId, pagePlacement);
       if (
         target === null ||
         source === null ||
@@ -402,7 +413,16 @@ function IndexedTreeLinks({
         );
       });
     },
-    [handle, epicId, viewTabId, source, pagePlacement, queryClient, openTile],
+    [
+      handle,
+      epicId,
+      viewTabId,
+      source,
+      hasIndex,
+      pagePlacement,
+      queryClient,
+      openTile,
+    ],
   );
 
   return (

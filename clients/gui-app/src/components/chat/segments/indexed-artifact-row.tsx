@@ -33,15 +33,16 @@ import {
   type IndexPageMount,
 } from "@/lib/artifacts/index-artifact-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
+import { artifactManifestsEqual } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type {
   ArtifactManifest,
   ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving";
 import {
-  artifactManifestsEqual,
   useCaptureReadSpan,
   useCardVersion,
+  useLastClient,
   useStableManifest,
   CAPTURE,
   type CardPick,
@@ -423,8 +424,10 @@ export function IndexedArtifactRow(props: {
   const captureMissing =
     missingManifest !== null &&
     artifactManifestsEqual(missingManifest, stampedManifest);
+  const client = useLastClient(scope.client);
   const readSpan = useCaptureReadSpan(
-    scope,
+    client,
+    scope.epicId,
     stampedManifest,
     setMissingManifest,
   );
@@ -452,7 +455,7 @@ export function IndexedArtifactRow(props: {
   );
   const view = cardView({
     content,
-    hostReachable: scope.client !== null,
+    hostReachable: client !== null,
     pick,
     shown,
     selected,

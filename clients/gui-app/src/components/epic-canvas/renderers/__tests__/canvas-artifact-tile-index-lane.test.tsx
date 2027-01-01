@@ -626,13 +626,10 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
       );
     });
 
-    it("cancels a held read and reads under a new reader when the authority changes with the same head", async () => {
+    it("hands out no bytes of a held read and reads under a new reader when the authority changes with the same head", async () => {
       const first = await showBoards();
       const held = holdReadsOf(SHA_A);
-      const late = read(first, SHA_A).then(
-        () => null,
-        (error: unknown) => error,
-      );
+      const late = read(first, SHA_A);
       await held.received;
 
       act(() => {
@@ -641,11 +638,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
       });
       held.open();
 
-      const cancelled = await late;
-      expect(cancelled).toBeInstanceOf(Error);
-      expect(cancelled instanceof Error ? cancelled.name : null).toBe(
-        "AbortError",
-      );
+      expect(await late).toEqual({ unavailable: "failed" });
       const next = boardSource(A_PATH);
       expect(next.readSpan).not.toBe(first.readSpan);
       expect(deliveredBytes(await read(next, SHA_A))).toEqual(
@@ -654,22 +647,35 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
       expect(readsOf(SHA_A)).toHaveLength(2);
     });
 
-    it("shows no boards for content that is unavailable after an authority change, whatever was shown before", async () => {
-      await showBoards();
+    it("keeps its boards when another authority first answers without content, then reads them through that one", async () => {
+      const first = await showBoards();
+      const editor = screen.getByTestId("canvas-editor");
       act(() => {
         rig.lane.upsert(placement(null, AT_DESIGNS));
       });
       expect(screen.queryByTestId("canvas-editor")).not.toBeNull();
 
-      act(() => {
+      await act(async () => {
         rig.lane.changeAuthorityEpoch("epoch-2");
         rig.serveCurrentEpoch();
+        await Promise.resolve();
       });
+      expect(screen.getByTestId("canvas-editor")).toBe(editor);
 
-      expect(
-        await screen.findByText("Its content can't be shown here yet."),
-      ).toBeTruthy();
-      expect(screen.queryByTestId("canvas-editor")).toBeNull();
+      act(() => {
+        rig.lane.upsert(
+          placement(
+            confirmedHead({ [A_PATH]: SHA_A, [B_PATH]: SHA_B }, 2),
+            AT_DESIGNS,
+          ),
+        );
+      });
+      expect(screen.getByTestId("canvas-editor")).toBe(editor);
+      const next = boardSource(A_PATH);
+      expect(next.readSpan).not.toBe(first.readSpan);
+      expect(deliveredBytes(await read(next, SHA_A))).toEqual(
+        FIRST_BOARD_BYTES,
+      );
     });
   });
 

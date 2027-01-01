@@ -167,6 +167,8 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: <T,>(
     selector: (state: { artifacts: ArtifactsSlice }) => T,
   ): T => selector({ artifacts: mocks.artifacts }),
+  // The task is read through its own list, as these artifacts are.
+  useMaybeEpicStore: <T,>(_selector: unknown, fallback: T): T => fallback,
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({

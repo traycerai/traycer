@@ -7,6 +7,8 @@ import { markerOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-in
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ArtifactRow } from "@/components/chat/segments/artifact-row";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { createDetachableIndex } from "@/components/epic-canvas/renderers/__tests__/detachable-index";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
@@ -47,6 +49,12 @@ const mocks = vi.hoisted(() => ({
     | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
     | null,
   openTile: vi.fn(() => null),
+  toast: vi.fn<(message: string) => void>(),
+}));
+
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: mocks.toast,
 }));
 
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
@@ -130,13 +138,13 @@ const SCOPE = {
 
 let rig: IndexLaneRig;
 
-function clickPageLink(): void {
+function clickPageLink(href: string): void {
   const open = mocks.openPageLink;
   if (open === null) return;
   act(() =>
     open(
       {
-        href: "../sibling/index.html",
+        href,
         pagePath: "report/index.html",
         pageUrl: "traycer-artifact://artifact-page--m1/report/index.html",
       },
@@ -145,14 +153,43 @@ function clickPageLink(): void {
   );
 }
 
+const { DetachableIndex, detach: detachIndex } = createDetachableIndex();
+
+/** The session that comes back reads under another authority. */
+async function reattachIndex(): Promise<void> {
+  await act(async () => {
+    rig.lane.changeAuthorityEpoch("authority-2");
+    rig.serveCurrentEpoch();
+    await Promise.resolve();
+  });
+  act(() => detachIndex(false));
+}
+
+let loseAccess: () => void;
+
+function signInAs(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: userId, email: `${userId}@example.test` },
+      { userId, username: userId },
+      [],
+    );
+}
+
 function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
-  return useMaybeOpenEpicHandle() === null ? null : props.children;
+  const handle = useMaybeOpenEpicHandle();
+  useEffect(() => {
+    loseAccess = () => handle?.store.setState({ accessLost: true });
+  }, [handle]);
+  return handle === null ? null : props.children;
 }
 
 beforeEach(() => {
   mocks.frameMounts = 0;
   mocks.openPageLink = null;
   mocks.openTile.mockClear();
+  mocks.toast.mockClear();
   resetSessionReads();
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
   mocks.sessionClient = sessionRequester(
@@ -165,6 +202,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   disposeIndexLaneRig();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
   mocks.sessionClient = null;
 });
 
@@ -190,17 +228,19 @@ function renderRow(viewTabId: string | null): void {
           <ChatFindForceTileInstanceIdContext value="chat-tile">
             <EpicViewTabContext value={viewTabId}>
               <TabHostContext.Provider value="host-1">
-                <ChatAttachmentScopeContext.Provider value={SCOPE}>
-                  <ArtifactRow
-                    toolCallId="tool-call-1"
-                    artifact={{
-                      ...STAMP,
-                      artifactId: "page",
-                      title: "Report",
-                    }}
-                    fallback={<div data-testid="fallback" />}
-                  />
-                </ChatAttachmentScopeContext.Provider>
+                <DetachableIndex>
+                  <ChatAttachmentScopeContext.Provider value={SCOPE}>
+                    <ArtifactRow
+                      toolCallId="tool-call-1"
+                      artifact={{
+                        ...STAMP,
+                        artifactId: "page",
+                        title: "Report",
+                      }}
+                      fallback={<div data-testid="fallback" />}
+                    />
+                  </ChatAttachmentScopeContext.Provider>
+                </DetachableIndex>
               </TabHostContext.Provider>
             </EpicViewTabContext>
           </ChatFindForceTileInstanceIdContext>
@@ -282,7 +322,7 @@ describe("a chat turn's inline page across a hold of the task's index", () => {
     renderRow(TAB_ID);
     const frame = await screen.findByTestId("sandbox-frame");
     expect(mocks.openPageLink).not.toBeNull();
-    clickPageLink();
+    clickPageLink("../sibling/index.html");
     await waitFor(() =>
       expect(rig.questions.requests("resolvePaths")).toHaveLength(1),
     );
@@ -293,7 +333,7 @@ describe("a chat turn's inline page across a hold of the task's index", () => {
 
     expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
     expect(mocks.frameMounts).toBe(1);
-    clickPageLink();
+    clickPageLink("../sibling/index.html");
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(mocks.openTile).toHaveBeenCalledTimes(1);
 
@@ -302,4 +342,67 @@ describe("a chat turn's inline page across a hold of the task's index", () => {
     expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
     expect(mocks.frameMounts).toBe(1);
   });
+
+  it.each(["../sibling/index.html", "/sibling/"])(
+    "says it couldn't open the link %s pressed during a hold, and opens no tile",
+    async (href) => {
+      renderRow(TAB_ID);
+      await screen.findByTestId("sandbox-frame");
+      holdIndex();
+
+      clickPageLink(href);
+
+      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("drops the held page at once when another person signs in", async () => {
+    signInAs("first-viewer");
+    renderRow(null);
+    const frame = await screen.findByTestId("sandbox-frame");
+    act(() => detachIndex(true));
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+
+    act(() => signInAs("second-viewer"));
+
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+  });
+
+  it("drops the held page once access to the task is lost", async () => {
+    renderRow(null);
+    const frame = await screen.findByTestId("sandbox-frame");
+    act(() => detachIndex(true));
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+
+    act(() => loseAccess());
+
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+  });
+
+  it.each([null, TAB_ID])(
+    "keeps the same frame while the task's index is taken away and given back (tab %s)",
+    async (viewTabId) => {
+      renderRow(viewTabId);
+      const frame = await screen.findByTestId("sandbox-frame");
+
+      act(() => detachIndex(true));
+
+      expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+      expect(screen.queryByText("Loading artifact")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Open in panel" }),
+      ).toHaveProperty("disabled", true);
+
+      await reattachIndex();
+
+      expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+      expect(mocks.frameMounts).toBe(1);
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Open in panel" }),
+        ).toHaveProperty("disabled", false),
+      );
+    },
+  );
 });

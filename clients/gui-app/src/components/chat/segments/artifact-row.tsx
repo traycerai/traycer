@@ -6,6 +6,7 @@ import {
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useReadsThroughIndex } from "@/hooks/epic/use-reads-through-index";
 import { projectedHtmlArtifactSelection } from "@/hooks/epic/use-epic-html-artifact-version";
 import { artifactSourcePathsFor } from "@/lib/artifacts/artifact-object-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
@@ -17,12 +18,13 @@ import type {
   ArtifactManifest,
   ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving";
-import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { artifactManifestsEqual } from "@/lib/sandbox/artifact-serving/artifact-manifest";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import {
-  artifactManifestsEqual,
   selectArtifactRowState,
   useCaptureReadSpan,
   useCardVersion,
+  useLastClient,
   useStableManifest,
   type ArtifactRowState,
   CAPTURE,
@@ -41,13 +43,15 @@ export function ArtifactRow(props: {
   readonly fallback: ReactNode;
 }): ReactNode {
   const scope = useChatAttachmentScope();
-  // The retained session keeps the card's page up while the index is withheld.
-  const indexed = useArtifactIndexDisplaySession() !== null;
+  const indexed = useReadsThroughIndex();
+  const userId = useAuthStore(accountUserId);
   if (scope === null) return props.fallback;
+  // A card keeps its page while its host is away, but never for another person.
+  const key = JSON.stringify([userId, props.artifact.artifactId]);
   if (indexed)
     return (
       <IndexedArtifactRow
-        key={props.artifact.artifactId}
+        key={key}
         toolCallId={props.toolCallId}
         stamp={props.artifact}
         scope={scope}
@@ -55,7 +59,7 @@ export function ArtifactRow(props: {
     );
   return (
     <ShownArtifact
-      key={props.artifact.artifactId}
+      key={key}
       toolCallId={props.toolCallId}
       stamp={props.artifact}
       scope={scope}
@@ -205,8 +209,10 @@ function ShownArtifact(props: {
     confirmedDeleted,
   );
   const asked = shownCardVersion(state, stamp, resolved, pick);
+  const client = useLastClient(scope.client);
   const readSpan = useCaptureReadSpan(
-    scope,
+    client,
+    scope.epicId,
     stampedManifest,
     setMissingManifest,
   );
@@ -232,7 +238,7 @@ function ShownArtifact(props: {
   });
   let view: ArtifactRowView;
   if (state.kind === "deleted") view = { kind: "deleted" };
-  else if (state.kind === "pending" || scope.client === null)
+  else if (state.kind === "pending" || client === null)
     view = { kind: "loading" };
   else if (source === null) view = { kind: "unavailable" };
   else

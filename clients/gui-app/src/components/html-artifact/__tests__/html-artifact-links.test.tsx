@@ -1,4 +1,5 @@
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -111,6 +112,14 @@ function projectArtifacts(artifacts: readonly ArtifactProjection[]): void {
   });
 }
 
+function WithQueries(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      {props.children}
+    </QueryClientProvider>
+  );
+}
+
 function mountFrame(options: {
   readonly viewTabId: string | null;
   readonly tileHost: string | null;
@@ -139,6 +148,7 @@ function mountFrame(options: {
         </HtmlArtifactLinks>
       </EpicSessionContext>
     </TabHostContext>,
+    { wrapper: WithQueries },
   );
   const open = opener.current;
   if (open === null) throw new Error("the frame never rendered");

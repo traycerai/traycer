@@ -17,7 +17,11 @@ import {
   projectionDisplaysArtifactRecords,
   projectionHasArtifactRecords,
 } from "@/lib/registries/artifact-index-seam";
-import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import {
+  isEpicArtifactKind,
+  isMarkdownArtifactKind,
+} from "@/lib/artifacts/node-display";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   useArtifactIndexDisplaySession,
@@ -73,8 +77,12 @@ export function useArtifactTabAnswer(
     projectionDisplaysArtifactRecords,
     projectionDisplaysArtifactRecords(null),
   );
+  const staysDrawn = useObjectTabStaysDrawn(tab, pin);
   const whileLoading =
-    protection.isPendingCreate || protection.bodyHeld || handoff !== null
+    protection.isPendingCreate ||
+    protection.bodyHeld ||
+    handoff !== null ||
+    staysDrawn
       ? "present"
       : "pending";
   if (pin !== null) return answeredArtifactTab(pin, protection);
@@ -176,6 +184,56 @@ function holdsHandoff(
     (destination.authorityEpoch === mode.authorityEpoch &&
       destination.replicaGeneration === mode.replicaGeneration)
   );
+}
+
+/**
+ * Whether a page, canvas or file the index confirmed stays drawn until the
+ * index answers again. A task that moves to another computer gets a new index,
+ * which has yet to say anything about the tab: its tile keeps what it shows
+ * and waits by itself. A document's body is held by its own record instead.
+ */
+function useObjectTabStaysDrawn(
+  tab: TabIdentity,
+  pin: AnsweredPinState | null,
+): boolean {
+  const userId = useAuthStore(accountUserId);
+  const readable = useMaybeEpicStore(taskIsReadable, false);
+  const [drawn, setDrawn] = useState<DrawnObjectTab | null>(null);
+  const holds =
+    readable &&
+    isEpicArtifactKind(tab.type) &&
+    !isMarkdownArtifactKind(tab.type) &&
+    (pin === null || pin === "live");
+  const own =
+    holds &&
+    drawn !== null &&
+    drawn.userId === userId &&
+    drawn.instanceId === tab.instanceId &&
+    drawn.artifactId === tab.id &&
+    drawn.kind === tab.type;
+  if (own) return true;
+  if (holds && pin === "live") {
+    setDrawn({
+      userId,
+      instanceId: tab.instanceId,
+      artifactId: tab.id,
+      kind: tab.type,
+    });
+  } else if (drawn !== null) {
+    setDrawn(null);
+  }
+  return false;
+}
+
+interface DrawnObjectTab {
+  readonly userId: string | null;
+  readonly instanceId: string;
+  readonly artifactId: string;
+  readonly kind: EpicCanvasTileRef["type"];
+}
+
+function taskIsReadable(state: OpenEpicState): boolean {
+  return !state.accessLost && state.epicDeleted === null;
 }
 
 function pinAnswerForTab(
