@@ -271,6 +271,7 @@ let nextHostId = 0;
 function freshIdentity(): RemoteSessionIdentity {
   nextHostId += 1;
   return {
+    context: null,
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
     hostPublicKey: staticKeyHex(`host-${nextHostId}`),
@@ -1632,15 +1633,11 @@ describe("auth-recovery policy is part of the session identity", () => {
     expect(heldSession.closeCalls).toBe(1);
     expect(hasReadyRemoteSession(held.hostId)).toBe(false);
 
-    // The holder's later release must still be safe: `release` finds its
-    // captured entry displaced from the map (`entriesByKey.get(key) !==
-    // entry`) and calls `close()` again there - a second call is fine
-    // because the REAL `IRemoteSession.close()` is idempotent ("Idempotent
-    // when the session was already closed"), even though this fake
-    // double-counts every call it receives. What matters is that release
-    // does not throw and does not resurrect the entry.
+    // Retirement already closed this entry. Count calls before the real
+    // session's idempotence could mask a second close on release.
     expect(() => heldView.close()).not.toThrow();
-    expect(heldSession.closeCalls).toBe(2);
+    expect(heldSession.closeCalls).toBe(1);
+    expect(hasReadyRemoteSession(held.hostId)).toBe(false);
   });
 
   it("retains local-host sessions when cloud-verdict loss retires remote entries", () => {

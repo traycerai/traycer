@@ -1,7 +1,7 @@
 /**
- * `StaleHostBindingAuthorityError`, alone, with ZERO imports.
+ * Host binding failures, with ZERO imports.
  *
- * It used to be declared inside `host-binding-authority-registry.ts`, which
+ * StaleHostBindingAuthorityError used to be declared inside `host-binding-authority-registry.ts`, which
  * value-imports `hasReadyRemoteSession` from
  * `host-transport/remote/active-remote-sessions` — a module-scoped, process-wide
  * `RemoteSession` cache. So any module that wanted to `instanceof` this error
@@ -27,3 +27,6 @@ export class StaleHostBindingAuthorityError extends Error {
     this.name = "StaleHostBindingAuthorityError";
   }
 }
+
+/** Only stops dispatch. A later withdrawal can still end delivery. */
+export const HOST_BINDING_DISPLACED = "host-binding-replaced";

@@ -224,6 +224,7 @@ function acquireFakePoolSession(closedState: {
   const { session, redialReasons } = buildFakePoolSession(closedState);
   const handle = acquireRemoteSession(
     {
+      context: null,
       hostId: POOL_HOST_ID,
       userId: "pool-user",
       hostPublicKey: "",

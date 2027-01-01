@@ -245,6 +245,7 @@ const BORROW_READ_POLICY: RemoteSessionAcquirePolicy = {
 
 function remoteIdentity(hostId: string): RemoteSessionIdentity {
   return {
+    context: null,
     ...keylessSessionPq,
     hostId,
     userId: "user-1",

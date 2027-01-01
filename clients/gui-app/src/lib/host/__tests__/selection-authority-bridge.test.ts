@@ -983,6 +983,7 @@ describe("mountSelectionAuthorityBridge", () => {
         authEpoch: "lease",
         openAuth: "session-grant-or-sign-in" as const,
         localGeneration: "",
+        context: null,
       };
       // Stands in for the return watch's reference on the departed computer.
       const view = acquireRemoteSession(

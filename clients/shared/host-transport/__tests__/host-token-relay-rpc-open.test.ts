@@ -210,6 +210,7 @@ async function expiryRelayHarness(refusals: readonly FatalErrorDetails[]) {
     },
   };
   const transport = createRemoteHostTransport({
+    registration: undefined,
     opensReleasedWay: () => false,
     confirmRowBeforeSignIn: null,
     hostId: entry.hostId,
@@ -290,6 +291,7 @@ function signInRelayHarness(
     now: () => Date.now(),
   });
   const transport = createRemoteHostTransport({
+    registration: undefined,
     opensReleasedWay,
     confirmRowBeforeSignIn: null,
     hostId: entry.hostId,
@@ -728,6 +730,7 @@ async function relayOpenPassHarness(environment: string) {
     auth: StreamAuthRevalidator | null,
   ) =>
     createRemoteHostTransport({
+      registration: undefined,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
       hostId: "relay-open-save-failure-host",
@@ -885,6 +888,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
       });
       const bearer = () => new MutableBearerLease(SIGN_IN_TOKEN, USER_ID);
       const transport = createRemoteHostTransport({
+        registration: undefined,
         opensReleasedWay: () => false,
         confirmRowBeforeSignIn: null,
         hostId: entry.hostId,
@@ -1003,6 +1007,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
       [];
     const createTransport = (requestId: string) =>
       createRemoteHostTransport({
+        registration: undefined,
         opensReleasedWay: () => false,
         confirmRowBeforeSignIn: null,
         hostId: entry.hostId,
@@ -1291,6 +1296,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
       const sockets: StreamWebSocketLike[] = [];
       const openWindow = () => {
         const remote = createRemoteHostTransport({
+          registration: undefined,
           opensReleasedWay: () => false,
           confirmRowBeforeSignIn: null,
           hostId,
@@ -1450,6 +1456,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const transport = createRemoteHostTransport({
+      registration: undefined,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
       hostId: entry.hostId,

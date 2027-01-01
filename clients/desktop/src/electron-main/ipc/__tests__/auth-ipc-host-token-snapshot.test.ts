@@ -656,6 +656,7 @@ describe("the hostTokensAdopt handler", () => {
     vi.useFakeTimers();
     rig.hold();
     const built = createRemoteHostTransport({
+      registration: undefined,
       clientIdentity: TEST_CLIENT_IDENTITY,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
@@ -1259,6 +1260,7 @@ describe("a window's one announce for a token main wrote and handed it back", ()
       ),
     );
     const built = createRemoteHostTransport({
+      registration: undefined,
       clientIdentity: TEST_CLIENT_IDENTITY,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,

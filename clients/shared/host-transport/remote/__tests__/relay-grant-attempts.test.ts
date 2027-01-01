@@ -190,6 +190,7 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
       VersionedRpcRegistry,
       VersionedStreamRpcRegistry
     >({
+      registration: undefined,
       clientIdentity: TEST_CLIENT_IDENTITY,
       opensReleasedWay: settings.releasedWay,
       confirmRowBeforeSignIn: settings.confirmRow,

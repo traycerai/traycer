@@ -948,9 +948,10 @@ function createPersonTokens(
     hostId: string,
     fresh: boolean,
     signal: AbortSignal | null,
-    askedOwner: HostInstance | null,
+    ask: HostTokenAsk,
   ): Promise<Asked> => {
-    let owner = askedOwner ?? hosts.currentInstance(hostId);
+    const { sessionCurrent } = ask;
+    let owner = ask.owner ?? hosts.currentInstance(hostId);
     // Counted from here, above the source's join, and left on its answer or
     // its own exit, whichever comes first: an ask whose exit ends is
     // answered as abandoned at once, whoever started the request it rides.
@@ -963,11 +964,13 @@ function createPersonTokens(
         .obtainIdentified(id, hostId, freshAsk, {
           signal,
           owner: asker,
+          sessionCurrent,
           observedNow: observedFor(hostId, signal),
         })
         .then(
           (result): Answered => {
-            markPurchase(asker, result.purchase);
+            if (sessionCurrent?.() !== false)
+              markPurchase(asker, result.purchase);
             return result;
           },
           (): Answered => ({
@@ -1015,6 +1018,7 @@ function createPersonTokens(
         startedAt,
         order: answered.order,
       });
+      if (sessionCurrent?.() === false) return settled({ kind: "superseded" });
       // A token for a process since retired is never progress, nor the
       // replacement's bearer: it answers as a replaced process does, and the
       // redial reads the process current now.
@@ -1059,6 +1063,7 @@ function createPersonTokens(
       // The stored sign-in is the credentials file's: read it first,
       // adopting one a sibling or the desktop saved.
       await adoptStored();
+      if (sessionCurrent?.() === false) return settled({ kind: "superseded" });
       const refused = answered.signIn;
       const order = answered.order;
       // A refusal counts only when, after the read, it was sent with the
@@ -1119,7 +1124,7 @@ function createPersonTokens(
           handle === null || (ask.signal !== null && startGates.has(ask.signal))
             ? ask.signal
             : askSignal(handle, ask.signal),
-          ask.owner,
+          ask,
         );
         if (ownAsks.has(ask)) askedBy.set(ask, asked);
         return asked.outcome;
@@ -1134,6 +1139,7 @@ function createPersonTokens(
     fresh: boolean,
     signal: AbortSignal,
     owner: HostInstance | null,
+    sessionCurrent: HostTokenAsk["sessionCurrent"],
   ): Promise<Asked> => {
     const ask: HostTokenAsk =
       owner === null
@@ -1142,6 +1148,7 @@ function createPersonTokens(
             signal,
             owner,
             observedNow: observedFor(hostId, signal),
+            sessionCurrent,
           };
     ownAsks.add(ask);
     askHandles.set(ask, handle);
@@ -1286,7 +1293,12 @@ function createPersonTokens(
           askHandles.set(ask, handle);
           return tracked.obtain(id, hostId, fresh, ask);
         },
-        obtainIdentified: async (id, hostId, fresh, { signal, owner }) => {
+        obtainIdentified: async (
+          id,
+          hostId,
+          fresh,
+          { signal, owner, sessionCurrent },
+        ) => {
           const asked = await askTracked(
             handle,
             id,
@@ -1294,6 +1306,7 @@ function createPersonTokens(
             fresh,
             askSignal(handle, signal),
             owner,
+            sessionCurrent,
           );
           return {
             outcome: asked.outcome,
@@ -1478,6 +1491,7 @@ function createPersonTokens(
           true,
           signal,
           owner,
+          undefined,
         );
         if (retried.refusal === null) {
           if (retried.outcome.kind === "no-sign-in")
@@ -1519,6 +1533,7 @@ function createPersonTokens(
           fresh,
           signal,
           owner,
+          undefined,
         );
         if (asked.refusal !== null) return recoverRefusedSignIn(asked, signal);
         if (asked.outcome.kind === "no-sign-in")
@@ -1782,6 +1797,7 @@ function createPersonTokens(
             true,
             exit,
             owner,
+            undefined,
           );
           if (renewed.refusal === null) {
             if (renewed.outcome.kind === "no-sign-in")

@@ -236,6 +236,7 @@ export function buildRawHostMessengerForTarget<
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
       hostPqPublicKey: params.target.pqPublicKey,
+      registration: undefined,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: () => {

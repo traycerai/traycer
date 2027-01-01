@@ -637,9 +637,9 @@ function sessionRevalidator(
   const recovery = boundedRecovery(deps, mints);
   return {
     revalidateForReconnect: (stillWanted) =>
-      recovery.forCaller(stillWanted).revalidateForReconnect(),
+      recovery.forCaller(stillWanted, "session").revalidateForReconnect(),
     revalidateRefused: (refusal, stillWanted) =>
-      recovery.forCaller(stillWanted).revalidateRefused(refusal),
+      recovery.forCaller(stillWanted, "session").revalidateRefused(refusal),
     admitted: recovery.admitted,
   };
 }
@@ -692,7 +692,7 @@ export function hostTokenStreamAuth(
 } {
   const recovery = boundedRecovery(deps, unidentifiedMints(deps.tokens));
   return {
-    auth: (caller) => transportRevalidator(recovery.forCaller(caller)),
+    auth: (caller) => transportRevalidator(recovery.forCaller(caller, "call")),
     door: {
       refused: (details, instance) => {
         door?.refused(details, instance);
@@ -764,7 +764,10 @@ function boundedRecovery(
   deps: HostTokenRevalidatorDeps,
   mints: RevalidatorMints,
 ): {
-  readonly forCaller: (caller: MintCaller) => RecoveringRevalidator;
+  readonly forCaller: (
+    caller: MintCaller,
+    scope: "session" | "call",
+  ) => RecoveringRevalidator;
   readonly admitted: () => void;
   /** `instance`'s admission: it ends only the sequence recovering `instance`. */
   readonly admittedBy: (instance: HostInstance) => void;
@@ -776,8 +779,8 @@ function boundedRecovery(
     return sequence;
   };
   return {
-    forCaller: (caller) =>
-      revalidatorWithBounds(deps, mints, sequenceOf, caller),
+    forCaller: (caller, scope) =>
+      revalidatorWithBounds(deps, mints, sequenceOf, caller, scope),
     admitted: () => {
       sequence = null;
     },
@@ -795,6 +798,7 @@ function revalidatorWithBounds(
   mints: RevalidatorMints,
   boundsOf: (owner: HostInstance) => ReplacementBounds,
   caller: MintCaller,
+  scope: "session" | "call",
 ): RecoveringRevalidator {
   const mintFresh = async (
     userId: string,
@@ -805,13 +809,22 @@ function revalidatorWithBounds(
     report: HostTokenStateSink,
     heldWhenAsked: HostToken | null,
   ): Promise<HostTokenRecoveryOutcome> => {
+    // A call's liveness controls reporting. A session also owns the right
+    // to mint and publish, including on a retry after a sign-in refresh.
+    const sessionCurrent =
+      scope === "session"
+        ? () => caller() && deps.currentUserId() === userId
+        : undefined;
+    if (sessionCurrent?.() === false) return "rejected";
     const held = deps.tokens.current(userId, deps.hostId);
     const presented = mints.signInKey();
     const answered = await mints.obtainIdentified(userId, deps.hostId, {
       signal: null,
       owner,
       observedNow: () => deps.hosts.currentInstance(deps.hostId).observed,
+      sessionCurrent,
     });
+    if (sessionCurrent?.() === false) return "rejected";
     // Recorded for another process (the mint was re-owned): nothing here acts
     // on it, and the redial reads the current process. Lost to the
     // replacement, never to an outage.
@@ -1027,6 +1040,7 @@ export function hostTokenUnaryRevalidator(deps: {
           unidentifiedMints(deps.tokens),
           boundsOf,
           () => !callSignal.aborted,
+          "call",
         ).revalidateRefused(refusal),
       );
     },

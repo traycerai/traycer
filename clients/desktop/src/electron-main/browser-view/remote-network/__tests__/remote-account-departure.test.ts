@@ -77,6 +77,7 @@ function fakeSession(): FakeSession {
 
 function identity(hostId: string, userId: string): RemoteSessionIdentity {
   return {
+    context: null,
     hostId,
     userId,
     hostPublicKey: "11".repeat(32),
