@@ -13,7 +13,8 @@ interface Caret {
  *
  * A press takes no focus, so the person can type on, and a drag that starts on
  * the words selects from there. A double or triple click, Shift+click, a right
- * click and a drag of selected words are the browser's own.
+ * click and a drag of selected words are the browser's own. A press that moves
+ * too far for a click never acts, wherever it began.
  */
 export function useTextButton(act: () => void): {
   readonly onMouseDown: (event: MouseEvent<HTMLElement>) => void;
@@ -26,10 +27,10 @@ export function useTextButton(act: () => void): {
     onMouseDown: (event) => {
       const { button, currentTarget, detail, nativeEvent, shiftKey } = event;
       selects.current = button === 0 && (detail > 1 || shiftKey);
-      if (
+      const isBrowsers =
         button === 2 ||
-        (button === 0 && (selects.current || isSelected(nativeEvent)))
-      ) {
+        (button === 0 && (selects.current || isSelected(nativeEvent)));
+      if (isBrowsers) {
         // The browser selects only with the focus moved here.
         window.addEventListener(
           "mouseup",
@@ -39,15 +40,15 @@ export function useTextButton(act: () => void): {
           },
           { once: true },
         );
-        return;
-      }
-      event.preventDefault();
-      const from =
-        button === 0 ? pressedCaret(nativeEvent, currentTarget) : null;
+      } else event.preventDefault();
+      const selectsHere = button === 0 && !isBrowsers;
+      const from = selectsHere
+        ? pressedCaret(nativeEvent, currentTarget)
+        : null;
       followDrag(nativeEvent, from, () => {
         selects.current = true;
         // An editor that keeps the focus takes the selection back.
-        if (button === 0) focusAround(currentTarget);
+        if (selectsHere) focusAround(currentTarget);
       });
     },
     onClick: (event) => {
@@ -61,14 +62,16 @@ export function useTextButton(act: () => void): {
     onKeyDown: (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
-      event.currentTarget.click();
+      // A held key is one press.
+      if (!event.repeat) event.currentTarget.click();
     },
   };
 }
 
 /**
- * Calls `onDrag` once the press has moved too far for a click, and from then on
- * selects up to the pointer, as the browser does for a press it may handle.
+ * Calls `onDrag` once the press has moved too far for a click. With a place to
+ * select `from`, it selects up to the pointer from then on, as the browser does
+ * for a press it may handle.
  */
 function followDrag(
   press: globalThis.MouseEvent,
