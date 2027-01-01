@@ -19,7 +19,7 @@ import {
 } from "react";
 import {
   findSelectedModel,
-  modelDisplayLabel,
+  modelChipLabel,
   type HarnessModelSelection,
   type ModelOption,
 } from "@/components/home/data/landing-options";
@@ -258,7 +258,7 @@ function usePreviousLook(
     if (nameTime || markTime)
       rememberComputerLook(key, {
         slug: own.slug,
-        label: row && modelDisplayLabel(row),
+        label: row && modelChipLabel(row),
         catalogAt: nameTime,
         account,
         accountAt: markTime,
@@ -297,7 +297,7 @@ export function useSavedModelLook(input: ModelLookInput): SavedModelLook {
   useLayoutEffect(() => {
     if (own === null) return;
     const look = lookToKeep(own, {
-      label: heard ? row && modelDisplayLabel(row) : saved?.label,
+      label: heard ? row && modelChipLabel(row) : saved?.label,
       model: heard ? row : saved?.model,
       account: keptAccount,
     });
@@ -334,7 +334,7 @@ export function useSavedModelLook(input: ModelLookInput): SavedModelLook {
   // missing model just as it does for an ordinary chat.
   return {
     lastSignIn,
-    name: row === null ? "" : modelDisplayLabel(row),
+    name: row === null ? "" : modelChipLabel(row),
     model: row,
     waiting: false,
     account,

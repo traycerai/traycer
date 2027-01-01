@@ -45,7 +45,7 @@ import {
   serviceTierControlForModel,
   standardServiceTierLabel,
   findReasoningOptionsForModel,
-  modelDisplayLabel,
+  modelChipLabel,
   type HarnessModelSelection,
   type HarnessOption,
   type ModelOption,
@@ -500,7 +500,7 @@ function useUltracodePickerControls(
               selection,
               selectedModel === null
                 ? selection.modelSlug
-                : modelDisplayLabel(selectedModel),
+                : modelChipLabel(selectedModel),
             ),
             onChange,
           }
@@ -649,7 +649,7 @@ function useChipLook(
     if (key && row && catalogAt) {
       const display = {
         slug: modelSlug,
-        label: modelDisplayLabel(row),
+        label: modelChipLabel(row),
         catalogAt,
         account: null,
         accountAt: 0,

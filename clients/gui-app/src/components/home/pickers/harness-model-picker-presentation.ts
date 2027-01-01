@@ -31,12 +31,14 @@ import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { unlistedProfilePinText } from "@/components/providers/profile-sync-copy";
 import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 
+/** Before a list names the pick there is only its slug, `default` for Claude. */
 export function modelPickerLabel(
   selection: HarnessModelSelection,
   label: string,
 ): string {
-  return isClaudeDefaultModel(selection.harnessId, selection.modelSlug)
-    ? "Claude’s choice"
+  return label === selection.modelSlug &&
+    isClaudeDefaultModel(selection.harnessId, selection.modelSlug)
+    ? "Default"
     : label;
 }
 

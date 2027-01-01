@@ -19,9 +19,8 @@ import type {
 } from "@/components/courier/courier-worker-lists";
 import {
   findSelectedModel,
-  modelDisplayLabel,
+  modelChipLabel,
 } from "@/components/home/data/landing-options";
-import { modelPickerLabel } from "@/components/home/pickers/harness-model-picker-presentation";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import {
@@ -413,12 +412,7 @@ function modelLabels(
       profileId: tuple.profileId,
     };
     const model = findSelectedModel(models, selection);
-    labels.set(
-      chatId,
-      model === null
-        ? null
-        : modelPickerLabel(selection, modelDisplayLabel(model)),
-    );
+    labels.set(chatId, model === null ? null : modelChipLabel(model));
   }
   return labels;
 }

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { deriveHarnessModelPickerPresentation } from "@/components/home/pickers/harness-model-picker-presentation";
+import {
+  deriveHarnessModelPickerPresentation,
+  modelPickerLabel,
+} from "@/components/home/pickers/harness-model-picker-presentation";
 import { chatMaxModeContextForToolbar } from "@/components/home/data/model-max-mode";
 import type { SavedModelLook } from "@/components/chat/chat-model-label";
 import type { ModelOption } from "@/components/home/data/landing-options";
@@ -73,6 +76,18 @@ function chipOf(input: {
 }
 
 describe("the model chip before the computer's lists are there", () => {
+  it("names Claude's default as last seen, and plainly when never seen", () => {
+    const selection = {
+      harnessId: "claude",
+      modelSlug: "default",
+      profileId: null,
+    } as const;
+    expect(modelPickerLabel(selection, "Default (Opus 5.6)")).toBe(
+      "Default (Opus 5.6)",
+    );
+    expect(modelPickerLabel(selection, "default")).toBe("Default");
+  });
+
   it("draws the chat's own effort and speed on the row its tab kept", () => {
     expect(
       chipOf({

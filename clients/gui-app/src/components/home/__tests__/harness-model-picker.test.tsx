@@ -6757,7 +6757,10 @@ describe("<HarnessModelPicker />", () => {
         harnessId: "claude",
         slug: "default",
         label: "Default (Sonnet 4.6)",
-        metadata: { ultracodeOffered: false },
+        metadata: {
+          ultracodeOffered: false,
+          resolvedModel: "claude-opus-5-6",
+        },
       });
       const models = [claudeDefault, OFFERING];
       installClaudeCatalog(models);
@@ -6774,10 +6777,11 @@ describe("<HarnessModelPicker />", () => {
         },
         { withUltracode: true, ultracode: true, carried: true },
       );
-      const search = await openPickerByTriggerName(/^Claude’s choice/);
+      const search = await openPickerByTriggerName(/^Default \(Opus 5\.6\)/);
 
-      expect(chipText("Claude’s choice")).toContain("Claude’s choice");
-      expect(screen.getByText("Not offered for Claude’s choice")).toBeDefined();
+      expect(
+        screen.getByText("Not offered for Default (Opus 5.6)"),
+      ).toBeDefined();
       expect(screen.queryByRole("option", { name: /Default/ })).toBeNull();
       expect(
         screen.getByRole("option", { name: OFFERING.label, selected: false }),
