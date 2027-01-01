@@ -49,6 +49,8 @@ export function isHostReachable(status: HostAvailability): boolean {
 export type HostTransportDialability = "dialable" | "not-dialable";
 
 export interface HostDirectoryEntry {
+  /** Time of the original authorized observation, including retained display. */
+  readonly observedAt?: number;
   readonly hostId: string;
   readonly label: string;
   readonly kind: HostKind;

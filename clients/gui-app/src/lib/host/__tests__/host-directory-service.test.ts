@@ -1,3 +1,14 @@
+import { registeredHost } from "../test-support/listed-computer-entries";
+import {
+  DirectoryIssue,
+  type DirectoryRead as ScopedRead,
+} from "@traycer-clients/shared/host-client/ordered-directory";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { buildHostKeyRotationSweep } from "../host-key-rotation-sweep";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -17,6 +28,7 @@ import type {
 } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  hostRegistryUrl,
   hostListItemToDirectoryEntry,
   isRemoteHostDirectoryEntry,
   RELAY_FUSE_MAX_ATTACH_MS,
@@ -363,23 +375,6 @@ describe("HostDirectoryService", () => {
 
   it("publishes a refresh when only a physical remote host's owner changes", async () => {
     const host = makeHost(null);
-    const registeredHost: HostListItem = {
-      hostId: "team-host",
-      displayName: "Team host",
-      platform: "macOS",
-      kind: "personal",
-      publicKey: "a".repeat(64),
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatePolicy: "manual",
-      status: {
-        connectivity: "connectable",
-        viewerReachability: "ok",
-        clientCloud: "ok",
-        updateState: "current",
-        appVersion: "1.5.0",
-        lastSeenAt: null,
-      },
-    };
     let owner: HostOwnerPrincipal = { kind: "user", id: "user-a" };
     let isListed = true;
     const remoteFetcher: RemoteHostFetcher = () =>
@@ -3047,5 +3042,189 @@ describe("HostDirectoryService boot-ordering convergence", () => {
       transportDialability: "dialable",
       websocketUrl: localSnapshot.websocketUrl,
     });
+  });
+});
+
+describe("scoped directory", () => {
+  afterEach(clearHostKeyPinStore);
+  const owner = { kind: "user", id: "alice" } as const;
+  const first = {
+    ...registeredHost,
+    owner,
+    publicKey: staticKeyHex("A"),
+    pqPublicKey: pqKeyWire("K"),
+    registrationRevision: "7",
+  };
+  const next = { ...first, registrationRevision: "19" };
+
+  async function open(local: LocalHostSnapshot | null) {
+    const runnerHost = makeHost(local);
+    const era = { identity: "alice", credentialGeneration: 0 };
+    const directory = makeDirectory({
+      runnerHost,
+      authContextId: () => era.identity,
+      credentialGeneration: () => era.credentialGeneration,
+      localHostIdSeeder: null,
+      remoteFetcher: () => Promise.resolve({ kind: "not-asked" }),
+    });
+    await directory.start();
+    let read = 0;
+    const login = new AbortController();
+    const authority = {
+      userId: owner.id,
+      signal: login.signal,
+      canAccess: () => true,
+    };
+    const coherent = { ...authority, coverage: "coherent" as const };
+    const registry = hostRegistryUrl(runnerHost.authnBaseUrl);
+    const live: ScopedRead["live"] = {
+      current: () => true,
+      bearer: () => "current",
+      changed(view) {
+        directory.stageNativeListing({ ...era }, ++read, view)?.();
+      },
+    };
+    const begin = (full: boolean) =>
+      new DirectoryIssue(
+        registry,
+        {
+          authority: full ? coherent : authority,
+          current: () => true,
+          info: () => {},
+          live,
+        },
+        false,
+      );
+    const list = async (rows: readonly HostListItem[], full: boolean) => {
+      const issue = begin(full);
+      try {
+        return await issue.accept(rows);
+      } finally {
+        issue.finish();
+      }
+    };
+    return { directory, era, login, runnerHost, list, begin, registry };
+  }
+
+  it("announces confirmed zero after an empty partial answer and revokes it with the login", async () => {
+    const { directory, list, login } = await open(null);
+    await list([], false);
+    expect(directory.getCardinality()).toBe("unknown");
+    expect(directory.knownHostIds()).toBeNull();
+    const counts: string[] = [];
+    directory.onChange(() => counts.push(directory.getCardinality()));
+    await list([], true);
+    expect(counts).toEqual(["zero"]);
+    expect(directory.knownHostIds()).toEqual([]);
+    login.abort();
+    expect(directory.getCardinality()).toBe("unknown");
+  });
+
+  it("rechecks the original row after a newer independent settlement, and sweeps a return to the same keys once", async () => {
+    const { directory, list, begin, registry } = await open(null);
+    const swept: string[] = [];
+    const sweep = buildHostKeyRotationSweep({
+      sweepHostScope: (id) => swept.push(id),
+    });
+    directory.onChange(sweep);
+    await list([first], false);
+    expect(directory.findById(first.hostId)).toMatchObject({
+      registrationRevision: "7",
+    });
+    expect(directory.getDefaultEntry()).toBeNull();
+    expect(directory.getCardinality()).toBe("unknown");
+    const other = {
+      ...first,
+      publicKey: staticKeyHex("B"),
+      registrationRevision: "12",
+    };
+    const peer = new DirectoryIssue(
+      registry,
+      {
+        authority: {
+          userId: owner.id,
+          signal: new AbortController().signal,
+          canAccess: () => true,
+        },
+        current: () => true,
+        info: () => {},
+      },
+      false,
+    );
+    await peer.accept([other]);
+    peer.finish();
+    expect(directory.findById(first.hostId)).toMatchObject({
+      label: first.displayName,
+      websocketUrl: null,
+      transportDialability: "not-dialable",
+    });
+    const late = begin(false);
+    await list([next], false);
+    await late.accept([first]);
+    late.finish();
+    for (const publicKey of [first.publicKey, other.publicKey]) {
+      const { registrationRevision: _number, ...legacy } = first;
+      await list([{ ...legacy, publicKey }], false);
+      await list([next], false);
+    }
+    expect(directory.findById(first.hostId)).toMatchObject({
+      registrationRevision: "19",
+      owner,
+    });
+    expect(swept).toEqual([first.hostId]);
+  });
+
+  it("keeps only authorized display across renewal and local restarts", async () => {
+    const { directory, era, list, runnerHost } = await open(localSnapshot);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const observedAt = Date.now();
+    const twin = { ...first, hostId: localSnapshot.hostId };
+    await list([twin], false);
+    era.credentialGeneration++;
+    vi.setSystemTime(observedAt + 3000);
+    await list(
+      [
+        {
+          ...twin,
+          registrationRevision: "15",
+          pqPublicKey: null,
+          displayName: "unverified",
+        },
+      ],
+      false,
+    );
+    expect(directory.getLocalEntry()?.owner).toEqual(owner);
+    runnerHost.setLocalHost(null);
+    expect(directory.findById(twin.hostId)).toMatchObject({
+      kind: "local",
+      owner,
+      label: twin.displayName,
+      observedAt,
+      websocketUrl: null,
+    });
+    runnerHost.setLocalHost(localSnapshot);
+    expect(directory.getLocalEntry()?.owner).toEqual(owner);
+    era.identity = "bob";
+    expect(directory.getLocalEntry()?.owner).toBeNull();
+    runnerHost.setLocalHost(null);
+    expect(directory.findById(twin.hostId)).toBeNull();
+  });
+
+  it("retains a newly supplied PQ key through a late null and respects a later confirmed omission", async () => {
+    const { directory, list, begin } = await open(null);
+    const legacy = { ...first, pqPublicKey: null };
+    await list([legacy], true);
+    const late = begin(true);
+    await list([first], true);
+    await late.accept([legacy]);
+    late.finish();
+    expect(directory.findById(first.hostId)).toMatchObject({
+      pqPublicKey: first.pqPublicKey,
+    });
+    const stale = begin(true);
+    await list([], true);
+    await stale.accept([first]);
+    stale.finish();
+    expect(directory.knownHostIds()).toEqual([]);
   });
 });

@@ -199,6 +199,33 @@ describe("subscribeHostRowChanged — per-host precision", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
+  it("notifies a retained reader when the registration advances with the same key bytes", () => {
+    const directory = stubDirectory();
+    const id = freshHostId();
+    const key = staticKeyHex(id);
+    const base64 = Buffer.from(key, "hex").toString("base64");
+    const set = (registrationRevision: string, publicKey: string) => {
+      directory.setEntry(
+        id,
+        remoteEntry(id, { registrationRevision, publicKey }),
+      );
+      directory.emitChanged();
+    };
+    set("7", key);
+    installHostConnectionRegistrySource({
+      directory: directory.source,
+      leases: null,
+    });
+    const changed = vi.fn();
+    subscribeHostRowChanged(id, changed);
+    set("7", base64);
+    expect(changed).not.toHaveBeenCalled();
+    set("19", base64);
+    expect(changed).toHaveBeenCalledTimes(1);
+    set("21", key);
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
   it("the coarse arm fires even for a host with NO record — the host nobody has named yet", () => {
     const directory = stubDirectory();
     installHostConnectionRegistrySource({

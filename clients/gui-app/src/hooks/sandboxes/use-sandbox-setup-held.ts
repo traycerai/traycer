@@ -1,3 +1,4 @@
+import { canonicalHostStaticKey } from "@traycer-clients/shared/host-client/host-key-pin";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -12,6 +13,7 @@ export interface HostRegistrationFields {
   readonly websocketUrl: string | null;
   readonly version?: string | null;
   readonly transportDialability: string;
+  readonly registrationRevision?: string;
   readonly publicKey?: string | null;
   readonly pqPublicKey?: string | null;
 }
@@ -42,8 +44,11 @@ export function hostRegistrationSignature(
     entry.websocketUrl,
     entry.version ?? null,
     entry.transportDialability,
-    "publicKey" in entry ? (entry.publicKey ?? null) : null,
-    "pqPublicKey" in entry ? (entry.pqPublicKey ?? null) : null,
+    entry.registrationRevision ?? null,
+    entry.publicKey && entry.registrationRevision !== undefined
+      ? canonicalHostStaticKey(entry.publicKey)
+      : (entry.publicKey ?? null),
+    entry.pqPublicKey ?? null,
   ]);
 }
 
