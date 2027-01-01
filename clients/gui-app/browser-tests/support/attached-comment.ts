@@ -16,6 +16,9 @@ export interface ProbeWindow extends Window {
     readonly removeArtifact: (id: string) => void;
     readonly swapApprovers: () => Promise<void>;
     readonly commentSays: (text: string) => void;
+    readonly attachComment: () => void;
+    readonly settledArtifact: () => string | null;
+    readonly focusedArtifact: () => string | null;
   };
   __photograph?: (clip: Box) => Promise<string>;
 }

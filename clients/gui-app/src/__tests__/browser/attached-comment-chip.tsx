@@ -1,3 +1,10 @@
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { createRoot } from "react-dom/client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -19,7 +26,12 @@ import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-ho
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { findHostedTileElement } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  EpicSurfaceRoute,
+  OnActiveEpicSurface,
+} from "@/components/epic-tabs/epic-surface-route";
 import { listedBotRow } from "@/components/settings/environment/__tests__/listed-bot-row";
 import { Toaster } from "@/components/ui/sonner";
 import { openInSidePane } from "@/lib/bots-in-tasks/open-task-pane";
@@ -32,8 +44,12 @@ import {
 } from "@/lib/mobile-app";
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import { ThemeProvider } from "@/providers/theme-provider";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -45,8 +61,9 @@ import {
   storeFiles,
   type ServedFile,
 } from "./artifact-files-fixture";
+import { RouteSync } from "./attached-comment-route-sync";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
-import { mountFixturePage } from "./chat-tree-fixture-session";
+import { setMessageButtonPositionFromLocation } from "./chat-tree-fixture-session";
 import {
   deliverChatSnapshot,
   EPIC_ID,
@@ -68,7 +85,8 @@ import "@/lib/theme-applier";
  * with a bot's real chat in it, beside a canvas of two boards that lie far
  * apart and an HTML artifact of two long pages, neither open yet. `?column=1`
  * puts the task's left column beside them, and `?phone=1` is the installed app
- * on a phone. `?sent=` puts comments in a sent message, halfway up a long chat:
+ * on a phone. The page is on the task's own route, which follows the tile in
+ * front as in the app. `?sent=` puts comments in a sent message, halfway up a long chat:
  * `one` on the canvas; `several` on the canvas, the HTML artifact and a page of
  * the built-in browser; `lost` on an element without an id, made on a revision
  * this device does not know.
@@ -453,6 +471,19 @@ if (PHONE) {
   setPhoneLayoutOnly(true);
 }
 
+/** The tile instance the route's focus restore last ran for. */
+let settledTile: string | null = null;
+const noteSettledTile = (tileInstanceId: string | null): void => {
+  settledTile = tileInstanceId;
+};
+
+/** The tiles of the task's tab, by instance. */
+const tiles = () =>
+  Object.values(
+    useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId ??
+      {},
+  ).filter((tile) => tile !== undefined);
+
 const artifactBridge = new FixtureArtifactBridge();
 // The mock declares `sandboxArtifacts` as null, and a frame would show a
 // placeholder instead of the page.
@@ -478,10 +509,37 @@ declare global {
       readonly swapApprovers: () => Promise<void>;
       /** What the one comment on the page says from now on. */
       readonly commentSays: (text: string) => void;
+      /** Attaches a comment on the canvas to the message being written. */
+      readonly attachComment: () => void;
+      /**
+       * The artifact of the tile the route last moved to, once the route's
+       * keyboard focus restore for that move has run.
+       */
+      readonly settledArtifact: () => string | null;
+      /** The artifact of the tile that holds the keyboard focus. */
+      readonly focusedArtifact: () => string | null;
     };
   }
 }
 window.__attachedCommentProbe = {
+  attachComment: () =>
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(
+        { epicId: EPIC_ID, chatId: CHAT_ID },
+        sentComments("one")[0],
+      ),
+  settledArtifact: () =>
+    tiles().find((tile) => tile.instanceId === settledTile)?.id ?? null,
+  focusedArtifact: () =>
+    tiles().find((tile) => {
+      const element =
+        findHostedTileElement(document, tile.instanceId) ??
+        document.querySelector(
+          `[data-tab-instance-id="${tile.instanceId}"][data-selected="true"]`,
+        );
+      return element?.contains(document.activeElement) === true;
+    })?.id ?? null,
   serve: (url) => artifactBridge.serve(url),
   openArtifact: (id) => {
     const artifact = ARTIFACTS.find((row) => row.id === id);
@@ -527,7 +585,7 @@ const messengerFactory = newBotMessengerFactory("attached-comment", {
   },
 });
 
-mountFixturePage(() => (
+const page = () => (
   <FixtureProviders
     queryClient={queryClient}
     runnerHost={runner}
@@ -548,6 +606,15 @@ mountFixturePage(() => (
                     resolveOutsideReference: NO_OUTSIDE_REFERENCE,
                   }}
                 >
+                  <EpicSurfaceRoute epicId={EPIC_ID} tabId={TAB_ID}>
+                    <OnActiveEpicSurface>
+                      <RouteSync
+                        epicId={EPIC_ID}
+                        tabId={TAB_ID}
+                        onSettled={noteSettledTile}
+                      />
+                    </OnActiveEpicSurface>
+                  </EpicSurfaceRoute>
                   <RootDndProvider>
                     <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
                       {PHONE ? (
@@ -579,4 +646,21 @@ mountFixturePage(() => (
       </RequestContext>
     </ThemeProvider>
   </FixtureProviders>
-));
+);
+
+const rootRoute = createRootRoute({ component: page });
+const taskRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/epics/$epicId/$tabId",
+  validateSearch: normalizeEpicFocusSearch,
+});
+const router = createRouter({
+  routeTree: rootRoute.addChildren([taskRoute]),
+  // Only this history has the controller that lets a move between tiles
+  // navigate.
+  history: createPersistentMemoryHistory(`/epics/${EPIC_ID}/${TAB_ID}`, null),
+});
+const container = document.getElementById("root");
+if (container === null) throw new Error("no #root");
+setMessageButtonPositionFromLocation();
+createRoot(container).render(<RouterProvider router={router} />);

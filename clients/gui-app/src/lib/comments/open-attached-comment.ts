@@ -11,6 +11,7 @@ import {
   type AttachedCommentPlace,
 } from "@/lib/comments/comment-editor-registry";
 import { displayTitle } from "@/lib/display-title";
+import { leaveFocusWhile } from "@/lib/nested-route-dom-focus";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isOpenableEpicNodeKind,
@@ -20,8 +21,8 @@ import {
 /**
  * Opens the artifact an attached comment is on beside the chat, and shows its
  * place there: in the phone's other tile where two fit, or else in the task's
- * side pane. A page open at an older version goes back to the latest, the only
- * one comments are on.
+ * side pane. The keyboard focus stays in the message being written. A page open
+ * at an older version goes back to the latest, the only one comments are on.
  */
 export function openAttachedComment(
   target: {
@@ -43,8 +44,10 @@ export function openAttachedComment(
     name: displayTitle(artifact.title, artifact.kind),
     hostId,
   });
-  if (openInMobileTile(epicId, node, mobileTarget) === null)
-    openInSidePane(epicId, node);
+  leaveFocusWhile(() => {
+    if (openInMobileTile(epicId, node, mobileTarget) === null)
+      openInSidePane(epicId, node);
+  });
   const tileInstanceId = tileShowing(viewTabId, artifact.id);
   if (tileInstanceId !== null && artifact.kind === "html")
     canvas.updateHtmlArtifactVersionInTab(viewTabId, tileInstanceId, null);

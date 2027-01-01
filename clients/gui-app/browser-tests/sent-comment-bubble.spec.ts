@@ -7,6 +7,7 @@ import {
   openAttachedCommentPage,
   panAway,
   writeInChat,
+  type ProbeWindow,
 } from "./support/attached-comment.ts";
 import { boxOf, type Box } from "./support/fixtures.ts";
 import { PHONE, boxOnScreen } from "./support/phone-artifact.ts";
@@ -20,6 +21,8 @@ import { edgeApart } from "./support/selection-outline.ts";
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
 const TYPED = "Half a reply";
+/** `TYPED` with a letter typed after its first word. */
+const TYPED_ON = "HalfX a reply";
 
 const words = (page: Page) =>
   page.getByRole("button", { name: /^Open in Sign-up flow: Make this button/ });
@@ -55,6 +58,59 @@ async function expectButtonOutlined(page: Page): Promise<void> {
       };
     })
     .toEqual({ inView: true, outlined: true });
+}
+
+/** Writes `TYPED` and leaves the cursor after its first word. */
+async function writeAndGoBack(page: Page): Promise<void> {
+  await writeInChat(page, TYPED);
+  await page.keyboard.press("Home");
+  for (let letter = 0; letter < "Half".length; letter += 1)
+    await page.keyboard.press("ArrowRight");
+}
+
+/**
+ * The route has moved to `artifact`'s tile, and has done what it does with the
+ * keyboard focus there.
+ */
+async function routeMovedTo(
+  page: Page,
+  artifact: "canvas" | "page" | "release-helper",
+): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as ProbeWindow).__attachedCommentProbe?.settledArtifact(),
+      ),
+    )
+    .toBe(artifact);
+}
+
+async function openArtifact(page: Page, id: "canvas" | "page"): Promise<void> {
+  await page.evaluate((artifact) => {
+    (window as ProbeWindow).__attachedCommentProbe?.openArtifact(artifact);
+  }, id);
+}
+
+async function expectTileFocused(
+  page: Page,
+  artifact: "canvas" | "page",
+): Promise<void> {
+  await routeMovedTo(page, artifact);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as ProbeWindow).__attachedCommentProbe?.focusedArtifact(),
+      ),
+    )
+    .toBe(artifact);
+  await expect(chatInput(page)).not.toBeFocused();
+}
+
+/** The message box kept the keyboard: a letter lands where the cursor was. */
+async function expectTypingGoesOn(page: Page): Promise<void> {
+  await expect(chatInput(page)).toBeFocused();
+  await page.keyboard.type("X");
+  await expect(chatInput(page)).toHaveText(TYPED_ON);
 }
 
 /** Wheels the chat until `target` is about halfway down the window. */
@@ -99,14 +155,14 @@ test("the words open the element beside the chat, by click and by Enter, and lea
   page,
 }) => {
   await openAttachedCommentPage(page, "?sent=one");
-  await writeInChat(page, TYPED);
+  await writeAndGoBack(page);
   await scrollToMiddle(page, words(page));
 
   await words(page).click();
 
+  await routeMovedTo(page, "canvas");
   await expectButtonOutlined(page);
-  await expect(chatInput(page)).toHaveText(TYPED);
-  await expect(chatInput(page)).toBeFocused();
+  await expectTypingGoesOn(page);
   await expect(words(page)).toBeInViewport({ ratio: 1 });
 
   await panAway(page, paymentBoard(page));
@@ -116,9 +172,55 @@ test("the words open the element beside the chat, by click and by Enter, and lea
   await page.keyboard.press("Enter");
 
   await expectButtonOutlined(page);
-  await expect(chatInput(page)).toHaveText(TYPED);
+  await expect(chatInput(page)).toHaveText(TYPED_ON);
   await expect(words(page)).toBeFocused();
   await expect(words(page)).toBeInViewport({ ratio: 1 });
+});
+
+test("the comment above the message box opens its element, and leaves the cursor where it was", async ({
+  page,
+}) => {
+  await openAttachedCommentPage(page, "");
+  await writeAndGoBack(page);
+  await page.evaluate(() =>
+    (window as ProbeWindow).__attachedCommentProbe?.attachComment(),
+  );
+
+  await words(page).click();
+
+  await routeMovedTo(page, "canvas");
+  await expectButtonOutlined(page);
+  await expectTypingGoesOn(page);
+});
+
+test("an artifact opened another way takes the keyboard, also after a press that opened nothing new", async ({
+  page,
+}) => {
+  await openAttachedCommentPage(page, "?sent=one");
+  await writeInChat(page, TYPED);
+  await scrollToMiddle(page, words(page));
+  await words(page).click();
+  await routeMovedTo(page, "canvas");
+
+  await chatInput(page).click();
+  await openArtifact(page, "page");
+  await expectTileFocused(page, "page");
+
+  await chatInput(page).click();
+  await openArtifact(page, "canvas");
+  await expectTileFocused(page, "canvas");
+
+  // Back in the chat, so that the next press is a move again.
+  await chatInput(page).click();
+  await routeMovedTo(page, "release-helper");
+  await words(page).click();
+  await routeMovedTo(page, "canvas");
+  await expect(chatInput(page)).toBeFocused();
+  // The route is on the canvas already, so this press opens nothing new.
+  await words(page).click();
+  await expect(chatInput(page)).toBeFocused();
+  await openArtifact(page, "page");
+  await expectTileFocused(page, "page");
 });
 
 test("the picture opens large, and no artifact", async ({ page }) => {
@@ -171,20 +273,21 @@ test("a comment on an element without an id says only that it can't be found", a
 test.describe("on a phone", () => {
   test.use({ viewport: PHONE, hasTouch: true, isMobile: true });
 
-  /** Writes, leaves the message box, and brings `target` to mid-screen. */
+  /** Writes, goes back into the text, leaves the box, and brings `target` to mid-screen. */
   async function openWithDraft(page: Page, target: Locator): Promise<void> {
     await openAttachedCommentPage(page, "?sent=one&phone=1");
-    await writeInChat(page, TYPED);
+    await writeAndGoBack(page);
     await chatInput(page).blur();
     await expect(chatInput(page)).not.toBeFocused();
     await scrollToMiddle(page, target);
   }
 
-  /** The element fills the screen, and the message box was left alone. */
+  /** The element fills the screen, and the message box has no keyboard. */
   async function expectFullScreen(page: Page): Promise<void> {
     await expect
       .poll(async () => (await boxOf(canvasPane(page))).width)
       .toBe(PHONE.width);
+    await routeMovedTo(page, "canvas");
     await expectButtonOutlined(page);
     // The chat's tile is off screen here, so it is asked for by its focus.
     await expect(page.locator("[data-composer-editor]:focus")).toHaveCount(0);
@@ -199,17 +302,26 @@ test.describe("on a phone", () => {
     await expect(chatInput(page)).toHaveText(TYPED);
   }
 
-  test("a tap on the words fills the screen with the element, and the chat is a tab switch away", async ({
+  test("a tap on the words fills the screen and drops the keyboard, and a tab switch finds the chat as it was", async ({
     page,
   }) => {
     await openWithDraft(page, words(page));
     expect(await takesAFinger(picture(page))).toBe(true);
     expect(await takesAFinger(words(page))).toBe(true);
 
+    await chatInput(page).focus();
+    await expect(chatInput(page)).toBeFocused();
+    const before = (await boxOf(words(page))).y;
+
     await words(page).tap();
 
     await expectFullScreen(page);
     await backToChat(page);
+    await expect
+      .poll(async () => Math.abs((await boxOf(words(page))).y - before))
+      .toBeLessThanOrEqual(2);
+    await chatInput(page).focus();
+    await expectTypingGoesOn(page);
   });
 
   test("Open in the view does the same, and brings up no keyboard", async ({
