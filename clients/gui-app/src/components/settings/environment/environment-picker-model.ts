@@ -8,7 +8,10 @@ import {
   localRowCohort,
   type LocalRowVerb,
 } from "@/components/settings/environment/local-row-cohort";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  findHostOption,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
 import {
   hostReadsAway,
   unreachableNoticeTitle,
@@ -228,6 +231,19 @@ interface PersonalRunning {
    * (`unreadListedHostId`): it is left out of `hosts`, and it is not Local.
    */
   readonly unreadListedHostId: string | null;
+}
+
+/**
+ * The computer whose own settings decide the default pick, or `null` when
+ * Personal's host list does (`noWindowHostDefault`). A listed sandbox has no
+ * own-settings row; an unlisted host is still unknown.
+ */
+export function defaultPickHostId(
+  hosts: readonly HostScopeOption[],
+  pageHostId: string | null,
+): string | null {
+  const sandbox = findHostOption(hosts, pageHostId)?.sandbox ?? null;
+  return sandbox === null ? pageHostId : null;
 }
 
 export function environmentPickerModel(input: {
