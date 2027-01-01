@@ -110,6 +110,7 @@ const uninstallMock = vi.hoisted(() => ({
     | {
         // The completed arm of `TraycerUninstallResult`; the row switches on it.
         readonly kind: "removed";
+        readonly removedHost: boolean;
         readonly serviceRegistrationRetained: boolean | null;
         readonly serviceWarning: string | null;
       }
@@ -315,6 +316,7 @@ describe("removing a host", () => {
     uninstallMock.isSuccess = true;
     uninstallMock.data = {
       kind: "removed",
+      removedHost: true,
       serviceRegistrationRetained: true,
       serviceWarning: null,
     };
@@ -343,6 +345,7 @@ describe("removing a host", () => {
     uninstallMock.isSuccess = true;
     uninstallMock.data = {
       kind: "removed",
+      removedHost: true,
       serviceRegistrationRetained: null,
       serviceWarning: null,
     };
@@ -368,6 +371,7 @@ describe("removing a host", () => {
       "The Traycer Host task on this PC is owned by another Windows user, so it was left in place; everything of yours was removed.";
     uninstallMock.data = {
       kind: "removed",
+      removedHost: true,
       serviceRegistrationRetained: true,
       serviceWarning: warning,
     };
@@ -445,6 +449,7 @@ describe("removing a host", () => {
     uninstallMock.isSuccess = true;
     uninstallMock.data = {
       kind: "removed",
+      removedHost: true,
       serviceRegistrationRetained: true,
       serviceWarning: null,
     };
