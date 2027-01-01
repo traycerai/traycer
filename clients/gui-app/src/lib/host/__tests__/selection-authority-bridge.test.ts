@@ -412,9 +412,9 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
     kernel.sessionEstablished("R", "remote-ready", "remote-relay", null);
     kernel.sessionEstablished("L", "local-first", "local-ws", null);
+    kernel.sessionLost("L", "local-first", "local-ws");
     // An update starts another version before the app gives the host up.
     directoryVersion = "2.0.1";
-    kernel.sessionLost("L", "local-first", "local-ws");
     authority.clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("R");
     expect(observed).toEqual([
@@ -845,10 +845,51 @@ describe("mountSelectionAuthorityBridge", () => {
     ]);
   });
 
+  it.each([
+    ["after its connection dropped", true],
+    ["in one step", false],
+  ])(
+    "names the version the directory learned while the computer served, lost %s",
+    async (_name, leaseFirst) => {
+      let directoryVersion = "1.0.0";
+      const { tracked, lose, lease } = await drivenBridge(
+        () => directoryVersion,
+      );
+      lease("ready");
+      // Another computer's row follows its update up to a minute later.
+      directoryVersion = "2.0.0";
+      if (leaseFirst) lease("connecting");
+      lose("connection_lost");
+
+      expect(tracked()).toEqual([
+        [
+          AnalyticsEvent.HostFailover,
+          { reason: "connection_lost", host_version: "2.0.0" },
+        ],
+      ]);
+    },
+  );
+
+  it("names no version when the directory still has the one that served the app before the refusal", async () => {
+    const { tracked, lose, lease } = await drivenBridge(() => "1.5.4");
+    lease("ready");
+    lease("connecting");
+
+    lose("version_refused");
+
+    expect(tracked()).toEqual([
+      [
+        AnalyticsEvent.HostFailover,
+        { reason: "version_refused", host_version: "unknown" },
+      ],
+    ]);
+  });
+
   it("names the version that refused the app, not the one it replaced", async () => {
     let directoryVersion = "1.5.4";
     const { tracked, lose, lease } = await drivenBridge(() => directoryVersion);
     lease("ready");
+    lease("connecting");
     directoryVersion = "2.0.0";
 
     lose("version_refused");

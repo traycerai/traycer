@@ -837,7 +837,10 @@ export const HOST_LOSS_REASONS = [
   "host_stopped",
   "local_start_failed",
   "connections_refused",
-  /** It announced a restart and didn't answer again in time. */
+  /**
+   * It didn't answer again in time after a restart it announced, or after work
+   * of this app on the local host, such as an update or an install.
+   */
   "restart_overran",
   "signed_out",
   /** Not a loss: a better host took over while this one was still usable. */

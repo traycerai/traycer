@@ -875,6 +875,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private pendingDampingDeadline: number | null = null;
   /** In departure order, with the start of each uninterrupted authenticated return. */
   private readonly departures = new Map<string, number | null>();
+  /** Why each departed host was given up. Read only while it is departed. */
+  private readonly departureLosses = new Map<string, HostLossReason>();
   /**
    * The host the cold-start hold is waiting on and when that wait began, or
    * null while the hold is not engaged (see `deriveDesiredEffective`).
@@ -2262,6 +2264,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     // The engine's damping state describes the OUTGOING account's hosts.
     this.departures.clear();
+    this.departureLosses.clear();
     this.usableSince.clear();
     this.readySince.clear();
     this.signInHold = null;
@@ -3597,7 +3600,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   ): HostLossReason {
     const evidence = this.evidence.get(hostId) ?? emptyHostEvidence();
     const isLocal = hostId === this.fleet.localHostId;
-    const notLost = this.isUsable(hostId, leases) ? "replaced" : "other";
+    // The effective host can move a pass after the serving peer. By then the
+    // evidence of the loss may be gone.
+    const departed = this.departures.has(hostId)
+      ? this.departureLosses.get(hostId)
+      : undefined;
+    const notLost =
+      departed ?? (this.isUsable(hostId, leases) ? "replaced" : "other");
     if ((evidence.compat?.incompatibility ?? null) !== null) {
       return "version_refused";
     }
@@ -3619,7 +3628,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (evidence.sessionDeadline !== null && now >= evidence.sessionDeadline) {
       return "connection_lost";
     }
-    if (evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK) {
+    if (
+      evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK ||
+      this.isAbsentBeforeServing(hostId)
+    ) {
       return "connections_refused";
     }
     return notLost;
@@ -3997,6 +4009,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         !this.departures.has(hostId)
       ) {
         this.departures.set(hostId, null);
+        this.departureLosses.set(hostId, this.lossReason(hostId, leases, now));
       }
     }
     if (returning !== null) {

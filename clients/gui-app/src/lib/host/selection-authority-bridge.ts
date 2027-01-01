@@ -44,24 +44,43 @@ export function mountSelectionAuthorityBridge({
   // The version each host last served with. Once a host is down, the directory
   // may know no version, or the one an update is starting.
   const servedVersions = new Map<string, string>();
+  let readyHostIds: ReadonlySet<string> = new Set();
   let notedLeases: readonly HostLeaseSnapshot[] | null = null;
+  const noteServedVersion = (hostId: string): void => {
+    const version = hostVersionOf(hostId);
+    if (version !== null) servedVersions.set(hostId, version);
+  };
   const noteServedVersions = (leases: readonly HostLeaseSnapshot[]): void => {
     // A selection event comes before the leases of the same change, so the old
     // list can still call a host ready that has just gone down.
     if (leases === notedLeases) return;
     notedLeases = leases;
-    for (const { hostId, status } of leases) {
-      const version = status === "ready" ? hostVersionOf(hostId) : null;
-      if (version !== null) servedVersions.set(hostId, version);
+    const ready = new Set(
+      leases.flatMap(({ hostId, status }) =>
+        status === "ready" ? [hostId] : [],
+      ),
+    );
+    // Also the hosts that were ready until now: the directory can learn of an
+    // update only after the updated host is ready.
+    for (const hostId of new Set([...readyHostIds, ...ready])) {
+      noteServedVersion(hostId);
     }
+    readyHostIds = ready;
   };
   const lostVersionOf = (
     hostId: string | null,
     reason: HostLossReason,
   ): string | null => {
     if (hostId === null) return null;
-    // The process that refused this app, not the one it replaced.
-    if (reason === "version_refused") return hostVersionOf(hostId);
+    if (reason === "version_refused") {
+      // The process that refused this app, not the one it replaced. A version
+      // that served this app can't be the one that refuses it: the directory
+      // doesn't know the new one yet.
+      const version = hostVersionOf(hostId);
+      return version === servedVersions.get(hostId) ? null : version;
+    }
+    // Lost in one step: the lease list that says so comes after this event.
+    if (readyHostIds.has(hostId)) noteServedVersion(hostId);
     return servedVersions.get(hostId) ?? hostVersionOf(hostId);
   };
 
